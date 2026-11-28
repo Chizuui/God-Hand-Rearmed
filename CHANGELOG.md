@@ -21,6 +21,8 @@ Newest first, one line per change; the code comments say how.
 - Linux: fullscreen covers the desktop's panels (XFCE, KDE on the Steam Deck's desktop) and stays up on Alt+Tab (#49).
 - Mouse in the pause menu: Confirm and Cancel in the corner can be clicked (Cancel leaves the menu) and light up when pointed at.
 - Performance: checking a line against the stage's collision grid and its polygons, triangles included (walls, floors, shadows, the camera), runs as native code.
+- Mods: disc patches (.xdelta) work as mods: in a mod's folder, dropped loose into mods (it gets a folder of its own) or installed from a zip. GHR applies them to your disc image as the game reads it; what they change in the game's code is left out.
+- Mods: the launcher fetches Gledson999's Uncensor Patch from his romhacking.net upload into mods, on (the magazines' Japanese art, Chihuahua Curry in the shop); with it on, Dead Pan is on the roulette from the start.
 
 ## November 27, 2026
 

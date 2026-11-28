@@ -16,6 +16,7 @@
 #define KAMITE_LAUNCHER_STEAM 1
 #endif
 #include "kamite/log.h"
+#include "kamite/mod_fetch.h"
 #include "kamite/mod_list.h"
 #include "kamite/mod_zip.h"
 #include "kamite/presets.h"
@@ -4724,6 +4725,79 @@ namespace kamite::launcher
 
         fs::path modsFolder(const State &state) { return state.context->exeDir / "mods"; }
 
+        // Gledson999's Uncensor Patch (mod_fetch.h; K, Nov 28): fetched at a start until it's in once (GHR.ini [Mods]
+        // UncensorPatch: 0 not yet, 1 in, 2 not yet and the player told once that it failed: later starts try again
+        // without a word). Then it is a mod like any other: new, on, at the bottom; unticking or deleting it sticks.
+        mod_fetch::Fetch g_uncensorFetch;
+        bool g_openFetchNote = false;
+        std::string g_fetchNote;
+
+        void startFetch(State &state)
+        {
+            const mod_fetch::Known &k = mod_fetch::uncensorPatch();
+            const std::string was = state.ini.get("Mods", k.key, "0");
+            if (was == "1")
+                return;
+            KM_INFO(Boot, "launcher: fetching " << k.name << " by " << k.author << " into mods");
+            mod_fetch::start(g_uncensorFetch, k, modsFolder(state));
+        }
+
+        // Each frame: a fetch that has ended (the note opens on Home).
+        void pollFetch(State &state)
+        {
+            const auto now = static_cast<mod_fetch::State>(g_uncensorFetch.state.load());
+            if (now != mod_fetch::State::Done && now != mod_fetch::State::Failed)
+                return;
+            if (g_uncensorFetch.worker.joinable())
+                g_uncensorFetch.worker.join();
+            g_uncensorFetch.state.store(static_cast<int>(mod_fetch::State::Idle));
+            const mod_fetch::Known &k = mod_fetch::uncensorPatch();
+            if (now == mod_fetch::State::Done)
+            {
+                KM_INFO(Boot, "launcher: " << k.name << " is in mods/" << k.folder);
+                state.ini.set("Mods", k.key, "1");
+                state.ini.save();
+                return;
+            }
+            KM_WARN(Boot, "launcher: " << k.name << " not fetched: " << g_uncensorFetch.error);
+            if (state.ini.get("Mods", k.key, "0") == "2")
+                return; // told once already
+            state.ini.set("Mods", k.key, "2");
+            state.ini.save();
+            g_fetchNote = std::string(k.author) + "'s " + k.name + " isn't available: " + g_uncensorFetch.error +
+                          ". The game plays without it; the launcher tries again at its next starts.";
+            g_openFetchNote = true;
+        }
+
+        void drawFetchNote(State &state)
+        {
+            if (g_openFetchNote)
+            {
+                g_openFetchNote = false;
+                ImGui::OpenPopup("##fetchnote");
+            }
+            ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            if (!ImGui::BeginPopupModal("##fetchnote", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+                return;
+            pushSize(state, 22.0f);
+            const float width = fontSize(state, 560.0f);
+            ImGui::Dummy(ImVec2(width, fontSize(state, 4.0f)));
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+            ImGui::TextUnformatted(g_fetchNote.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::Dummy(ImVec2(0.0f, fontSize(state, 6.0f)));
+            if (ImGui::IsWindowAppearing())
+                ImGui::SetKeyboardFocusHere();
+            const bool ok = ImGui::Button("OK", ImVec2(fontSize(state, 200.0f), 0.0f));
+            if (ok || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+            {
+                menuSound(state, kConfirm);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopFont();
+            ImGui::EndPopup();
+        }
+
         bool isFresh(const mod_list::Mod &m)
         {
             const std::vector<std::string> &f = g_modsPage.fresh;
@@ -4751,9 +4825,11 @@ namespace kamite::launcher
                 if (now < p.nextCheck)
                     return;
                 p.nextCheck = now + 1.5;
-                if (mod_list::folderNames(modsFolder(state)) == p.folders)
+                if (mod_list::adoptLoose(modsFolder(state)).empty() && mod_list::folderNames(modsFolder(state)) == p.folders)
                     return;
             }
+            else
+                mod_list::adoptLoose(modsFolder(state)); // a .xdelta dropped in mods/: a folder of its own
             p.scanned = true;
             p.nextCheck = now + 1.5;
             p.folders = mod_list::folderNames(modsFolder(state));
@@ -4828,7 +4904,11 @@ namespace kamite::launcher
             if (!m.patches.empty())
                 parts.push_back(countOf(m.patches.size(), "patch file"));
             text += std::string(text.empty() ? "" : "\n\n") +
-                    (parts.empty() ? "No game files, textures or patches in it." : "It replaces " + joinWords(parts) + ".");
+                    (parts.empty() ? (m.xdeltas.empty() ? "No game files, textures or patches in it." : "")
+                                   : "It replaces " + joinWords(parts) + ".");
+            if (!m.xdeltas.empty())
+                text += std::string(parts.empty() ? "" : " ") + (m.xdeltas.size() == 1 ? std::string("A disc patch") : std::to_string(m.xdeltas.size()) + " disc patches") +
+                        " (xdelta): applied to your disc image as the game reads it; the game's code it changes is left out.";
             if (m.hasCharacters)
                 text += " Its characters/ come in a later version of GHR.";
             if (i < p.overrides.size())
@@ -6423,6 +6503,7 @@ namespace kamite::launcher
             // UpdateTest: a dev build's test switch; Channel=tester: the tester zip's (builds of main).
             update::startCheck(g_updateCheck, state.ini.getBool("Launcher", "UpdateTest", false), channel == "tester");
         }
+        startFetch(state);
         KM_INFO(Boot, "launcher: " << update::versionLabel());
 #if KAMITE_LAUNCHER_STEAM
         state.steam = steam::probe();
@@ -6683,6 +6764,9 @@ namespace kamite::launcher
                     drawVolume(state);
                 if (state.screen == Screen::Home)
                     drawUpdate(state);
+                pollFetch(state);
+                if (state.screen == Screen::Home)
+                    drawFetchNote(state);
 #if KAMITE_LAUNCHER_STEAM
                 if (state.screen == Screen::Home)
                     drawSteam(state);
@@ -6771,6 +6855,8 @@ namespace kamite::launcher
             g_updateCheck.worker.detach();
         if (g_updater.worker.joinable())
             g_updater.worker.detach();
+        if (g_uncensorFetch.worker.joinable()) // the same for a fetch: in mods/ for the next start (mod_zip unpacks aside)
+            g_uncensorFetch.worker.detach();
         if (state.result == Result::Play && state.audio)
         {
             // The game takes the audio device over (the runtime opens it only when it is not open yet), so Play's

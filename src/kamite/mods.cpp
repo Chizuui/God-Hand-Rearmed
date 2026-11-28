@@ -4,15 +4,19 @@
 #include "kamite/afs_archive.h"
 #include "kamite/disc_files.h"
 #include "kamite/file_layer.h"
+#include "kamite/game_disc.h"
 #include "kamite/log.h"
 #include "kamite/mod_audio.h"
 #include "kamite/mod_list.h"
+#include "kamite/sha256.h"
+#include "kamite/vcdiff.h"
 #include "runtime/ps2_cd_image.h"
 #include "runtime/ps2_game_menu.h"
 #include "runtime/ps2_pnach.h"
 #include "runtime/ps2_save_state.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -30,6 +34,19 @@ namespace kamite::mods
         std::vector<mod_list::Mod> g_mods;            // every mod, in load order
         std::map<std::string, std::string> g_replaced; // game file -> the winning mod's name
         std::vector<mod_list::Entry> g_now;            // the enabled mods, as a state records them
+
+        // The enabled mods' disc patches as applied (applyDiscPatches), for the log of what they change.
+        struct DiscPatch
+        {
+            const mod_list::Mod *mod = nullptr;
+            std::string file;
+            std::vector<std::pair<uint64_t, uint64_t>> ranges; // image byte ranges written
+        };
+        std::vector<DiscPatch> g_discPatches;
+        // Gledson999's Uncensor Patch (God Hand (USA)(Uncensor Patch).xdelta, the copy K was given; mod_fetch.h) applied:
+        // its code changes are GHR's own (uncensorPatch()).
+        constexpr const char *kUncensorSha256 = "fdd39390a39ecc233874bae33127903011e60c5cfdab156b2227d2c0f498f4e2";
+        bool g_uncensor = false;
 
         // A state's record, read by the extension while it loads; compared once it has loaded (afterLoad).
         std::mutex g_stateMutex;
@@ -289,6 +306,141 @@ namespace kamite::mods
             KM_WARN(Boot, "mods: the state loaded was made with [" << was << "], on now [" << now << "]: " << difference);
             ps2x::menu::notify(difference, 9.0f);
         }
+
+        // The enabled mods' disc patches (.xdelta), in load order (a lower mod's bytes win where two write the same),
+        // over the disc image as every read sees it (PS2DiscOverlay), before anything reads the game's tables from it
+        // (disc_files::open). Each is decoded against the image as it is (a reader of its own: no overlay), only the
+        // windows that change anything, each checked against its Adler-32. The boot ELF's bytes are left out: the
+        // game runs as recompiled code, and a changed ELF fails the disc check.
+        void applyDiscPatches()
+        {
+            std::vector<std::pair<const mod_list::Mod *, fs::path>> wanted;
+            for (const mod_list::Mod &m : g_mods)
+                if (m.enabled)
+                    for (const fs::path &file : m.xdeltas)
+                        wanted.emplace_back(&m, file);
+            if (wanted.empty())
+                return;
+            PS2CdImage &image = PS2CdImage::instance();
+            PS2DiscImageFile raw;
+            std::string error;
+            if (!image.ensureOpenFromIoPaths() || !raw.open(image.path(), error))
+            {
+                KM_WARN(Boot, "mods: the disc image can't be read for the disc patches" << (error.empty() ? "" : ": " + error) << "; none applied");
+                return;
+            }
+            const uint64_t size = raw.sizeBytes();
+            PS2CdImage::Entry elf{};
+            const bool haveElf = image.find(kBootElfPath, elf);
+            const uint64_t elfFrom = haveElf ? static_cast<uint64_t>(elf.lba) * PS2CdImage::kSectorSize : 0, elfTo = haveElf ? elfFrom + elf.size : 0;
+            const vcdiff::Reader reader = [&](uint64_t offset, uint8_t *out, size_t n) {
+                return offset <= size && n <= size - offset && raw.read(offset, out, n);
+            };
+            for (const auto &[m, file] : wanted)
+            {
+                const std::string name = mod_list::utf8(file.filename());
+                std::vector<uint8_t> bytes;
+                {
+                    std::ifstream in(file, std::ios::binary | std::ios::ate);
+                    const std::streamoff length = in ? static_cast<std::streamoff>(in.tellg()) : -1;
+                    if (length <= 0 || length > (256 << 20))
+                    {
+                        KM_WARN(Boot, "mod " << m->folder << ": " << name << " not applied: " << (length > 0 ? "over 256 MB" : "unreadable or empty"));
+                        continue;
+                    }
+                    bytes.resize(static_cast<size_t>(length));
+                    in.seekg(0);
+                    if (!in.read(reinterpret_cast<char *>(bytes.data()), length))
+                    {
+                        KM_WARN(Boot, "mod " << m->folder << ": " << name << " not applied: unreadable");
+                        continue;
+                    }
+                }
+                const auto start = std::chrono::steady_clock::now();
+                vcdiff::Result result;
+                if (!vcdiff::changes(bytes, size, reader, result))
+                {
+                    KM_WARN(Boot, "mod " << m->folder << ": " << name << " not applied: " << result.error);
+                    continue;
+                }
+                std::vector<PS2DiscOverlay::Patch> patches;
+                DiscPatch applied{m, name, {}};
+                uint64_t code = 0, written = 0;
+                const auto keep = [&](uint64_t from, const uint8_t *data, uint64_t n) {
+                    if (n == 0)
+                        return;
+                    patches.emplace_back(from, std::vector<uint8_t>(data, data + n));
+                    applied.ranges.emplace_back(from, from + n);
+                    written += n;
+                };
+                for (const vcdiff::Change &c : result.changes)
+                {
+                    const uint64_t from = c.offset, to = c.offset + c.bytes.size();
+                    if (!haveElf || to <= elfFrom || from >= elfTo)
+                    {
+                        keep(from, c.bytes.data(), c.bytes.size());
+                        continue;
+                    }
+                    if (from < elfFrom)
+                        keep(from, c.bytes.data(), elfFrom - from);
+                    if (to > elfTo)
+                        keep(elfTo, c.bytes.data() + (elfTo - from), to - elfTo);
+                    code += std::min(to, elfTo) - std::max(from, elfFrom);
+                }
+                const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+                KM_INFO(Boot, "mod " << m->folder << ": " << name << ": " << written << " byte(s) in " << applied.ranges.size() << " place(s) over the disc image ("
+                                     << result.decoded << " of its " << result.windows << " window(s) decoded and checked, " << ms << " ms)");
+                if (code != 0)
+                    KM_INFO(Boot, "mod " << m->folder << ": " << name << ": " << code << " byte(s) in " << kBootElfPath
+                                         << " left out (the game's code: GHR runs it recompiled)");
+                PS2DiscOverlay::add(std::move(patches));
+                g_discPatches.push_back(std::move(applied));
+                const std::string hash = Sha256::hex(bytes.data(), bytes.size());
+                if (hash == kUncensorSha256)
+                {
+                    g_uncensor = true;
+                    KM_INFO(Boot, "mod " << m->folder << ": " << name << " is Gledson999's Uncensor Patch: its code changes are GHR's own (Dead Pan from the start)");
+                }
+                else
+                    KM_INFO(Boot, "mod " << m->folder << ": " << name << " sha256 " << hash);
+            }
+        }
+
+        // What the disc patches changed, by game file (after disc_files::open).
+        void logDiscPatches()
+        {
+            if (g_discPatches.empty())
+                return;
+            std::map<uint32_t, std::string> names;
+            for (const auto &[path, index] : disc_files::paths())
+                names.emplace(index, path);
+            for (const DiscPatch &d : g_discPatches)
+            {
+                std::set<std::string> files;
+                uint64_t other = 0;
+                for (const auto &[from, to] : d.ranges)
+                {
+                    bool found = false;
+                    for (const auto &[index, path] : names)
+                    {
+                        const std::optional<disc_files::File> f = disc_files::byIndex(index);
+                        if (f && from < f->imageOffset + f->size && to > f->imageOffset)
+                            files.insert(path), found = true;
+                    }
+                    if (!found)
+                        other += to - from;
+                }
+                std::string list;
+                size_t shown = 0;
+                for (const std::string &f : files)
+                    if (shown++ < 12)
+                        list += (list.empty() ? "" : ", ") + f;
+                if (files.size() > 12)
+                    list += ", ... (" + std::to_string(files.size()) + " files)";
+                KM_INFO(Boot, "mod " << d.mod->folder << ": " << d.file << " changes " << (list.empty() ? "no game file" : list)
+                                     << (other ? " and " + std::to_string(other) + " byte(s) elsewhere on the disc (tables, padding)" : ""));
+            }
+        }
     }
 
     size_t prepare(const fs::path &exeDir)
@@ -304,6 +456,8 @@ namespace kamite::mods
                 KM_INFO(Boot, "mods: off (" << why << ")");
             return 0;
         }
+        for (const std::string &folder : mod_list::adoptLoose(modsDir))
+            KM_INFO(Boot, "mods: a loose disc patch now has its own folder: " << folder);
         g_mods = mod_list::scan(modsDir, env("KAMITE_MOD_ORDER"), env("KAMITE_MODS_DISABLED"), false);
         g_now = mod_list::enabledEntries(g_mods);
         if (g_mods.empty())
@@ -322,6 +476,8 @@ namespace kamite::mods
                 parts += ", textures/";
             if (!m.patches.empty())
                 parts += ", " + std::to_string(m.patches.size()) + " patch file(s)";
+            if (!m.xdeltas.empty())
+                parts += ", " + std::to_string(m.xdeltas.size()) + " disc patch(es)";
             if (m.hasCharacters)
                 parts += ", characters/ (not loaded yet)";
             KM_INFO(Boot, "mod " << (m.enabled ? "on " : "off") << ": " << m.folder << (m.name != m.folder ? " (" + m.name + ")" : "")
@@ -353,11 +509,13 @@ namespace kamite::mods
     {
         if (g_now.empty())
             return;
+        applyDiscPatches(); // before the archive's and path table's own bytes are read (a patch may change them)
         if (!disc_files::open())
         {
             KM_WARN(Boot, "mods: the disc image has no file archive / path table; the mods' game files are not served");
             return;
         }
+        logDiscPatches();
         // The last enabled mod with each game file, and with each entry of an archive (by its key: name or number
         // without the extension).
         std::map<std::string, Source> winner;
@@ -419,6 +577,8 @@ namespace kamite::mods
         }
         KM_INFO(Boot, "mods: " << served << " game file(s) served from the mods");
     }
+
+    bool uncensorPatch() { return g_uncensor; }
 
     const std::string *replacing(std::string_view path)
     {

@@ -16,6 +16,9 @@
 //                                Also found as replacements/ or SLUS-21503/replacements/ (a PCSX2 pack as shipped),
 //                                or one folder deeper (a zip that unpacks into a folder of its own name); not game files
 //   mods/<name>/patches/*.pnach  PCSX2 patches
+//   mods/<name>/*.xdelta         disc patches (xdelta3 / VCDIFF, made against the USA disc image), at its top or in
+//                                patches/ (also .vcdiff): applied over the image as it's read (vcdiff.h, mods.h). A
+//                                .xdelta left loose in mods/ gets a folder of its own (adoptLoose).
 //   mods/<name>/characters/      characters (step 4; not game files)
 // mods/characters (the character folders of before) and folders starting with '.' are not mods.
 // The load order and which mods are off are kept in GHR.ini [Mods] LoadOrder= / Disabled= (folder names, '|' between):
@@ -38,6 +41,7 @@ namespace kamite::mod_list
         bool hasTextures = false;          // a texture folder (textureFolders)
         std::vector<std::filesystem::path> textureFolders; // its replacement images' folders (textures/ first)
         std::vector<std::filesystem::path> patches; // patches/*.pnach, by name
+        std::vector<std::filesystem::path> xdeltas; // disc patches (*.xdelta / *.vcdiff at its top or in patches/), by name
         bool hasCharacters = false;        // a characters/ folder
     };
 
@@ -51,6 +55,12 @@ namespace kamite::mod_list
     std::vector<std::string> folderNames(const std::filesystem::path &modsDir);
     // A name usable as a mod's folder (characters Windows refuses dropped; "characters" and empty names changed).
     std::string folderName(const std::string &wanted);
+    // Disc patches (*.xdelta / *.vcdiff) lying loose in modsDir, each moved into a folder of its own (named after the
+    // file; " (2)" ... when taken) with a mod.ini naming it: then a mod like any other (new: on, at the bottom). Returns
+    // the folders made.
+    std::vector<std::string> adoptLoose(const std::filesystem::path &modsDir);
+    // A disc patch's file name (.xdelta / .vcdiff, any case).
+    bool isDiscPatch(const std::filesystem::path &file);
 
     // What the enabled mods take from each other: for each mod (by index), the mods above it whose files / textures it
     // wins (wins) and the mods below it that win its own (loses). Off mods take part in nothing.

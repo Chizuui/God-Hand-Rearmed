@@ -274,6 +274,21 @@ namespace kamite::mod_zip
                 outer.push_back(r);
         if (outer.empty())
         {
+            // A disc patch as patch sites ship it (an .xdelta and a readme, no mod.ini): each folder holding one is a mod,
+            // named after it (after the zip at its root); mod_list finds the patch at the mod's top.
+            for (const Entry &e : entries)
+            {
+                const std::string name = lower(e.name);
+                if (isFolder(e) || name.rfind("__macosx/", 0) == 0 || !mod_list::isDiscPatch(mod_list::fromUtf8(e.name)))
+                    continue;
+                const size_t slash = e.name.rfind('/');
+                const std::string root = slash == std::string::npos ? std::string() : e.name.substr(0, slash + 1);
+                if (std::find(outer.begin(), outer.end(), root) == outer.end())
+                    outer.push_back(root);
+            }
+        }
+        if (outer.empty())
+        {
             // A texture pack as PCSX2 packs come (K, Nov 22: a texture pack is a mod): a replacements/ folder somewhere
             // (SLUS-21503/replacements/, Some Pack/replacements/ ...) makes the whole zip one mod, named after the zip;
             // mod_list finds its texture folder (mod_list.h).
@@ -283,8 +298,8 @@ namespace kamite::mod_zip
             });
             if (!pack)
             {
-                plan.error = "has no mod.ini: it isn't a GHR mod or a texture pack (a mod's zip holds a mod.ini beside "
-                             "its files, a texture pack's a replacements folder)";
+                plan.error = "has no mod.ini: it isn't a GHR mod, a texture pack or a disc patch (a mod's zip holds a "
+                             "mod.ini beside its files, a texture pack's a replacements folder, a disc patch's an .xdelta)";
                 return plan;
             }
             outer.push_back(std::string());
@@ -305,7 +320,7 @@ namespace kamite::mod_zip
             m.folder = folder;
             std::vector<uint8_t> text;
             std::string error;
-            if (!ini.count(root)) // a texture pack without one: named after the zip
+            if (!ini.count(root)) // a texture pack or a disc patch without one: named after the zip (or its folder)
             {
                 m.name = m.folder;
                 if (const auto it = installed.find(lower(m.folder)); it != installed.end())
