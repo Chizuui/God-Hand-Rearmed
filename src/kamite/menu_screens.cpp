@@ -60,7 +60,7 @@ namespace kamite::menu_screens
         }
 
         // One item: the cursor value it is, and the layout entries (indices) whose drawn extents make it.
-        constexpr int kItemEntries = 6, kItems = 8;
+        constexpr int kItemEntries = 6, kItems = 10;
         struct Item
         {
             int value;
@@ -176,6 +176,34 @@ namespace kamite::menu_screens
             return value + top < static_cast<int32_t>(rd32(0x005FEC68u));
         }
 
+        // The roulette setup (cSubScrGodReel, kind 2, vtable 0x41F388: move 0x162298, update 0x161D08; dump 7). State +0x5A
+        // == 0, the slots: row +0xEC (up / down, -1..4 wrapping; -1 is no slot) and column +0xED (left / right), bytes, with
+        // 0x15F. The update puts the slot highlight (+0x80, drawn 149 x 41 about its place) at x = 0x41F3F8[column] (96 /
+        // 254), y = 0x41F3E0[row] (132 / 178 / 225 / 270 / 317): the slots are those places. Value = column * 8 + row.
+        constexpr float kReelX[2] = {96.0f, 254.0f}, kReelY[5] = {132.0f, 178.0f, 225.0f, 270.0f, 317.0f};
+        bool reelSlotsActive(uint32_t self) { return *at(self + 0x5Au) == 0u; }
+        int reelSlotsRead(uint32_t self) { return static_cast<int8_t>(*at(self + 0xEDu)) * 8 + static_cast<int8_t>(*at(self + 0xECu)); }
+        void reelSlotsWrite(uint32_t self, int value)
+        {
+            *at(self + 0xEDu) = static_cast<uint8_t>(value / 8);
+            *at(self + 0xECu) = static_cast<uint8_t>(value % 8);
+        }
+        bool reelSlotPlace(uint32_t, int value, menu_mouse::Rect &out)
+        {
+            const int column = value / 8, row = value % 8;
+            if (column < 0 || column > 1 || row < 0 || row > 4)
+                return false;
+            out = {kReelX[column] - 74.5f, kReelY[row] - 20.5f, kReelX[column] + 74.5f, kReelY[row] + 20.5f};
+            return true;
+        }
+        // Its move list (state 1): up / down move +0xEE (byte, rows 0..5 on screen) with 0x15F, scrolling +0xEF past the
+        // ends, the list's length +0xF0. Rows: entries 30, 29 ... 25 top down (x 343..487, y 107 + 40.6 * row).
+        bool reelListActive(uint32_t self) { return *at(self + 0x5Au) == 1u; }
+        bool reelListAllows(uint32_t self, int value)
+        {
+            return value + static_cast<int8_t>(*at(self + 0xEFu)) < static_cast<int8_t>(*at(self + 0xF0u));
+        }
+
         const Screen kScreens[] = {
             {"stage-clear map", 0x00164140u, &mapActive, 0x130u, 2, false, 4,
              {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}, 0u, &mapAllows},
@@ -191,6 +219,11 @@ namespace kamite::menu_screens
             {"Techniques list", 0x0016DF38u, &pickerActive, 0x25Eu, 2, false, 8,
              {{0, {26, -1}}, {1, {25, -1}}, {2, {24, -1}}, {3, {23, -1}}, {4, {22, -1}}, {5, {21, -1}}, {6, {20, -1}}, {7, {19, -1}}},
              0x170u, &pickerAllows},
+            {"roulette setup", 0x00162298u, &reelSlotsActive, 0u, 0, false, 10,
+             {{0, {-1}}, {1, {-1}}, {2, {-1}}, {3, {-1}}, {4, {-1}}, {8, {-1}}, {9, {-1}}, {10, {-1}}, {11, {-1}}, {12, {-1}}},
+             0u, nullptr, &reelSlotsRead, &reelSlotsWrite, &reelSlotPlace},
+            {"roulette setup list", 0x00162298u, &reelListActive, 0xEEu, 1, false, 6,
+             {{0, {30, -1}}, {1, {29, -1}}, {2, {28, -1}}, {3, {27, -1}}, {4, {26, -1}}, {5, {25, -1}}}, 0u, &reelListAllows},
         };
         constexpr int kScreenCount = static_cast<int>(sizeof(kScreens) / sizeof(kScreens[0]));
         GuestFunction g_original[kScreenCount] = {};
