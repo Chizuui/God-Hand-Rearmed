@@ -70,6 +70,7 @@ namespace
     void(__cdecl *g_setScreen)(const Pcsx2GsScreenItem *, uint32_t, const char *, uint32_t) = nullptr; // pcsx2gs_set_screen
     int(__cdecl *g_setApi)(const char *, void *, uint32_t, uint32_t) = nullptr; // pcsx2gs_set_api, when the DLL has it
     int(__cdecl *g_getPresentRect)(float *) = nullptr; // pcsx2gs_get_present_rect
+    int(__cdecl *g_getScreenItemRect)(uint32_t, float *) = nullptr; // pcsx2gs_get_screen_item_rect
     const std::chrono::steady_clock::time_point g_processStart = std::chrono::steady_clock::now();
     NativeWindow g_parent = nullptr;
     NativeWindow g_child = nullptr;
@@ -542,6 +543,7 @@ bool GSPcsx2Backend::Requested()
             GetProcAddress(module, "pcsx2gs_set_screen"));
         g_setApi = reinterpret_cast<int(__cdecl *)(const char *, void *, uint32_t, uint32_t)>(GetProcAddress(module, "pcsx2gs_set_api"));
         g_getPresentRect = reinterpret_cast<int(__cdecl *)(float *)>(GetProcAddress(module, "pcsx2gs_get_present_rect"));
+        g_getScreenItemRect = reinterpret_cast<int(__cdecl *)(uint32_t, float *)>(GetProcAddress(module, "pcsx2gs_get_screen_item_rect"));
         if (!g_api)
         {
             std::fprintf(stderr, "[gs] pcsx2gs.dll has no matching pcsx2gs_get_api (version %u); using the built-in GS\n",
@@ -865,6 +867,11 @@ bool GSPcsx2Backend::SetScreen(const void *items, uint32_t count, const char *st
 bool GSPcsx2Backend::PresentRect(float *out)
 {
     return g_getPresentRect && g_getPresentRect(out) != 0;
+}
+
+bool GSPcsx2Backend::ScreenItemRect(uint32_t index, float *out)
+{
+    return g_getScreenItemRect && g_getScreenItemRect(index, out) != 0;
 }
 
 void GSPcsx2Backend::SetMenu(void *draw, void *user)
@@ -1264,6 +1271,7 @@ bool GSPcsx2Backend::SetOverlay(const float *, const uint32_t *, uint32_t) { ret
 bool GSPcsx2Backend::SetOverlayText(const float *, const uint32_t *, const char *, uint32_t) { return false; }
 bool GSPcsx2Backend::SetScreen(const void *, uint32_t, const char *, uint32_t) { return false; }
 bool GSPcsx2Backend::PresentRect(float *) { return false; }
+bool GSPcsx2Backend::ScreenItemRect(uint32_t, float *) { return false; }
 void GSPcsx2Backend::SetMenuInput(const void *) {}
 void GSPcsx2Backend::SetHostUiVisible(bool) {}
 bool GSPcsx2Backend::HostUiVisible() { return false; }

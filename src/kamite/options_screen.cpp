@@ -2507,6 +2507,11 @@ namespace kamite::options_screen
         bool g_pauseArmed = false;
         bool g_pauseMoved = false; // its move ran since the last draw (it is the screen up)
         bool g_pauseShown = false; // our hints are on the screen
+        // The hints as clickable (K, Nov 28: Exit is Quit game now, so the mouse had no way back but a right click):
+        // where the last list put them (their drawn places: GSPcsx2Backend::ScreenItemRect), the one the mouse points
+        // at (drawn lit: 0 confirm, 1 cancel, -1 none).
+        options_overlay::HintItems g_pauseHintItems;
+        int g_pauseHintLit = -1;
 
         // The menu font's codes (claude/tutorial-text.md; '?' 0x22 read from the game's own "...like to reset?").
         uint16_t menuGlyph(char c)
@@ -2557,6 +2562,8 @@ namespace kamite::options_screen
         void pauseOpenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             g_pauseArmed = false;
+            g_pauseHintItems = {}; // until this opening's hints are drawn
+            g_pauseHintLit = -1;
             g_pauseOriginal[0](rdram, ctx, runtime);
         }
 
@@ -2640,7 +2647,52 @@ namespace kamite::options_screen
                     count = 5;
                 }
             }
-            const menu_mouse::Hover hover = menu_mouse::hover(rdram, rows.data(), count);
+            // Confirm and Cancel in the corner: click items (their click is the button, given to this move).
+            std::array<menu_mouse::Rect, 7> items{};
+            bool clicks[7] = {};
+            int hintOf[7] = {-1, -1, -1, -1, -1, -1, -1};
+            for (int i = 0; i < count; ++i)
+                items[static_cast<size_t>(i)] = rows[static_cast<size_t>(i)];
+            int n = count;
+            for (int which = 0; which < 2; ++which)
+            {
+                const int first = g_pauseHintItems.first[which], last = g_pauseHintItems.last[which];
+                float box[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+                bool any = false;
+                for (int i = first; first >= 0 && i <= last; ++i)
+                {
+                    float r[4];
+                    if (!GSPcsx2Backend::ScreenItemRect(static_cast<uint32_t>(i), r))
+                        continue;
+                    box[0] = std::fmin(box[0], r[0]), box[1] = std::fmin(box[1], r[1]);
+                    box[2] = std::fmax(box[2], r[2]), box[3] = std::fmax(box[3], r[3]);
+                    any = true;
+                }
+                menu_mouse::Rect game;
+                if (any && menu_mouse::fromWindow(rdram, box, game))
+                {
+                    items[static_cast<size_t>(n)] = game;
+                    clicks[n] = true;
+                    hintOf[n] = which;
+                    ++n;
+                }
+            }
+            const menu_mouse::Hover hover = menu_mouse::hover(rdram, items.data(), n, clicks);
+            const int pointed = hover.item >= 0 && hover.pointing ? hintOf[hover.item] : -1;
+            if (pointed >= 0 && pointed != g_pauseHintLit)
+                sound(rdram, ctx, runtime, kSeMove);
+            g_pauseHintLit = pointed;
+            if (hover.item >= 0 && hintOf[hover.item] >= 0)
+            {
+                if (hover.click)
+                {
+                    const uint64_t press = hintOf[hover.item] == 0 ? kOk : kCancel, none = 0u;
+                    std::memcpy(at(kCommand), &press, sizeof(press)); // that button alone, this move
+                    std::memcpy(at(kCommand + 0x10u), &none, sizeof(none)); // and no repeat (GameWork +0x1B0)
+                    g_pauseHintLit = -1;
+                }
+                return;
+            }
             if (hover.take && hover.item != cursor)
             {
                 *at(self + kPauseCursor) = static_cast<uint8_t>(hover.item);
@@ -2722,6 +2774,7 @@ namespace kamite::options_screen
                 {
                     clearOverlay();
                     g_pauseShown = false;
+                    g_pauseHintItems = {};
                 }
                 return;
             }
@@ -2731,9 +2784,11 @@ namespace kamite::options_screen
             confirm.art[0] = hints.confirm[0].c_str();
             confirm.art[1] = hints.confirm[1].c_str();
             confirm.word = "Confirm";
+            confirm.lit = g_pauseHintLit == 0;
             cancel.art[0] = hints.cancel.c_str();
             cancel.word = "Cancel";
-            options_overlay::buildHints(g_aspect, screenFade(), confirm, cancel, g_items, g_strings);
+            cancel.lit = g_pauseHintLit == 1;
+            options_overlay::buildHints(g_aspect, screenFade(), confirm, cancel, g_items, g_strings, &g_pauseHintItems);
             GSPcsx2Backend::SetScreen(g_items.data(), static_cast<uint32_t>(g_items.size()), g_strings.data(),
                                       static_cast<uint32_t>(g_strings.size()));
             g_pauseShown = true;

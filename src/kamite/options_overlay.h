@@ -173,6 +173,12 @@ namespace kamite::options_overlay
         const char *art[2] = {nullptr, nullptr};
         const char *word = "";
         float squeeze = 1.0f; // the word narrower than the help's (Button Mapping's Reset over Back)
+        bool lit = false;     // the mouse points at it (the pause menu's; menu_mouse): drawn as a selected row's name
+    };
+    // Where buildHints put each hint (indices into its items, first..last; -1: not there): [0] confirm, [1] cancel.
+    struct HintItems
+    {
+        int first[2] = {-1, -1}, last[2] = {-1, -1};
     };
 
     struct View
@@ -241,6 +247,6 @@ namespace kamite::options_overlay
     void appendBlackout(float alpha, std::vector<Pcsx2GsScreenItem> &items);
     // Only the confirm / cancel hints, where the OPTIONS screen has them (the pause menu's, K Nov 26).
     void buildHints(float aspect, float fade, const Hint &confirm, const Hint &cancel, std::vector<Pcsx2GsScreenItem> &items,
-                    std::string &strings);
+                    std::string &strings, HintItems *where = nullptr);
 #endif
 }

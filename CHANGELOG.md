@@ -18,6 +18,8 @@ Newest first, one line per change; the code comments say how.
 - Mouse: one highlight at a time (the roulette's slots and list, RETURN and a list); the shop's EXIT tab lights at its own width.
 - Mouse in the roulette setup: the wheel over the move list scrolls the list from the slots too.
 - Launcher, Controls: "Hold: dodge moves" (the longer text ran into the binding).
+- Linux: fullscreen covers the desktop's panels (XFCE, KDE on the Steam Deck's desktop) and stays up on Alt+Tab (#49).
+- Mouse in the pause menu: Confirm and Cancel in the corner can be clicked (Cancel leaves the menu) and light up when pointed at.
 - Performance: checking a line against the stage's collision grid and its polygons, triangles included (walls, floors, shadows, the camera), runs as native code.
 
 ## November 27, 2026

@@ -60,6 +60,8 @@ public:
     static bool SetScreen(const void *items, uint32_t count, const char *strings, uint32_t bytes);
     // Any thread: the picture's place in the window at the last present (x0 y0 x1 y1, client pixels). False = none.
     static bool PresentRect(float *out);
+    // Any thread: where SetScreen's item `index` was drawn last (x0 y0 x1 y1, client pixels). False = not drawn.
+    static bool ScreenItemRect(uint32_t index, float *out);
     static void SetMenuInput(const void *input);
     // Main thread: hides the GS image while a host UI drawn by raylib (the F1 debugger) is open.
     static void SetHostUiVisible(bool visible);

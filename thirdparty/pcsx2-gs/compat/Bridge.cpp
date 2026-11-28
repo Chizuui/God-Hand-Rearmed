@@ -1054,6 +1054,13 @@ PCSX2GS_EXPORT int pcsx2gs_get_present_rect(float *out)
     return out && pcsx2gs::PresentRect(out) ? 1 : 0;
 }
 
+// Where the screen's item `index` was drawn last (x0 y0 x1 y1, client pixels; pcsx2gs_host.h ScreenItemRect): the
+// menu mouse on the port's own hints. Any thread. Returns 0 when not drawn.
+PCSX2GS_EXPORT int pcsx2gs_get_screen_item_rect(uint32_t index, float *out)
+{
+    return out && pcsx2gs::ScreenItemRect(index, out) ? 1 : 0;
+}
+
 // The graphics API while the game runs ("vulkan" / "dx11"; the OPTIONS screen's Graphics API). GS thread only, between
 // vsyncs. hwnd: a new window of width x height for the GS to present into from now on (one window cannot carry both
 // kinds of swap chain; the port swaps it in for the old one after this returns). Returns 1 when the API asked for

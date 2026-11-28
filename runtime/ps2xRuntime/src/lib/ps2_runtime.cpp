@@ -1140,12 +1140,82 @@ bool PS2Runtime::syncCoreSubsystems()
     return true;
 }
 #if !defined(PLATFORM_VITA)
+#if defined(__linux__) && !defined(__ANDROID__)
+// Linux (issue #49: XFCE's panel, KDE's on the Steam Deck's desktop over the game): a window filling the screen is
+// full screen to Windows' shell, but to X11 / Wayland window managers only once it is told so; untold, the panels stay
+// over it. So the borderless window is also given to its monitor at the monitor's own mode: GLFW's windowed full
+// screen (glfwSetWindowMonitor: _NET_WM_STATE_FULLSCREEN on X11, xdg fullscreen on Wayland; the mode equal to the
+// current one, nothing is switched), and not iconified when it loses the focus (GLFW_AUTO_ICONIFY, on by default for
+// full screen). Given back before raylib makes it a plain window again. GLFW is built into raylib (rglfw.c); glfw3.h's
+// values.
+struct GLFWwindow;
+struct GLFWmonitor;
+struct Ps2xGlfwVidMode
+{
+    int width, height, redBits, greenBits, blueBits, refreshRate;
+};
+extern "C" GLFWmonitor **glfwGetMonitors(int *count);
+extern "C" const Ps2xGlfwVidMode *glfwGetVideoMode(GLFWmonitor *monitor);
+extern "C" void glfwGetMonitorPos(GLFWmonitor *monitor, int *x, int *y);
+extern "C" GLFWmonitor *glfwGetWindowMonitor(GLFWwindow *window);
+extern "C" void glfwSetWindowMonitor(GLFWwindow *window, GLFWmonitor *monitor, int x, int y, int width, int height, int refreshRate);
+extern "C" void glfwSetWindowAttrib(GLFWwindow *window, int attrib, int value);
+constexpr int kGlfwAutoIconify = 0x00020006, kGlfwDontCare = -1;
+
+static void claimFullscreen(bool on)
+{
+    GLFWwindow *window = static_cast<GLFWwindow *>(GetWindowHandle());
+    if (!window)
+        return;
+    GLFWmonitor *held = glfwGetWindowMonitor(window);
+    if (!on)
+    {
+        if (!held)
+            return;
+        const Ps2xGlfwVidMode *mode = glfwGetVideoMode(held);
+        int x = 0, y = 0;
+        glfwGetMonitorPos(held, &x, &y);
+        glfwSetWindowMonitor(window, nullptr, x, y, mode ? mode->width : GetScreenWidth(), mode ? mode->height : GetScreenHeight(),
+                             kGlfwDontCare);
+        return;
+    }
+    int count = 0;
+    GLFWmonitor **monitors = glfwGetMonitors(&count);
+    const int index = GetCurrentMonitor();
+    if (!monitors || index < 0 || index >= count)
+        return;
+    const Ps2xGlfwVidMode *mode = glfwGetVideoMode(monitors[index]);
+    if (!mode || held == monitors[index])
+        return;
+    glfwSetWindowAttrib(window, kGlfwAutoIconify, 0);
+    glfwSetWindowMonitor(window, monitors[index], 0, 0, mode->width, mode->height, mode->refreshRate);
+    std::cerr << "[window] full screen on monitor " << index << " at its mode " << mode->width << "x" << mode->height << " "
+              << mode->refreshRate << " Hz (Linux: over the desktop's panels)" << std::endl;
+}
+#endif
+
 // raylib's borderless mode also makes the window topmost (GLFW_FLOATING): it then stayed over every other app, even
-// after Alt+Tab. A borderless window filling the screen behaves as full screen without it, like other games.
+// after Alt+Tab. A borderless window filling the screen behaves as full screen without it, like other games (on Linux
+// once the window manager is told: claimFullscreen).
 static void keepBorderlessBehind()
 {
     if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) && IsWindowState(FLAG_WINDOW_TOPMOST))
         ClearWindowState(FLAG_WINDOW_TOPMOST);
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
+        claimFullscreen(true);
+#endif
+}
+
+// raylib's borderless toggle, the full screen claimed on Linux given back first when leaving.
+static void toggleBorderless()
+{
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
+        claimFullscreen(false);
+#endif
+    ToggleBorderlessWindowed();
+    keepBorderlessBehind();
 }
 
 // Whether leaving fullscreen goes back to a maximized window (it was one when fullscreen began).
@@ -1162,14 +1232,13 @@ void ps2_host_display::applyMode(int mode)
         if (!full)
         {
             s_restoreMaximized = IsWindowMaximized();
-            ToggleBorderlessWindowed();
-            keepBorderlessBehind();
+            toggleBorderless();
         }
     }
     else
     {
         if (full)
-            ToggleBorderlessWindowed();
+            toggleBorderless();
         if (mode == 1 && !IsWindowMaximized())
             MaximizeWindow();
         else if (mode == 0 && IsWindowMaximized())
@@ -1188,8 +1257,7 @@ int ps2_host_display::toggleFullscreen()
     const bool leavingFullscreen = IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
     if (!leavingFullscreen)
         s_restoreMaximized = IsWindowMaximized();
-    ToggleBorderlessWindowed();
-    keepBorderlessBehind();
+    toggleBorderless();
     if (leavingFullscreen && s_restoreMaximized)
         MaximizeWindow();
     const int mode = !leavingFullscreen ? 2 : s_restoreMaximized ? 1 : 0;
@@ -1372,8 +1440,9 @@ void ps2_host_display::openHostWindow(const char *title)
     }
     // A window kept from the launcher: its shape is set again only if the settings changed it.
     if (ps2_host_display::startFullscreen != IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
-        ToggleBorderlessWindowed();
-    keepBorderlessBehind();
+        toggleBorderless();
+    else
+        keepBorderlessBehind();
     if (ps2_host_display::startMaximized && !IsWindowState(FLAG_WINDOW_MAXIMIZED))
         MaximizeWindow();
 #if defined(_WIN32)

@@ -38,6 +38,10 @@ namespace kamite::menu_mouse
     // input side's mouse on for ~100 ms.
     Hover hover(const uint8_t *rdram, const Rect *items, int count, const bool *clicks = nullptr, const Rect *wheelZone = nullptr);
 
+    // A rectangle in window pixels (the port's own screen items: GSPcsx2Backend::ScreenItemRect) in the game's 2D, as
+    // hover maps the pointer. False before the GS has presented.
+    bool fromWindow(const uint8_t *rdram, const float window[4], Rect &out);
+
     // Drawn entries' extents, for menus whose items are where the game draws them (game thread): watch(entries) names
     // up to 24 cIDBaseEnts each frame; hud_layout reports each 2D draw of them (onDraw, screen units); drawn(entry)
     // gives the extent of the last frame it was drawn in, relative to its draw position (+0x50 / +0x54). False until

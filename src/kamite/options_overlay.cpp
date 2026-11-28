@@ -710,7 +710,7 @@ namespace kamite::options_overlay
 
             // One help-look line, from the right: the word ends at right (units) or, with right < 0, gap units before
             // the last text or image drawn.
-            void hintWord(const char *word, float right, float gap, float y = kHintY, float squeeze = 1.0f)
+            void hintWord(const char *word, float right, float gap, float y = kHintY, float squeeze = 1.0f, bool lit = false)
             {
                 const size_t length = std::strlen(word);
                 if (length == 0u)
@@ -720,8 +720,9 @@ namespace kamite::options_overlay
                 item.align = right < 0.0f ? PCSX2GS_ALIGN_BEFORE_LAST : PCSX2GS_ALIGN_RIGHT;
                 item.text = add(word, length);
                 item.font = helpFont;
-                item.fill = faded(kHelp);
-                item.stroke = 0u;
+                item.fill = faded(lit ? kLabelOn : kHelp);
+                item.stroke = lit ? faded(kLabelOnStroke) : 0u; // pointed at: the selected row's look
+                item.stroke_width = lit ? Space::y(kStroke) : 0.0f;
                 item.x = right < 0.0f ? Space::h(gap) : space.x(right);
                 item.y = Space::y(y + 0.5f * kHelpCap);
                 item.size = Space::y(kHelpCap);
@@ -748,14 +749,15 @@ namespace kamite::options_overlay
             }
 
             // "[A] Confirm  [B] Cancel", laid out from the right end.
-            void hints(const Hint &confirm, const Hint &cancel, float y = kHintY)
+            void hints(const Hint &confirm, const Hint &cancel, float y = kHintY, HintItems *where = nullptr)
             {
                 float gap = -1.0f; // the first word: at the edge
                 for (const Hint *h : {&cancel, &confirm})
                 {
                     if (!h->word || !*h->word)
                         continue;
-                    hintWord(h->word, gap < 0.0f ? space.area - kHintRight : -1.0f, gap, y, h->squeeze);
+                    const int first = static_cast<int>(items.size());
+                    hintWord(h->word, gap < 0.0f ? space.area - kHintRight : -1.0f, gap, y, h->squeeze, h->lit);
                     float artGap = kHintArtGap;
                     for (int i = 1; i >= 0; --i) // drawn right to left: art[1] beside the word
                         if (h->art[i] && *h->art[i])
@@ -764,6 +766,12 @@ namespace kamite::options_overlay
                             artGap = 0.0f;
                         }
                     gap = kHintGap;
+                    if (where)
+                    {
+                        const int which = h == &confirm ? 0 : 1;
+                        where->first[which] = first;
+                        where->last[which] = static_cast<int>(items.size()) - 1;
+                    }
                 }
             }
 
@@ -1664,8 +1672,10 @@ namespace kamite::options_overlay
     }
 
     void buildHints(float aspect, float fade, const Hint &confirm, const Hint &cancel, std::vector<Pcsx2GsScreenItem> &items,
-                    std::string &strings)
+                    std::string &strings, HintItems *where)
     {
+        if (where)
+            *where = {};
         items.clear();
         strings.clear();
         if (fade <= 0.0f)
@@ -1673,7 +1683,7 @@ namespace kamite::options_overlay
         Builder b{items, strings, Space(std::clamp(aspect, 1.0f, 4.0f)), std::min(fade, 1.0f)};
         b.labelFont = b.add(g_labelFont.data(), g_labelFont.size());
         b.helpFont = b.add(g_helpFont.data(), g_helpFont.size());
-        b.hints(confirm, cancel);
+        b.hints(confirm, cancel, kHintY, where);
     }
 #endif
 #if !defined(KAMITE_HAS_SCREEN_OVERLAY)

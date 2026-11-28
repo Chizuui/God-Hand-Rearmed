@@ -48,4 +48,7 @@ namespace pcsx2gs
     void SetPresentRect(float x0, float y0, float x1, float y1, float width, float height);
     // Any thread: the frame's place in the window at the last present (x0 y0 x1 y1, client pixels). False = none yet.
     bool PresentRect(float *out);
+    // Any thread: where the screen's item `index` (SetScreen's list) was drawn last (x0 y0 x1 y1, client pixels: a
+    // text's letters, an image's box). False = not drawn, or a kind without a place.
+    bool ScreenItemRect(uint32_t index, float *out);
 }

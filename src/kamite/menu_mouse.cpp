@@ -116,6 +116,16 @@ namespace kamite::menu_mouse
         return hover;
     }
 
+    bool fromWindow(const uint8_t *rdram, const float window[4], Rect &out)
+    {
+        float rect[4];
+        if (!GSPcsx2Backend::PresentRect(rect) || rect[2] - rect[0] < 1.0f || rect[3] - rect[1] < 1.0f)
+            return false;
+        const float sx = screenWidth(rdram) / (rect[2] - rect[0]), sy = kScreenHeight / (rect[3] - rect[1]);
+        out = {(window[0] - rect[0]) * sx, (window[1] - rect[1]) * sy, (window[2] - rect[0]) * sx, (window[3] - rect[1]) * sy};
+        return true;
+    }
+
     void watch(const uint32_t *entries, int count)
     {
         ++g_watchCalls;
