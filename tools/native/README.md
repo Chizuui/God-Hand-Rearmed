@@ -322,7 +322,9 @@ only x0 / x1 / y0 / z0 get odd upper words). `<vectors>.grid` (whole calls in th
 image before and after the recompiled function, the native's own decision) runs in libvu0_check through the same
 bodies on the image. Every byte an original reads must lie in kRegions: outside them the two RAMs can differ
 once other natives have run (a 0x12F750 setup that followed a polygon past its table read vertices past 1 MB: one
-mismatch in the full run, none in KM_ONLY runs; Nov 28).
+mismatch in the full run, none in KM_ONLY runs; Nov 28). The same for a polygon table misaligned (a garbage group id, a triangle's
+0xFFFF as a vertex id): no longer a 0x12F750 plant (the C4 chat's full run, the nested check; `KM_FOREIGN` in a probe
+copy, the RAM outside kRegions different in A and B, shows it in nested checks within a few thousand calls).
 
 ## Rung 4: collision C3, the solids and the query (Nov 28)
 

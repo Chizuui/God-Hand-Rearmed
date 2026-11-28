@@ -4701,9 +4701,11 @@ namespace
             }
             if (k < g.nPoly)
                 g_collPlants |= polygonPlants(k);
-            if (pick == 0) // a table misaligned
-            {
-                const uint32_t o = 4u * (2u + static_cast<uint32_t>(g_rng() % 6u));
+            if (pick == 0) // a table misaligned (not the polygons': the original would read a garbage group id or a triangle's
+            {              // 0xFFFF as a vertex id, past the tables and out of kRegions; C4 chat, the full run's nested check)
+                uint32_t o = 4u * (2u + static_cast<uint32_t>(g_rng() % 6u));
+                if (o == 0x14u)
+                    o = 0x10u;
                 setU32(s + o, rd32(s + o) + 2u);
                 g_collPlants |= kPlantPointer;
             }
