@@ -59,6 +59,7 @@ Newest first, one line per change; the code comments say how.
 - Strafing Tiger prototype: spinning the stick: in and out of the back-pedal he keeps his step (no leg thrown out) and turns at most 1.5 times a second; the back-pedal follows the direction he's drawn in, so a stick flicked from side to side no longer back-pedals on the way.
 - Strafing Tiger prototype: no hitch coming out of the back-pedal; a stick flicked from side to side while running no longer drops to a walk on the way.
 - Strafing Tiger prototype: spinning the stick, his steps keep one rhythm round the circle (the back-pedal's quickens toward the run's) and the arms sweep round with the stick.
+- Strafing Tiger prototype: spinning the stick (about a turn a second or faster), the arms settle into one guard and the steps get shorter and quicker; he follows the stick's direction in half the time; the back diagonals take shorter, quicker steps (the walk's leg no longer thrown out, the run's a little shorter).
 - Signal Style Switch's sound follows the Sound Effects volume.
 - Modern: the radar's free-camera glow shows again when the game started on a device whose style isn't Modern.
 - Performance: enemies whose upper body twists (most of them) keep their bones' passes in native code (they fell back to the recompiled code every frame).
