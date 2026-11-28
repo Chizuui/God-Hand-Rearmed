@@ -136,14 +136,6 @@ void open(const std::filesystem::path &) {}
 bool shiftHeld() { return false; }
 bool relaunch(const std::filesystem::path &) { return false; }
 std::filesystem::path thisExe() { return "/tmp/lh/GHR"; }
-// LH_FETCH: the file a download gets (mod_fetch: the uncensor patch's zip or .xdelta); unset = offline.
-bool httpGet(const std::string &, std::vector<uint8_t> &out, size_t, const char *, std::atomic<uint64_t> *) {
-  const char *f = std::getenv("LH_FETCH");
-  if (!f) return false;
-  std::ifstream in(f, std::ios::binary);
-  out.assign(std::istreambuf_iterator<char>(in), {});
-  return !out.empty();
-}
 }
 }
 #include "kamite/launcher_steam.h"

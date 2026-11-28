@@ -43,7 +43,7 @@ namespace kamite::mods
             std::vector<std::pair<uint64_t, uint64_t>> ranges; // image byte ranges written
         };
         std::vector<DiscPatch> g_discPatches;
-        // Gledson999's Uncensor Patch (God Hand (USA)(Uncensor Patch).xdelta, the copy K was given; mod_fetch.h) applied:
+        // Gledson999's Uncensor Patch (God Hand (USA)(Uncensor Patch).xdelta, the copy K was given; the launcher's Get Uncensor Patch) applied:
         // its code changes are GHR's own (uncensorPatch()).
         constexpr const char *kUncensorSha256 = "fdd39390a39ecc233874bae33127903011e60c5cfdab156b2227d2c0f498f4e2";
         bool g_uncensor = false;

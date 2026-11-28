@@ -16,7 +16,6 @@
 #define KAMITE_LAUNCHER_STEAM 1
 #endif
 #include "kamite/log.h"
-#include "kamite/mod_fetch.h"
 #include "kamite/mod_list.h"
 #include "kamite/mod_zip.h"
 #include "kamite/presets.h"
@@ -4725,78 +4724,11 @@ namespace kamite::launcher
 
         fs::path modsFolder(const State &state) { return state.context->exeDir / "mods"; }
 
-        // Gledson999's Uncensor Patch (mod_fetch.h; K, Nov 28): fetched at a start until it's in once (GHR.ini [Mods]
-        // UncensorPatch: 0 not yet, 1 in, 2 not yet and the player told once that it failed: later starts try again
-        // without a word). Then it is a mod like any other: new, on, at the bottom; unticking or deleting it sticks.
-        mod_fetch::Fetch g_uncensorFetch;
-        bool g_openFetchNote = false;
-        std::string g_fetchNote;
-
-        void startFetch(State &state)
-        {
-            const mod_fetch::Known &k = mod_fetch::uncensorPatch();
-            const std::string was = state.ini.get("Mods", k.key, "0");
-            if (was == "1")
-                return;
-            KM_INFO(Boot, "launcher: fetching " << k.name << " by " << k.author << " into mods");
-            mod_fetch::start(g_uncensorFetch, k, modsFolder(state));
-        }
-
-        // Each frame: a fetch that has ended (the note opens on Home).
-        void pollFetch(State &state)
-        {
-            const auto now = static_cast<mod_fetch::State>(g_uncensorFetch.state.load());
-            if (now != mod_fetch::State::Done && now != mod_fetch::State::Failed)
-                return;
-            if (g_uncensorFetch.worker.joinable())
-                g_uncensorFetch.worker.join();
-            g_uncensorFetch.state.store(static_cast<int>(mod_fetch::State::Idle));
-            const mod_fetch::Known &k = mod_fetch::uncensorPatch();
-            if (now == mod_fetch::State::Done)
-            {
-                KM_INFO(Boot, "launcher: " << k.name << " is in mods/" << k.folder);
-                state.ini.set("Mods", k.key, "1");
-                state.ini.save();
-                return;
-            }
-            KM_WARN(Boot, "launcher: " << k.name << " not fetched: " << g_uncensorFetch.error);
-            if (state.ini.get("Mods", k.key, "0") == "2")
-                return; // told once already
-            state.ini.set("Mods", k.key, "2");
-            state.ini.save();
-            g_fetchNote = std::string(k.author) + "'s " + k.name + " isn't available: " + g_uncensorFetch.error +
-                          ". The game plays without it; the launcher tries again at its next starts.";
-            g_openFetchNote = true;
-        }
-
-        void drawFetchNote(State &state)
-        {
-            if (g_openFetchNote)
-            {
-                g_openFetchNote = false;
-                ImGui::OpenPopup("##fetchnote");
-            }
-            ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-            if (!ImGui::BeginPopupModal("##fetchnote", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
-                return;
-            pushSize(state, 22.0f);
-            const float width = fontSize(state, 560.0f);
-            ImGui::Dummy(ImVec2(width, fontSize(state, 4.0f)));
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-            ImGui::TextUnformatted(g_fetchNote.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::Dummy(ImVec2(0.0f, fontSize(state, 6.0f)));
-            if (ImGui::IsWindowAppearing())
-                ImGui::SetKeyboardFocusHere();
-            const bool ok = ImGui::Button("OK", ImVec2(fontSize(state, 200.0f), 0.0f));
-            if (ok || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
-            {
-                menuSound(state, kConfirm);
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::PopFont();
-            ImGui::EndPopup();
-        }
+        // Gledson999's Uncensor Patch (K, Nov 28): the Mods tab's "Get Uncensor Patch" opens his romhacking.net page in
+        // the player's browser; it goes in with Install from zip (mod_zip: a zip holding an .xdelta). No download by the
+        // launcher: romhacking.net puts its pages behind a Cloudflare "verify you are human" check (the hack page: HTTP
+        // 403 in a browser) and a fetch failed at every start (K's logs, Nov 28). mods.cpp knows his patch by its sha256.
+        constexpr const char *kUncensorPatchPage = "https://www.romhacking.net/hacks/8942/";
 
         bool isFresh(const mod_list::Mod &m)
         {
@@ -5231,6 +5163,8 @@ namespace kamite::launcher
             if (!input)
                 return;
             const ImVec2 at((b.rightMin.x + b.rightMax.x) * 0.5f, b.rightMax.y - 130.0f * u);
+            if (bookStamp(state, b, "##uncensor", "GET UNCENSOR PATCH", ImVec2(at.x, at.y - 70.0f * u), 20.0f * u, 1.0f))
+                platform::open(fs::path(kUncensorPatchPage));
             if (bookStamp(state, b, "##zip", "INSTALL FROM ZIP", at, 20.0f * u, -1.5f))
                 installModZip(state);
             if (bookStamp(state, b, "##modsfolder", "OPEN MODS FOLDER", ImVec2(at.x, at.y + 70.0f * u), 20.0f * u, 1.0f))
@@ -5241,7 +5175,7 @@ namespace kamite::launcher
             }
         }
 
-        // The plain Options panel's version (when the saloon can't load): a box, Up / Down per mod; the two buttons.
+        // The plain Options panel's version (when the saloon can't load): a box, Up / Down per mod; the three buttons.
         void drawModList(State &state)
         {
             ModsPage &p = g_modsPage;
@@ -5281,6 +5215,9 @@ namespace kamite::launcher
             }
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
+            if (ImGui::Button("Get Uncensor Patch"))
+                platform::open(fs::path(kUncensorPatchPage));
+            ImGui::SameLine();
             if (ImGui::Button("Install from zip..."))
             {
                 const fs::path zip = platform::pickZip(GetWindowHandle());
@@ -6124,8 +6061,8 @@ namespace kamite::launcher
                 bookPresetsRight(state, pg, now, focusedPreset >= 0 ? focusedPreset : std::max(0, now));
             else
             {
-                // the Mods tab: the help stops above its stamps and the line of keys that move a mod
-                state.bookHelpRoom = state.bookTab == kBookModsTab ? (b.rightMax.y - b.rightMin.y) / pg.u - 215.0f : 0.0f;
+                // the Mods tab: the help stops above its three stamps and the line of keys that move a mod
+                state.bookHelpRoom = state.bookTab == kBookModsTab ? (b.rightMax.y - b.rightMin.y) / pg.u - 285.0f : 0.0f;
                 bookHelpPage(state, pg);
                 if (state.bookTab == kBookModsTab)
                     bookModsRight(state, pg, input && !popup);
@@ -6503,7 +6440,6 @@ namespace kamite::launcher
             // UpdateTest: a dev build's test switch; Channel=tester: the tester zip's (builds of main).
             update::startCheck(g_updateCheck, state.ini.getBool("Launcher", "UpdateTest", false), channel == "tester");
         }
-        startFetch(state);
         KM_INFO(Boot, "launcher: " << update::versionLabel());
 #if KAMITE_LAUNCHER_STEAM
         state.steam = steam::probe();
@@ -6764,9 +6700,6 @@ namespace kamite::launcher
                     drawVolume(state);
                 if (state.screen == Screen::Home)
                     drawUpdate(state);
-                pollFetch(state);
-                if (state.screen == Screen::Home)
-                    drawFetchNote(state);
 #if KAMITE_LAUNCHER_STEAM
                 if (state.screen == Screen::Home)
                     drawSteam(state);
@@ -6855,8 +6788,6 @@ namespace kamite::launcher
             g_updateCheck.worker.detach();
         if (g_updater.worker.joinable())
             g_updater.worker.detach();
-        if (g_uncensorFetch.worker.joinable()) // the same for a fetch: in mods/ for the next start (mod_zip unpacks aside)
-            g_uncensorFetch.worker.detach();
         if (state.result == Result::Play && state.audio)
         {
             // The game takes the audio device over (the runtime opens it only when it is not open yet), so Play's
