@@ -70,6 +70,8 @@ namespace ps2_host_input
         // The wheel stepped the menu (K, Nov 28: scrolling while the mouse moved jumped between the two): the pointer's
         // place picks nothing until the wheel has rested 250 ms and the mouse moves, or the left button is pressed.
         bool held = false;
+        bool shown = false;     // the mouse was the last used (the hand shows): a pointer resting while keys or a
+                                // controller work the menu points at nothing
     };
     MenuPointer menuPointer(); // any thread
     // A digit key 0-4 pressed while the menu layer was in use (the Techniques screen's direct style picks): 0..4, or

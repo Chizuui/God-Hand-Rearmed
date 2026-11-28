@@ -25,6 +25,7 @@ namespace kamite::menu_mouse
         bool take = false; // the menu should make it its cursor now (the mouse moved, or the left button is down; not
                            // while the wheel holds the pointer, ps2_host_input's MenuPointer::held)
         bool click = false; // a click item (clicks[item]) was clicked since the last call: the menu acts on it now
+        bool pointing = false; // the pointer is on the item, shown and not held (the menu may light a click item)
         float x = 0.0f, y = 0.0f; // the pointer in the game's 2D
         bool active = false, leftDown = false; // ps2_host_input::menuPointer's
     };

@@ -12,6 +12,9 @@ Newest first, one line per change; the code comments say how.
 - Mouse in the shop: another tab works with a list open (click it, or Q / E and L1 / R1); the buy / sell question takes Yes / No.
 - Mouse on the Techniques screen: the bottom slot (Down + A), Buck Breaker's slot and RETURN.
 - Mouse in the roulette setup: RETURN, the list's arrows move it one move, and a move clicked first goes into the slot clicked next.
+- Mouse: tabs, list moves and RETURN that a click works light up and sound when pointed at; RETURN works with a list open.
+- Roulette setup: after a move clicked first goes into a slot, the screen goes back to the slots.
+- Shop: the right stick turns Gene on the Techniques list, as on the Techniques screen.
 - Performance: checking a line against the stage's collision grid and its polygons, triangles included (walls, floors, shadows, the camera), runs as native code.
 
 ## November 27, 2026

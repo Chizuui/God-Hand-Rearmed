@@ -104,6 +104,7 @@ namespace kamite::menu_mouse
         const bool clickItem = hover.item >= 0 && clicks && clicks[hover.item];
         hover.take = pointer.active && !pointer.held && hover.item >= 0 && !clickItem && (moved || pointer.leftDown);
         hover.click = pointer.active && clickItem && pressed;
+        hover.pointing = pointer.active && !pointer.held && pointer.shown && hover.item >= 0;
         ps2_host_input::setMenuPointer(pointer.active && hover.item >= 0, !clickItem);
         return hover;
     }

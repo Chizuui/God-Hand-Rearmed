@@ -2650,6 +2650,7 @@ namespace ps2_host_input
             g_pointerState.leftDown = g_pointerActive && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
             g_pointerState.presses += pressed ? 1u : 0u;
             g_pointerState.held = g_pointerHeld;
+            g_pointerState.shown = g_lastInputMouse;
         }
 
         // After readPort: the pointer (K's hand, ps2_host_cursor) shows when the mouse is used and hides when a key or a
