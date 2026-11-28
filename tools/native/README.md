@@ -151,7 +151,9 @@ packet tail; 17 planted bugs (one per path / branch, the cycles) all caught.
 ## tanf, func_0030AA40 and func_0014C7E8 (rung 3 step a, Nov 23)
 
 tanf is the game's fdlibm float code op for op on ExactOps (never the host's tanf); rem_pio2f's medium / huge paths
-(|x| past 3pi/4, a FOV of 270 degrees and up) decline. func_0014C7E8 reads everything first, computes into locals (the
+(|x| past 3pi/4, a FOV of 270 degrees and up) decline. The original runs them on rem_pio2f's tables (two_over_pi
+0x45EBD0, npio2_hw, init_jk, PIo2: the ELF's values to 0x45EFCB, a test region since Nov 28; zeros there sent the
+original's kernel past its frame to a special address). func_0014C7E8 reads everything first, computes into locals (the
 node list into a buffer) and writes at the end; it declines when a write would land on anything it read, on another
 write or on the stack window, so the original's order of loads and stores can't show. Its two fixed CameraMatrix results
 are constants: `shadow_test camera` prints them from the recompiled function. shadow_test's setups: tanf's argument at

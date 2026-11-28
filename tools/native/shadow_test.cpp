@@ -419,6 +419,7 @@ namespace
                                    {0x3BD800u, 0x200u}, {0x4A6900u, 0x100u}, {0x604700u, 0x80u}, {0x61A800u, 0x200u},
                                    // the 0x14C7E8 batch: tanf's T table, the screen values D_003C1180 / 1190, D_00586B88
                                    {0x45EF00u, 0x100u}, {0x3C1100u, 0x100u}, {0x586B00u, 0x100u},
+                                   {0x45EB00u, 0x400u}, // C4 chat: rem_pio2f's tables (two_over_pi 0x45EBD0, npio2_hw 0x45EEE8)
                                    // rung 4: Adjust_theta_vec's table (0x3BF110)
                                    {0x3BF100u, 0x60u}, {0x41EA00u, 0x40u}, // + MtxInitRotVec's / 0x147C88's switches, capVu0Cos's table (0x3BF140)
                                    {0x42C340u, 0x40u}, {0x41EE40u, 0x20u}, // + capVu0Atan2's table, 0x15A190's next
@@ -860,6 +861,50 @@ namespace
         return pick < 3 ? 2u : pick < 5 ? 1u : pick < 7 ? 0u : g_rng();
     }
 
+    // tanf's medium / huge paths (|x| past 3pi/4; the natives decline them, the original runs them): __ieee754_rem_pio2f and
+    // __kernel_rem_pio2f read two_over_pi (0x45EBD0, 198 words), npio2_hw (0x45EEE8, 32), the constants after it,
+    // init_jk (0x45EF90) and PIo2 (0x45EFA0, 11): the ELF's values, 0x45EBD0..0x45EFCB. Without them (zeros: jk = 0) the
+    // kernel's loops overran its frame and the original went to a special address (C4 chat, Nov 28: the full run's nested
+    // cModel_Tag_set_rate, and KM_ONLY=cModel_Tag_set_rate within 300k).
+    void tanTables()
+    {
+        static constexpr uint32_t kRemPio2f[255] = {
+            0x000000A2u, 0x000000F9u, 0x00000083u, 0x0000006Eu, 0x0000004Eu, 0x00000044u, 0x00000015u, 0x00000029u,
+            0x000000FCu, 0x00000027u, 0x00000057u, 0x000000D1u, 0x000000F5u, 0x00000034u, 0x000000DDu, 0x000000C0u,
+            0x000000DBu, 0x00000062u, 0x00000095u, 0x00000099u, 0x0000003Cu, 0x00000043u, 0x00000090u, 0x00000041u,
+            0x000000FEu, 0x00000051u, 0x00000063u, 0x000000ABu, 0x000000DEu, 0x000000BBu, 0x000000C5u, 0x00000061u,
+            0x000000B7u, 0x00000024u, 0x0000006Eu, 0x0000003Au, 0x00000042u, 0x0000004Du, 0x000000D2u, 0x000000E0u,
+            0x00000006u, 0x00000049u, 0x0000002Eu, 0x000000EAu, 0x00000009u, 0x000000D1u, 0x00000092u, 0x0000001Cu,
+            0x000000FEu, 0x0000001Du, 0x000000EBu, 0x0000001Cu, 0x000000B1u, 0x00000029u, 0x000000A7u, 0x0000003Eu,
+            0x000000E8u, 0x00000082u, 0x00000035u, 0x000000F5u, 0x0000002Eu, 0x000000BBu, 0x00000044u, 0x00000084u,
+            0x000000E9u, 0x0000009Cu, 0x00000070u, 0x00000026u, 0x000000B4u, 0x0000005Fu, 0x0000007Eu, 0x00000041u,
+            0x00000039u, 0x00000091u, 0x000000D6u, 0x00000039u, 0x00000083u, 0x00000053u, 0x00000039u, 0x000000F4u,
+            0x0000009Cu, 0x00000084u, 0x0000005Fu, 0x0000008Bu, 0x000000BDu, 0x000000F9u, 0x00000028u, 0x0000003Bu,
+            0x0000001Fu, 0x000000F8u, 0x00000097u, 0x000000FFu, 0x000000DEu, 0x00000005u, 0x00000098u, 0x0000000Fu,
+            0x000000EFu, 0x0000002Fu, 0x00000011u, 0x0000008Bu, 0x0000005Au, 0x0000000Au, 0x0000006Du, 0x0000001Fu,
+            0x0000006Du, 0x00000036u, 0x0000007Eu, 0x000000CFu, 0x00000027u, 0x000000CBu, 0x00000009u, 0x000000B7u,
+            0x0000004Fu, 0x00000046u, 0x0000003Fu, 0x00000066u, 0x0000009Eu, 0x0000005Fu, 0x000000EAu, 0x0000002Du,
+            0x00000075u, 0x00000027u, 0x000000BAu, 0x000000C7u, 0x000000EBu, 0x000000E5u, 0x000000F1u, 0x0000007Bu,
+            0x0000003Du, 0x00000007u, 0x00000039u, 0x000000F7u, 0x0000008Au, 0x00000052u, 0x00000092u, 0x000000EAu,
+            0x0000006Bu, 0x000000FBu, 0x0000005Fu, 0x000000B1u, 0x0000001Fu, 0x0000008Du, 0x0000005Du, 0x00000008u,
+            0x00000056u, 0x00000003u, 0x00000030u, 0x00000046u, 0x000000FCu, 0x0000007Bu, 0x0000006Bu, 0x000000ABu,
+            0x000000F0u, 0x000000CFu, 0x000000BCu, 0x00000020u, 0x0000009Au, 0x000000F4u, 0x00000036u, 0x0000001Du,
+            0x000000A9u, 0x000000E3u, 0x00000091u, 0x00000061u, 0x0000005Eu, 0x000000E6u, 0x0000001Bu, 0x00000008u,
+            0x00000065u, 0x00000099u, 0x00000085u, 0x0000005Fu, 0x00000014u, 0x000000A0u, 0x00000068u, 0x00000040u,
+            0x0000008Du, 0x000000FFu, 0x000000D8u, 0x00000080u, 0x0000004Du, 0x00000073u, 0x00000027u, 0x00000031u,
+            0x00000006u, 0x00000006u, 0x00000015u, 0x00000056u, 0x000000CAu, 0x00000073u, 0x000000A8u, 0x000000C9u,
+            0x00000060u, 0x000000E2u, 0x0000007Bu, 0x000000C0u, 0x0000008Cu, 0x0000006Bu, 0x3FC90F00u, 0x40490F00u,
+            0x4096CB00u, 0x40C90F00u, 0x40FB5300u, 0x4116CB00u, 0x412FED00u, 0x41490F00u, 0x41623100u, 0x417B5300u,
+            0x418A3A00u, 0x4196CB00u, 0x41A35C00u, 0x41AFED00u, 0x41BC7E00u, 0x41C90F00u, 0x41D5A000u, 0x41E23100u,
+            0x41EEC200u, 0x41FB5300u, 0x4203F200u, 0x420A3A00u, 0x42108300u, 0x4216CB00u, 0x421D1400u, 0x42235C00u,
+            0x4229A500u, 0x422FED00u, 0x42363600u, 0x423C7E00u, 0x4242C700u, 0x42490F00u, 0x00000000u, 0x3F000000u,
+            0x43800000u, 0x3F22F984u, 0x3FC90F80u, 0x37354443u, 0x37354400u, 0x2E85A308u, 0x2E85A300u, 0x248D3132u,
+            0x00000004u, 0x00000007u, 0x00000009u, 0x00000000u, 0x3FC90000u, 0x39F00000u, 0x37DA0000u, 0x33A20000u,
+            0x2E840000u, 0x2B500000u, 0x27C20000u, 0x22D00000u, 0x1FC40000u, 0x1BC60000u, 0x17440000u,
+        };
+        for (uint32_t k = 0; k < 255u; ++k)
+            setU32(0x45EBD0u + 4u * k, kRemPio2f[k]);
+    }
     void setupBatch2(const NativeFunction &fn, Call &call, bool wild, uint32_t base, uint32_t seg)
     {
         R5900Context &ctx = call.ctx;
@@ -1627,6 +1672,7 @@ namespace
                                                 0x3895C07Au, 0xB79BAE5Fu, 0x37D95384u};
             for (uint32_t k = 0; k < 13u; ++k)
                 setU32(0x45EFF0u + 4u * k, g_rng() % 16u == 0u ? inputFloat(true) : kT[k]);
+            tanTables();
             const uint32_t spAt = 0xF0000u + 0x100u * static_cast<uint32_t>(g_rng() % 16u);
             setGpr(ctx, 29, spAt | (g_rng() % 4u == 0u ? 0x80000000u : 0u));
             auto floatBits = [](float f) {
@@ -1825,6 +1871,7 @@ namespace
                                                     0x3895C07Au, 0xB79BAE5Fu, 0x37D95384u}; // tanf's T, the ELF's
                 for (uint32_t k = 0; k < 13u; ++k)
                     setU32(0x45EFF0u + 4u * k, kT[k]);
+                tanTables();
             }
             // the material callee's model fields: tint.w, the alpha bytes, texFlags, drawPrio, the remap table
             for (uint32_t o : {0x24Cu, 0x254u, 0x2C4u})
