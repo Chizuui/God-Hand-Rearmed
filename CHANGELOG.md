@@ -8,6 +8,10 @@ Newest first, one line per change; the code comments say how.
 - Mouse in the pause menu: pointing at a row selects it, left click confirms, right click goes back, the wheel scrolls.
 - Mouse in the stage-clear menu, the shop's entrance, the shop's category tabs and lists, the Techniques slots and move list, the roulette setup's slots and move list.
 - Keyboard prompts: leaving a menu no longer shows the menu's keys (Esc) on play prompts for a moment.
+- Mouse in menus: while the wheel scrolls, the pointer picks nothing until the wheel rests and the mouse moves (or a click).
+- Mouse in the shop: another tab works with a list open (click it, or Q / E and L1 / R1); the buy / sell question takes Yes / No.
+- Mouse on the Techniques screen: the bottom slot (Down + A), Buck Breaker's slot and RETURN.
+- Mouse in the roulette setup: RETURN, the list's arrows move it one move, and a move clicked first goes into the slot clicked next.
 - Performance: checking a line against the stage's collision grid and its polygons, triangles included (walls, floors, shadows, the camera), runs as native code.
 
 ## November 27, 2026

@@ -57,14 +57,19 @@ namespace ps2_host_input
     // a right click the cancel button, the wheel steps the d-pad as in the roulette; the mouse buttons' own bindings
     // are off there. Every menu (the menu layer but the roulette, the F2 menu) has the pointer free, K's hand
     // (ps2_host_cursor), shown when the mouse is used and hidden when a key or a controller is; back in play the mouse
-    // camera takes the mouse again at once.
-    void setMenuPointer(bool onItem);
+    // camera takes the mouse again at once. clickIsOk false (an item whose click is the menu's own action, not the
+    // game's OK): that left click holds no button; the menu sees it in MenuPointer::presses.
+    void setMenuPointer(bool onItem, bool clickIsOk = true);
     struct MenuPointer
     {
         bool active = false;    // setMenuPointer holds and the window has the focus
         float x = 0.0f, y = 0.0f; // client pixels
         uint32_t moves = 0;     // counts the samples the mouse moved in (while active)
         bool leftDown = false;  // the left button, while active
+        uint32_t presses = 0;   // counts the left presses (while active)
+        // The wheel stepped the menu (K, Nov 28: scrolling while the mouse moved jumped between the two): the pointer's
+        // place picks nothing until the wheel has rested 250 ms and the mouse moves, or the left button is pressed.
+        bool held = false;
     };
     MenuPointer menuPointer(); // any thread
     // A digit key 0-4 pressed while the menu layer was in use (the Techniques screen's direct style picks): 0..4, or

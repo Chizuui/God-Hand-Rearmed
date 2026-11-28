@@ -25,7 +25,7 @@ namespace kamite::menu_mouse
         // share of the picture's height (~79 px at 1440).
         constexpr float kHotU = 80.0f / 474.0f, kHotV = 8.0f / 556.0f, kHeight = 0.055f;
 
-        uint32_t g_lastMoves = 0u;
+        uint32_t g_lastMoves = 0u, g_lastPresses = 0u;
         bool g_warnedRect = false;
 
         // The watched entries (watch / onDraw / drawn), relative to each one's draw position.
@@ -68,13 +68,15 @@ namespace kamite::menu_mouse
         ps2_host_cursor::setImage(std::string(path.begin(), path.end()), kHotU, kHotV, kHeight);
     }
 
-    Hover hover(const uint8_t *rdram, const Rect *items, int count)
+    Hover hover(const uint8_t *rdram, const Rect *items, int count, const bool *clicks)
     {
         if (caseRun())
             return {};
         const ps2_host_input::MenuPointer pointer = ps2_host_input::menuPointer();
         const bool moved = pointer.moves != g_lastMoves;
+        const bool pressed = pointer.presses != g_lastPresses;
         g_lastMoves = pointer.moves;
+        g_lastPresses = pointer.presses;
         float rect[4];
         if (!GSPcsx2Backend::PresentRect(rect))
         {
@@ -99,8 +101,10 @@ namespace kamite::menu_mouse
                 hover.item = i;
                 break;
             }
-        hover.take = pointer.active && hover.item >= 0 && (moved || pointer.leftDown);
-        ps2_host_input::setMenuPointer(pointer.active && hover.item >= 0);
+        const bool clickItem = hover.item >= 0 && clicks && clicks[hover.item];
+        hover.take = pointer.active && !pointer.held && hover.item >= 0 && !clickItem && (moved || pointer.leftDown);
+        hover.click = pointer.active && clickItem && pressed;
+        ps2_host_input::setMenuPointer(pointer.active && hover.item >= 0, !clickItem);
         return hover;
     }
 

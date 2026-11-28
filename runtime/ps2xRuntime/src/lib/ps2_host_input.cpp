@@ -605,7 +605,8 @@ namespace ps2_host_input
         // The wheel in the roulette: notches waiting (+ up, - down), each a d-pad tap of kWheelTap, kWheelTap apart.
         int g_wheelPending = 0;                    // window thread
         float g_wheelAccum = 0.0f;                 // the wheel's movement short of a whole notch (smooth / fine wheels)
-        std::chrono::steady_clock::time_point g_wheelLast{}; // ... dropped once the wheel rests 250 ms
+        std::chrono::steady_clock::time_point g_wheelLast{}; // ... dropped once the wheel rests kWheelRest
+        constexpr auto kWheelRest = std::chrono::milliseconds(250);
         int g_wheelTap = 0;                        // the tap now: +1 up, -1 down, 0 none
         std::chrono::steady_clock::time_point g_wheelNext{};
         constexpr auto kWheelTap = std::chrono::milliseconds(50);
@@ -613,6 +614,7 @@ namespace ps2_host_input
         // whether its pointer was over an item; the menu configs without the mouse buttons' bindings.
         std::atomic<int64_t> g_menuPointerAt{0};
         std::atomic<bool> g_menuPointerOnItem{false};
+        std::atomic<bool> g_menuPointerOk{true}; // that item's left click is the OK button(s)
         constexpr auto kMenuPointerLapse = std::chrono::milliseconds(100);
         PadConfig g_menuConfigPointer, g_menuConfigPointerEsc;
         // Window thread.
@@ -620,6 +622,7 @@ namespace ps2_host_input
         bool g_pointerActiveLast = false; // the sample before (the layer flip's latch: what the menu gave a click)
         bool g_pointerLeftOk = false;   // a left click that began over an item: the OK button(s) while it is held
         bool g_pointerRightBack = false; // a right click: the cancel button while it is held
+        bool g_pointerHeld = false;     // the wheel stepped the menu: the pointer picks nothing for now (MenuPointer::held)
         Vector2 g_pointerLast{};
         uint32_t g_pointerInputHeld = 0u; // player 1's keyboard / controller bindings held (readPort), for hiding the pointer
         uint32_t g_pointerInputBefore = 0u;
@@ -2619,12 +2622,19 @@ namespace ps2_host_input
             const Vector2 at = GetMousePosition();
             const bool moved = std::fabs(at.x - g_pointerLast.x) > 0.5f || std::fabs(at.y - g_pointerLast.y) > 0.5f;
             g_pointerLast = at;
+            bool pressed = false;
             if (!g_pointerActive)
-                g_pointerLeftOk = g_pointerRightBack = false;
+                g_pointerLeftOk = g_pointerRightBack = g_pointerHeld = false;
             else
             {
                 if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-                    g_pointerLeftOk = g_menuPointerOnItem.load(std::memory_order_relaxed);
+                {
+                    pressed = true;
+                    g_pointerLeftOk = g_menuPointerOnItem.load(std::memory_order_relaxed) && g_menuPointerOk.load(std::memory_order_relaxed);
+                    g_pointerHeld = false; // a click picks what is under the pointer
+                }
+                else if (g_pointerHeld && moved && std::chrono::steady_clock::now() - g_wheelLast > kWheelRest)
+                    g_pointerHeld = false;
                 if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT))
                     g_pointerLeftOk = false;
                 if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT))
@@ -2638,6 +2648,8 @@ namespace ps2_host_input
             g_pointerState.y = at.y;
             g_pointerState.moves += g_pointerActive && moved ? 1u : 0u;
             g_pointerState.leftDown = g_pointerActive && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+            g_pointerState.presses += pressed ? 1u : 0u;
+            g_pointerState.held = g_pointerHeld;
         }
 
         // After readPort: the pointer (K's hand, ps2_host_cursor) shows when the mouse is used and hides when a key or a
@@ -2691,7 +2703,7 @@ namespace ps2_host_input
                 // One tap per whole notch (K, Nov 28: too sensitive in the shop's lists; a wheel that reports a notch in
                 // parts gave a tap per part). A turn the other way drops what the last way had queued.
                 const float wheel = GetMouseWheelMove();
-                if (now - g_wheelLast > std::chrono::milliseconds(250))
+                if (now - g_wheelLast > kWheelRest)
                     g_wheelAccum = 0.0f;
                 if (wheel != 0.0f)
                 {
@@ -2704,11 +2716,13 @@ namespace ps2_host_input
                 {
                     g_wheelAccum -= 1.0f;
                     g_wheelPending = std::min(std::max(g_wheelPending, 0) + 1, 3);
+                    g_pointerHeld = g_pointerActive; // the wheel steps the menu: the pointer waits (MenuPointer::held)
                 }
                 while (g_wheelAccum <= -1.0f)
                 {
                     g_wheelAccum += 1.0f;
                     g_wheelPending = std::max(std::min(g_wheelPending, 0) - 1, -3);
+                    g_pointerHeld = g_pointerActive;
                 }
             }
             else
@@ -2821,9 +2835,10 @@ namespace ps2_host_input
         g_menuRoulette.store(open, std::memory_order_relaxed);
     }
 
-    void setMenuPointer(bool onItem)
+    void setMenuPointer(bool onItem, bool clickIsOk)
     {
         g_menuPointerOnItem.store(onItem, std::memory_order_relaxed);
+        g_menuPointerOk.store(clickIsOk, std::memory_order_relaxed);
         g_menuPointerAt.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch()).count(),
                               std::memory_order_relaxed);
