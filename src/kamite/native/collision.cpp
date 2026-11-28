@@ -566,8 +566,9 @@ namespace kamite::native::collision
         add("func_00130700", kSolids, &solidsNative<RealEnv>, &solidsNative<ShadowEnv>, true, 0u, 1024u);
         add("func_0012ED60", kQuery, &queryNative<RealEnv>, &queryNative<ShadowEnv>, true, NativeFunction::kReturnsV0,
             65536u, 1024u * 1024u);
-        // C4 (Nov 28): ChkLine fused, stepped and not; shadowed (unchecked). Its footprint: 0x12ED60's per segment.
-        add("ChkLine", kChkLine, &chkLineNative<RealEnv>, &chkLineNative<ShadowEnv>, false, NativeFunction::kReturnsV0,
+        // C4 (Nov 28): ChkLine fused, stepped and not; checked (K's plain Build and Replay of 66f0a7a shadowed it: 1.81M
+        // calls compared, 0 mismatches, 0 declines; every .ram.bin the reference's). Its footprint: 0x12ED60's per segment.
+        add("ChkLine", kChkLine, &chkLineNative<RealEnv>, &chkLineNative<ShadowEnv>, true, NativeFunction::kReturnsV0,
             65536u, 1024u * 1024u);
     }
 }
