@@ -615,6 +615,7 @@ namespace ps2_host_input
         std::atomic<int64_t> g_menuPointerAt{0};
         std::atomic<bool> g_menuPointerOnItem{false};
         std::atomic<bool> g_menuPointerOk{true}; // that item's left click is the OK button(s)
+        std::atomic<bool> g_menuPointerWheel{false}; // the pointer is where the menu scrolls with the wheel itself
         constexpr auto kMenuPointerLapse = std::chrono::milliseconds(100);
         PadConfig g_menuConfigPointer, g_menuConfigPointerEsc;
         // Window thread.
@@ -2713,17 +2714,35 @@ namespace ps2_host_input
                         g_wheelAccum = 0.0f;
                     g_wheelAccum += wheel;
                 }
+                // Where the menu scrolls itself (setMenuPointer's wheelHere) the notches are its own: no d-pad, no hold.
+                const bool menuWheel = g_pointerActive && g_menuPointerWheel.load(std::memory_order_relaxed);
+                int32_t given = 0;
                 while (g_wheelAccum >= 1.0f)
                 {
                     g_wheelAccum -= 1.0f;
-                    g_wheelPending = std::min(std::max(g_wheelPending, 0) + 1, 3);
-                    g_pointerHeld = g_pointerActive; // the wheel steps the menu: the pointer waits (MenuPointer::held)
+                    if (menuWheel)
+                        ++given;
+                    else
+                    {
+                        g_wheelPending = std::min(std::max(g_wheelPending, 0) + 1, 3);
+                        g_pointerHeld = g_pointerActive; // the wheel steps the menu: the pointer waits (MenuPointer::held)
+                    }
                 }
                 while (g_wheelAccum <= -1.0f)
                 {
                     g_wheelAccum += 1.0f;
-                    g_wheelPending = std::max(std::min(g_wheelPending, 0) - 1, -3);
-                    g_pointerHeld = g_pointerActive;
+                    if (menuWheel)
+                        --given;
+                    else
+                    {
+                        g_wheelPending = std::max(std::min(g_wheelPending, 0) - 1, -3);
+                        g_pointerHeld = g_pointerActive;
+                    }
+                }
+                if (given != 0)
+                {
+                    std::lock_guard<std::mutex> lock(g_pointerMutex);
+                    g_pointerState.wheel += given;
                 }
             }
             else
@@ -2836,10 +2855,11 @@ namespace ps2_host_input
         g_menuRoulette.store(open, std::memory_order_relaxed);
     }
 
-    void setMenuPointer(bool onItem, bool clickIsOk)
+    void setMenuPointer(bool onItem, bool clickIsOk, bool wheelHere)
     {
         g_menuPointerOnItem.store(onItem, std::memory_order_relaxed);
         g_menuPointerOk.store(clickIsOk, std::memory_order_relaxed);
+        g_menuPointerWheel.store(wheelHere, std::memory_order_relaxed);
         g_menuPointerAt.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch()).count(),
                               std::memory_order_relaxed);

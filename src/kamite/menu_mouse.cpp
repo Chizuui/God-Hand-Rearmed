@@ -26,6 +26,7 @@ namespace kamite::menu_mouse
         constexpr float kHotU = 80.0f / 474.0f, kHotV = 8.0f / 556.0f, kHeight = 0.055f;
 
         uint32_t g_lastMoves = 0u, g_lastPresses = 0u;
+        int32_t g_lastWheel = 0;
         bool g_warnedRect = false;
 
         // The watched entries (watch / onDraw / drawn), relative to each one's draw position.
@@ -68,15 +69,17 @@ namespace kamite::menu_mouse
         ps2_host_cursor::setImage(std::string(path.begin(), path.end()), kHotU, kHotV, kHeight);
     }
 
-    Hover hover(const uint8_t *rdram, const Rect *items, int count, const bool *clicks)
+    Hover hover(const uint8_t *rdram, const Rect *items, int count, const bool *clicks, const Rect *wheelZone)
     {
         if (caseRun())
             return {};
         const ps2_host_input::MenuPointer pointer = ps2_host_input::menuPointer();
         const bool moved = pointer.moves != g_lastMoves;
         const bool pressed = pointer.presses != g_lastPresses;
+        const int32_t wheel = pointer.wheel - g_lastWheel;
         g_lastMoves = pointer.moves;
         g_lastPresses = pointer.presses;
+        g_lastWheel = pointer.wheel;
         float rect[4];
         if (!GSPcsx2Backend::PresentRect(rect))
         {
@@ -104,8 +107,12 @@ namespace kamite::menu_mouse
         const bool clickItem = hover.item >= 0 && clicks && clicks[hover.item];
         hover.take = pointer.active && !pointer.held && hover.item >= 0 && !clickItem && (moved || pointer.leftDown);
         hover.click = pointer.active && clickItem && pressed;
-        hover.pointing = pointer.active && !pointer.held && pointer.shown && hover.item >= 0;
-        ps2_host_input::setMenuPointer(pointer.active && hover.item >= 0, !clickItem);
+        // Pointing (a click item's light and sound) changes no cursor, so the wheel's hold does not wait it (K, Nov 28: the
+        // sound came late; after the wheel it waited for the rest and a move).
+        hover.pointing = pointer.active && pointer.shown && hover.item >= 0;
+        const bool inZone = wheelZone && x >= wheelZone->x0 && x < wheelZone->x1 && y >= wheelZone->y0 && y < wheelZone->y1;
+        hover.wheel = pointer.active && inZone ? wheel : 0;
+        ps2_host_input::setMenuPointer(pointer.active && hover.item >= 0, !clickItem, pointer.active && inZone);
         return hover;
     }
 

@@ -15,6 +15,9 @@ Newest first, one line per change; the code comments say how.
 - Mouse: tabs, list moves and RETURN that a click works light up and sound when pointed at; RETURN works with a list open.
 - Roulette setup: after a move clicked first goes into a slot, the screen goes back to the slots.
 - Shop: the right stick turns Gene on the Techniques list, as on the Techniques screen.
+- Mouse: one highlight at a time (the roulette's slots and list, RETURN and a list); the shop's EXIT tab lights at its own width.
+- Mouse in the roulette setup: the wheel over the move list scrolls the list from the slots too.
+- Launcher, Controls: "Hold: dodge moves" (the longer text ran into the binding).
 - Performance: checking a line against the stage's collision grid and its polygons, triangles included (walls, floors, shadows, the camera), runs as native code.
 
 ## November 27, 2026

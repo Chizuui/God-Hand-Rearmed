@@ -80,6 +80,11 @@ namespace kamite::menu_screens
             const uint32_t flags = rd32(e + ent::kFlags) & ~kNoDraw;
             std::memcpy(at(e + ent::kFlags), &flags, sizeof(flags));
         }
+        void setNoDraw(uint32_t e)
+        {
+            const uint32_t flags = rd32(e + ent::kFlags) | kNoDraw;
+            std::memcpy(at(e + ent::kFlags), &flags, sizeof(flags));
+        }
         void pressOkAlone()
         {
             const uint64_t ok = kCmdOk, none = 0u;
@@ -118,8 +123,14 @@ namespace kamite::menu_screens
             // Click items (no cursor place): a left click does this, hovering takes nothing (menu_mouse::hover).
             void (*action)(const Call &call, uint32_t self, int value) = nullptr;
             // A click item pointed at (K, Nov 28: no light and no sound felt wrong): the move sound when it becomes the
-            // one pointed at, and this lights it, at the screen's own cIDBase_move (onLayoutMove).
+            // one pointed at, and this lights it, at the screen's own cIDBase_move (onLayoutMove). One light on the
+            // screen at a time (K: never two): it hides the game's own there.
             void (*lit)(uint32_t self, int value) = nullptr;
+            // A part the screen scrolls itself with the wheel (K, Nov 28: the roulette's list from the slots): where it
+            // is, the drawn extent of these entries (-1 ends; the wheel steps no d-pad there), and its scroll by the
+            // notches (+ up).
+            int zone[12] = {-1};
+            void (*wheel)(const Call &call, uint32_t self, int notches) = nullptr;
         };
 
         // The light of the click item pointed at: put on at the screen layout's cIDBase_move (0x2AAA40), each update's
@@ -137,6 +148,25 @@ namespace kamite::menu_screens
         void (*g_pointedLit)(uint32_t, int) = nullptr; // what was pointed at (its light and value): the sound on a change
         int g_pointedValue = 0;
         uint32_t g_markerShop = 0u; // a shop whose tab marker the light moved (put back once unlit)
+        // An entry a light hid that the screen's update does not set each frame (its flag put back once unlit).
+        struct Hidden
+        {
+            uint32_t layout = 0u, entry = 0u;
+            bool was = false;
+        };
+        Hidden g_hidden;
+        void hideUntilUnlit(uint32_t layout, uint32_t e)
+        {
+            if (g_hidden.entry != e)
+                g_hidden = {layout, e, (rd32(e + ent::kFlags) & kNoDraw) != 0u};
+            setNoDraw(e);
+        }
+        void unhide()
+        {
+            if (g_hidden.entry && !g_hidden.was)
+                clearNoDraw(g_hidden.entry);
+            g_hidden = {};
+        }
 
         // An entry's box where it would draw, drawn or not: its draw position (+0x50 / +0x54, kept by the layout's
         // move for entries not drawn too: K's F6 dumps) is its centre, its size +0x68 / +0x6C (K's save state of Nov
@@ -264,12 +294,17 @@ namespace kamite::menu_screens
         // A tab pointed at with a list open: the tabs' marker (entry +0x88, its x the local +0x38) where the tabs would
         // put it for that tab (0x41FE50); the list's own tab gets it back once nothing is pointed at (the update places
         // it on the tabs only, 0x168E70).
+        // Its width as the tabs give it (0x168E9C / 0x168FD0): scale x (+0x40) 1.0, 0.67 (0x3F2B851F) on the Leave tab
+        // (K, Nov 28: the full width stuck out past EXIT).
         void shopMarkerAt(uint32_t self, int tab)
         {
             const uint32_t marker = rd32(self + 0x88u) & PS2_RAM_MASK;
             const float x = rdf(0x0041FE50u + 4u * static_cast<uint32_t>(tab));
-            if (tab >= 0 && tab <= 3 && valid(marker, ent::kSize) && std::isfinite(x))
-                std::memcpy(at(marker + 0x38u), &x, sizeof(x));
+            if (tab < 0 || tab > 3 || !valid(marker, ent::kSize) || !std::isfinite(x))
+                return;
+            std::memcpy(at(marker + 0x38u), &x, sizeof(x));
+            const uint32_t scale = shopListTab(tab) ? 0x3F800000u : 0x3F2B851Fu;
+            std::memcpy(at(marker + 0x40u), &scale, sizeof(scale));
         }
         void shopTabLit(uint32_t self, int value)
         {
@@ -420,11 +455,14 @@ namespace kamite::menu_screens
             *at(self + 0x25Cu) = 0xFFu;
             pressOkAlone();
         }
+        // ... and the list's highlight (+0x204, the picker layout's record 18) hidden meanwhile: one light at a time.
         void pickerReturnLit(uint32_t self, int)
         {
-            const uint32_t frame = rd32(self + 0xE0u) & PS2_RAM_MASK;
+            const uint32_t frame = rd32(self + 0xE0u) & PS2_RAM_MASK, bar = rd32(self + 0x204u) & PS2_RAM_MASK;
             if (valid(frame, ent::kSize))
                 clearNoDraw(frame);
+            if (valid(bar, ent::kSize))
+                hideUntilUnlit(self, bar);
         }
         bool pickerAllows(uint32_t self, int value)
         {
@@ -492,7 +530,13 @@ namespace kamite::menu_screens
                 return;
             clearNoDraw(bar);
             std::memcpy(at(bar + 0x3Cu), &y, sizeof(y));
+            // One highlight (K, Nov 28): the slots' (+0x80; the update sets its flag each frame) off meanwhile.
+            const uint32_t slot = rd32(self + 0x80u) & PS2_RAM_MASK;
+            if (valid(slot, ent::kSize))
+                setNoDraw(slot);
         }
+        // The list from the slots: the wheel scrolls it there (K, Nov 28), over its bar (entries 14..17), rows (25..30)
+        // and arrows (31 / 32), as the arrows do.
         // RETURN with the list open (K, Nov 28): the list's Cancel (0x1626C4: 0x161, +0x5A = 0) without its sound, then
         // RETURN's OK in the same move (+0xEC = -1, OK alone: func_00162720 leaves). Lit: its frame (+0xD0) shown, as
         // the update shows it on row -1 (0x161F6C).
@@ -506,9 +550,11 @@ namespace kamite::menu_screens
         }
         void reelReturnLit(uint32_t self, int)
         {
-            const uint32_t frame = rd32(self + 0xD0u) & PS2_RAM_MASK;
+            const uint32_t frame = rd32(self + 0xD0u) & PS2_RAM_MASK, bar = rd32(self + 0x84u) & PS2_RAM_MASK;
             if (valid(frame, ent::kSize))
                 clearNoDraw(frame);
+            if (valid(bar, ent::kSize))
+                setNoDraw(bar); // the list's highlight (its flag the update's each frame, 0x162050) off meanwhile
         }
         bool reelListOpen(uint32_t self) { return *at(self + 0x5Au) == 1u; }
         // A move set in a slot with the list clicked first (K, Nov 28: back to the slots then, nothing left selected):
@@ -550,6 +596,11 @@ namespace kamite::menu_screens
             *at(self + 0xEFu) = static_cast<uint8_t>(static_cast<int8_t>(*at(self + 0xEFu)) + (value < 0 ? -1 : 1));
             sound(call.rdram, call.ctx, call.runtime, kSeMove);
         }
+        void reelListWheel(const Call &call, uint32_t self, int notches)
+        {
+            for (int n = notches; n != 0; n += n > 0 ? -1 : 1)
+                reelScroll(call, self, n > 0 ? -1 : 1); // up: toward the list's top
+        }
 
         constexpr uint32_t kShopMove = 0x0016AE38u, kReelMove = 0x00162298u;
         const Screen kScreens[] = {
@@ -578,7 +629,7 @@ namespace kamite::menu_screens
              0u, nullptr, &reelSlotsRead, &reelSlotsWrite, &reelSlotPlace},
             {"roulette setup's list", kReelMove, &reelBrowseActive, 0u, 0, 6,
              {{0, {30, -1}}, {1, {29, -1}}, {2, {28, -1}}, {3, {27, -1}}, {4, {26, -1}}, {5, {25, -1}}}, 0u, &reelListAllows, nullptr,
-             nullptr, nullptr, nullptr, &reelListFirst, &reelListLit},
+             nullptr, nullptr, nullptr, &reelListFirst, &reelListLit, {14, 15, 16, 17, 25, 26, 27, 28, 29, 30, 31, 32}, &reelListWheel},
             {"roulette setup list", kReelMove, &reelListActive, 0xEEu, 1, 6,
              {{0, {30, -1}}, {1, {29, -1}}, {2, {28, -1}}, {3, {27, -1}}, {4, {26, -1}}, {5, {25, -1}}}, 0u, &reelListAllows},
             {"roulette setup list (first)", kReelMove, &reelFirstActive, 0u, 0, 6,
@@ -639,6 +690,15 @@ namespace kamite::menu_screens
                     for (int k = 0; k < kItemEntries && s.items[i].entries[k] >= 0; ++k)
                         if (s.items[i].entries[k] < count && w < 24)
                             watched[w++] = entries + ent::kSize * static_cast<uint32_t>(s.items[i].entries[k]);
+                for (int k = 0; k < 12 && s.zone[k] >= 0; ++k)
+                {
+                    const uint32_t e = entries + ent::kSize * static_cast<uint32_t>(s.zone[k]);
+                    bool seen = false;
+                    for (int j = 0; j < w; ++j)
+                        seen = seen || watched[j] == e;
+                    if (!seen && s.zone[k] < count && w < 24)
+                        watched[w++] = e;
+                }
             }
             if (screens == 0)
                 return;
@@ -687,7 +747,29 @@ namespace kamite::menu_screens
                     ++n_items;
                 }
             }
-            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects.data(), n_items, clicks);
+            // The first screen in its state with a part it scrolls itself: that part's drawn extent.
+            menu_mouse::Rect zone{1e9f, 1e9f, -1e9f, -1e9f};
+            int zoneScreen = -1;
+            for (int a = 0; a < screens && zoneScreen < 0; ++a)
+            {
+                const Screen &s = kScreens[active[a]];
+                for (int k = 0; k < 12 && s.zone[k] >= 0; ++k)
+                {
+                    const uint32_t e = entriesOf[a] + ent::kSize * static_cast<uint32_t>(s.zone[k]);
+                    menu_mouse::Rect rel;
+                    if (s.zone[k] >= countOf[a] || !menu_mouse::drawn(e, rel, true))
+                        continue;
+                    const float dx = rdf(e + ent::kDrawX), dy = rdf(e + ent::kDrawY);
+                    if (!std::isfinite(dx) || !std::isfinite(dy))
+                        continue;
+                    zone = {std::fmin(zone.x0, dx + rel.x0), std::fmin(zone.y0, dy + rel.y0), std::fmax(zone.x1, dx + rel.x1),
+                            std::fmax(zone.y1, dy + rel.y1)};
+                    zoneScreen = active[a];
+                }
+            }
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects.data(), n_items, clicks, zoneScreen >= 0 ? &zone : nullptr);
+            if (h.wheel != 0 && zoneScreen >= 0 && kScreens[zoneScreen].wheel)
+                kScreens[zoneScreen].wheel(call, self, h.wheel);
             const int pointed = h.item >= 0 && h.pointing && clicks[h.item] ? owner[static_cast<size_t>(h.item)] : -1;
             if (pointed < 0 || !kScreens[pointed].lit)
             {
@@ -744,6 +826,8 @@ namespace kamite::menu_screens
             if (!g_ram)
                 return;
             const uint32_t layout = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (g_hidden.entry && layout == g_hidden.layout)
+                unhide(); // put back first: the light below hides it again while it stays
             if (g_light.fn && layout == g_light.self && g_observeCalls - g_light.stamp <= 2u)
             {
                 g_light.fn(g_light.self, g_light.value);

@@ -25,15 +25,18 @@ namespace kamite::menu_mouse
         bool take = false; // the menu should make it its cursor now (the mouse moved, or the left button is down; not
                            // while the wheel holds the pointer, ps2_host_input's MenuPointer::held)
         bool click = false; // a click item (clicks[item]) was clicked since the last call: the menu acts on it now
-        bool pointing = false; // the pointer is on the item, shown and not held (the menu may light a click item)
+        bool pointing = false; // the pointer is on the item and shown (the menu may light a click item; held or not)
+        int wheel = 0;         // wheel notches in wheelZone since the last call (+ up, - down): the menu scrolls itself
         float x = 0.0f, y = 0.0f; // the pointer in the game's 2D
         bool active = false, leftDown = false; // ps2_host_input::menuPointer's
     };
     // A menu's move, each time it runs (game thread), with its items: once a frame with all of them (the mouse's moves
     // and clicks are counted from the last call). clicks (optional, count entries): items that are no cursor place but
     // a button of the menu's own (a scroll arrow, a tab while a list is open): hovering them takes nothing, their left
-    // click holds no OK button and comes back as click. Keeps the input side's mouse on for ~100 ms.
-    Hover hover(const uint8_t *rdram, const Rect *items, int count, const bool *clicks = nullptr);
+    // click holds no OK button and comes back as click. wheelZone (optional): where the menu scrolls with the wheel
+    // itself (a list the menu's cursor is not in): there the notches step no d-pad and come back as wheel. Keeps the
+    // input side's mouse on for ~100 ms.
+    Hover hover(const uint8_t *rdram, const Rect *items, int count, const bool *clicks = nullptr, const Rect *wheelZone = nullptr);
 
     // Drawn entries' extents, for menus whose items are where the game draws them (game thread): watch(entries) names
     // up to 24 cIDBaseEnts each frame; hud_layout reports each 2D draw of them (onDraw, screen units); drawn(entry)

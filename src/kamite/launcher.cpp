@@ -2765,7 +2765,7 @@ namespace kamite::launcher
             {"RDown", "Back flip", "Right stick down"},
             {"RLeft", "Sidestep left", "Right stick left"},
             {"RRight", "Sidestep right", "Right stick right"},
-            {"DodgeModifier", "Hold: the move keys dodge", "Dodge modifier", true},
+            {"DodgeModifier", "Hold: dodge moves", "Dodge modifier", true},
         };
         constexpr int kControlRowCount = static_cast<int>(std::size(kControlRows));
         constexpr int kKeyColumns = 2; // Key 1, Key 2 (a third binding in the file is kept as it is)
