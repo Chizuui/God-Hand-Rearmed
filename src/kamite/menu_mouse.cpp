@@ -34,7 +34,9 @@ namespace kamite::menu_mouse
             uint32_t entry = 0u;
             Rect now, last;          // this frame's draws, the last frame's with any
             bool nowValid = false, lastValid = false;
+            uint32_t lastCall = 0u;  // the watch() call its last drawn extent was taken at
         };
+        uint32_t g_watchCalls = 0u;
         constexpr int kWatchMax = 24;
         Watched g_watched[kWatchMax];
         int g_watchCount = 0;
@@ -104,6 +106,7 @@ namespace kamite::menu_mouse
 
     void watch(const uint32_t *entries, int count)
     {
+        ++g_watchCalls;
         count = std::clamp(count, 0, kWatchMax);
         Watched kept[kWatchMax];
         for (int i = 0; i < count; ++i)
@@ -120,6 +123,7 @@ namespace kamite::menu_mouse
             {
                 kept[i].last = kept[i].now;
                 kept[i].lastValid = true;
+                kept[i].lastCall = g_watchCalls;
                 kept[i].nowValid = false;
             }
         }
@@ -156,10 +160,10 @@ namespace kamite::menu_mouse
         }
     }
 
-    bool drawn(uint32_t entry, Rect &relative)
+    bool drawn(uint32_t entry, Rect &relative, bool now)
     {
         for (int i = 0; i < g_watchCount; ++i)
-            if (g_watched[i].entry == entry && g_watched[i].lastValid)
+            if (g_watched[i].entry == entry && g_watched[i].lastValid && (!now || g_watchCalls - g_watched[i].lastCall <= 2u))
             {
                 const Rect &r = g_watched[i].last;
                 if (r.x1 - r.x0 < 1.0f || r.y1 - r.y0 < 1.0f)

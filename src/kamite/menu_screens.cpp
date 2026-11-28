@@ -79,6 +79,11 @@ namespace kamite::menu_screens
             uint32_t layout = 0u;          // the items' cIDBase: the screen object + this
             bool (*allows)(uint32_t self, int value) = nullptr; // a value the screen cannot take now (a list's rows
                                                                  // past its end) is no item
+            // A cursor of more than one field (the value encodes them), instead of cursor / width.
+            int (*read)(uint32_t self) = nullptr;
+            void (*write)(uint32_t self, int value) = nullptr;
+            // Items at fixed places (the game positions them from a table), instead of entries.
+            bool (*place)(uint32_t self, int value, menu_mouse::Rect &out) = nullptr;
         };
 
         // The stage-clear map (cSubScrMap, kind 3, vtable 0x41F5E0; K's F6 dump 8). Its move 0x164140 runs mode +0x64:
@@ -128,6 +133,49 @@ namespace kamite::menu_screens
             return value < length - top;
         }
 
+        // The shop's category tabs (state +0x5A == 1, its move from 0x16AE7C): left / right on the trigger word move +0x1B4
+        // (byte) with 0x15F, 0..3 wrapping (0..1 while cSubScr +0xEDD == 1); OK 0x15E. The update (0x168E70) puts the
+        // tab's marker (entry +0x88) at x = the float table 0x41FE50[+0x1B4]: 19 / 148 / 278 / 407, y 21..55 as drawn
+        // (dumps 13-15). A tab: from its x to the next one's (the last as wide, to the screen's edge).
+        constexpr float kShopTabX[4] = {19.0f, 148.0f, 278.0f, 407.0f};
+        bool shopTabsActive(uint32_t self) { return *at(self + 0x5Au) == 1u; }
+        bool shopTabsAllow(uint32_t, int value)
+        {
+            const uint32_t sub = rd32(0x003BD930u) & PS2_RAM_MASK; // cSubScr
+            return valid(sub, 0xEE0u) && value <= (*at(sub + 0xEDDu) == 1u ? 1 : 3);
+        }
+        bool shopTabPlace(uint32_t, int value, menu_mouse::Rect &out)
+        {
+            if (value < 0 || value > 3)
+                return false;
+            const float x1 = value < 3 ? kShopTabX[value + 1] : std::fmin(512.0f, kShopTabX[3] + (kShopTabX[3] - kShopTabX[2]));
+            out = {kShopTabX[value], 21.0f, x1, 55.0f};
+            return true;
+        }
+        // Techniques (cSubScrWaza, kind 1, vtable 0x41FF44: move 0x16DF38, update 0x16C730; dumps 5-6). State +0x5A == 0,
+        // the slots: column +0x284 (0 / 1, left / right) and row +0x25C (bytes; up / down skip slots func_001FB830 says
+        // are out; -1 none, 4 the column's foot). The update puts the highlight (+0x84) at the float pairs 0x420000 +
+        // row * 8 + column * 0x30 (x 11 / 195, y 30 + 40 * row): the slots are entries 14..17 (column 0, rows 0..3) and
+        // 32..35 (column 1), drawn x 41..173 / 227..359, y 119 + 40 * row. Value = column * 8 + row.
+        bool techniquesActive(uint32_t self) { return *at(self + 0x5Au) == 0u; }
+        int techniquesRead(uint32_t self) { return static_cast<int8_t>(*at(self + 0x284u)) * 8 + static_cast<int8_t>(*at(self + 0x25Cu)); }
+        void techniquesWrite(uint32_t self, int value)
+        {
+            *at(self + 0x284u) = static_cast<uint8_t>(value / 8);
+            *at(self + 0x25Cu) = static_cast<uint8_t>(value % 8);
+        }
+        // Its move list (state 1, the picker; its own cIDBase at +0x170, cIDBase_trans a0 = s4 + 0x170 at 0x16DD6C):
+        // up / down move +0x25E (halfword, rows 0..7 on screen) with 0x15F, scrolling +0x260 past the ends; the list's
+        // length is the word at 0x5FEC68 (0x5FEC58 + 0x10). Rows: entries 26, 25 ... 19 top down (y 110 + 33 * row,
+        // x 174.7..339.1; 18 is the highlight).
+        bool pickerActive(uint32_t self) { return *at(self + 0x5Au) == 1u; }
+        bool pickerAllows(uint32_t self, int value)
+        {
+            int16_t top;
+            std::memcpy(&top, at(self + 0x260u), 2);
+            return value + top < static_cast<int32_t>(rd32(0x005FEC68u));
+        }
+
         const Screen kScreens[] = {
             {"stage-clear map", 0x00164140u, &mapActive, 0x130u, 2, false, 4,
              {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}, 0u, &mapAllows},
@@ -135,6 +183,14 @@ namespace kamite::menu_screens
              {{0, {8, 11, -1}}, {1, {7, 10, -1}}, {-1, {9, 12, -1}}}},
             {"shop list", 0x0016AE38u, &shopListActive, 0x1D2u, 2, false, 6,
              {{0, {25, -1}}, {1, {26, -1}}, {2, {27, -1}}, {3, {28, -1}}, {4, {29, -1}}, {5, {30, -1}}}, 0xD0u, &shopListAllows},
+            {"shop tabs", 0x0016AE38u, &shopTabsActive, 0x1B4u, 1, false, 4, {{0, {-1}}, {1, {-1}}, {2, {-1}}, {3, {-1}}}, 0u,
+             &shopTabsAllow, nullptr, nullptr, &shopTabPlace},
+            {"Techniques", 0x0016DF38u, &techniquesActive, 0u, 0, false, 8,
+             {{0, {14, -1}}, {1, {15, -1}}, {2, {16, -1}}, {3, {17, -1}}, {8, {32, -1}}, {9, {33, -1}}, {10, {34, -1}}, {11, {35, -1}}},
+             0u, nullptr, &techniquesRead, &techniquesWrite},
+            {"Techniques list", 0x0016DF38u, &pickerActive, 0x25Eu, 2, false, 8,
+             {{0, {26, -1}}, {1, {25, -1}}, {2, {24, -1}}, {3, {23, -1}}, {4, {22, -1}}, {5, {21, -1}}, {6, {20, -1}}, {7, {19, -1}}},
+             0x170u, &pickerAllows},
         };
         constexpr int kScreenCount = static_cast<int>(sizeof(kScreens) / sizeof(kScreens[0]));
         GuestFunction g_original[kScreenCount] = {};
@@ -167,14 +223,19 @@ namespace kamite::menu_screens
                     continue;
                 menu_mouse::Rect r{1e9f, 1e9f, -1e9f, -1e9f};
                 bool any = false, hidden = false;
-                for (int k = 0; k < kItemEntries && item.entries[k] >= 0; ++k)
+                if (s.place)
+                {
+                    if (s.place(self, item.value, r))
+                        any = true;
+                }
+                for (int k = 0; !s.place && k < kItemEntries && item.entries[k] >= 0; ++k)
                 {
                     const int index = item.entries[k];
                     if (index >= count)
                         continue;
                     const uint32_t e = entries + ent::kSize * static_cast<uint32_t>(index);
                     menu_mouse::Rect rel;
-                    if ((rd32(e + ent::kFlags) & game::kIdentFlagNoDraw) != 0u || !menu_mouse::drawn(e, rel))
+                    if (!menu_mouse::drawn(e, rel, true)) // on screen now (the no-draw flag is no guide)
                     {
                         hidden = true;
                         continue;
@@ -201,10 +262,13 @@ namespace kamite::menu_screens
             if (!h.take || h.item < 0)
                 return;
             const int value = values[static_cast<size_t>(h.item)];
-            const int now = s.width == 2 ? static_cast<int16_t>(rd32(self + s.cursor) & 0xFFFFu) : static_cast<int8_t>(*at(self + s.cursor));
+            const int now = s.read ? s.read(self)
+                            : s.width == 2 ? static_cast<int16_t>(rd32(self + s.cursor) & 0xFFFFu) : static_cast<int8_t>(*at(self + s.cursor));
             if (value == now)
                 return;
-            if (s.width == 2)
+            if (s.write)
+                s.write(self, value);
+            else if (s.width == 2)
             {
                 const int16_t v = static_cast<int16_t>(value);
                 std::memcpy(at(self + s.cursor), &v, 2);
@@ -214,12 +278,15 @@ namespace kamite::menu_screens
             sound(rdram, ctx, runtime, kSeMove);
         }
 
+        // One hook per move function; each of its screens tries (one is in its state at a time).
         template <int N>
         void moveHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
-            if (valid(self, 0x210u))
-                hover(N, rdram, ctx, runtime, self); // before the move reads its cursor: a click confirms the item under it
+            if (valid(self, 0x300u))
+                for (int i = 0; i < kScreenCount; ++i)
+                    if (kScreens[i].move == kScreens[N].move)
+                        hover(i, rdram, ctx, runtime, self); // before the move reads its cursor: a click confirms the item
             g_original[N](rdram, ctx, runtime);
         }
 
@@ -229,12 +296,18 @@ namespace kamite::menu_screens
             if constexpr (N < kScreenCount)
             {
                 const Screen &s = kScreens[N];
-                if (runtime.hasFunction(s.move) && (g_original[N] = runtime.lookupFunction(s.move)) &&
-                    FunctionHooks::instance().replace(s.move, std::string(s.name) + " move (menu mouse)", &moveHook<N>,
-                                                      ReplacementStatus::Native, "the mouse in the game's menus"))
-                    KM_INFO(Input, "menu mouse: " << s.name << " hooked");
-                else
-                    KM_WARN(Input, "menu mouse: " << s.name << " move 0x" << std::hex << s.move << " not hooked");
+                bool first = true;
+                for (int i = 0; i < N; ++i)
+                    first = first && kScreens[i].move != s.move;
+                if (first) // else hooked with an earlier screen
+                {
+                    if (runtime.hasFunction(s.move) && (g_original[N] = runtime.lookupFunction(s.move)) &&
+                        FunctionHooks::instance().replace(s.move, std::string(s.name) + " move (menu mouse)", &moveHook<N>,
+                                                          ReplacementStatus::Native, "the mouse in the game's menus"))
+                        KM_INFO(Input, "menu mouse: " << s.name << " hooked");
+                    else
+                        KM_WARN(Input, "menu mouse: " << s.name << " move 0x" << std::hex << s.move << " not hooked");
+                }
                 hookAll<N + 1>(runtime);
             }
         }
