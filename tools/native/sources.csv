@@ -117,3 +117,4 @@ func_0012F4C8,0x0012F4C8,decomp,func_0012F4C8,src/cod/0012f4c8.c,9979f74,34bba73
 func_0012F750,0x0012F750,asm,,,,,rung 4 collision C2: one polygon of a ChkLine query (InnerProduct / 0x133948 / 0x133408 / 0x136458 or HitProbe inline); on a journal; kRenderPath|kChargeAtEnd
 func_00130700,0x00130700,asm,,,,,rung 4 collision C3: the solids of a ChkLine query (boards and boxes; Normalize / OuterProduct / InnerProduct / 0x133408 / HitProbe inline); on a journal; kRenderPath|kChargeAtEnd
 func_0012ED60,0x0012ED60,asm,,,,,rung 4 collision C3: a line query fused (the thunk + capVu0Length, 0x12F288, 0x12F4C8, 0x12F750 per listed polygon, 0x130700 inline); on a journal; kRenderPath|kChargeAtEnd
+ChkLine,0x00131E10,asm,,,,,rung 4 collision C4: a line query on D_005CAE50 fused, whole (one 0x12ED60) or stepped (capVu0Length + the thunk, segments of 8 / len with a 1% overlap, 0x12ED60 per segment; 4096 segments at most); on a journal; kRenderPath|kChargeAtEnd

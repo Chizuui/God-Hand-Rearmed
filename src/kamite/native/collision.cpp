@@ -1,5 +1,5 @@
 // Native collision functions (rung 4, claude/rung4-collision-map.md): ChkLine's tree from the leaves up (K, Nov 27:
-// C1 the probes' leaves, C2 the grid, C3 the solids and func_0012ED60, C4 ChkLine). Switch: KAMITE_NATIVE_COLLISION
+// C1 the probes' leaves, C2 the grid, C3 the solids and func_0012ED60, C4 ChkLine fused). Switch: KAMITE_NATIVE_COLLISION
 // (unset = the checked ones, 1 = all, 0 = none); a native that is not checked yet runs in the shadow harness during dev
 // replays only.
 //
@@ -494,6 +494,31 @@ namespace kamite::native::collision
             returnFrom(ctx);
             return true;
         }
+
+        // ==== C4: ChkLine (claude/rung4-collision-map.md "C4") ==========================================================
+        // caller_scan (ELF + 81 DLLs): 129 + 5 sites; none reads a scratch register after the call, no j, no code pointer.
+
+        // ---- ChkLine 0x131E10 (start a0, end a1, outPoint a2, outNormal a3, mask t0, exclude t1, hits t2, capacity t3, the
+        // stack: outCount, the solids' outputs, byte stepped; asm): v0 -----------------------------------------------------
+        // A 0x180 frame, then func_0012ED60 (its 0xE0 and its callees' 0x2F0); the thunk and capVu0Length less. Not stepped
+        // one query; stepped capVu0Length, the thunk and a query per segment (chkLineTest), all on one GridMem.
+        constexpr uint32_t kChkLine = 0x131E10u, kChkLineWindow = 0x180u + kQueryWindow;
+        template <class Env>
+        bool chkLineNative(Env &env, R5900Context *ctx)
+        {
+            uint32_t low;
+            if (!env.atEnd || !e::vf0Constant(ctx) || !frameWindow(ctx, kChkLineWindow, low))
+                return false;
+            GridMem<Env> m(env, low, kChkLineWindow);
+            const uint32_t r = chkLineTest(m, e::vf(ctx, 0), ctx->vu0_status, e::u64(ctx, e::a0), e::u64(ctx, e::a1),
+                                           e::u32(ctx, e::a2), e::u32(ctx, e::a3), e::u32(ctx, e::t0), e::u32(ctx, e::t1),
+                                           e::u32(ctx, e::t2), e::u32(ctx, e::t3), e::u32(ctx, e::sp));
+            if (!m.ok)
+                return false;
+            e::setS32(ctx, e::v0, r);
+            returnFrom(ctx);
+            return true;
+        }
     }
 
     void registerFunctions()
@@ -540,6 +565,9 @@ namespace kamite::native::collision
         // footprint: a whole room's seen bits (as 0x12F4C8's) and the polygons, vertices and solids it reads.
         add("func_00130700", kSolids, &solidsNative<RealEnv>, &solidsNative<ShadowEnv>, true, 0u, 1024u);
         add("func_0012ED60", kQuery, &queryNative<RealEnv>, &queryNative<ShadowEnv>, true, NativeFunction::kReturnsV0,
+            65536u, 1024u * 1024u);
+        // C4 (Nov 28): ChkLine fused, stepped and not; shadowed (unchecked). Its footprint: 0x12ED60's per segment.
+        add("ChkLine", kChkLine, &chkLineNative<RealEnv>, &chkLineNative<ShadowEnv>, false, NativeFunction::kReturnsV0,
             65536u, 1024u * 1024u);
     }
 }

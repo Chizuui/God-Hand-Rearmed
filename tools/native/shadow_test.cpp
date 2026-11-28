@@ -17,6 +17,7 @@
 #include "kamite/native/draw_list.h"
 #include "kamite/native/shadow.h"
 #include "kamite/native/libvu0_core.h"
+#include "kamite/native/collision_core.h" // C4: ChkLine's schedule for the setups
 #include "kamite/texture_slots.h"
 #include "kamite/model_detail.h"
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
@@ -213,6 +214,7 @@ KM_RECOMPILED(func_00136458_0x136458)
 // rung 4 collision, C3: the solids and the query
 KM_RECOMPILED(func_00130700_0x130700)
 KM_RECOMPILED(func_0012ED60_0x12ed60)
+KM_RECOMPILED(ChkLine_0x131e10)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -422,7 +424,8 @@ namespace
                                    {0x42C340u, 0x40u}, {0x41EE40u, 0x20u}, // + capVu0Atan2's table, 0x15A190's next
                                    {0x41EDF0u, 0x40u}, // M3: func_00156550's table
                                    {0x45F000u, 0x40u}, // M5: _LIB_VERSION (0x45F024)
-                                   {0x41D600u, 0x100u}}; // collision C3: the solids' corner tables (0x41D630 / 0x41D640)
+                                   {0x41D600u, 0x100u},  // collision C3: the solids' corner tables (0x41D630 / 0x41D640)
+                                   {0x5CAE50u, 0x1A0u}}; // C4: ChkLine's scroll D_005CAE50
     constexpr uint32_t usedBytes()
     {
         uint32_t total = 0;
@@ -5070,11 +5073,17 @@ namespace
         const GridRoom &g = g_room;
         int64_t a[3], b[3];
         const uint32_t num[3] = {g.nx, g.ny, g.nz};
+        auto everyPolygon = [&]() { // no estimate of the cells (C4 chat): the whole room's
+            uint32_t plants = 0;
+            for (uint32_t k = 0; k < g.nPoly; ++k)
+                plants |= polygonPlants(k);
+            return plants | kPlantAtVertex;
+        };
         for (uint32_t i = 0; i < 3u; ++i)
         {
             const float m0 = rdF(s + 0x30u + 4u * i), cell = rdF(s + 0x50u + 4u * i);
             if (!std::isfinite(m0) || !std::isfinite(cell) || !(std::fabs(cell) > 1.0e-6f) || num[i] == 0u)
-                return 0u;
+                return everyPolygon();
             double qa = std::floor((static_cast<double>(lo[i]) - m0) / cell), qb = std::floor((static_cast<double>(hi[i]) - m0) / cell);
             if (qa > qb)
                 std::swap(qa, qb);
@@ -5082,7 +5091,7 @@ namespace
             b[i] = static_cast<int64_t>(std::max(0.0, std::min(qb + 1.0, static_cast<double>(num[i]) - 1.0)));
         }
         if ((b[0] - a[0] + 1) * (b[1] - a[1] + 1) * (b[2] - a[2] + 1) > 8192)
-            return 0u;
+            return everyPolygon();
         uint32_t plants = 0;
         for (int64_t x = a[0]; x <= b[0]; ++x)
             for (int64_t y = a[1]; y <= b[1]; ++y)
@@ -5111,6 +5120,7 @@ namespace
     }
     // A segment for the query: at a solid's face (its table's corners, the normal (c1 - c0) x (c3 - c0)), at a polygon of
     // the room (0x12ED60), or anywhere in the room
+    float g_segTarget[3] = {}; // solidsSegment's target point (on a face, a polygon or in the room)
     void solidsSegment(uint32_t s, bool polygonsToo, float st[3], float en[3])
     {
         const GridRoom &g = g_room;
@@ -5155,22 +5165,278 @@ namespace
                 roomPoint(s, t);
                 break;
             }
+        std::memcpy(g_segTarget, t, sizeof(t)); // C4's overlap hits aim at it (no draw)
         gridSegment(t, n, st, en);
+    }
+
+    // ---- rung 4 collision, C4: ChkLine (claude/rung4-collision-map.md "C4") -----------------------------------------
+    // setupSolids' query room with the scroll moved to D_005CAE50 (ChkLine's own, 16-aligned), ChkLine's arguments (the
+    // caller's stack: +0 outCount, +8 / +0x10 / +0x18 the solids' outputs, byte +0x20 stepped) and, stepped, the
+    // schedule's edges (chkSegment): zero-length lines and lengths whose squares underflow, lengths at and around each
+    // segment count's boundary (8 / len clamped at 1: one segment up to 8 m), hits in the 1% overlap of two segments (and
+    // at a segment's end / the next one's start), room-scale lines, and rarely the native's bound (kMaxSegments segments:
+    // compared; one more: declined) on a line that misses the grid. A stepped line the original would not end (len
+    // past ~1e8, or wild) is not set up: the byte goes to 0.
+    constexpr uint32_t kPlantSegments = 8192u; // a stepped line past kMaxSegments segments (the native's bound)
+    constexpr uint32_t kChkLineAt = 0x131E10u;
+    bool g_chkStepped = false;
+    namespace chk
+    {
+        namespace coll = kamite::native::collision;
+        using kamite::native::Vec4;
+        Vec4 vec3(const float v[3], float w = 1.0f)
+        {
+            return kamite::native::bitsOf(kamite::native::floatBits(v[0]), kamite::native::floatBits(v[1]),
+                                          kamite::native::floatBits(v[2]), kamite::native::floatBits(w));
+        }
+        // the length capVu0Length gets for the line st..en (vsub.xyz, the squares, VSQRT); -1 when its check declines
+        float length(Vec4 st, Vec4 en)
+        {
+            const Vec4 d = coll::subXyz(en, st);
+            if (!kamite::native::libvu0::finiteXyz(d))
+                return -1.0f;
+            return kamite::native::lane<0>(kamite::native::libvu0::length(kamite::native::bitsOf(0u, 0u, 0u, 0x3F800000u), d, 0).vf4);
+        }
+        // the segments a stepped line of length len runs when it misses throughout (0: none; capped at limit + 1)
+        uint64_t segments(float len, uint64_t limit = coll::kMaxSegments + 1u)
+        {
+            if (!(len >= 0.0f) || coll::equal(len, 0.0f))
+                return 0u;
+            coll::Exact x;
+            float step;
+            if (!coll::chkLineStep(x, len, step) || !x.ok)
+                return 0u;
+            float f22 = 0.0f, f20 = step;
+            uint64_t n = 1u;
+            while (n <= limit && coll::chkLineNext(x, step, f22, f20))
+                ++n;
+            return n;
+        }
+        // segment k's start / end along the line (f22_k, f20_k), for a line of length len
+        bool segmentAt(float len, uint32_t k, float &f22, float &f20)
+        {
+            coll::Exact x;
+            float step;
+            if (!coll::chkLineStep(x, len, step))
+                return false;
+            f22 = 0.0f, f20 = step;
+            for (uint32_t j = 0; j < k; ++j)
+                if (!coll::chkLineNext(x, step, f22, f20))
+                    return false;
+            return true;
+        }
+        void along(const float st[3], const float u[3], float l, float en[3])
+        {
+            for (int i = 0; i < 3; ++i)
+                en[i] = st[i] + u[i] * l;
+        }
+        // the smallest length l (by its bits, in lo..hi) whose line st + u l runs more than n segments
+        float boundary(const float st[3], const float u[3], uint64_t n, float lo, float hi)
+        {
+            uint32_t a = kamite::native::floatBits(lo), b = kamite::native::floatBits(hi);
+            auto more = [&](uint32_t bits) {
+                float en[3];
+                along(st, u, kamite::native::bitsFloat(bits), en);
+                return segments(length(vec3(st), vec3(en)), n + 1u) > n;
+            };
+            if (!more(b))
+                return hi;
+            while (a + 1u < b)
+            {
+                const uint32_t m = a + (b - a) / 2u;
+                (more(m) ? b : a) = m;
+            }
+            return kamite::native::bitsFloat(b);
+        }
+        bool unit(const float from[3], const float to[3], float u[3])
+        {
+            double d[3], l = 0.0;
+            for (int i = 0; i < 3; ++i)
+                d[i] = static_cast<double>(to[i]) - from[i], l += d[i] * d[i];
+            l = std::sqrt(l);
+            if (!std::isfinite(l) || l < 1.0e-3)
+                return false;
+            for (int i = 0; i < 3; ++i)
+                u[i] = static_cast<float>(d[i] / l);
+            return true;
+        }
+    }
+    // the scroll to D_005CAE50 (the tables stay where setupGrid put them); its old place garbage
+    void chkScroll()
+    {
+        const uint32_t from = g_room.scroll;
+        setBytes(kamite::native::collision::kChkLineScroll, g_ramA + from, 0x1A0u);
+        randomBytes(from, 0x1A0u);
+        g_room.scroll = kamite::native::collision::kChkLineScroll;
+    }
+    // ChkLine's line st..en for a stepped call: the schedule's edges (the comment above); `standard`: no bound setups
+    void chkSegment(uint32_t s, float st[3], float en[3], bool standard)
+    {
+        const uint32_t pick = static_cast<uint32_t>(g_rng() % 16u);
+        float u[3];
+        if (!chk::unit(st, en, u))
+            unitVec(u);
+        if (g_rng() % 4u == 0u) // along an axis
+        {
+            const int a = static_cast<int>(g_rng() % 3u);
+            u[0] = u[1] = u[2] = 0.0f, u[a] = (g_rng() % 2u) ? 1.0f : -1.0f;
+        }
+        if (pick == 0u) // zero length
+            std::memcpy(en, st, 12);
+        else if (pick == 1u) // a length whose squares underflow (len 0, d not)
+        {
+            const int k = static_cast<int>(g_rng() % 3u);
+            st[k] = 0.0f, std::memcpy(en, st, 12);
+            en[k] = static_cast<float>(1u + g_rng() % 9u) * ((g_rng() % 2u) ? 1.0e-21f : -1.0e-20f);
+        }
+        else if (pick <= 6u) // at and around a segment count's boundary (1 -> 2 is the cap: len 8)
+        {
+            const uint64_t n = pick == 2u ? 1u : pick == 3u ? 2u : pick == 4u ? 3u : 4u + g_rng() % 40u;
+            float l = chk::boundary(st, u, n, 1.0e-3f, 2.0e3f);
+            if (n == 1u && g_rng() % 3u == 0u)
+                l = 8.0f;
+            const int ulps = static_cast<int>(g_rng() % 9u) - 4;
+            l = kamite::native::bitsFloat(static_cast<uint32_t>(static_cast<int64_t>(kamite::native::floatBits(l)) + ulps));
+            chk::along(st, u, l, en);
+        }
+        else if (pick <= 10u) // a hit in segment j's overlap with j + 1 (or at j's end / j + 1's start): back from the target
+        {
+            float v[3];
+            if (!chk::unit(st, g_segTarget, v))
+                return;
+            const uint32_t j = static_cast<uint32_t>(g_rng() % 6u);
+            const float l = 7.92f * static_cast<float>(j) + 9.0f + static_cast<float>(g_rng() % 4000u) / 100.0f;
+            float f22 = 0.0f, f20 = 0.0f, g22 = 0.0f, g20 = 0.0f;
+            if (!chk::segmentAt(l, j, f22, f20) || !chk::segmentAt(l, j + 1u, g22, g20))
+                return;
+            const uint32_t where = static_cast<uint32_t>(g_rng() % 4u);
+            const float tt = where == 0u ? f20 : where == 1u ? g22 : g22 + (f20 - g22) * static_cast<float>(g_rng() % 1001u) / 1000.0f;
+            for (int i = 0; i < 3; ++i)
+                st[i] = g_segTarget[i] - v[i] * (l * tt);
+            chk::along(st, v, l, en);
+        }
+        else if (pick == 11u) // room scale (up to 400 m)
+        {
+            const float k = static_cast<float>(2u + g_rng() % 60u);
+            float d2 = 0.0f;
+            for (int i = 0; i < 3; ++i)
+                d2 += (en[i] - st[i]) * (en[i] - st[i]);
+            if (std::isfinite(d2) && d2 * k * k < 160000.0f)
+                for (int i = 0; i < 3; ++i)
+                    en[i] = st[i] + (en[i] - st[i]) * k;
+        }
+        else if (pick == 12u && !standard && g_rng() % 32u == 0u) // the native's bound, on a line that misses the grid
+        {
+            float hi[3];
+            for (uint32_t i = 0; i < 3u; ++i)
+                hi[i] = rdF(s + 0x40u + 4u * i);
+            for (int i = 0; i < 3; ++i)
+                st[i] = (std::isfinite(hi[i]) && std::fabs(hi[i]) < 1.0e5f ? hi[i] : 0.0f) + 50.0f + static_cast<float>(g_rng() % 100u);
+            const float up[3] = {0.57735f, 0.57735f, 0.57735f};
+            const uint64_t n = kamite::native::collision::kMaxSegments - ((g_rng() % 2u) ? 1u : 0u);
+            chk::along(st, up, chk::boundary(st, up, n, 1.0e3f, 1.0e5f), en);
+        }
+    }
+
+    uint32_t g_solidsImageAt = 0; // setupSolids: where the room's image starts (the scroll's place before chkScroll)
+    // ChkLine's registers and the caller's stack from setupSolids' query (0x12ED60's arguments): start a0, end a1,
+    // outPoint a2, outNormal a3, mask t0, exclude t1, hits t2, capacity t3; sp +0 outCount, +8 / +0x10 / +0x18 the
+    // solids' outputs, byte +0x20 stepped
+    void chkLineCall(Call &call, uint32_t s, uint32_t seg, uint32_t sp, uint32_t spRaw, bool standard, uint32_t a1, uint32_t a2,
+                     uint32_t outPoint, uint32_t outNormal, uint32_t mask, uint32_t exclude, uint32_t hits, uint32_t outCount,
+                     uint32_t sList, uint32_t sCap, uint32_t sCount, uint32_t stepByte, uint32_t apick)
+    {
+        R5900Context &ctx = call.ctx;
+        // an output over what ChkLine re-reads per segment: the caller's words, start (0x130700's *count = 0 per query)
+        if (!standard && g_rng() % (stepByte ? 4u : 12u) == 0u)
+        {
+            const uint32_t k = static_cast<uint32_t>(g_rng() % 3u);
+            if (k == 0u) // mostly the list's slot: a later segment's solid hit then has no list
+                sCount = sp + 8u * ((g_rng() % 2u) ? 1u : static_cast<uint32_t>(g_rng() % 4u));
+            else if (k == 1u)
+                sCount = (a1 & ~3u) + 4u * static_cast<uint32_t>(g_rng() % 3u);
+            else
+                outCount = sp + 8u * static_cast<uint32_t>(g_rng() % 4u);
+            if (k != 1u) // a count written over a pointer's slot: the next segment's pointer (1, 2, ...: misaligned)
+                g_collPlants |= kPlantPointer;
+        }
+        randomBytes(sp, 0x28u);
+        setU32(sp, outCount ? (outCount | seg) : 0u);
+        setU32(sp + 8u, sList ? (sList | seg) : 0u), setU32(sp + 0x10u, sCap), setU32(sp + 0x18u, sCount ? (sCount | seg) : 0u);
+        if (g_rng() % 40u == 0u) // the scroll's data word 0: nothing
+            setU32(s, 0u);
+        // stepped, a start / end planted in the window goes below ChkLine's own frame (and the thunk's): the prologue's
+        // saves there would give the original a garbage length, a line that never ends
+        if (stepByte)
+            for (uint32_t *a : {&a1, &a2})
+                if (((*a & 0x1FFFFFFu) & ~0xFu) - (sp - 0x190u) < 0x190u)
+                    *a = (sp - 0x190u - 0x10u - 0x10u * static_cast<uint32_t>(g_rng() % 0x3Cu)) | (*a & 0xCu);
+        if (stepByte) // the original must end: its length from the quadwords it reads, else the line goes whole
+        {
+            float qs[3], qe[3];
+            for (uint32_t i = 0; i < 3u; ++i)
+                qs[i] = rdF((a1 & ~0xFu) + 4u * i), qe[i] = rdF((a2 & ~0xFu) + 4u * i);
+            const float len = chk::length(chk::vec3(qs), chk::vec3(qe));
+            const uint64_t n = len >= 0.0f && len < 1.0e7f ? chk::segments(len) : ~uint64_t{0};
+            if (n > kamite::native::collision::kMaxSegments + 1u && call.dueAt == 0) // a checkpoint that comes due ends it
+                stepByte = 0u;
+            else if (n > kamite::native::collision::kMaxSegments)
+                g_collPlants |= len >= 0.0f ? kPlantSegments : kPlantWild;
+        }
+        g_ramA[sp + 0x20u] = g_ramB[sp + 0x20u] = static_cast<uint8_t>(stepByte);
+        g_chkStepped = stepByte != 0u;
+        const uint32_t pa = stepByte ? (a1 & ~0xFu) : a1, pe = stepByte ? (a2 & ~0xFu) : a2; // what the original reads
+        setGpr(ctx, 4, a1 | seg), setGpr(ctx, 5, a2 | seg);
+        setGpr(ctx, 6, outPoint ? (outPoint | seg) : 0u);
+        setGpr(ctx, 7, outNormal == spRaw - 0x250u ? outNormal : outNormal ? (outNormal | seg) : 0u);
+        setGpr(ctx, 8, mask), setGpr(ctx, 9, exclude), setGpr(ctx, 10, hits ? (hits | seg) : 0u);
+        setGpr(ctx, 11, static_cast<uint32_t>(g_rng() % 9u)); // capacity (t3: its low word)
+        if (!standard && apick == 0u && g_rng() % 2u) // the 64-bit guard compare: start as +0xE0 with other upper bits
+        {
+            const int64_t wide = static_cast<int64_t>(static_cast<int32_t>(a1 | seg)) ^ (int64_t{1} << 40);
+            std::memcpy(&ctx.r[4], &wide, 8);
+        }
+        // the polygons and solids the line reaches (its box's cells), as the probe's ledger has them; a start / end word
+        // past 2^61 (a segment of solidsSegment's can be: a normal it normalized under FTZ) is a wild input
+        float lo[3], hi[3], ps[3], pq[3];
+        for (uint32_t i = 0; i < 3u; ++i)
+        {
+            ps[i] = rdF(pa + 4u * i), pq[i] = rdF(pe + 4u * i);
+            lo[i] = std::min(ps[i], pq[i]), hi[i] = std::max(ps[i], pq[i]);
+            if (wildBits(rd32(pa + 4u * i)) || wildBits(rd32(pe + 4u * i)))
+                g_collPlants |= kPlantWild;
+        }
+        if (std::isfinite(lo[0] + lo[1] + lo[2] + hi[0] + hi[1] + hi[2]))
+            g_collPlants |= cellsPlants(s, lo, hi, ps, pq) | cornersOnSegment(ps, pq);
+        // stepped, a start the queries write (on the scroll's words, or an output over it) moves the line from segment to
+        // segment: anywhere in the room, so the ledger takes the whole room's polygons and any corner or vertex
+        auto over = [&](uint32_t at, uint32_t size) { return at != 0u && ((at & 0x1FFFFFFu) + size > pa) && ((at & 0x1FFFFFFu) < pa + 16u); };
+        if (stepByte && (((pa & 0x1FFFFFFu) - s < 0x1A0u) || over(sCount, 4u) || over(outCount, 4u) || over(outPoint, 12u) ||
+                         over(outNormal, 12u) || over(hits, 4u) || over(sList, 32u)))
+        {
+            for (uint32_t k = 0; k < g_room.nPoly; ++k)
+                g_collPlants |= polygonPlants(k);
+            g_collPlants |= solidsPlants() | kPlantAtVertex;
+        }
     }
     void setupSolids(const NativeFunction &fn, Call &call, bool wild, uint32_t base, uint32_t seg, bool standard = false)
     {
-        if (!isCollisionC3(fn.address))
+        const bool chkLine = fn.address == kChkLineAt; // C4: ChkLine on this setup (its draws only under chkLine)
+        if (!isCollisionC3(fn.address) && !chkLine)
             return;
         R5900Context &ctx = call.ctx;
         g_collPlants = 0;
         if (g_rng() % 4u) // guest calls / loops are checkpoints: most runs to the end
             call.dueAt = 0;
-        const bool query = fn.address == 0x12ED60u;
+        const bool query = fn.address == 0x12ED60u || chkLine;
         uint32_t w3;
         std::memcpy(&w3, reinterpret_cast<const uint8_t *>(&ctx.vu0_vf[0]) + 12, 4);
         const uint32_t pick = standard ? 15u : static_cast<uint32_t>(g_rng() % (query ? 32u : 16u)); // the plants: 0-12
-        const uint32_t window = query ? 0x3D0u : 0x2F0u;
+        const uint32_t window = chkLine ? 0x550u : query ? 0x3D0u : 0x2F0u;
         gridRoom(wild, standard);
+        g_solidsImageAt = g_room.scroll & ~0xFu; // the vectors' image starts here (C4: the tables' area)
+        if (chkLine)
+            chkScroll();
         g_collPlants = (w3 != 0x3F800000u ? static_cast<uint32_t>(kPlantVf0) : 0u) | (g_collPlants & kPlantDivide);
         const GridRoom &g = g_room;
         const uint32_t s = g.scroll;
@@ -5196,13 +5462,20 @@ namespace
         auto inFrame = [&](uint32_t at) { return (sp - 0x10u - 0x10u * static_cast<uint32_t>(g_rng() % (window / 0x10u))) | (at & 0xCu); };
         // an output in the window below the live frames (0x130700's own 0x160; 0x12ED60's 0xE0 and its callees' 0x160): the
         // original's write there must not hit a frame word it reads back (its loop variables, pointers, saved registers)
-        const uint32_t live = query ? 0xE0u + 0x160u : 0x160u;
+        const uint32_t live = chkLine ? 0x180u + 0xE0u + 0x160u : query ? 0xE0u + 0x160u : 0x160u;
         auto inDeepFrame = [&]() { return sp - live - 0x10u - 0x10u * static_cast<uint32_t>(g_rng() % ((window - live) / 0x10u)); };
         float st[3], en[3];
         solidsSegment(s, query, st, en);
         if (g.real && g_rng() % 8u == 0u) // the case's own last query
             for (uint32_t i = 0; i < 3u; ++i)
                 st[i] = rdF(s + 0xB0u + 4u * i), en[i] = rdF(s + 0xC0u + 4u * i);
+        uint32_t stepByte = 0u;
+        if (chkLine)
+        {
+            stepByte = (g_rng() % 2u) ? 0u : (g_rng() % 4u) ? 1u : static_cast<uint32_t>(1u + g_rng() % 255u);
+            if (stepByte || g_rng() % 4u == 0u)
+                chkSegment(s, st, en, standard);
+        }
         if (!standard && g_rng() % 5u == 0u && std::isfinite(st[0] + st[1] + st[2] + en[0] + en[1] + en[2]))
         {
             const bool none = g_solids.at.empty();
@@ -5261,7 +5534,9 @@ namespace
         }
         // func_0012ED60(scroll, start, end, outPoint, outNormal, mask, exclude, hits, [sp] capacity, outCount, the solids'
         // outputs, stepped)
-        const uint32_t so = out + 0x100u + 4u * static_cast<uint32_t>(g_rng() % 4u), eo = out + 0x140u + 4u * static_cast<uint32_t>(g_rng() % 4u);
+        uint32_t so = out + 0x100u + 4u * static_cast<uint32_t>(g_rng() % 4u), eo = out + 0x140u + 4u * static_cast<uint32_t>(g_rng() % 4u);
+        if (chkLine && stepByte && g_rng() % 4u) // stepped reads start / end by lqc2: aligned, the line is the one aimed at
+            so &= ~0xFu, eo &= ~0xFu;
         for (uint32_t i = 0; i < 4u; ++i)
             setU32(so + 4u * i, collW()), setU32(eo + 4u * i, collW());
         for (uint32_t i = 0; i < 3u; ++i)
@@ -5309,7 +5584,7 @@ namespace
         uint32_t spRaw;
         std::memcpy(&spRaw, &ctx.r[29], 4);
         if (npick == 2u)
-            outNormal = spRaw - 0xD0u; // the frame's own buffer (the same mirror as sp: the guard compares the words)
+            outNormal = spRaw - (chkLine ? 0x180u : 0u) - 0xD0u; // the frame's own buffer (the same mirror as sp: the guard compares the words)
         else if (npick == 3u && g_rng() % 4u == 0u)
             outNormal = s + 0x17Cu; // its y over the hit byte
         for (uint32_t i = 0; i < 8u; ++i)
@@ -5342,6 +5617,12 @@ namespace
         uint32_t exclude = (g_rng() % 3u) ? 0u : (g_rng() % 2u) ? 0x12Cu : static_cast<uint32_t>(g_rng() % 0x400u);
         if (g.nAttr && g_rng() % 10u == 0u)
             exclude = rd32(g.attrs + 16u * static_cast<uint32_t>(g_rng() % g.nAttr) + 4u);
+        if (chkLine)
+        {
+            chkLineCall(call, s, seg, sp, spRaw, standard, a1, a2, outPoint, outNormal, mask, exclude, hits, outCount, sList, sCap,
+                        sCount, stepByte, apick);
+            return;
+        }
         // the stack arguments (the caller's frame at sp: 64-bit slots, the low words read)
         randomBytes(sp, 0x30u);
         setU32(sp, static_cast<uint32_t>(g_rng() % 9u));
@@ -6821,6 +7102,62 @@ namespace
         }
         std::fclose(fs);
         std::printf("wrote %d collision C3 vectors to %s\n", solids, solidPath.c_str());
+
+        // Collision C4 (<path>.chk, ChkLine): whole calls in setupSolids' standard layout with the scroll at D_005CAE50,
+        // stepped or not (the schedule's edges but the bound), each record: 24 words (w[0] 0; w[1] 1 when the native took
+        // the call; w[2..9] a0..t3, w[10] / w[11] a0 / a1's upper words; w[12] VU0's status; w[13] the recompiled function's
+        // v0, w[14] its cycles; w[15] the image's guest address (the room's tables), w[16] sp, w[17] the frames' window),
+        // u32 the image's bytes (to the caller's stack words' end), the image before, the image after, the scroll's 0x1A0
+        // bytes before and after, the corner tables 0x41D600..6FF.
+        const std::string chkPath = std::string(path) + ".chk";
+        std::FILE *fchk = std::fopen(chkPath.c_str(), "wb");
+        int chks = 0, chkStepped = 0;
+        const kamite::native::NativeFunction *chkFn = nullptr;
+        for (const kamite::native::NativeFunction &f : g_natives)
+            if (f.address == kChkLineAt)
+                chkFn = &f;
+        for (int i = 0; chkFn && i < count / 2; ++i)
+        {
+            Call call;
+            R5900Context &ctx = call.ctx;
+            randomContext(ctx);
+            const uint32_t base = 0x10000u + 0x400u * static_cast<uint32_t>(g_rng() % 64u);
+            setupSolids(*chkFn, call, false, base, 0u, true);
+            setGpr(ctx, 31, 0x00123450u);
+            ctx.pc = kChkLineAt;
+            uint32_t w[24] = {};
+            for (int r = 4; r <= 11; ++r)
+                std::memcpy(&w[2 + r - 4], &ctx.r[r], 4);
+            std::memcpy(&w[10], reinterpret_cast<const uint8_t *>(&ctx.r[4]) + 4, 4);
+            std::memcpy(&w[11], reinterpret_cast<const uint8_t *>(&ctx.r[5]) + 4, 4);
+            w[12] = ctx.vu0_status;
+            std::memcpy(&w[16], &ctx.r[29], 4);
+            w[17] = 0x550u;
+            const uint32_t at = g_solidsImageAt, bytes = w[16] + 0x28u - at, sc = kamite::native::collision::kChkLineScroll;
+            w[15] = at;
+            std::vector<uint8_t> before(g_ramA + at, g_ramA + at + bytes), scrollBefore(g_ramA + sc, g_ramA + sc + 0x1A0u);
+            {
+                R5900Context nctx = ctx;
+                kamite::native::RealEnv env{g_ramB, g_rt};
+                w[1] = kamite::native::runNative(*chkFn, chkFn->runReal, env, &nctx) ? 1u : 0u;
+            }
+            g_dueAt = 0;
+            g_charged = 0;
+            ChkLine_0x131e10(g_ramA, &ctx, g_rt);
+            std::memcpy(&w[13], &ctx.r[2], 4);
+            w[14] = static_cast<uint32_t>(g_charged);
+            std::fwrite(w, 4, 24, fchk);
+            std::fwrite(&bytes, 4, 1, fchk);
+            std::fwrite(before.data(), 1, bytes, fchk);
+            std::fwrite(g_ramA + at, 1, bytes, fchk);
+            std::fwrite(scrollBefore.data(), 1, 0x1A0u, fchk);
+            std::fwrite(g_ramA + sc, 1, 0x1A0u, fchk);
+            std::fwrite(g_ramA + 0x41D600u, 1, 0x100u, fchk);
+            ++chks, chkStepped += g_chkStepped;
+            resetRam();
+        }
+        std::fclose(fchk);
+        std::printf("wrote %d collision C4 vectors (%d stepped) to %s\n", chks, chkStepped, chkPath.c_str());
     }
 }
 
@@ -7033,7 +7370,8 @@ int main(int argc, char **argv)
         {0x12F288u, &func_0012F288_0x12f288},    {0x12F4C8u, &func_0012F4C8_0x12f4c8},
         {0x12F600u, &func_0012F600_0x12f600},    {0x12F750u, &func_0012F750_0x12f750},
         {0x136030u, &func_00136030_0x136030},    {0x136458u, &func_00136458_0x136458},
-        {0x130700u, &func_00130700_0x130700},    {0x12ED60u, &func_0012ED60_0x12ed60}};
+        {0x130700u, &func_00130700_0x130700},    {0x12ED60u, &func_0012ED60_0x12ed60},
+        {0x131E10u, &ChkLine_0x131e10}};
     g_callees.push_back({0x151368u, &func_00151368_0x151368}); // callees only (no native)
     g_callees.push_back({0x309C30u, &Tim2CalcBufWidth_0x309c30});
     g_callees.push_back({0x31DE10u, &ps2___muldi3_0x31de10});
@@ -7199,7 +7537,7 @@ int main(int argc, char **argv)
                                 0x150138u, 0x1501D0u, 0x156D70u, 0x15A6A0u, 0x149EB8u, 0x14A038u, 0x158CD0u,
                                 0x159AD0u, 0x1599B0u, 0x159DA0u, 0x158328u, 0x1F8140u, 0x147C88u, 0x148160u,
                                 0x15ABA0u, 0x153808u, 0x153158u, 0x135EC8u, 0x1361A0u, 0x1365B8u, 0x12F288u,
-                                0x12F4C8u, 0x12F750u, 0x136458u, 0x136030u, 0x130700u, 0x12ED60u})
+                                0x12F4C8u, 0x12F750u, 0x136458u, 0x136030u, 0x130700u, 0x12ED60u, 0x131E10u})
             if (fn.address == caller && !overridden(fn))
                 checkInvisible(fn, recompiledOf(fn), calls / 4);
     g_nestedCalls = false;

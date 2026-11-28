@@ -832,19 +832,36 @@ namespace kamite::native::collision
     // capacity, +8 outCount, +0x10 / +0x18 / +0x20 the solids' outputs, byte +0x28 stepped). v0 = the hit byte +0x180.
     // The callees run inline: the thunk 0x101E28 + capVu0Length (two calls), gridRange, clearRange, polygonTest per
     // listed polygon, solidsTest.
-    template <class M>
-    inline uint32_t queryTest(M &m, Vec4 vf0, uint16_t status, uint32_t s, uint64_t a1, uint64_t a2, uint32_t outPoint,
-                              uint32_t outNormal, uint32_t mask, uint32_t exclude, uint32_t hits, uint32_t sp)
+    // Where func_0012ED60's own arguments come from: its caller's frame read through m (its own native: the start / end
+    // words at a1 / a2, the stack words at sp, in the asm's order), or values ChkLine put in its own frame (held: a read
+    // there would be in the fused native's window).
+    struct QueryArgs
     {
-        const uint32_t stepped = m.lbu(sp + 0x28u);
+        uint32_t sp;              // 0x12ED60's entry sp (its frame buffer for the outNormal guard: sp - 0xD0)
+        bool stackHeld = false;   // the stack words are stack[]: +0 capacity, +8 outCount, +0x10 / +0x18 / +0x20 the
+        uint32_t stack[6] = {};   //   solids' outputs, [5] the stepped byte (+0x28)
+        bool vectorsHeld = false; // start / end are the words start[] / end[] (ChkLine's segment)
+        uint32_t start[3] = {}, end[3] = {};
+    };
+    template <class M>
+    inline uint32_t queryBody(M &m, Vec4 vf0, uint16_t status, uint32_t s, uint64_t a1, uint64_t a2, uint32_t outPoint,
+                              uint32_t outNormal, uint32_t mask, uint32_t exclude, uint32_t hits, const QueryArgs &q)
+    {
+        const uint32_t sp = q.sp;
+        auto stackWord = [&](uint32_t off) { return q.stackHeld ? q.stack[off / 8u] : m.lw(sp + off); };
+        auto startWord = [&](uint32_t i) { return q.vectorsHeld ? q.start[i] : m.lw(static_cast<uint32_t>(a1) + 4u * i); };
+        auto endWord = [&](uint32_t i) { return q.vectorsHeld ? q.end[i] : m.lw(static_cast<uint32_t>(a2) + 4u * i); };
+        const uint32_t stepped = q.stackHeld ? q.stack[5] : m.lbu(sp + 0x28u);
         if (m.lw(s) == 0u || !m.ok)
             return 0u;
-        // 1. start into +0xE0 and +0xB0, end into +0xF0 and +0xC0 (word by word)
+        // 1. start into +0xE0 and +0xB0, end into +0xF0 and +0xC0 (word by word: lwc1, swc1 per word, as copyXyz)
         if (a1 != signExtend(s + 0xE0u))
-            copyXyz(m, s + 0xE0u, static_cast<uint32_t>(a1));
+            for (uint32_t i = 0; i < 3u; ++i)
+                m.sw(s + 0xE0u + 4u * i, startWord(i));
         copyXyz(m, s + 0xB0u, s + 0xE0u);
         if (a2 != signExtend(s + 0xF0u))
-            copyXyz(m, s + 0xF0u, static_cast<uint32_t>(a2));
+            for (uint32_t i = 0; i < 3u; ++i)
+                m.sw(s + 0xF0u + 4u * i, endWord(i));
         copyXyz(m, s + 0xC0u, s + 0xF0u);
         // 2. dir +0xD0 = (+0xC0 - +0xB0) * (1 / |..|) (the thunk and capVu0Length: 0 < length, else (0, 0, 0))
         {
@@ -864,9 +881,8 @@ namespace kamite::native::collision
         // 3. the query state; |start - end|^2 from the argument pointers (read after the copies)
         m.sw(s + 0x174u, mask);
         {
-            const uint32_t ps = static_cast<uint32_t>(a1), pe = static_cast<uint32_t>(a2);
-            const float ex = lwc1(m, pe), sx = lwc1(m, ps), sy = lwc1(m, ps + 4u), ey = lwc1(m, pe + 4u);
-            const float sz = lwc1(m, ps + 8u), ez = lwc1(m, pe + 8u);
+            const float ex = bitsFloat(endWord(0u)), sx = bitsFloat(startWord(0u)), sy = bitsFloat(startWord(1u));
+            const float ey = bitsFloat(endWord(1u)), sz = bitsFloat(startWord(2u)), ez = bitsFloat(endWord(2u));
             Exact x;
             const float dx = x.sub(sx, ex), dy = x.sub(sy, ey), dz = x.sub(sz, ez);
             const float d2 = x.add(x.add(x.mul(dx, dx), x.mul(dy, dy)), x.mul(dz, dz));
@@ -880,7 +896,7 @@ namespace kamite::native::collision
             m.sw(s + 0x178u, exclude);
             m.sw(s + 0x17Cu, 0u);
             m.sb(s + 0x180u, 0u);
-            m.sw(s + 0x140u, m.lw(sp));
+            m.sw(s + 0x140u, stackWord(0u));
             m.sw(s + 0x188u, floatBits(d2));
             m.sw(s + 0x184u, floatBits(d2));
         }
@@ -990,7 +1006,7 @@ namespace kamite::native::collision
             return 0u;
         // 7. func_00130700(s, the solids' outputs)
         {
-            const uint32_t l = m.lw(sp + 0x10u), c = m.lw(sp + 0x18u), n = m.lw(sp + 0x20u);
+            const uint32_t l = stackWord(0x10u), c = stackWord(0x18u), n = stackWord(0x20u);
             m.call();
             solidsTest(m, vf0, status, s, l, c, n);
             if (!m.ok)
@@ -1036,9 +1052,163 @@ namespace kamite::native::collision
                 m.sw(outNormal + 4u, ny);
             }
         }
-        const uint32_t outCount = m.lw(sp + 8u);
+        const uint32_t outCount = stackWord(8u);
         if (outCount != 0u)
             m.sw(outCount, m.lw(s + 0x17Cu));
         return m.lbu(s + 0x180u);
+    }
+    template <class M>
+    inline uint32_t queryTest(M &m, Vec4 vf0, uint16_t status, uint32_t s, uint64_t a1, uint64_t a2, uint32_t outPoint,
+                              uint32_t outNormal, uint32_t mask, uint32_t exclude, uint32_t hits, uint32_t sp)
+    {
+        QueryArgs q;
+        q.sp = sp;
+        return queryBody(m, vf0, status, s, a1, a2, outPoint, outNormal, mask, exclude, hits, q);
+    }
+
+    // ---- ChkLine 0x131E10 (asm): a line query on D_005CAE50, whole or in steps (claude/rung4-collision-map.md "C4") -----
+    // Stepped (the caller's byte +0x20): segments of 8 / len of the line (step clamped to 1), each overlapping the last by
+    // 1% of a step, until a hit or the segment that ends at 1. The schedule's FPU ops in the asm's order:
+    //   chkLineStep: step = 8 / len (div.s); 1 < step -> 1.0; step <= 0 -> none (false)
+    //   chkLineNext: after a miss of [f22, f20]: 1 <= f20 -> the end (false); else f22 = (f22 + step) - step / 100,
+    //                f20 = f22 + step, 1 < f20 -> 1.0
+    constexpr uint32_t kChkLineScroll = 0x5CAE50u;
+    // the segments a native walks: 4,096 (a 32 km line; the rooms need 43 at most, a line past ~1e8 never ends in the
+    // original: f22 stalls); past it a decline. Near 4,096 each count is reachable (near 65,536 the count jumps by ~60 a
+    // length ulp: no exact bound test there).
+    constexpr uint64_t kMaxSegments = 4096u;
+    inline bool chkLineStep(Exact &x, float len, float &step)
+    {
+        step = x.div(bitsFloat(0x41000000u), len);
+        if (lessThan(motion::one(), step))
+            step = motion::one();
+        else if (lessEqual(step, 0.0f))
+            return false;
+        return true;
+    }
+    inline bool chkLineNext(Exact &x, float step, float &f22, float &f20)
+    {
+        if (lessEqual(motion::one(), f20))
+            return false;
+        const float q = x.div(step, bitsFloat(0x42C80000u));
+        f22 = x.sub(x.add(f22, step), q);
+        f20 = x.add(f22, step);
+        if (lessThan(motion::one(), f20))
+            f20 = motion::one();
+        return true;
+    }
+    // a point of the line: start.xyz + dir.xyz * (len * f) (mul.s, then vmulx.xyz and vadd.xyz)
+    inline Vec4 chkLinePoint(Exact &x, Vec4 start, Vec4 dir, float len, float f)
+    {
+        const float k = x.mul(len, f);
+        return x.xyz(blend<7>(start, add(start, blend<7>(dir, mul(dir, splat(k))))));
+    }
+    // a0 / a1: start / end (the argument registers, 64 bits: not stepped they reach 0x12ED60's beq guards as they are);
+    // outPoint, outNormal, mask, exclude, hits, capacity (t3's low word); sp: the entry sp (the caller's words +0 outCount,
+    // +8 / +0x10 / +0x18 the solids' outputs, byte +0x20 stepped). ChkLine's own frame (0x180 below sp) holds 0x12ED60's
+    // arguments: they go to queryBody as values. v0.
+    template <class M>
+    inline uint32_t chkLineTest(M &m, Vec4 vf0, uint16_t status, uint64_t a0, uint64_t a1, uint32_t outPoint,
+                                uint32_t outNormal, uint32_t mask, uint32_t exclude, uint32_t hits, uint32_t capacity, uint32_t sp)
+    {
+        const uint32_t stepped = m.lbu(sp + 0x20u);
+        QueryArgs q;
+        q.sp = sp - 0x180u;
+        q.stackHeld = true;
+        q.stack[0] = capacity;
+        auto callerWords = [&]() {
+            for (uint32_t k = 0; k < 4u; ++k)
+                q.stack[1u + k] = m.lw(sp + 8u * k);
+        };
+        if (!m.ok)
+            return 0u;
+        if (stepped == 0u)
+        {
+            callerWords();
+            q.stack[5] = 0u;
+            if (!m.ok)
+                return 0u;
+            m.call();
+            return queryBody(m, vf0, status, kChkLineScroll, a0, a1, outPoint, outNormal, mask, exclude, hits, q);
+        }
+        const uint32_t ps = static_cast<uint32_t>(a0), pe = static_cast<uint32_t>(a1);
+        // 1. len = capVu0Length(end - start) (its check: xyz below 2^62); the vf0 clear loop
+        const Vec4 end0 = m.lq(pe), start0 = m.lq(ps); // lqc2 [s0], then [s1]
+        Vec4 d = subXyz(end0, start0);
+        if (!m.ok || !libvu0::finiteXyz(d))
+        {
+            m.ok = false;
+            return 0u;
+        }
+        const libvu0::LengthResult l = libvu0::length(vf0, d, status);
+        const float len = lane<0>(l.vf4);
+        status = l.status;
+        m.call();
+        m.loop();
+        // 2. dir: the thunk + capVu0Length on d again, 0 < length -> d.xyz / length (w d's), else vf0
+        Vec4 dir;
+        {
+            const Vec4 end1 = m.lq(pe), start1 = m.lq(ps);
+            d = subXyz(end1, start1);
+            m.call(), m.call();
+            Exact x;
+            if (!m.ok || !motion::ikNormalize(x, d, dir) || !x.ok)
+            {
+                m.ok = false;
+                return 0u;
+            }
+        }
+        // 3. the schedule
+        if (equal(len, 0.0f))
+            return 0u;
+        Exact x;
+        float step = 0.0f;
+        const bool any = chkLineStep(x, len, step);
+        if (!x.ok)
+        {
+            m.ok = false;
+            return 0u;
+        }
+        if (!any)
+            return 0u;
+        float f22 = 0.0f, f20 = step;
+        q.stack[5] = stepped;
+        q.vectorsHeld = true;
+        const uint64_t frameS = signExtend(sp - 0x180u + 0x30u), frameE = signExtend(sp - 0x180u + 0x40u);
+        for (uint64_t segments = 0;; ++segments)
+        {
+            if (segments >= kMaxSegments)
+            {
+                m.ok = false;
+                return 0u;
+            }
+            // 4. the segment [f22, f20] from start (re-read for each point), the caller's words re-read, the query
+            const Vec4 sPoint = chkLinePoint(x, m.lq(ps), dir, len, f22);
+            const Vec4 ePoint = chkLinePoint(x, m.lq(ps), dir, len, f20); // start read again
+            callerWords();
+            if (!x.ok || !m.ok)
+            {
+                m.ok = false;
+                return 0u;
+            }
+            q.start[0] = laneBits<0>(sPoint), q.start[1] = laneBits<1>(sPoint), q.start[2] = laneBits<2>(sPoint);
+            q.end[0] = laneBits<0>(ePoint), q.end[1] = laneBits<1>(ePoint), q.end[2] = laneBits<2>(ePoint);
+            m.call();
+            const uint32_t r = queryBody(m, vf0, status, kChkLineScroll, frameS, frameE, outPoint, outNormal, mask, exclude,
+                                         hits, q);
+            if (!m.ok)
+                return 0u;
+            // 5. a hit -> 1; the segment that ended at 1 -> 0; else the next (a loop)
+            if (r != 0u)
+                return 1u;
+            if (!chkLineNext(x, step, f22, f20))
+                return 0u;
+            if (!x.ok)
+            {
+                m.ok = false;
+                return 0u;
+            }
+            m.loop();
+        }
     }
 }

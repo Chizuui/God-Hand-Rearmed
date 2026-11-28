@@ -982,10 +982,123 @@ int main(int argc, char **argv)
     bad += solidBad;
     std::printf("collision C3: solids %d, query %d vectors (%d declined), %d differ\n", solidCount[0], solidCount[1],
                 solidDeclined, solidBad);
+
+    // Collision C4 (<vectors>.chk, ChkLine: whole calls, 24 words + the image, the scroll D_005CAE50's 0x1A0 bytes and the
+    // corner tables; shadow_test's writer has the layout). chkLineTest on ChkMem: the scroll block, the corner tables, else
+    // the image; the frames' window below sp is not compared.
+    struct ChkMem
+    {
+        SolidMem solid;
+        std::vector<uint8_t> &scroll;
+        bool ok = true;
+        static bool inScroll(uint32_t a, uint32_t n)
+        {
+            const uint32_t o = (a & 0x1FFFFFFu) - collision::kChkLineScroll;
+            return o < 0x1A0u && o + n <= 0x1A0u;
+        }
+        uint32_t get(uint32_t a, uint32_t n) // n bytes of the scroll block (aligned for its width, else a decline)
+        {
+            uint32_t v = 0;
+            if ((a & (n - 1u)) != 0u)
+                ok = false;
+            else
+                std::memcpy(&v, scroll.data() + ((a & 0x1FFFFFFu) - collision::kChkLineScroll), n);
+            return v;
+        }
+        void put(uint32_t a, uint32_t v, uint32_t n)
+        {
+            if ((a & (n - 1u)) != 0u)
+                ok = false;
+            else
+                std::memcpy(scroll.data() + ((a & 0x1FFFFFFu) - collision::kChkLineScroll), &v, n);
+        }
+        void sync() { ok = ok && solid.ok; }
+        uint32_t lw(uint32_t a)
+        {
+            if (inScroll(a, 4u))
+                return get(a, 4u);
+            const uint32_t v = solid.lw(a);
+            sync();
+            return v;
+        }
+        uint32_t lhu(uint32_t a)
+        {
+            if (inScroll(a, 2u))
+                return get(a, 2u);
+            const uint32_t v = solid.lhu(a);
+            sync();
+            return v;
+        }
+        uint32_t lbu(uint32_t a)
+        {
+            if (inScroll(a, 1u))
+                return get(a, 1u);
+            const uint32_t v = solid.lbu(a);
+            sync();
+            return v;
+        }
+        Vec4 lq(uint32_t a)
+        {
+            if (inScroll(a & ~0xFu, 16u))
+            {
+                Vec4 v;
+                std::memcpy(&v, scroll.data() + (((a & ~0xFu) & 0x1FFFFFFu) - collision::kChkLineScroll), 16);
+                return v;
+            }
+            const Vec4 v = solid.lq(a);
+            sync();
+            return v;
+        }
+        void sw(uint32_t a, uint32_t v) { inScroll(a, 4u) ? put(a, v, 4u) : (solid.sw(a, v), sync()); }
+        void sb(uint32_t a, uint32_t v) { inScroll(a, 1u) ? put(a, v & 0xFFu, 1u) : (solid.sb(a, v), sync()); }
+        void sq(uint32_t a, Vec4 v)
+        {
+            if (inScroll(a & ~0xFu, 16u))
+                std::memcpy(scroll.data() + (((a & ~0xFu) & 0x1FFFFFFu) - collision::kChkLineScroll), &v, 16);
+            else
+                solid.sq(a, v), sync();
+        }
+        void call() { solid.call(); }
+        void loop() { solid.loop(); }
+    };
+    int chkCount = 0, chkBad = 0, chkDeclined = 0;
+    if (std::FILE *o = std::fopen((std::string(argv[1]) + ".chk").c_str(), "rb"))
+    {
+        uint32_t w[24], bytes;
+        const Vec4 vf0 = bitsOf(0u, 0u, 0u, 0x3F800000u);
+        while (std::fread(w, 4, 24, o) == 24 && std::fread(&bytes, 4, 1, o) == 1)
+        {
+            std::vector<uint8_t> img(bytes), after(bytes), scroll(0x1A0u), scrollAfter(0x1A0u), tables(0x100u);
+            if (std::fread(img.data(), 1, bytes, o) != bytes || std::fread(after.data(), 1, bytes, o) != bytes ||
+                std::fread(scroll.data(), 1, 0x1A0u, o) != 0x1A0u || std::fread(scrollAfter.data(), 1, 0x1A0u, o) != 0x1A0u ||
+                std::fread(tables.data(), 1, 0x100u, o) != 0x100u)
+                break;
+            ChkMem m{SolidMem{ImageMem{img, w[15]}, tables}, scroll};
+            const uint32_t v0 = collision::chkLineTest(m, vf0, static_cast<uint16_t>(w[12]), (uint64_t{w[10]} << 32) | w[2],
+                                                       (uint64_t{w[11]} << 32) | w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[16]);
+            if (m.ok != (w[1] == 1u) && ++chkBad <= 5)
+                std::printf("chk vector: the check %s, the native %s\n", m.ok ? "ran" : "declined", w[1] ? "ran" : "declined");
+            if (!m.ok)
+            {
+                ++chkDeclined;
+                continue;
+            }
+            ++chkCount;
+            const uint32_t frame = (w[16] - w[17]) - w[15];
+            std::memcpy(img.data() + frame, after.data() + frame, w[17]);
+            const uint32_t cycles = 8u * m.solid.calls + 32u * m.solid.loops;
+            if ((img != after || scroll != scrollAfter || v0 != w[13] || cycles != w[14]) && ++chkBad <= 5)
+                std::printf("chk vector differs: image %s, scroll %s, v0 %u / %u, cycles %u / %u\n", img == after ? "same" : "differs",
+                            scroll == scrollAfter ? "same" : "differs", v0, w[13], cycles, w[14]);
+        }
+        std::fclose(o);
+    }
+    bad += chkBad;
+    std::printf("collision C4: ChkLine %d vectors (%d declined), %d differ\n", chkCount, chkDeclined, chkBad);
     std::printf("%s: %d vectors, %d differ; RotMatrix %d vectors, %d differ; batch 1 maths %d vectors, %d differ; batch 2 "
                 "maths %d vectors, %d differ; motion %d vectors, %d differ; blend %d vectors, %d differ; twist %d vectors, "
                 "%d differ; track %d vectors, %d differ; decode %d vectors (%d declined), %d differ\n", path, count,
-                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad, rotCount, rotBad,
+                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad, rotCount, rotBad,
                 opsCount, opsBad, b2Count, b2Bad, motionCount, motionBad, blendCount, blendBad, twistCount, twistBad,
                 trackCount, trackBad, decodeCount, decodeDeclined, decodeBad);
     return bad ? 1 : 0;

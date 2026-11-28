@@ -52,7 +52,7 @@ with kamite/git_commit.h):
        func_00133948_0x133948 func_00133408_0x133408 func_00135EC8_0x135ec8 func_001361A0_0x1361a0
        HitProbe_probeHitPoint_0x1365b8 func_0012F288_0x12f288 func_0012F4C8_0x12f4c8 func_0012F600_0x12f600
        func_0012F750_0x12f750 func_00136030_0x136030 func_00136458_0x136458 func_00130700_0x130700
-       func_0012ED60_0x12ed60"
+       func_0012ED60_0x12ed60 ChkLine_0x131e10"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
@@ -341,3 +341,22 @@ arguments sit at the entry sp (the caller's frame). `<vectors>.solid` (whole cal
 solids, the outputs, then the stack 0x400 + the window past them; the image and the corner tables; the native's own
 decision in w[1]) runs in libvu0_check through the same bodies.
 
+## Rung 4: collision C4, ChkLine (Nov 28)
+
+ChkLine 0x131E10 fused (claude/rung4-collision-map.md "C4"): the line query on D_005CAE50, whole (one func_0012ED60) or
+stepped (the caller's byte +0x20: capVu0Length and the thunk, then segments of 8 / len of the line overlapping by 1% of
+a step, each a func_0012ED60 query, until a hit or the segment that ends at 1). collision_core.h's chkLineTest on
+GridMem runs 0x12ED60's body (queryBody) per segment with the arguments ChkLine keeps in its own frame passed as values
+(QueryArgs: the segment's words, the outgoing stack words, the stepped byte; queryTest is 0x12ED60's own reads); the
+schedule's FPU ops are chkLineStep / chkLineNext, which the setups use too. 4,096 segments at most (a 32 km line; past it
+a decline: near 65,536 the count jumps by ~60 a length ulp, near 4,096 each count is reachable). shadow_test's
+setupSolids takes ChkLine (the scroll moved to D_005CAE50, kRegions has it) with ChkLine's arguments (the caller's stack:
+outCount, the solids' outputs, byte +0x20 stepped) and, stepped, the schedule's edges (chkSegment): zero lengths and
+squares that underflow, lengths at and around each segment count's boundary (len 8 = the cap), hits in two segments'
+overlap (aimed back from a face or polygon: at a segment's end, the next one's start, between), room-scale lines, the
+bound (4,096 compared, 4,097 declined) on a line that misses the grid, outputs over what ChkLine re-reads per segment (the
+caller's words, start). A stepped line the original would not end (a garbage or wild length) is set up only with a
+checkpoint due (the original stops there); a stepped start / end in the window goes below ChkLine's own frame (its
+prologue's saves would be the original's input). `<vectors>.chk` (whole calls in setupSolids' standard layout: the
+room's image, the scroll's 0x1A0 bytes, the corner tables; the native's own decision in w[1]) runs in libvu0_check
+through chkLineTest.
