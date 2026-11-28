@@ -1,0 +1,243 @@
+// Mouse in the game's sub screens beyond the pause menu (menu_screens.h; K, Nov 28; claude/menu-mouse.md "Screens").
+#include "kamite/menu_screens.h"
+
+#include "kamite/function_hooks.h"
+#include "kamite/game_layout.h"
+#include "kamite/log.h"
+#include "kamite/menu_mouse.h"
+#include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
+#include "runtime/ps2_memory.h" // PS2_RAM_MASK
+
+#include <array>
+#include <cmath>
+#include <cstring>
+
+namespace kamite::menu_screens
+{
+    namespace
+    {
+        namespace ent = game::IDBaseEnt;
+        namespace idb = game::IDBase;
+        constexpr uint32_t kSePlay = 0x2CB8A0u;  // (0x5FEE00, 0, id, -1, -1, 0, 0): the menus' sound calls
+        constexpr uint32_t kSeManager = 0x5FEE00u;
+        constexpr uint16_t kSeMove = 0x15Fu;     // what the screens' own up / down / left / right play
+
+        uint8_t *g_ram = nullptr;
+        uint8_t *at(uint32_t a) { return g_ram + (a & PS2_RAM_MASK); }
+        uint32_t rd32(uint32_t a)
+        {
+            uint32_t v;
+            std::memcpy(&v, at(a), 4);
+            return v;
+        }
+        float rdf(uint32_t a)
+        {
+            float v;
+            std::memcpy(&v, at(a), 4);
+            return v;
+        }
+        bool valid(uint32_t a, uint32_t bytes = 4u) { return a >= 0x100000u && a + bytes <= PS2_RDRAM_SIZE; }
+
+        // A guest function run to its end on a copy of the registers (as options_screen.cpp's).
+        void sound(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint16_t id)
+        {
+            if (!runtime || !runtime->hasFunction(kSePlay))
+                return;
+            PS2Runtime::RecompiledFunction fn = runtime->lookupFunction(kSePlay);
+            if (!fn)
+                return;
+            const R5900Context saved = *ctx;
+            const uint32_t args[] = {kSeManager, 0u, id, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u};
+            for (int i = 0; i < 7; ++i)
+                SET_GPR_U32(ctx, 4 + i, args[i]);
+            ctx->pc = kSePlay;
+            runtime->eeScheduler().beginHostCall();
+            fn(rdram, ctx, runtime);
+            runtime->eeScheduler().endHostCall();
+            *ctx = saved;
+        }
+
+        // One item: the cursor value it is, and the layout entries (indices) whose drawn extents make it.
+        constexpr int kItemEntries = 6, kItems = 8;
+        struct Item
+        {
+            int value;
+            int entries[kItemEntries]; // -1 ends the list
+        };
+        struct Screen
+        {
+            const char *name;
+            uint32_t move;
+            bool (*active)(uint32_t self); // the state the items take the mouse in
+            uint32_t cursor;               // the cursor field
+            int width;                     // 1 (signed byte) or 2 (signed halfword)
+            bool allDrawn;                 // only while every item is drawn (a layout variant not seen in the dumps: off)
+            int itemCount;
+            Item items[kItems];
+            uint32_t layout = 0u;          // the items' cIDBase: the screen object + this
+            int (*limit)(uint32_t self) = nullptr; // values from this up are no items (a list's rows past its end)
+        };
+
+        // The stage-clear map (cSubScrMap, kind 3, vtable 0x41F5E0; K's F6 dump 8). Its move 0x164140 runs mode +0x64
+        // (0 func_001641B8, 1 func_00164238, 2 / 3 func_001643F8): 1 is the list, only while +0x5B == 2 and +0x5C ==
+        // +0x5B; up / down on the repeat word move +0x130
+        // (halfword, 0..3 wrapping) with 0x15F, OK 0x15E sets +0x60 = -1 and acts on it. Rows: entries 30..33 (y 197 /
+        // 241 / 285 / 331, x 344..484), 0..3 top down. Only while all four are drawn (the dump's variant).
+        bool mapActive(uint32_t self)
+        {
+            return *at(self + 0x64u) == 1u && static_cast<int8_t>(*at(self + 0x5Bu)) == 2 && static_cast<int8_t>(*at(self + 0x5Cu)) == 2;
+        }
+        // The shop's entrance (cSubScrShopEntrance, kind 8, vtable 0x41FC60; dump 11). Its move 0x1682C8, in state +0x5A
+        // == 1: +0x91 (signed byte) 0 the left choice, 1 the right one (left / right on the trigger word, from either), -1
+        // the bottom one (down; up from it goes to 0), each with 0x15F; OK 0x15E: -1 leaves (+0x5A = 2), 0 / 1 enter (+0x60
+        // = 7). Left: entries 4-6 (its frame), 8, 11; right: 7, 10; bottom: 9, 12.
+        bool entranceActive(uint32_t self) { return *at(self + 0x5Au) == 1u; }
+        // The shop (cSubScrShopMain, kind 7, vtable 0x41FDF8; dumps 12-15). Its move 0x16AE38 runs state +0x5A (jump table
+        // 0x41FD90); states 3 / 4 / 5 call func_0016B1F8 with the list's length (the word at 0x5FEC68, +0x202, +0x204), which
+        // in sub-state +0x5B == 1 moves the row +0x1D2 (halfword, 0..5 on screen) on up / down with 0x15F, scrolling +0x1D0
+        // past the ends (left / right page). The list is its own cIDBase at +0xD0 (cIDBase_trans a0 = s4 + 0xD0 at
+        // 0x16ADF8); its rows are entries 25..30 (x 23.5..318.5, y 151.5 / 184.5 ... 316.5), the rows past the list's end
+        // no items.
+        bool shopListActive(uint32_t self)
+        {
+            const uint8_t state = *at(self + 0x5Au);
+            return state >= 3u && state <= 5u && static_cast<int8_t>(*at(self + 0x5Bu)) == 1;
+        }
+        int shopListRows(uint32_t self)
+        {
+            const uint8_t state = *at(self + 0x5Au);
+            int16_t half;
+            int32_t length = 0;
+            if (state == 3u)
+                length = static_cast<int32_t>(rd32(0x005FEC68u));
+            else
+            {
+                std::memcpy(&half, at(self + (state == 4u ? 0x202u : 0x204u)), 2);
+                length = half;
+            }
+            int16_t top;
+            std::memcpy(&top, at(self + 0x1D0u), 2);
+            return length - top;
+        }
+
+        const Screen kScreens[] = {
+            {"stage-clear map", 0x00164140u, &mapActive, 0x130u, 2, true, 4,
+             {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}},
+            {"shop entrance", 0x001682C8u, &entranceActive, 0x91u, 1, false, 3,
+             {{0, {4, 5, 6, 8, 11, -1}}, {1, {7, 10, -1}}, {-1, {9, 12, -1}}}},
+            {"shop list", 0x0016AE38u, &shopListActive, 0x1D2u, 2, false, 6,
+             {{0, {25, -1}}, {1, {26, -1}}, {2, {27, -1}}, {3, {28, -1}}, {4, {29, -1}}, {5, {30, -1}}}, 0xD0u, &shopListRows},
+        };
+        constexpr int kScreenCount = static_cast<int>(sizeof(kScreens) / sizeof(kScreens[0]));
+        GuestFunction g_original[kScreenCount] = {};
+
+        void hover(int n, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t self)
+        {
+            const Screen &s = kScreens[n];
+            if (!s.active(self))
+                return;
+            const uint32_t layout = self + s.layout;
+            const uint32_t entries = rd32(layout + idb::kEnt) & PS2_RAM_MASK;
+            const int32_t count = static_cast<int32_t>(rd32(layout + idb::kEntNum));
+            if (!valid(entries) || count <= 0 || count > 512)
+                return;
+            const int limit = s.limit ? s.limit(self) : 1 << 30;
+            // Every entry of the items measured (menu_mouse keeps each one's last drawn extent).
+            uint32_t watched[24];
+            int w = 0;
+            for (int i = 0; i < s.itemCount; ++i)
+                for (int k = 0; k < kItemEntries && s.items[i].entries[k] >= 0; ++k)
+                    if (s.items[i].entries[k] < count && w < 24)
+                        watched[w++] = entries + ent::kSize * static_cast<uint32_t>(s.items[i].entries[k]);
+            menu_mouse::watch(watched, w);
+            std::array<menu_mouse::Rect, kItems> rects{};
+            std::array<int, kItems> values{};
+            int n_items = 0;
+            for (int i = 0; i < s.itemCount; ++i)
+            {
+                const Item &item = s.items[i];
+                if (item.value >= limit)
+                    continue;
+                menu_mouse::Rect r{1e9f, 1e9f, -1e9f, -1e9f};
+                bool any = false, hidden = false;
+                for (int k = 0; k < kItemEntries && item.entries[k] >= 0; ++k)
+                {
+                    const int index = item.entries[k];
+                    if (index >= count)
+                        continue;
+                    const uint32_t e = entries + ent::kSize * static_cast<uint32_t>(index);
+                    menu_mouse::Rect rel;
+                    if ((rd32(e + ent::kFlags) & game::kIdentFlagNoDraw) != 0u || !menu_mouse::drawn(e, rel))
+                    {
+                        hidden = true;
+                        continue;
+                    }
+                    const float dx = rdf(e + ent::kDrawX), dy = rdf(e + ent::kDrawY);
+                    if (!std::isfinite(dx) || !std::isfinite(dy))
+                        continue;
+                    r = {std::fmin(r.x0, dx + rel.x0), std::fmin(r.y0, dy + rel.y0), std::fmax(r.x1, dx + rel.x1), std::fmax(r.y1, dy + rel.y1)};
+                    any = true;
+                }
+                if (s.allDrawn && hidden)
+                {
+                    menu_mouse::hover(rdram, nullptr, 0); // the input side stays on (right click, wheel), no items
+                    return;
+                }
+                if (any && n_items < kItems)
+                {
+                    rects[static_cast<size_t>(n_items)] = r;
+                    values[static_cast<size_t>(n_items)] = item.value;
+                    ++n_items;
+                }
+            }
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects.data(), n_items);
+            if (!h.take || h.item < 0)
+                return;
+            const int value = values[static_cast<size_t>(h.item)];
+            const int now = s.width == 2 ? static_cast<int16_t>(rd32(self + s.cursor) & 0xFFFFu) : static_cast<int8_t>(*at(self + s.cursor));
+            if (value == now)
+                return;
+            if (s.width == 2)
+            {
+                const int16_t v = static_cast<int16_t>(value);
+                std::memcpy(at(self + s.cursor), &v, 2);
+            }
+            else
+                *at(self + s.cursor) = static_cast<uint8_t>(static_cast<int8_t>(value));
+            sound(rdram, ctx, runtime, kSeMove);
+        }
+
+        template <int N>
+        void moveHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (valid(self, 0x210u))
+                hover(N, rdram, ctx, runtime, self); // before the move reads its cursor: a click confirms the item under it
+            g_original[N](rdram, ctx, runtime);
+        }
+
+        template <int N>
+        void hookAll(PS2Runtime &runtime)
+        {
+            if constexpr (N < kScreenCount)
+            {
+                const Screen &s = kScreens[N];
+                if (runtime.hasFunction(s.move) && (g_original[N] = runtime.lookupFunction(s.move)) &&
+                    FunctionHooks::instance().replace(s.move, std::string(s.name) + " move (menu mouse)", &moveHook<N>,
+                                                      ReplacementStatus::Native, "the mouse in the game's menus"))
+                    KM_INFO(Input, "menu mouse: " << s.name << " hooked");
+                else
+                    KM_WARN(Input, "menu mouse: " << s.name << " move 0x" << std::hex << s.move << " not hooked");
+                hookAll<N + 1>(runtime);
+            }
+        }
+    }
+
+    void install(PS2Runtime &runtime)
+    {
+        g_ram = runtime.memory().getRDRAM();
+        hookAll<0>(runtime);
+    }
+}

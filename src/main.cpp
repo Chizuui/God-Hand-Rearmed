@@ -23,6 +23,7 @@
 #include "kamite/radar_glow.h"
 #include "kamite/tutorial_text.h"
 #include "kamite/menu_mouse.h"
+#include "kamite/menu_screens.h"
 #include "kamite/options_screen.h"
 #include "kamite/style_presets.h"
 #include "kamite/strafing_tiger.h"
@@ -1243,11 +1244,13 @@ int main(int argc, char *argv[])
 #endif
         kamite::installDllLoadLogger(runtime); // observe only: [DLL] lines + KAMITE_DLL_LOG CSV
         kamite::installHiresFlipCopy(runtime); // PS2X_GS_SCALE > 1 only: flip copy without the flicker filter
-        kamite::button_prompts::install(runtime); // the button prompts show the bound keys (KAMITE_PROMPTS=0: PS2 art)
+        // menu_buttons first: its vblank hook sets the prompt mode that button_prompts' (after it) picks the sheets by.
         kamite::menu_buttons::install(runtime.memory().getRDRAM()); // [Game] MenuButtons: the menus' confirm/cancel buttons
+        kamite::button_prompts::install(runtime); // the button prompts show the bound keys (KAMITE_PROMPTS=0: PS2 art)
         kamite::radar_glow::install(runtime.memory().getRDRAM()); // Modern: the radar glows while the free camera is on
         kamite::tutorial_text::install(runtime.memory().getRDRAM()); // Tutorial 1 (Modern's switch and Auto), Tutorial 2 (the roulette's buttons)
         kamite::options_screen::install(runtime, exeDir); // the title and pause Options open God Hand: Rearmed's own screen
+        kamite::menu_screens::install(runtime); // the mouse in the game's sub screens (the map, the shop...)
         kamite::hotkeys::install(exeDir / "GHR.ini"); // [Hotkeys]: the port's shortcut keys
         kamite::dev_menu::install(exeDir / "GHR.ini"); // F2: the dev menu's tab order, Display and Gameplay
         // Strafing Tiger (prototype, F2 > Controls): hooks addNullSpeed and the motion pose 0x158328, the pose first of

@@ -103,6 +103,7 @@ set(KAMITE_HOST_SOURCES
     kamite/dev_menu.cpp
     kamite/roulette_bar.cpp
     kamite/menu_mouse.cpp
+    kamite/menu_screens.cpp
     kamite/radar_glow.cpp
     kamite/tutorial_text.cpp
     kamite/options_overlay.cpp

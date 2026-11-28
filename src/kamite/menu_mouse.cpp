@@ -35,7 +35,7 @@ namespace kamite::menu_mouse
             Rect now, last;          // this frame's draws, the last frame's with any
             bool nowValid = false, lastValid = false;
         };
-        constexpr int kWatchMax = 8;
+        constexpr int kWatchMax = 24;
         Watched g_watched[kWatchMax];
         int g_watchCount = 0;
 

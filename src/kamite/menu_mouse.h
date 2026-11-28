@@ -30,7 +30,7 @@ namespace kamite::menu_mouse
     Hover hover(const uint8_t *rdram, const Rect *items, int count);
 
     // Drawn entries' extents, for menus whose items are where the game draws them (game thread): watch(entries) names
-    // up to 8 cIDBaseEnts each frame; hud_layout reports each 2D draw of them (onDraw, screen units); drawn(entry)
+    // up to 24 cIDBaseEnts each frame; hud_layout reports each 2D draw of them (onDraw, screen units); drawn(entry)
     // gives the extent of the last frame it was drawn in, relative to its draw position (+0x50 / +0x54). False until
     // it has been drawn.
     void watch(const uint32_t *entries, int count);
