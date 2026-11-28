@@ -77,22 +77,28 @@ namespace kamite::menu_screens
             int itemCount;
             Item items[kItems];
             uint32_t layout = 0u;          // the items' cIDBase: the screen object + this
-            int (*limit)(uint32_t self) = nullptr; // values from this up are no items (a list's rows past its end)
+            bool (*allows)(uint32_t self, int value) = nullptr; // a value the screen cannot take now (a list's rows
+                                                                 // past its end) is no item
         };
 
-        // The stage-clear map (cSubScrMap, kind 3, vtable 0x41F5E0; K's F6 dump 8). Its move 0x164140 runs mode +0x64
-        // (0 func_001641B8, 1 func_00164238, 2 / 3 func_001643F8): 1 is the list, only while +0x5B == 2 and +0x5C ==
-        // +0x5B; up / down on the repeat word move +0x130
-        // (halfword, 0..3 wrapping) with 0x15F, OK 0x15E sets +0x60 = -1 and acts on it. Rows: entries 30..33 (y 197 /
-        // 241 / 285 / 331, x 344..484), 0..3 top down. Only while all four are drawn (the dump's variant).
+        // The stage-clear map (cSubScrMap, kind 3, vtable 0x41F5E0; K's F6 dump 8). Its move 0x164140 runs mode +0x64:
+        // 0 func_001641B8 (the map alone), 1 func_00164238 (the list once +0x5B == +0x5C == 2), 2 / 3 func_001643F8 (the
+        // list at once; K, Nov 28: the stage-clear menu, which mode 1 alone missed). Both lists: up / down on the repeat
+        // word move +0x130 (halfword) with 0x15F, 0..3 wrapping, but 1..3 in func_001643F8 while GameWork +0x584 bit 6
+        // is set (no Save); OK 0x15E. Rows: entries 30..33 (y 197 / 241 / 285 / 331, x 344..484), 0..3 top down.
         bool mapActive(uint32_t self)
         {
-            return *at(self + 0x64u) == 1u && static_cast<int8_t>(*at(self + 0x5Bu)) == 2 && static_cast<int8_t>(*at(self + 0x5Cu)) == 2;
+            const uint8_t mode = *at(self + 0x64u);
+            return (mode == 1u && static_cast<int8_t>(*at(self + 0x5Bu)) == 2 && static_cast<int8_t>(*at(self + 0x5Cu)) == 2) ||
+                   mode == 2u || mode == 3u;
         }
+        bool mapAllows(uint32_t, int value) { return value != 0 || ((rd32(0x007474A0u + 0x584u) >> 6) & 1u) == 0u; }
         // The shop's entrance (cSubScrShopEntrance, kind 8, vtable 0x41FC60; dump 11). Its move 0x1682C8, in state +0x5A
         // == 1: +0x91 (signed byte) 0 the left choice, 1 the right one (left / right on the trigger word, from either), -1
         // the bottom one (down; up from it goes to 0), each with 0x15F; OK 0x15E: -1 leaves (+0x5A = 2), 0 / 1 enter (+0x60
-        // = 7). Left: entries 4-6 (its frame), 8, 11; right: 7, 10; bottom: 9, 12.
+        // = 7). Left (Buy): entries 8, 11; right (Sell): 7, 10; bottom (Leave): 9, 12. Entries 4-6 are the selection's
+        // frame, which moves to the choice selected: never part of an item (K, Nov 28: with it Buy covered Sell and the
+        // two took the cursor from each other every frame).
         bool entranceActive(uint32_t self) { return *at(self + 0x5Au) == 1u; }
         // The shop (cSubScrShopMain, kind 7, vtable 0x41FDF8; dumps 12-15). Its move 0x16AE38 runs state +0x5A (jump table
         // 0x41FD90); states 3 / 4 / 5 call func_0016B1F8 with the list's length (the word at 0x5FEC68, +0x202, +0x204), which
@@ -105,7 +111,7 @@ namespace kamite::menu_screens
             const uint8_t state = *at(self + 0x5Au);
             return state >= 3u && state <= 5u && static_cast<int8_t>(*at(self + 0x5Bu)) == 1;
         }
-        int shopListRows(uint32_t self)
+        bool shopListAllows(uint32_t self, int value)
         {
             const uint8_t state = *at(self + 0x5Au);
             int16_t half;
@@ -119,16 +125,16 @@ namespace kamite::menu_screens
             }
             int16_t top;
             std::memcpy(&top, at(self + 0x1D0u), 2);
-            return length - top;
+            return value < length - top;
         }
 
         const Screen kScreens[] = {
-            {"stage-clear map", 0x00164140u, &mapActive, 0x130u, 2, true, 4,
-             {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}},
+            {"stage-clear map", 0x00164140u, &mapActive, 0x130u, 2, false, 4,
+             {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}, 0u, &mapAllows},
             {"shop entrance", 0x001682C8u, &entranceActive, 0x91u, 1, false, 3,
-             {{0, {4, 5, 6, 8, 11, -1}}, {1, {7, 10, -1}}, {-1, {9, 12, -1}}}},
+             {{0, {8, 11, -1}}, {1, {7, 10, -1}}, {-1, {9, 12, -1}}}},
             {"shop list", 0x0016AE38u, &shopListActive, 0x1D2u, 2, false, 6,
-             {{0, {25, -1}}, {1, {26, -1}}, {2, {27, -1}}, {3, {28, -1}}, {4, {29, -1}}, {5, {30, -1}}}, 0xD0u, &shopListRows},
+             {{0, {25, -1}}, {1, {26, -1}}, {2, {27, -1}}, {3, {28, -1}}, {4, {29, -1}}, {5, {30, -1}}}, 0xD0u, &shopListAllows},
         };
         constexpr int kScreenCount = static_cast<int>(sizeof(kScreens) / sizeof(kScreens[0]));
         GuestFunction g_original[kScreenCount] = {};
@@ -143,7 +149,6 @@ namespace kamite::menu_screens
             const int32_t count = static_cast<int32_t>(rd32(layout + idb::kEntNum));
             if (!valid(entries) || count <= 0 || count > 512)
                 return;
-            const int limit = s.limit ? s.limit(self) : 1 << 30;
             // Every entry of the items measured (menu_mouse keeps each one's last drawn extent).
             uint32_t watched[24];
             int w = 0;
@@ -158,7 +163,7 @@ namespace kamite::menu_screens
             for (int i = 0; i < s.itemCount; ++i)
             {
                 const Item &item = s.items[i];
-                if (item.value >= limit)
+                if (s.allows && !s.allows(self, item.value))
                     continue;
                 menu_mouse::Rect r{1e9f, 1e9f, -1e9f, -1e9f};
                 bool any = false, hidden = false;

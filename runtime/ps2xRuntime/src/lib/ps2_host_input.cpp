@@ -604,6 +604,8 @@ namespace ps2_host_input
         std::atomic<bool> g_menuRoulette{false};
         // The wheel in the roulette: notches waiting (+ up, - down), each a d-pad tap of kWheelTap, kWheelTap apart.
         int g_wheelPending = 0;                    // window thread
+        float g_wheelAccum = 0.0f;                 // the wheel's movement short of a whole notch (smooth / fine wheels)
+        std::chrono::steady_clock::time_point g_wheelLast{}; // ... dropped once the wheel rests 250 ms
         int g_wheelTap = 0;                        // the tap now: +1 up, -1 down, 0 none
         std::chrono::steady_clock::time_point g_wheelNext{};
         constexpr auto kWheelTap = std::chrono::milliseconds(50);
@@ -2686,14 +2688,34 @@ namespace ps2_host_input
             const auto now = std::chrono::steady_clock::now();
             if ((g_menuRoulette.load(std::memory_order_relaxed) || g_pointerActive) && IsWindowFocused() && !blocked)
             {
+                // One tap per whole notch (K, Nov 28: too sensitive in the shop's lists; a wheel that reports a notch in
+                // parts gave a tap per part). A turn the other way drops what the last way had queued.
                 const float wheel = GetMouseWheelMove();
-                if (wheel > 0.0f) // a turn the other way drops what the last way had queued
+                if (now - g_wheelLast > std::chrono::milliseconds(250))
+                    g_wheelAccum = 0.0f;
+                if (wheel != 0.0f)
+                {
+                    g_wheelLast = now;
+                    if ((wheel > 0.0f) != (g_wheelAccum > 0.0f) && g_wheelAccum != 0.0f)
+                        g_wheelAccum = 0.0f;
+                    g_wheelAccum += wheel;
+                }
+                while (g_wheelAccum >= 1.0f)
+                {
+                    g_wheelAccum -= 1.0f;
                     g_wheelPending = std::min(std::max(g_wheelPending, 0) + 1, 3);
-                else if (wheel < 0.0f)
+                }
+                while (g_wheelAccum <= -1.0f)
+                {
+                    g_wheelAccum += 1.0f;
                     g_wheelPending = std::max(std::min(g_wheelPending, 0) - 1, -3);
+                }
             }
             else
+            {
                 g_wheelPending = 0;
+                g_wheelAccum = 0.0f;
+            }
             if (now >= g_wheelNext)
             {
                 if (g_wheelTap != 0)
