@@ -1512,6 +1512,174 @@ namespace kamite::menu_screens
         }
     }
 
+    // Blackjack (claude/menu-mouse.md "Blackjack"). BlackJack_Main (0x1D1208, self in a0) runs the state +0x1804 from
+    // the table 0x3BDF58, then draws (BlackJackId_Move / __Trans: the layout at +0x10, 45 CustomIDWorks at +0x60, 0x7C
+    // each, a work's entry at its +4). The menus are states, the cursor the state itself, their sub-step +0x1808 (0 the
+    // set-up, then input in the same call): bet 1 ADD BET (works 11, 12, 35), 2 MAX BET (9, 10, 36), 3 DEAL (13-15), 4
+    // the bottom one (33, 34; OK refunds and leaves); play 6 HIT (7, 8), 7 STAND (5, 6), 8 DOUBLE DOWN (16-18). Each
+    // takes right / left / up-down on the repeat word (0x15F) and OK / cancel on the trigger word, none while +0x1800
+    // bit 1 (Select's rules page) is set. Their moves (bet +0x1814, its most +0x1810):
+    //   1: right 2, left bet ? 3 : 2, up / down 4;  2: right bet ? 3 : 1, left 1, up / down 4;
+    //   3: right 1, left 2 (both only while bet < most), up / down 4;  4: up / down bet ? 3 : 1;
+    //   6: left / right 7, up / down 8 (+0x1800 bit 2);  7: left / right 6, up / down 8 (bit 2);  8: up / down 6.
+    // The mouse: pointing at a button walks the cursor there one of those presses a call (the game moves and sounds it);
+    // a click is OK there (after the walk). A button the cursor can't reach (DEAL with no bet...) is no item.
+    namespace
+    {
+        constexpr uint32_t kBjState = 0x1804u, kBjStep = 0x1808u, kBjFlags = 0x1800u, kBjBet = 0x1814u, kBjMost = 0x1810u;
+        constexpr uint32_t kBjWorks = 0x60u, kBjWorkSize = 0x7Cu;
+        constexpr int kBjWorkCount = 45;
+        constexpr uint64_t kCmdUp = 1ull << 24, kCmdDown = 1ull << 25, kCmdRightBit = 1ull << 26, kCmdLeftBit = 1ull << 27;
+        struct BjButton
+        {
+            int state;
+            int works[3];
+        };
+        constexpr BjButton kBjButtons[] = {{1, {11, 12, 35}}, {2, {9, 10, 36}}, {3, {13, 14, 15}}, {4, {33, 34, -1}},
+                                           {6, {7, 8, -1}},   {7, {5, 6, -1}},   {8, {16, 17, 18}}};
+        enum BjKey { kBjRight, kBjLeft, kBjVertical, kBjKeys };
+        int bjNext(int state, int key, int bet, int most, bool doubleDown)
+        {
+            switch (state)
+            {
+            case 1: return key == kBjRight ? 2 : key == kBjLeft ? (bet ? 3 : 2) : 4;
+            case 2: return key == kBjRight ? (bet ? 3 : 1) : key == kBjLeft ? 1 : 4;
+            case 3: return key == kBjVertical ? 4 : bet < most ? (key == kBjRight ? 1 : 2) : -1;
+            case 4: return key == kBjVertical ? (bet ? 3 : 1) : -1;
+            case 6: return key == kBjVertical ? (doubleDown ? 8 : -1) : 7;
+            case 7: return key == kBjVertical ? (doubleDown ? 8 : -1) : 6;
+            case 8: return key == kBjVertical ? 6 : -1;
+            default: return -1;
+            }
+        }
+        // The first press of a shortest way from `from` to `to` (-1: none).
+        int bjFirstKey(int from, int to, int bet, int most, bool doubleDown)
+        {
+            int first[9];
+            std::fill(std::begin(first), std::end(first), -2);
+            int queue[9], head = 0, tail = 0;
+            first[from] = -1;
+            queue[tail++] = from;
+            while (head < tail)
+            {
+                const int at_ = queue[head++];
+                if (at_ == to)
+                    return first[at_];
+                for (int key = 0; key < kBjKeys; ++key)
+                {
+                    const int next = bjNext(at_, key, bet, most, doubleDown);
+                    if (next < 0 || next > 8 || first[next] != -2)
+                        continue;
+                    first[next] = first[at_] < 0 ? key : first[at_];
+                    queue[tail++] = next;
+                }
+            }
+            return -1;
+        }
+        int g_bjTarget = -1;     // the state the pointer asked for, walked to
+        bool g_bjOkThere = false; // a click: OK once there
+        void onBlackjack(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, kBjBet + 4u))
+                return;
+            const int state = static_cast<int32_t>(rd32(self + kBjState));
+            const bool betting = state >= 1 && state <= 4, playing = state >= 6 && state <= 8;
+            if ((!betting && !playing) || (rd32(self + kBjFlags) & 2u) != 0u)
+            {
+                g_bjTarget = -1, g_bjOkThere = false;
+                return;
+            }
+            const int bet = static_cast<int32_t>(rd32(self + kBjBet)), most = static_cast<int32_t>(rd32(self + kBjMost));
+            const bool doubleDown = (rd32(self + kBjFlags) & 4u) != 0u;
+            uint32_t watched[24];
+            int w = 0;
+            for (const BjButton &b : kBjButtons)
+                for (const int work : b.works)
+                    if (work >= 0 && work < kBjWorkCount && w < 24)
+                        if (const uint32_t e = rd32(self + kBjWorks + kBjWorkSize * static_cast<uint32_t>(work) + 4u) & PS2_RAM_MASK; valid(e, ent::kSize))
+                            watched[w++] = e;
+            menu_mouse::watch(watched, w);
+            menu_mouse::Rect rects[7];
+            int states[7];
+            bool clicks[7];
+            int n = 0;
+            for (const BjButton &b : kBjButtons)
+            {
+                if ((b.state <= 4) != betting || (b.state != state && bjFirstKey(state, b.state, bet, most, doubleDown) < 0))
+                    continue;
+                menu_mouse::Rect r{1e9f, 1e9f, -1e9f, -1e9f};
+                bool any = false;
+                for (const int work : b.works)
+                {
+                    if (work < 0)
+                        continue;
+                    const uint32_t e = rd32(self + kBjWorks + kBjWorkSize * static_cast<uint32_t>(work) + 4u) & PS2_RAM_MASK;
+                    menu_mouse::Rect rel;
+                    if (!valid(e, ent::kSize) || !menu_mouse::drawn(e, rel, true))
+                        continue;
+                    const float dx = rdf(e + ent::kDrawX), dy = rdf(e + ent::kDrawY);
+                    if (!std::isfinite(dx) || !std::isfinite(dy))
+                        continue;
+                    r = {std::fmin(r.x0, dx + rel.x0), std::fmin(r.y0, dy + rel.y0), std::fmax(r.x1, dx + rel.x1), std::fmax(r.y1, dy + rel.y1)};
+                    any = true;
+                }
+                if (!any)
+                    continue;
+                rects[n] = r;
+                states[n] = b.state;
+                clicks[n] = true;
+                ++n;
+            }
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, clicks);
+            if (!h.active)
+            {
+                g_bjTarget = -1, g_bjOkThere = false;
+                return;
+            }
+            // The pointer moved onto a button: walk there; off the buttons (or keys / a pad in use): stop walking.
+            if (h.item < 0 || !h.pointing)
+            {
+                if (!g_bjOkThere)
+                    g_bjTarget = -1;
+            }
+            else if (h.moved)
+                g_bjTarget = states[h.item];
+            if (h.item >= 0 && h.click)
+            {
+                g_bjTarget = states[h.item];
+                g_bjOkThere = true;
+            }
+            if (g_bjTarget < 0)
+                return;
+            if (g_bjTarget == state)
+            {
+                g_bjTarget = -1;
+                if (std::exchange(g_bjOkThere, false))
+                {
+                    const uint64_t ok = kCmdOk, none = 0u; // OK alone this call, as its press
+                    std::memcpy(at(kTrg), &ok, sizeof(ok));
+                    std::memcpy(at(kRep), &none, sizeof(none));
+                }
+                return;
+            }
+            const int key = bjFirstKey(state, g_bjTarget, bet, most, doubleDown);
+            if (key < 0)
+            {
+                g_bjTarget = -1, g_bjOkThere = false;
+                return;
+            }
+            uint64_t rep, trg;
+            std::memcpy(&rep, at(kRep), sizeof(rep));
+            std::memcpy(&trg, at(kTrg), sizeof(trg));
+            rep = (rep & ~(kCmdUp | kCmdDown | kCmdRightBit | kCmdLeftBit)) |
+                  (key == kBjRight ? kCmdRightBit : key == kBjLeft ? kCmdLeftBit : kCmdDown);
+            trg &= ~(kCmdOk | (kCmdOk << 1)); // no OK / cancel on the way
+            std::memcpy(at(kRep), &rep, sizeof(rep));
+            std::memcpy(at(kTrg), &trg, sizeof(trg));
+        }
+    }
+
     namespace
     {
         // cIDBase_move (0x2AAA40, $a0 = the layout): the light on its screen's own layout, or the shop's marker back.
@@ -1566,6 +1734,8 @@ namespace kamite::menu_screens
         }
         if (!FunctionHooks::instance().observeEntry(0x002AAA40u, "cIDBase_move (menu mouse lights)", &onLayoutMove))
             KM_WARN(Input, "menu mouse: cIDBase_move not observed (no lights on pointed click items)");
+        if (!FunctionHooks::instance().observeEntry(0x001D1208u, "BlackJack_Main (menu mouse)", &onBlackjack))
+            KM_WARN(Input, "menu mouse: BlackJack_Main not observed (no mouse at the Blackjack table)");
         if (!FunctionHooks::instance().observeEntry(0x001FC170u, "roulette slot set (menu mouse: list first)", &onSlotSet))
             KM_WARN(Input, "menu mouse: func_001FC170 not observed (list first stays open after a move goes in)");
         // Room-DLL screens (recomp/modules/*.toml hooks, flag menu_mouse: always on; the hooks do nothing while a case
