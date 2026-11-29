@@ -690,6 +690,10 @@ namespace kamite::options_screen
 
         // ---- layout --------------------------------------------------------------------------------------------
         float g_aspect = 4.0f / 3.0f;
+        // A game screen's hint lines drawn as ours (showLineHints): on the overlay since the game frame stamped; onFrame
+        // takes them off once a frame passes without them. Our own screens' sends take the overlay over (false).
+        bool g_lineHintsShown = false;
+        uint32_t g_lineHintsFrame = 0u, g_frameCount = 0u;
         const settings::Setting *g_pendingApply = nullptr; // saved, applied when the cursor leaves its row
         std::string g_pendingFrom;                         // its value before (back to it: nothing to apply)
 
@@ -2023,6 +2027,7 @@ namespace kamite::options_screen
                 options_overlay::appendBlackout(black, g_items); // over everything, the menu as it is
             GSPcsx2Backend::SetScreen(g_items.data(), static_cast<uint32_t>(g_items.size()), g_strings.data(),
                                       static_cast<uint32_t>(g_strings.size()));
+            g_lineHintsShown = false; // the overlay is the OPTIONS screen's now
 #else
             (void)kind, (void)s, (void)fade;
 #endif
@@ -3205,6 +3210,7 @@ namespace kamite::options_screen
             GSPcsx2Backend::SetScreen(g_items.data(), static_cast<uint32_t>(g_items.size()), g_strings.data(),
                                       static_cast<uint32_t>(g_strings.size()));
             g_pauseShown = true;
+            g_lineHintsShown = false;
 #endif
         }
 
@@ -3281,10 +3287,38 @@ namespace kamite::options_screen
         KM_INFO(Game, "options screen: the title and pause Options open the God Hand: Rearmed screen (aspect " << g_aspect << ")");
     }
 
+    bool showLineHints(const options_overlay::LineHint *hints, int count, float width2d, std::vector<std::pair<int, int>> &where)
+    {
+        where.assign(static_cast<size_t>(std::max(count, 0)), {-1, -1});
+#if defined(KAMITE_HAS_SCREEN_OVERLAY)
+        float rect[4];
+        if (g_pauseShown || !GSPcsx2Backend::PresentRect(rect) || rect[2] - rect[0] < 1.0f || rect[3] - rect[1] < 1.0f)
+            return false;
+        options_overlay::buildLineHints((rect[2] - rect[0]) / (rect[3] - rect[1]), screenFade(), width2d, hints, count, g_items,
+                                        g_strings, &where);
+        GSPcsx2Backend::SetScreen(g_items.data(), static_cast<uint32_t>(g_items.size()), g_strings.data(),
+                                  static_cast<uint32_t>(g_strings.size()));
+        g_lineHintsShown = true;
+        g_lineHintsFrame = g_frameCount;
+        return true;
+#else
+        (void)hints, (void)width2d;
+        return false;
+#endif
+    }
+
     void onFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (!g_ram)
             return;
+        ++g_frameCount;
+#if defined(KAMITE_HAS_SCREEN_OVERLAY)
+        if (g_lineHintsShown && g_frameCount - g_lineHintsFrame >= 2u)
+        {
+            clearOverlay(); // the screen that sent them has gone
+            g_lineHintsShown = false;
+        }
+#endif
         pickupRecordBack(); // the voice preview's line back to the game's pickup sound
         if (ps2x::hotkeys::take(ps2x::hotkeys::Action::ToggleTextures))
         {

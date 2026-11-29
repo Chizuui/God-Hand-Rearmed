@@ -5,7 +5,11 @@
 #include "kamite/function_hooks.h"
 #include "kamite/game_layout.h"
 #include "kamite/log.h"
+#include "kamite/button_prompts.h"
 #include "kamite/menu_mouse.h"
+#include "kamite/options_overlay.h"
+#include "kamite/options_screen.h"
+#include "runtime/gs/gs_pcsx2_backend.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
@@ -17,6 +21,7 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace kamite::menu_screens
 {
@@ -608,7 +613,223 @@ namespace kamite::menu_screens
                 reelScroll(call, self, n > 0 ? -1 : 1); // up: toward the list's top
         }
 
-        constexpr uint32_t kShopMove = 0x0016AE38u, kReelMove = 0x00162298u;
+        constexpr uint32_t kShopMove = 0x0016AE38u, kReelMove = 0x00162298u, kWazaMove = 0x0016DF38u;
+
+        // The Techniques screen's hint lines, always ours there (K, Nov 29: our OPTIONS hints' look; lit when pointed; a
+        // two-action hint such as "[L2] [R2] Cycle Style" not clickable; claude/menu-mouse.md "Techniques hints"). The
+        // game's: three text entries with a shadow each (layout entries 47 / 48, 49 / 50, 51 / 52; K's F6 dumps 5 / 6),
+        // messages of bank 3 (core_usa.bin's second MSD): 0x30F3 "[x][o]Change" and 0x30F6 "[x][o]Select" (OK), 0x30F5
+        // "[tri]Exit" (cancel), 0x30F4 "[sq]Release" (the move's 0x16E124: GameWork +0x1A0 bit 30 on the chain's last rows),
+        // ours 0x30FF (style_presets: Cycle Style, not clickable), 0x30D0 blank. A message: icon codes 0..13 (the icon
+        // sheet's cells), letters as the menu font's, control codes 0x8000+ (their low nibble = halfwords with the code),
+        // 0x8001 the end; found as cMessage_getMessageAddr (0x2AEAD0) does: *(*(0x3C23A4) + 4 * (id >> 12)) = the bank,
+        // its 8-byte entries from +4 (offset from the bank). Each line's left end: the entry's draw x; its centre: the draw
+        // y + 21.75 (dump 5: icons 380..399.5 at y 368, 401..420.5 at 389). The game's entries hidden (IDENT_FLAG_HIDDEN
+        // 0x20000000) at the layout's cIDBase_move (after the update has set its own flags), their bits put back at the
+        // next move, so the game's code sees its own.
+        constexpr int kHintLines = 3, kHintFirstEntry = 47;
+        constexpr uint32_t kHiddenFlag = 0x20000000u;
+        constexpr uint32_t kHolderPtr = 0x003C23A4u;
+        constexpr float kHintCentreDy = 21.75f;
+        struct TechHints
+        {
+            uint32_t layout = 0u;               // the screen whose hints are ours now
+            uint32_t entries[2 * kHintLines] = {}; // the game's text / shadow entries
+            bool hidden[2 * kHintLines] = {};   // their own HIDDEN bits, recorded as we hid them
+            bool recorded = false;
+            bool sent = false;                  // our lines went to the overlay this frame
+            std::vector<std::pair<int, int>> where; // the overlay items of each line (last send)
+            int lineOf[kHintLines] = {-1, -1, -1}; // the line of each sent hint
+            int lit = -1;                       // the line the mouse points at
+            uint32_t press[kHintLines] = {};    // each line's press (the trigger word bit), 0 = not clickable
+            options_overlay::LineHint hints[kHintLines];
+            int count = 0;
+            std::string text[kHintLines][options_overlay::LineHint::kParts], art[kHintLines][options_overlay::LineHint::kParts];
+        };
+        TechHints g_tech;
+
+        // A bank-3 hint message's parts (icons -> art, letters -> words). False: no message there.
+        bool hintParts(uint16_t id, TechHints &t, int line)
+        {
+            const uint32_t holder = rd32(kHolderPtr);
+            if (!valid(holder, 0x40u))
+                return false;
+            const uint32_t bank = rd32(holder + 4u * (id >> 12)) & PS2_RAM_MASK;
+            if (!valid(bank, 0x100u))
+                return false;
+            const uint32_t text = bank + rd32(bank + 8u * (id & 0xFFFu) + 4u);
+            if (!valid(text, 2u))
+                return false;
+            options_overlay::LineHint &h = t.hints[line];
+            h.count = 0;
+            std::string word;
+            const auto flush = [&]() {
+                while (!word.empty() && word.back() == ' ')
+                    word.pop_back();
+                if (!word.empty() && h.count < options_overlay::LineHint::kParts)
+                {
+                    t.text[line][h.count] = word;
+                    t.art[line][h.count].clear();
+                    h.parts[h.count++] = {nullptr, nullptr};
+                }
+                word.clear();
+            };
+            for (uint32_t a = text; a < text + 2u * 96u;)
+            {
+                uint16_t c;
+                std::memcpy(&c, at(a), 2);
+                if (c == 0x8001u)
+                    break;
+                if (c >= 0x8000u)
+                {
+                    a += 2u * std::max(1u, static_cast<uint32_t>(c & 0xFu));
+                    continue;
+                }
+                a += 2u;
+                if (c <= 13u)
+                {
+                    flush();
+                    if (h.count < options_overlay::LineHint::kParts)
+                    {
+                        t.art[line][h.count] = button_prompts::menuIconArt(c);
+                        t.text[line][h.count].clear();
+                        h.parts[h.count++] = {nullptr, nullptr};
+                    }
+                    continue;
+                }
+                char ch = 0;
+                if (c >= 0x40u && c < 0x5Au)
+                    ch = static_cast<char>('A' + (c - 0x40u));
+                else if (c >= 0x5Au && c < 0x74u)
+                    ch = static_cast<char>('a' + (c - 0x5Au));
+                else if (c >= 0x36u && c < 0x40u)
+                    ch = static_cast<char>('0' + (c - 0x36u));
+                else
+                    switch (c)
+                    {
+                    case 0x0Eu: ch = '+'; break;
+                    case 0x10u: case 0x35u: ch = ' '; break;
+                    case 0x1Fu: ch = '-'; break;
+                    case 0x21u: ch = '.'; break;
+                    case 0x23u: ch = '!'; break;
+                    case 0x27u: ch = '\''; break;
+                    case 0x2Du: ch = '/'; break;
+                    case 0x31u: ch = ':'; break;
+                    case 0x7Eu: ch = ','; break;
+                    default: break; // a code we don't draw ("<7d>": the blank)
+                    }
+                if (ch && !(ch == ' ' && word.empty()))
+                    word.push_back(ch);
+            }
+            flush();
+            // The strings are kept in t: point the parts at them now that none moves.
+            for (int p = 0; p < h.count; ++p)
+                h.parts[p] = !t.art[line][p].empty()    ? options_overlay::LineHint::Part{t.art[line][p].c_str(), nullptr}
+                             : !t.text[line][p].empty() ? options_overlay::LineHint::Part{nullptr, t.text[line][p].c_str()}
+                                                        : options_overlay::LineHint::Part{}; // a button with no image: left out
+            return h.count > 0;
+        }
+        // The game's HIDDEN bits back (they are its own while its move and update run).
+        void techHintsRestore()
+        {
+            if (!g_tech.recorded)
+                return;
+            for (int i = 0; i < 2 * kHintLines; ++i)
+                if (valid(g_tech.entries[i], ent::kSize))
+                {
+                    const uint32_t flags = rd32(g_tech.entries[i] + ent::kFlags);
+                    const uint32_t back = g_tech.hidden[i] ? flags | kHiddenFlag : flags & ~kHiddenFlag;
+                    std::memcpy(at(g_tech.entries[i] + ent::kFlags), &back, 4);
+                }
+            g_tech.recorded = false;
+        }
+        // The lines the game shows now (its entries not hidden by it), as ours; their clickable places from the last send.
+        void techHintsCollect(uint32_t self)
+        {
+            techHintsRestore();
+            TechHints &t = g_tech;
+            if (t.layout != self)
+                t.where.clear(), t.lit = -1;
+            t.layout = self;
+            t.count = 0;
+            t.sent = false;
+            const uint32_t entries = rd32(self + idb::kEnt) & PS2_RAM_MASK;
+            const int32_t total = static_cast<int32_t>(rd32(self + idb::kEntNum));
+            if (!valid(entries) || total < kHintFirstEntry + 2 * kHintLines)
+                return;
+            for (int i = 0; i < 2 * kHintLines; ++i)
+                t.entries[i] = entries + ent::kSize * static_cast<uint32_t>(kHintFirstEntry + i);
+            for (int line = 0; line < kHintLines; ++line)
+            {
+                const uint32_t e = t.entries[2 * line];
+                if ((rd32(e + ent::kFlags) & kHiddenFlag) != 0u)
+                    continue; // the game hides this line
+                uint16_t id;
+                std::memcpy(&id, at(e + ent::kMsg), 2);
+                if (id == 0xFFFFu || (id >> 12) != 3u || t.count >= kHintLines)
+                    continue;
+                const int slot = t.count;
+                if (!hintParts(id, t, slot))
+                    continue;
+                options_overlay::LineHint &h = t.hints[slot];
+                h.x = rdf(e + ent::kDrawX);
+                h.y = rdf(e + ent::kDrawY) + kHintCentreDy;
+                if (!std::isfinite(h.x) || !std::isfinite(h.y))
+                    continue;
+                t.press[slot] = id == 0x30F3u || id == 0x30F6u ? 1u << 28 : id == 0x30F5u ? 1u << 29 : id == 0x30F4u ? 1u << 30 : 0u;
+                t.lineOf[slot] = line;
+                ++t.count;
+            }
+        }
+        // This frame's lines to the overlay (lit: the line pointed at), as the game's are hidden at its cIDBase_move.
+        void techHintsSend(uint8_t *rdram)
+        {
+            TechHints &t = g_tech;
+            for (int i = 0; i < t.count; ++i)
+                t.hints[i].lit = i == t.lit;
+            std::vector<std::pair<int, int>> where;
+            t.sent = t.count > 0 && options_screen::showLineHints(t.hints, t.count, static_cast<float>(rd32(0x003C1180u)), where);
+            if (t.sent)
+                t.where = std::move(where);
+            (void)rdram;
+        }
+        // At the layout's cIDBase_move: the game's lines hidden while ours are up.
+        void techHintsHide(uint32_t layout)
+        {
+            TechHints &t = g_tech;
+            if (!t.sent || layout != t.layout || t.recorded)
+                return;
+            for (int i = 0; i < 2 * kHintLines; ++i)
+            {
+                if (!valid(t.entries[i], ent::kSize))
+                    return;
+                const uint32_t flags = rd32(t.entries[i] + ent::kFlags);
+                t.hidden[i] = (flags & kHiddenFlag) != 0u;
+                const uint32_t hide = flags | kHiddenFlag;
+                std::memcpy(at(t.entries[i] + ent::kFlags), &hide, 4);
+            }
+            t.recorded = true;
+        }
+        // A line's clickable place: its overlay items' drawn boxes (the last send's).
+        bool techHintRect(const uint8_t *rdram, int hint, menu_mouse::Rect &out)
+        {
+            const TechHints &t = g_tech;
+            if (hint < 0 || hint >= static_cast<int>(t.where.size()))
+                return false;
+            const auto [first, last] = t.where[static_cast<size_t>(hint)];
+            float box[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+            bool any = false;
+            for (int i = first; first >= 0 && i <= last; ++i)
+            {
+                float w[4];
+                if (!GSPcsx2Backend::ScreenItemRect(static_cast<uint32_t>(i), w))
+                    continue;
+                box[0] = std::fmin(box[0], w[0]), box[1] = std::fmin(box[1], w[1]);
+                box[2] = std::fmax(box[2], w[2]), box[3] = std::fmax(box[3], w[3]);
+                any = true;
+            }
+            return any && menu_mouse::fromWindow(rdram, box, out);
+        }
         const Screen kScreens[] = {
             {"stage-clear map", 0x00164140u, &mapActive, 0x130u, 2, 4, {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}, 0u,
              &mapAllows},
@@ -660,6 +881,8 @@ namespace kamite::menu_screens
                 return;
             const Call call{rdram, ctx, runtime};
             ++g_observeCalls;
+            if (move == kWazaMove)
+                techHintsCollect(self);
             if (move == kShopMove)
                 shopStep(call, self);
             if (move == kReelMove)
@@ -707,7 +930,14 @@ namespace kamite::menu_screens
                 }
             }
             if (screens == 0)
+            {
+                if (move == kWazaMove)
+                {
+                    g_tech.lit = -1;
+                    techHintsSend(rdram);
+                }
                 return;
+            }
             // Every entry of the items measured (menu_mouse keeps each one's last drawn extent).
             menu_mouse::watch(watched, w);
             std::array<menu_mouse::Rect, kMax> rects{};
@@ -753,6 +983,16 @@ namespace kamite::menu_screens
                     ++n_items;
                 }
             }
+            // The Techniques screen's clickable hint lines (ours: techHints*).
+            constexpr int kHintOwner = -1000;
+            for (int i = 0; move == kWazaMove && i < g_tech.count && n_items < kMax; ++i)
+                if (g_tech.press[i] && techHintRect(rdram, i, rects[static_cast<size_t>(n_items)]))
+                {
+                    owner[static_cast<size_t>(n_items)] = kHintOwner - i;
+                    values[static_cast<size_t>(n_items)] = i;
+                    clicks[n_items] = true;
+                    ++n_items;
+                }
             // The first screen in its state with a part it scrolls itself: that part's drawn extent.
             menu_mouse::Rect zone{1e9f, 1e9f, -1e9f, -1e9f};
             int zoneScreen = -1;
@@ -776,6 +1016,30 @@ namespace kamite::menu_screens
             const menu_mouse::Hover h = menu_mouse::hover(rdram, rects.data(), n_items, clicks, zoneScreen >= 0 ? &zone : nullptr);
             if (h.wheel != 0 && zoneScreen >= 0 && kScreens[zoneScreen].wheel)
                 kScreens[zoneScreen].wheel(call, self, h.wheel);
+            const bool onHint = h.item >= 0 && owner[static_cast<size_t>(h.item)] <= kHintOwner;
+            if (move == kWazaMove)
+            {
+                const int hint = onHint && h.pointing ? kHintOwner - owner[static_cast<size_t>(h.item)] : -1;
+                if (hint >= 0 && hint != g_tech.lit)
+                    sound(rdram, ctx, runtime, kSeMove);
+                g_tech.lit = hint;
+                if (onHint && h.click)
+                {
+                    // The line's button alone this frame (what the move reads next), as its press would be.
+                    const uint64_t press = g_tech.press[kHintOwner - owner[static_cast<size_t>(h.item)]], none = 0u;
+                    std::memcpy(at(kTrg), &press, sizeof(press));
+                    std::memcpy(at(kRep), &none, sizeof(none));
+                    g_tech.lit = -1;
+                }
+                techHintsSend(rdram);
+            }
+            if (onHint)
+            {
+                g_pointedLit = nullptr; // one light: the hint's
+                if (g_light.self == self)
+                    g_light = {};
+                return;
+            }
             const int pointed = h.item >= 0 && h.pointing && clicks[h.item] ? owner[static_cast<size_t>(h.item)] : -1;
             if (pointed < 0 || !kScreens[pointed].lit)
             {
@@ -1241,6 +1505,7 @@ namespace kamite::menu_screens
             if (!g_ram)
                 return;
             const uint32_t layout = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            techHintsHide(layout);
             if (titleLightAt(layout))
                 return;
             if (g_hidden.entry && layout == g_hidden.layout)

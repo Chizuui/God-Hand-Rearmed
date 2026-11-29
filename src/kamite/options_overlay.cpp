@@ -1843,6 +1843,79 @@ namespace kamite::options_overlay
         b.helpFont = b.add(g_helpFont.data(), g_helpFont.size());
         b.hints(confirm, cancel, kHintY, where);
     }
+
+    void buildLineHints(float aspect, float fade, float width2d, const LineHint *hints, int count,
+                        std::vector<Pcsx2GsScreenItem> &items, std::string &strings, std::vector<std::pair<int, int>> *where)
+    {
+        if (where)
+            where->assign(static_cast<size_t>(std::max(count, 0)), {-1, -1});
+        items.clear();
+        strings.clear();
+        if (fade <= 0.0f || width2d <= 0.0f || count <= 0)
+            return;
+        aspect = std::clamp(aspect, 1.0f, 4.0f);
+        Builder b{items, strings, Space(aspect), std::min(fade, 1.0f)};
+        b.helpFont = b.add(g_helpFont.data(), g_helpFont.size());
+        // The help's buttons and words (help(), hintWord()): a button kHelpIcon lines square centred on the line, kHelpIconGap
+        // before what follows; the words at kHelpCap with the help's shadow; lit, the selected row's cream and stroke.
+        const float iconW = Space::y(kHelpIcon) / aspect, gapW = Space::y(kHelpIconGap) / aspect; // fractions of the width
+        for (int h = 0; h < count; ++h)
+        {
+            const LineHint &hint = hints[h];
+            const int first = static_cast<int>(items.size());
+            float at = hint.x / width2d; // where the next leading button goes (before any words)
+            bool words = false;
+            for (int p = 0; p < std::min(hint.count, LineHint::kParts); ++p)
+            {
+                const LineHint::Part &part = hint.parts[p];
+                if (part.art && *part.art)
+                {
+                    Pcsx2GsScreenItem item{};
+                    item.kind = PCSX2GS_SCREEN_IMAGE;
+                    item.text = b.add(part.art, std::strlen(part.art));
+                    item.fill = b.faded(rgba(255, 255, 255));
+                    item.y = Space::y(hint.y - 0.5f * kHelpIcon);
+                    item.y1 = Space::y(hint.y + 0.5f * kHelpIcon);
+                    if (words)
+                    {
+                        item.align = PCSX2GS_ALIGN_AFTER_TEXT;
+                        item.x = Space::y(kHelpIconGap);
+                        item.x1 = Space::y(kHelpIcon);
+                    }
+                    else
+                    {
+                        item.align = PCSX2GS_ALIGN_LEFT;
+                        item.x = at;
+                        item.x1 = at + iconW;
+                        at += iconW + gapW;
+                    }
+                    items.push_back(item);
+                }
+                else if (part.text && *part.text)
+                {
+                    Pcsx2GsScreenItem item = b.base();
+                    item.kind = PCSX2GS_SCREEN_TEXT;
+                    item.align = words ? PCSX2GS_ALIGN_AFTER_TEXT : PCSX2GS_ALIGN_LEFT;
+                    item.text = b.add(part.text, std::strlen(part.text));
+                    item.font = b.helpFont;
+                    item.fill = b.faded(hint.lit ? kLabelOn : kHelp);
+                    item.stroke = hint.lit ? b.faded(kLabelOnStroke) : 0u;
+                    item.stroke_width = hint.lit ? Space::y(kStroke) : 0.0f;
+                    item.x = words ? Space::y(kHelpIconGap) : at;
+                    item.y = Space::y(hint.y + 0.5f * kHelpCap);
+                    item.size = Space::y(kHelpCap);
+                    item.scale_x = Space::scale(kHelpScaleX);
+                    item.shadow = b.faded(kHelpShadow);
+                    item.shadow_x = Space::y(kHelpShadowX);
+                    item.shadow_y = Space::y(kHelpShadowY);
+                    items.push_back(item);
+                    words = true;
+                }
+            }
+            if (where && static_cast<int>(items.size()) > first)
+                (*where)[static_cast<size_t>(h)] = {first, static_cast<int>(items.size()) - 1};
+        }
+    }
 #endif
 #if !defined(KAMITE_HAS_SCREEN_OVERLAY)
     PresetFit fitPresetText(const char *, const char *band, float, bool)

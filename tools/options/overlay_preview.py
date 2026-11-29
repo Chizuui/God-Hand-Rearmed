@@ -124,6 +124,8 @@ def main():
     ap.add_argument('--lit', type=int, default=-1, help='mouse: the list row it lights')
     ap.add_argument('--lit-hint', choices=['', 'confirm', 'cancel', 'prev', 'next'], default='', help='mouse: the hint it lights')
     ap.add_argument('--targets', action='store_true', help="mouse: outline what it can point at, checked (stderr)")
+    ap.add_argument('--line-hints', type=int, default=None, metavar='LIT',
+                    help="the Techniques screen's hint lines as ours, alone (LIT: the line pointed at, -1 none)")
     a = ap.parse_args()
     w, h = map(int, a.size.split('x'))
     work = tempfile.mkdtemp()
@@ -149,6 +151,17 @@ def main():
     env = dict(os.environ, KAMITE_PREVIEW_HINTS='|'.join(hint_paths(work, a.menu, a.prompts)),
                KAMITE_PREVIEW_TITLES=title_letters(), KAMITE_PREVIEW_SWITCH=a.switch,
                KAMITE_PREVIEW_MOUSE='%d|%s|%d' % (a.lit, a.lit_hint, 1 if a.targets else 0))
+    if a.line_hints is not None:
+        folder = HINT_ART[a.prompts][0]
+        triggers = {'xbox360': ('360_LT', '360_RT'), 'ps3': ('PS3_L2', 'PS3_R2'), 'switch': ('Switch_LT', 'Switch_RT'),
+                    'steamdeck': ('SteamDeck_L2', 'SteamDeck_R2'), 'keyboard': ('0_Key_Light', '4_Key_Light')}[folder]
+        def art(name):
+            out = os.path.join(work, name + '.png')
+            im = Image.open(os.path.join(ROOT, 'resources/prompts/xelu', folder, name + '.png')).convert('RGBA')
+            open(out + '.rgba', 'wb').write(struct.pack('<II', *im.size) + im.tobytes())
+            return out
+        hp = hint_paths(work, a.menu, a.prompts)
+        env['KAMITE_PREVIEW_LINE_HINTS'] = '|'.join([str(a.line_hints), hp[0], hp[1], hp[2], art(triggers[0]), art(triggers[1])])
     menu = {'western': 'western', 'japanese': 'japanese', 'classic': 'classic'}[a.menu]
     a.set.insert(0, 'Game.MenuButtons=' + menu)  # the page's menu words follow it (a --set wins)
     if a.page == 'mapping':

@@ -94,6 +94,7 @@ namespace kamite::button_prompts
         // The OPTIONS screen's confirm / cancel hints (menuArt()): the set and the labels of the menu buttons.
         std::mutex g_menuArtMutex;
         MenuArt g_menuArt;
+        std::string g_menuIconLabels[prompt_sheets::IconCount]; // the menu mode's cell labels (menuIconArt), under g_menuArtMutex
         constexpr int kModes = 3;                       // menu_buttons::PromptMode: Play, Menu, Roulette
         std::shared_ptr<const Images> g_images[kModes]; // a controller's three are the same
 
@@ -801,6 +802,8 @@ namespace kamite::button_prompts
                             const uint8_t input = pad ? menu_buttons::inputOnPlace(bindings::snapshot(), place) : place;
                             return input == 0xFFu ? place : input;
                         };
+                        for (int i = 0; i < sheets::IconCount; ++i)
+                            g_menuIconLabels[i] = labels.icon[i];
                         g_menuArt = MenuArt{true, set, placed(places.south, sheets::Cross), placed(places.east, sheets::Circle),
                                             placed(places.north, sheets::Triangle), placed(shoulder(4u), sheets::L1),
                                             placed(shoulder(5u), sheets::R1)};
@@ -945,5 +948,31 @@ namespace kamite::button_prompts
     {
         std::lock_guard<std::mutex> lock(g_menuArtMutex);
         return g_menuArt;
+    }
+
+    std::string menuIconArt(int icon)
+    {
+        if (icon < 0 || icon >= prompt_sheets::IconCount)
+            return {};
+        // A cell the set keeps as the disc's art (no label): its own PlayStation button, by prompt_hd's names.
+        static constexpr const char *kOwn[prompt_sheets::IconCount] = {"B",  "Y",  "X",  "A",  "LB",  "RB",   "LT",
+                                                                         "RT", "LS", "RS", "",   "",    "Menu", "View"};
+        prompt_hd::Set set;
+        std::string label;
+        {
+            std::lock_guard<std::mutex> lock(g_menuArtMutex);
+            if (!g_menuArt.known)
+                return {};
+            set = g_menuArt.set;
+            label = g_menuIconLabels[icon];
+        }
+        if (label.empty())
+        {
+            label = kOwn[icon];
+            if (set != prompt_hd::Set::PlayStation)
+                set = prompt_hd::Set::PlayStation; // the disc's art is PlayStation's
+        }
+        const std::u8string path = prompt_hd::artFile(set, label).u8string();
+        return std::string(path.begin(), path.end());
     }
 }

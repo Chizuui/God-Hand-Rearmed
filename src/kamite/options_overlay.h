@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if __has_include("pcsx2gs_api.h")
@@ -295,5 +296,27 @@ namespace kamite::options_overlay
     // Only the confirm / cancel hints, where the OPTIONS screen has them (the pause menu's, K Nov 26).
     void buildHints(float aspect, float fade, const Hint &confirm, const Hint &cancel, std::vector<Pcsx2GsScreenItem> &items,
                     std::string &strings, HintItems *where = nullptr);
+#endif
+
+    // A game screen's hint line drawn as ours (K, Nov 29: the Techniques screen's hints, always ours there, lit when the
+    // mouse points at them as the OPTIONS hints are): buttons and words in the game's order, starting at the game's
+    // place. x / y: the line's left end and its centre in the game's 2D (x 0..width2d across the picture, y lines).
+    struct LineHint
+    {
+        struct Part
+        {
+            const char *art = nullptr;  // a button's image, or
+            const char *text = nullptr; // words (the help's look)
+        };
+        static constexpr int kParts = 8;
+        Part parts[kParts];
+        int count = 0;
+        float x = 0.0f, y = 0.0f;
+        bool lit = false;
+    };
+#if defined(KAMITE_HAS_SCREEN_OVERLAY)
+    // The hints as the overlay's items (aspect: the picture's). where (optional): each hint's first and last item.
+    void buildLineHints(float aspect, float fade, float width2d, const LineHint *hints, int count,
+                        std::vector<Pcsx2GsScreenItem> &items, std::string &strings, std::vector<std::pair<int, int>> *where = nullptr);
 #endif
 }

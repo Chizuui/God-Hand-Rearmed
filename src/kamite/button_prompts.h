@@ -27,4 +27,8 @@ namespace kamite::button_prompts
         std::string cross, circle, triangle, l1, r1;
     };
     MenuArt menuArt();
+    // The image (prompt_hd::artFile, a UTF-8 path) of a button icon code in the game's text (0..13: the icon sheet's
+    // cells, button_prompt_sheets.h Icon) as the menus show it now (the menu prompt mode's labels; a cell the set keeps
+    // as the disc's art: that cell's own PlayStation button). Empty: unknown (before the builder's first run). Any thread.
+    std::string menuIconArt(int icon);
 }

@@ -414,6 +414,37 @@ int main(int argc, char **argv)
     std::string strings;
     Targets targets;
     build(v, items, strings, &targets);
+    // The Techniques screen's hint lines as ours (menu_screens.cpp; K, Nov 29), alone over the wall at the game's places:
+    // KAMITE_PREVIEW_LINE_HINTS="lit|confirm|confirm2|cancel|lt|rt" (lit: 0..2 the line pointed at, -1 none).
+    static std::string lineArt[5];
+    if (const char *lh = getenv("KAMITE_PREVIEW_LINE_HINTS"); lh && *lh)
+    {
+        std::string all = lh;
+        const size_t bar = all.find('|');
+        const int lit = atoi(all.substr(0, bar).c_str());
+        all = bar == std::string::npos ? std::string() : all.substr(bar + 1);
+        for (int i = 0; i < 5; ++i)
+        {
+            const size_t b = all.find('|');
+            lineArt[i] = all.substr(0, b);
+            all = b == std::string::npos ? std::string() : all.substr(b + 1);
+        }
+        LineHint hints[3];
+        const auto put = [&](LineHint &h, float x, float y, std::initializer_list<const char *> arts, const char *word) {
+            h.x = x, h.y = y, h.count = 0;
+            for (const char *a : arts)
+                if (a && *a)
+                    h.parts[h.count++].art = a;
+            h.parts[h.count++].text = word;
+        };
+        put(hints[0], 118.0f, 368.0f + 21.75f, {lineArt[0].c_str(), lineArt[1].c_str()}, "Change");
+        put(hints[1], 225.0f, 367.0f + 21.75f, {lineArt[2].c_str()}, "Exit");
+        put(hints[2], 118.0f, 389.0f + 21.75f, {lineArt[3].c_str(), lineArt[4].c_str()}, "Cycle Style");
+        for (int i = 0; i < 3; ++i)
+            hints[i].lit = i == lit;
+        buildLineHints(float(W) / float(H), 1.0f, 512.0f, hints, 3, items, strings);
+        targets = Targets{};
+    }
     // BUTTON MAPPING checks (stderr): leaders that cross, and leaders passing over another line's button.
     if (v.mapping)
     {
