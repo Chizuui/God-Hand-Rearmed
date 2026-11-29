@@ -51,4 +51,11 @@ namespace kamite::style_presets
 
     // EE thread: 0 for None (also with Style switching off), 1..4 for the style on (S..Y). Buck Breaker's per-style pick.
     int activePosition();
+
+    // The Techniques screen's "Style: None / S / E / X / Y" row, for the mouse (K, Nov 29; menu_screens.cpp; EE thread):
+    // its text entry while the row is up (0 when not), the position pointed at (0 None .. 4; -1 none: its word lit) and
+    // the one clicked (as the keyboard's 0-4: an empty style takes the equipped moves, a filled one is loaded).
+    uint32_t styleRowEntry();
+    void pointStyle(int position);
+    void pickStyle(int position);
 }

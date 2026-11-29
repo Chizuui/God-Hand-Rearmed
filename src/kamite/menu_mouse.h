@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 // Mouse in the game's own menus (K, Nov 28; claude/menu-mouse.md). The menu keeps its own cursor: hovering an item
 // moves the game's cursor there (its own highlight and move sound), a left click begun over an item is the OK button,
@@ -39,6 +40,9 @@ namespace kamite::menu_mouse
     // itself (a list the menu's cursor is not in): there the notches step no d-pad and come back as wheel. Keeps the
     // input side's mouse on for ~100 ms.
     Hover hover(const uint8_t *rdram, const Rect *items, int count, const bool *clicks = nullptr, const Rect *wheelZone = nullptr);
+    // hover, unless a menu called hover in the last 100 ms (a fallback that never takes the pointer from a menu up at
+    // the same time, whichever runs first in a frame): the dialog boxes' click-anywhere outside their own states.
+    Hover hoverIfIdle(const uint8_t *rdram, const Rect *items, int count);
 
     // A rectangle in window pixels (the port's own screen items: GSPcsx2Backend::ScreenItemRect) in the game's 2D, as
     // hover maps the pointer. False before the GS has presented.
@@ -55,6 +59,11 @@ namespace kamite::menu_mouse
     void watch(const uint32_t *entries, int count);
     void onDraw(const uint8_t *rdram, uint32_t entry, float x0, float x1, float y0, float y1);
     bool drawn(uint32_t entry, Rect &relative, bool now = false);
+    // One text entry's glyphs one by one (game thread; the Techniques screen's Style row): glyphsWatch(entry) each
+    // frame names it (and ends the frame before); glyphs() gives the last whole frame's draws in order, absolute (the
+    // font draws every character, spaces too: one per character of the text, colour codes aside).
+    void glyphsWatch(uint32_t entry);
+    const std::vector<Rect> &glyphs();
 
     // A message window's choices, where the font draws them (game thread; menu_screens.cpp's dialog boxes): fontBegin(key)
     // as the window's draw starts (its options' extents start over), fontPass() as each of its font draws starts,

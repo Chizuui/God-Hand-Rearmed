@@ -10,6 +10,7 @@
 #include "runtime/ps2_memory.h" // PS2_RAM_MASK
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -26,6 +27,8 @@ namespace kamite::menu_mouse
         constexpr float kHotU = 80.0f / 474.0f, kHotV = 8.0f / 556.0f, kHeight = 0.055f;
 
         uint32_t g_lastMoves = 0u, g_lastPresses = 0u;
+        std::chrono::steady_clock::time_point g_lastMenuHover{}; // hover's last call (hoverIfIdle's own calls aside)
+        bool g_inFallback = false;
         int32_t g_lastWheel = 0;
         bool g_warnedRect = false;
 
@@ -73,6 +76,8 @@ namespace kamite::menu_mouse
     {
         if (caseRun())
             return {};
+        if (!g_inFallback)
+            g_lastMenuHover = std::chrono::steady_clock::now();
         const ps2_host_input::MenuPointer pointer = ps2_host_input::menuPointer();
         const bool moved = pointer.moves != g_lastMoves;
         const bool pressed = pointer.presses != g_lastPresses;
@@ -115,6 +120,16 @@ namespace kamite::menu_mouse
         hover.wheel = pointer.active && inZone ? wheel : 0;
         ps2_host_input::setMenuPointer(pointer.active && hover.item >= 0, !clickItem, pointer.active && inZone);
         return hover;
+    }
+
+    Hover hoverIfIdle(const uint8_t *rdram, const Rect *items, int count)
+    {
+        if (std::chrono::steady_clock::now() - g_lastMenuHover < std::chrono::milliseconds(100))
+            return {};
+        g_inFallback = true;
+        const Hover h = hover(rdram, items, count);
+        g_inFallback = false;
+        return h;
     }
 
     bool fromWindow(const uint8_t *rdram, const float window[4], Rect &out)
@@ -161,8 +176,26 @@ namespace kamite::menu_mouse
         g_watchCount = count;
     }
 
+    namespace
+    {
+        uint32_t g_glyphEntry = 0u;
+        std::vector<Rect> g_glyphNow, g_glyphLast;
+    }
+    void glyphsWatch(uint32_t entry)
+    {
+        if (entry != g_glyphEntry)
+            g_glyphLast.clear();
+        else if (!g_glyphNow.empty())
+            g_glyphLast = g_glyphNow;
+        g_glyphNow.clear();
+        g_glyphEntry = entry;
+    }
+    const std::vector<Rect> &glyphs() { return g_glyphLast; }
+
     void onDraw(const uint8_t *rdram, uint32_t entry, float x0, float x1, float y0, float y1)
     {
+        if (entry != 0u && entry == g_glyphEntry && g_glyphNow.size() < 128u)
+            g_glyphNow.push_back(Rect{x0, y0, x1, y1});
         for (int i = 0; i < g_watchCount; ++i)
         {
             Watched &w = g_watched[i];

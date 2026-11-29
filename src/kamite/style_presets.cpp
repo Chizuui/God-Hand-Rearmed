@@ -871,6 +871,7 @@ namespace kamite::style_presets
         constexpr uint32_t kGold = 0x80106880u, kDim = 0x80343434u; // dim: darker than the cream (K, Oct 26)
 
         bool g_listShown = false;       // this frame's row and lines are on (the screen's draw places them)
+        uint32_t g_rowEntry = 0u;       // the row's text entry while it is up (styleRowEntry)
         uint32_t g_hidBox = 0u;         // the name box, hidden by us, shown again when the picker opens
         uint32_t g_hidName = 0u;        // the picker's move name (parts[0x25]), the same
 
@@ -1024,12 +1025,16 @@ namespace kamite::style_presets
             out.insert(out.end(), {kColour, static_cast<uint16_t>(colour >> 16), static_cast<uint16_t>(colour & 0xFFFFu)});
         }
 
-        // "Style: None / S / E / X / Y": the one on gold, filled cream (the line's own), empty dim. The shadow has no
-        // colour codes.
+        // The word the mouse points at (K, Nov 29): the OPTIONS screen's lit name colour (0xFFF8CE), in the GS's scale.
+        constexpr uint32_t kPointed = 0x80677C7Fu;
+        std::atomic<int> g_pointedStyle{-1};
+        // "Style: None / S / E / X / Y": the one on gold, filled cream (the line's own), empty dim, the one pointed at
+        // lit unless it is the one on. The shadow has no colour codes.
         std::vector<uint16_t> rowText(const Store &store, bool colours)
         {
             std::vector<uint16_t> out;
             append(out, "Style: ");
+            const int pointed = g_pointedStyle.load(std::memory_order_relaxed);
             for (int at = 0; at <= kStyles; ++at)
             {
                 if (at > 0)
@@ -1037,7 +1042,7 @@ namespace kamite::style_presets
                 const int slot = at - 1;
                 const bool on = slot < 0 ? store.active >= kStyles : store.active == slot;
                 const bool used = slot < 0 || (store.used & (1u << slot)) != 0u;
-                const uint32_t colour = on ? kGold : used ? 0u : kDim;
+                const uint32_t colour = on ? kGold : at == pointed ? kPointed : used ? 0u : kDim;
                 if (colours && colour)
                     colourOn(out, colour);
                 if (slot < 0)
@@ -1240,6 +1245,7 @@ namespace kamite::style_presets
             const uint32_t text = part(waza, 0x23), shadow = part(waza, 0x24),
                            hintEntry = part(waza, 57), hintShadow = part(waza, 58);
             g_listShown = false;
+            g_rowEntry = 0u;
             if (!show)
             {
                 // The game's own use of the group (the picker's "Already Set"): what we changed comes back.
@@ -1295,6 +1301,7 @@ namespace kamite::style_presets
                 if (validPointer(entry, ent::kSize) && rd16(entry + ent::kMsg) == kBlankMessage)
                     wr16(entry + ent::kMsg, kHintMessage);
             g_listShown = true;
+            g_rowEntry = text;
         }
 
         // The Techniques screen's draw (0x16DC18, $a0 = the screen; after its layout was placed): the list's place.
@@ -1597,6 +1604,14 @@ namespace kamite::style_presets
             if (direction >= 0)
                 g_request = 11 + direction;
         }
+    }
+
+    uint32_t styleRowEntry() { return g_enabled.load(std::memory_order_relaxed) ? g_rowEntry : 0u; }
+    void pointStyle(int position) { g_pointedStyle.store(position >= 0 && position <= kStyles ? position : -1, std::memory_order_relaxed); }
+    void pickStyle(int position)
+    {
+        if (position >= 0 && position <= kStyles)
+            g_request = position + 1; // as the keyboard's 0-4 (padFilter)
     }
 
     int activePosition()

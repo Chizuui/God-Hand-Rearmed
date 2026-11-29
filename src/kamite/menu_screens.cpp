@@ -7,8 +7,10 @@
 #include "kamite/log.h"
 #include "kamite/button_prompts.h"
 #include "kamite/menu_mouse.h"
+#include "ps2_host_input.h"
 #include "kamite/options_overlay.h"
 #include "kamite/options_screen.h"
+#include "kamite/style_presets.h"
 #include "kamite/test_mode.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "ps2_runtime.h"
@@ -742,6 +744,7 @@ namespace kamite::menu_screens
             g_tech.recorded = false;
         }
         // The lines the game shows now (its entries not hidden by it), as ours; their clickable places from the last send.
+        int g_stylePointed = -1; // the Style row's word pointed at (its move sound on a change)
         void techHintsCollect(uint32_t self)
         {
             techHintsRestore();
@@ -1000,6 +1003,31 @@ namespace kamite::menu_screens
                     clicks[n_items] = true;
                     ++n_items;
                 }
+            // The Style row's words (style_presets; K, Nov 29: None and the letters clickable, as the keyboard's 0-4): the
+            // font draws one glyph per character of "Style: None / S / E / X / Y" (27, spaces too: K's F6 dump 5, entry
+            // 54 = id 0x23), None glyphs 7..10, the letters 14 / 18 / 22 / 26; each word padded to the spaces round it.
+            constexpr int kStyleOwner = -2000;
+            if (move == kWazaMove)
+            {
+                const uint32_t row = style_presets::styleRowEntry();
+                menu_mouse::glyphsWatch(row);
+                const std::vector<menu_mouse::Rect> &glyph = menu_mouse::glyphs();
+                static constexpr int kFirst[5] = {7, 14, 18, 22, 26}, kLast[5] = {10, 14, 18, 22, 26};
+                if (!row)
+                    style_presets::pointStyle(-1);
+                for (int p = 0; row && glyph.size() == 27u && p < 5 && n_items < kMax; ++p)
+                {
+                    const menu_mouse::Rect &a = glyph[static_cast<size_t>(kFirst[p] - 1)], &b = glyph[static_cast<size_t>(kLast[p])];
+                    menu_mouse::Rect r{a.x0, std::fmin(a.y0, b.y0), b.x1, std::fmax(a.y1, b.y1)}; // the space before, the word
+                    if (kLast[p] + 1 < 27)
+                        r.x1 = glyph[static_cast<size_t>(kLast[p] + 1)].x1; // and the space after
+                    rects[static_cast<size_t>(n_items)] = r;
+                    owner[static_cast<size_t>(n_items)] = kStyleOwner - p;
+                    values[static_cast<size_t>(n_items)] = p;
+                    clicks[n_items] = true;
+                    ++n_items;
+                }
+            }
             // The first screen in its state with a part it scrolls itself: that part's drawn extent.
             menu_mouse::Rect zone{1e9f, 1e9f, -1e9f, -1e9f};
             int zoneScreen = -1;
@@ -1023,9 +1051,17 @@ namespace kamite::menu_screens
             const menu_mouse::Hover h = menu_mouse::hover(rdram, rects.data(), n_items, clicks, zoneScreen >= 0 ? &zone : nullptr);
             if (h.wheel != 0 && zoneScreen >= 0 && kScreens[zoneScreen].wheel)
                 kScreens[zoneScreen].wheel(call, self, h.wheel);
-            const bool onHint = h.item >= 0 && owner[static_cast<size_t>(h.item)] <= kHintOwner;
+            const bool onStyle = h.item >= 0 && owner[static_cast<size_t>(h.item)] <= kStyleOwner;
+            const bool onHint = h.item >= 0 && owner[static_cast<size_t>(h.item)] <= kHintOwner && !onStyle;
             if (move == kWazaMove)
             {
+                const int style = onStyle && h.pointing ? kStyleOwner - owner[static_cast<size_t>(h.item)] : -1;
+                if (style >= 0 && style != g_stylePointed)
+                    sound(rdram, ctx, runtime, kSeMove);
+                g_stylePointed = style;
+                style_presets::pointStyle(style);
+                if (onStyle && h.click)
+                    style_presets::pickStyle(kStyleOwner - owner[static_cast<size_t>(h.item)]); // its sound: the switch's
                 const int hint = onHint && h.pointing ? kHintOwner - owner[static_cast<size_t>(h.item)] : -1;
                 if (hint >= 0 && hint != g_tech.lit)
                     sound(rdram, ctx, runtime, kSeMove);
@@ -1040,9 +1076,9 @@ namespace kamite::menu_screens
                 }
                 techHintsSend(rdram);
             }
-            if (onHint)
+            if (onHint || onStyle)
             {
-                g_pointedLit = nullptr; // one light: the hint's
+                g_pointedLit = nullptr; // one light: the hint's (or the style word's)
                 if (g_light.self == self)
                     g_light = {};
                 return;
@@ -1408,13 +1444,39 @@ namespace kamite::menu_screens
         int g_dlgPasses = 0;      // its font draws so far
         int g_dlgWheel = 0;
         uint32_t g_dlgWheelWindow = 0u;
-        void onDialogDraw(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        bool subScreenUp()
+        {
+            const uint32_t subScr = rd32(game::SubScr::kPointer) & PS2_RAM_MASK;
+            return valid(subScr, 0x1000u) && (static_cast<int32_t>(rd32(subScr + game::SubScr::kKind)) >= 0 ||
+                                               static_cast<int16_t>(rd32(subScr + game::SubScr::kOpen)) != 0);
+        }
+        uint32_t g_dlgPresses = 0u;
+        // The window's draw, every frame it is up. With no sub screen up and no choice in it (state 4 / 5 have their
+        // own items), a left click anywhere is OK whatever waits for it (K, Nov 29: the costume seller's "You have
+        // marvelous taste." took Space but no click: its wait is not the window's state 3 alone). Each click while a
+        // window is up is logged with its state (for the next one that takes none).
+        void onDialogDraw(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             if (!g_ram)
                 return;
             g_dlgDrawn = GPR_U32(ctx, 4) & PS2_RAM_MASK;
             g_dlgPasses = 0;
             menu_mouse::fontBegin(g_dlgDrawn);
+            if (!valid(g_dlgDrawn, 0xB4u))
+                return;
+            const uint8_t state = *at(g_dlgDrawn + 0xCu);
+            const bool sub = subScreenUp();
+            if (state != 4u && state != 5u && !sub)
+            {
+                const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+                menu_mouse::hoverIfIdle(rdram, &everywhere, 1); // never over another menu's items
+            }
+            const ps2_host_input::MenuPointer p = ps2_host_input::menuPointer();
+            if (p.presses != g_dlgPresses && p.active)
+                KM_INFO(Input, "menu mouse: click with a dialog box up: window state " << static_cast<int>(state) << ", STA 0x"
+                                                                                       << std::hex << rd32(0x007474A0u + 0x5E4u)
+                                                                                       << (sub ? ", a sub screen up" : ""));
+            g_dlgPresses = p.presses;
         }
         void onFontDraw(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
@@ -1688,6 +1750,14 @@ namespace kamite::menu_screens
             if (!g_ram)
                 return;
             const uint32_t layout = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            // The Techniques screen (sub screen kind 1, its layout the screen at +0x310) from its first frame: its move
+            // runs only once it is in, and until then the game's own hints showed (K, Nov 29: a flash before ours).
+            const uint32_t subScr = rd32(game::SubScr::kPointer) & PS2_RAM_MASK;
+            if (valid(subScr, 0x1000u) && static_cast<int32_t>(rd32(subScr + game::SubScr::kKind)) == 1 && layout == subScr + 0x310u)
+            {
+                techHintsCollect(layout);
+                techHintsSend(g_ram);
+            }
             techHintsHide(layout);
             if (titleLightAt(layout))
                 return;

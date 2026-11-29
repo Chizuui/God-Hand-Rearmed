@@ -3040,31 +3040,45 @@ namespace kamite::options_screen
         constexpr uint32_t kPauseLabels = 0x80u, kPauseMarker = 0x94u;
 
         // The status panel's L1 / R1 (K, Nov 29: clickable): painted on the menu's backdrop beside the dial, not entries
-        // of their own. The pause root's layout (idsubscrmenu_us.idd, its first IDP: 36 records, entries in record
-        // order) is one of the cIDBases at +0x100 / +0x180 / +0x230 (func_001661A0 moves the three); its labels (+0x80)
-        // are records 14..18, the backdrop record 20 (id -1, 512 x 450, uv 0..512 x 0.5..450.6 of the 512 x 512 sheet),
-        // the dial over it records 24 / 25 (ids 0x14 / 0x15, at (456, 323)). The move 0x165EB8 takes R1 / L1 on the
-        // repeat word (bits 40 / 36, 0x165FA4 / 0x16600C: the Olivia picture +0x2A0 +1 / -1, sound 0x164) unless +0x2A2
-        // bit 1 is set. The badges in the sheet (its pixels, Nov 29): L1 x 409..431, R1 x 480..502, y 314..334 (the
-        // glyphs 413..426 / 485..497 x 319..330), mapped through the backdrop's drawn extent.
-        constexpr int kPauseRecords = 36, kPauseFirstLabel = 14, kPauseBackdrop = 20, kPauseDial = 25;
-        constexpr float kSheetU0 = 0.0f, kSheetU1 = 512.0f, kSheetV0 = 0.5f, kSheetV1 = 450.6f;
-        constexpr float kBadgeY0 = 314.0f, kBadgeY1 = 334.0f, kBadgeX[2][2] = {{409.0f, 431.0f}, {480.0f, 502.0f}};
+        // of their own. The pause root's layout (idsubscrmenu_us.idd, its first IDP) is one of the cIDBases at +0x100 /
+        // +0x180 / +0x230 (func_001661A0 moves the three): the one holding the labels (+0x80). Its dial lamps (record 25,
+        // id 0x15, 41 x 42 at (456, 323)) sit between the badges; the backdrop (record 20, 512 x 450 at (255, 224), uv
+        // 0..512 x 0.5..450.6 of the 512 x 512 sheet) puts the sheet's pixel (u, v) at (u - 1, v - 1.5), so the badges
+        // (sheet pixels L1 x 409..431, R1 480..502, y 314..334; glyphs 413..426 / 485..497 x 319..330) are at the dial's
+        // place + (-48..-26 / +23..+45, -10.5..+9.5). The move 0x165EB8 takes R1 / L1 on the repeat word (bits 40 / 36,
+        // 0x165FA4 / 0x16600C: the Olivia picture +0x2A0 +1 / -1, sound 0x164) unless +0x2A2 bit 1 is set.
+        // First built from the backdrop's drawn extent and record order (K, Nov 29: the badges took no click): now the
+        // dial found by its id, its draw position (+0x50 / +0x54) the anchor; a miss is logged once.
+        constexpr int kPauseDialId = 0x15;
+        constexpr float kBadgeY0 = -10.5f, kBadgeY1 = 9.5f, kBadgeX[2][2] = {{-48.0f, -26.0f}, {23.0f, 45.0f}};
         constexpr uint64_t kCmdL1 = 1ull << 36, kCmdR1 = 1ull << 40;
+        bool g_pauseDialWarned = false;
 
-        // The backdrop entry, from the cIDBase holding the labels (0: not found as described).
-        uint32_t pauseBackdrop(uint32_t self, uint32_t label0)
+        // The dial's entry, from the cIDBase holding the labels (0: not found).
+        uint32_t pauseDial(uint32_t self, uint32_t label0)
         {
             for (const uint32_t base : {0x100u, 0x180u, 0x230u})
             {
                 const uint32_t entries = rd32(self + base + 4u) & PS2_RAM_MASK;
                 const int32_t count = static_cast<int32_t>(rd32(self + base + 0xCu));
-                if (count != kPauseRecords || !valid(entries, 0xACu * kPauseRecords) || label0 != entries + 0xACu * kPauseFirstLabel)
+                if (count <= 0 || count > 512 || !valid(entries, 0xACu * static_cast<uint32_t>(count)) || label0 < entries ||
+                    label0 >= entries + 0xACu * static_cast<uint32_t>(count))
                     continue;
-                const uint32_t backdrop = entries + 0xACu * kPauseBackdrop, dial = entries + 0xACu * kPauseDial;
-                if (static_cast<int8_t>(*at(backdrop + 0x2Au)) == -1 && *at(dial + 0x2Au) == 0x15u)
-                    return backdrop;
+                for (int32_t i = 0; i < count; ++i)
+                {
+                    const uint32_t e = entries + 0xACu * static_cast<uint32_t>(i);
+                    if ((rd32(e + 0x2Cu) & 0x80000000u) != 0u && *at(e + 0x2Au) == kPauseDialId)
+                        return e;
+                }
+                if (!g_pauseDialWarned)
+                    KM_WARN(Input, "pause mouse: no dial (id 0x15) among the labels' layout's " << count << " entries (+0x" << std::hex
+                                                                                               << base << "): L1 / R1 not clickable");
+                g_pauseDialWarned = true;
+                return 0u;
             }
+            if (!g_pauseDialWarned)
+                KM_WARN(Input, "pause mouse: the labels' layout is none of +0x100 / +0x180 / +0x230: L1 / R1 not clickable");
+            g_pauseDialWarned = true;
             return 0u;
         }
 
@@ -3078,9 +3092,7 @@ namespace kamite::options_screen
                     return;
             }
             static_assert(kPauseLabels + 4u * 5u == kPauseMarker, "the marker follows the five labels");
-            const uint32_t backdrop = pauseBackdrop(self, entries[0]);
-            const uint32_t watched[7] = {entries[0], entries[1], entries[2], entries[3], entries[4], entries[5], backdrop};
-            menu_mouse::watch(watched, backdrop ? 7 : 6);
+            menu_mouse::watch(entries, 6);
             const int8_t cursor = static_cast<int8_t>(*at(self + kPauseCursor));
             menu_mouse::Rect label;
             bool haveLabel = cursor >= 0 && cursor < 5 && menu_mouse::drawn(entries[cursor], label);
@@ -3158,19 +3170,16 @@ namespace kamite::options_screen
                     ++n;
                 }
             }
-            if (backdrop)
+            if (const uint32_t dial = pauseDial(self, entries[0]))
             {
-                menu_mouse::Rect rel;
                 float dx, dy;
-                const uint32_t bx = rd32(backdrop + 0x50u), by = rd32(backdrop + 0x54u); // IDBaseEnt kDrawX / kDrawY
+                const uint32_t bx = rd32(dial + 0x50u), by = rd32(dial + 0x54u); // IDBaseEnt kDrawX / kDrawY
                 std::memcpy(&dx, &bx, sizeof(dx));
                 std::memcpy(&dy, &by, sizeof(dy));
-                if (menu_mouse::drawn(backdrop, rel) && std::isfinite(dx) && std::isfinite(dy) && rel.x1 > rel.x0 && rel.y1 > rel.y0)
+                if (std::isfinite(dx) && std::isfinite(dy))
                     for (int side = 0; side < 2; ++side)
                     {
-                        const auto x = [&](float u) { return dx + rel.x0 + (u - kSheetU0) / (kSheetU1 - kSheetU0) * (rel.x1 - rel.x0); };
-                        const auto y = [&](float v) { return dy + rel.y0 + (v - kSheetV0) / (kSheetV1 - kSheetV0) * (rel.y1 - rel.y0); };
-                        items[static_cast<size_t>(n)] = {x(kBadgeX[side][0]), y(kBadgeY0), x(kBadgeX[side][1]), y(kBadgeY1)};
+                        items[static_cast<size_t>(n)] = {dx + kBadgeX[side][0], dy + kBadgeY0, dx + kBadgeX[side][1], dy + kBadgeY1};
                         clicks[n] = true;
                         hintOf[n] = 2 + side; // 2 L1, 3 R1 (no light of ours: the game's art)
                         ++n;

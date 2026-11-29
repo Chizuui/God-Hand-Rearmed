@@ -369,10 +369,14 @@ namespace kamite::hud
                 y1 = std::max(y1, y);
             }
             if (g_inIdTrans)
-            {
                 roulette_bar::onDraw(g_curLayout, g_entry, x0, x1, y0, y1, !withOffset);
-                menu_mouse::onDraw(rdram, g_entry, x0, x1, y0, y1); // a menu's highlight, for its mouse items
-            }
+            // A layout entry's draw where it ends up (narrowed or not), as the mouse maps the picture: its menu's items
+            // (K, Nov 29: the casino's buttons are narrowed in widescreen; their unnarrowed extents missed them).
+            const auto drawnAt = [&](float a0, float a1, float b0, float b1)
+            {
+                if (g_inIdTrans)
+                    menu_mouse::onDraw(rdram, g_entry, a0, a1, b0, b1);
+            };
             // F6: each layout entry's draw slot (list, position), once per entry.
             if (g_dumping && g_inIdTrans && g_entry >= 0x100000u && g_entry != g_dumpSlotEntry && g_curLayout >= 0x100000u)
             {
@@ -451,12 +455,14 @@ namespace kamite::hud
                         setMenuAspect(true);
                 }
                 dumpPrim(tag, caller, x0, x1, y0, y1, "fullwidth", none);
+                drawnAt(x0, x1, y0, y1);
                 return; // full-screen quad: backgrounds, fades
             }
             // The Modern roulette bar (roulette_bar.h): drawn as it is (4:3, or past the right edge), cut on the left.
             if (float cut = 0.0f; g_inIdTrans && n >= 2 && roulette_bar::cutBar(g_curLayout, g_entry, x0, x1, y0, y1, cut))
             {
                 dumpPrim(tag, caller, x0, x1, y0, y1, "rbar", none);
+                drawnAt(x0, x1, y0, y1);
                 for (int i = 0; i < n; ++i)
                 {
                     const float x = cut + (xs[i] - x0) * (x1 - cut) / (x1 - x0);
@@ -469,6 +475,7 @@ namespace kamite::hud
                 if (g_inIdTrans)
                     roulette_bar::onPlaced(g_curLayout, g_entry, x0, x1);
                 dumpPrim(tag, caller, x0, x1, y0, y1, "menu", none);
+                drawnAt(x0, x1, y0, y1);
                 if (!g_inIdTrans)
                     menu_mouse::onFont(caller, x0, x1, y0, y1); // a dialog box's choices, for their mouse items
                 return;
@@ -481,6 +488,7 @@ namespace kamite::hud
             if ((x0 <= 1.0f || x1 >= width - 1.0f) && !(g_inIdTrans && isBossBarCaller(g_idCaller)))
             {
                 dumpPrim(tag, caller, x0, x1, y0, y1, "edge", none);
+                drawnAt(x0, x1, y0, y1);
                 if (!g_inIdTrans)
                     menu_mouse::onFont(caller, x0, x1, y0, y1);
                 return;
@@ -506,6 +514,7 @@ namespace kamite::hud
                 const float x = anchor + (xs[i] - anchor) * g_k;
                 write32(rdram, address + 16u * i, static_cast<uint32_t>(static_cast<int32_t>(std::lround(x * 16.0f)) + offset));
             }
+            drawnAt(anchor + (x0 - anchor) * g_k, anchor + (x1 - anchor) * g_k, y0, y1);
             if (!g_inIdTrans) // where it is drawn now (narrowed), as the mouse maps the picture
                 menu_mouse::onFont(caller, anchor + (x0 - anchor) * g_k, anchor + (x1 - anchor) * g_k, y0, y1);
         }
