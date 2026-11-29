@@ -543,6 +543,30 @@ namespace kamite
             uint32_t after = 0; // the +0x2F4 word as the handler left it (handlerEnd; the entry's until then)
         };
         std::unordered_map<uint32_t, EnemyStep> g_enemyStep;
+        // A step store that runs straight on into the new step's code (Nov 29; tools/fps60/fallthrough_census.py, the
+        // generated block in kamite.toml): setup step 2k stores 2k + 1 and runs on, so at 30 that frame is already the
+        // new step's first. Held, the new step lost half a 30 FPS frame of its own work at every such change (a float
+        // timer by the rate, a move by the rate: LEVELDIE_DEMON_ORB's blink, phase 18 step 3, lasted 6 vblanks for 4;
+        // Elvis's DIE dash lost 0.96 m). An observer before each such store records the step it writes; a change the
+        // tick's handler ended on with that store is not held: the second half runs the new step's second half.
+        struct StepFallThrough
+        {
+            uint32_t counter = 0;
+            uint8_t step = 0;
+        };
+        std::unordered_map<uint32_t, StepFallThrough> g_stepFallThrough;
+        template <int Base, int Val>
+        void stepFallThrough(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // before sb Val,0x2F6(Base)
+        {
+            g_stepFallThrough[GPR_U32(ctx, Base)] = StepFallThrough{gameFrames(rdram), static_cast<uint8_t>(GPR_U32(ctx, Val))};
+        }
+        // The tick's handler ended on a fall-through store: same mode and phase, the step it stored, nothing after.
+        bool fellThrough(uint32_t obj, uint32_t counter, uint32_t before, uint32_t state)
+        {
+            const auto it = g_stepFallThrough.find(obj);
+            return it != g_stepFallThrough.end() && it->second.counter + 1u == counter &&
+                   (before & 0xFFFFu) == (state & 0xFFFFu) && ((state >> 16) & 0xFFu) == it->second.step;
+        }
         // A guest function run to its end on a copy of the registers (game_options.cpp callGuest).
         void callGuest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t address, uint32_t a0, float f12)
         {
@@ -764,6 +788,8 @@ namespace kamite
             // early after a first half (Elvis 0.1 s ahead of the 30 FPS run after 9 s).
             if (!CarryPress && changed && state != last.after)
                 changed = false;
+            if (changed && state == last.after && fellThrough(obj, counter, last.state, state))
+                changed = false; // the new step already began on the tick (fall-through): its second half runs now
             last = EnemyStep{state, counter, motion, state};
             // The handler about to run (handlerEnd pops it); on a tick its motion calls are recorded for the hold.
             if (g_handlerDepth >= 8)
@@ -869,6 +895,9 @@ namespace kamite
             if ((counter & 0x3FFu) == 0u)
                 for (auto it = g_handlerMoves.begin(); it != g_handlerMoves.end();)
                     it = counter - it->second.counter > 2u ? g_handlerMoves.erase(it) : std::next(it);
+            if ((counter & 0x3FFu) == 0u)
+                for (auto it = g_stepFallThrough.begin(); it != g_stepFallThrough.end();)
+                    it = counter - it->second.counter > 2u ? g_stepFallThrough.erase(it) : std::next(it);
             if ((counter & 0x3FFu) == 0u)
                 for (auto it = g_enemyFlags.begin(); it != g_enemyFlags.end();)
                     it = counter - it->second.counter > 2u ? g_enemyFlags.erase(it) : std::next(it);
@@ -3022,6 +3051,15 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_gene_step_hold", &enemyStepHold<6, 7, true>);
         ps2xRegisterHostHook("km_fps60_motion_speed_hold", &motionSpeedHold);
         ps2xRegisterHostHook("km_fps60_hold_move_motion", &moveMotionCalled);
+        ps2xRegisterHostHook("km_fps60_step_ft_s0_v0", &stepFallThrough<16, 2>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s0_v1", &stepFallThrough<16, 3>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s0_a0", &stepFallThrough<16, 4>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s0_a1", &stepFallThrough<16, 5>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s1_v0", &stepFallThrough<17, 2>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s1_v1", &stepFallThrough<17, 3>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s2_v0", &stepFallThrough<18, 2>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s2_v1", &stepFallThrough<18, 3>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s3_v0", &stepFallThrough<19, 2>);
         ps2xRegisterHostHook("km_fps60_hold_null_rotation", &nullRotationCalled);
         ps2xRegisterHostHook("km_fps60_hold_null_speed", &nullSpeedCalled);
         ps2xRegisterHostHook("km_fps60_hold_handler_end", &handlerEnd);

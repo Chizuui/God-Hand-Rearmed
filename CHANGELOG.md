@@ -11,6 +11,7 @@ Newest first, one line per change; the code comments say how.
 - Launcher, Mods: Get Uncensor Patch goes away once clicked.
 - 60 FPS: enemies knocked back slide along the floor at the 30 FPS speed and distance (they slid twice as fast); same for two other enemy slides.
 - 60 FPS: enemies start each new move on the 30 FPS beat again (they began every move a sixtieth of a second early and ran slowly ahead in a fight).
+- 60 FPS: a move whose set-up frame runs straight into it no longer loses half a frame of it (enemies and Gene; the demon's blink took a frame too long, Elvis's dash fell short).
 
 ## November 28, 2026
 
