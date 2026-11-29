@@ -725,6 +725,9 @@ namespace kamite::menu_buttons
             ps2_host_input::extra::setHeld(pauseOrTitle());
             // The roulette with the keyboard and mouse (K, Nov 16): left click OK, right click cancel, the wheel steps it.
             ps2_host_input::setMenuRoulette(roulette);
+            // No pointer on "Now Loading..." (K, Nov 29): cNowLoading_executeTask (0x2B65B0) sets the byte 0x3C2554 as it
+            // starts the task, its body (0x2B6600) clears it as the task exits.
+            ps2_host_input::setPointerHidden(g_ram[0x003C2554u] != 0u);
             g_promptMode.store(!menu || popUp ? PromptMode::Play : roulette ? PromptMode::Roulette : PromptMode::Menu,
                                std::memory_order_relaxed);
         }

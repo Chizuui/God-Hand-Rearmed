@@ -144,6 +144,7 @@ namespace kamite::options_overlay
         // the list's unselected tan at kTitleNameCap (squeezed to stay kTitleNameMargin in from the text area's edge).
         constexpr float kTitleHintY = 43.0f, kTitleHintArt = 36.0f, kTitleHintGap = 6.0f, kTitleNameGap = 3.0f;
         constexpr float kTitleNameCap = 17.0f, kTitleNameMargin = 8.0f;
+        constexpr float kBackY = 15.0f; // "< BACK"'s middle: above the L1 / R1 hints (their art from 25 down)
         // The titles (title_<name>.png: K's painted OPTIONS and the categories made to match by
         // tools/options/make_splash.py), placed as the original's painted one (its letters x 146..363, y 20..66 of the
         // 512 x 448 screen): one canvas for all, the letters centred across it at one height, 8.72 of its pixels per
@@ -859,6 +860,30 @@ namespace kamite::options_overlay
                     }
                     targetItems(h == &confirm ? Target::Kind::Confirm : Target::Kind::Cancel, first, static_cast<int>(items.size()) - 1);
                 }
+            }
+
+            // "< BACK" in the top-left corner, in the hints' look (lit: the selected row's), above the L1 / R1 names.
+            void backHint(bool lit)
+            {
+                static constexpr char kWord[] = "< BACK";
+                const int first = static_cast<int>(items.size());
+                Pcsx2GsScreenItem item = base();
+                item.kind = PCSX2GS_SCREEN_TEXT;
+                item.align = PCSX2GS_ALIGN_LEFT;
+                item.text = add(kWord, sizeof(kWord) - 1u);
+                item.font = helpFont;
+                item.fill = faded(lit ? kLabelOn : kHelp);
+                item.stroke = lit ? faded(kLabelOnStroke) : 0u;
+                item.stroke_width = lit ? Space::y(kStroke) : 0.0f;
+                item.x = space.x(kHintRight);
+                item.y = Space::y(kBackY + 0.5f * kHelpCap);
+                item.size = Space::y(kHelpCap);
+                item.scale_x = Space::scale(kHelpScaleX);
+                item.shadow = faded(kHelpShadow);
+                item.shadow_x = Space::y(kHelpShadowX);
+                item.shadow_y = Space::y(kHelpShadowY);
+                items.push_back(item);
+                targetItems(Target::Kind::Back, first, first);
             }
 
             // L1 / R1 beside the open page's title, the neighbours' names outside them.
@@ -1741,6 +1766,8 @@ namespace kamite::options_overlay
                    kNewLabel.tracking, kLabelOn, kLabelOnStroke, 0.0f, PCSX2GS_ALIGN_CENTRE);
         if (open)
             b.titleHints(title, view.prevHint, view.nextHint);
+        if (view.back)
+            b.backHint(view.backLit);
 
         const float pageRight = std::min(b.space.area - kLabelX, kBracketX + kPageWidth);
         if (open && !split)

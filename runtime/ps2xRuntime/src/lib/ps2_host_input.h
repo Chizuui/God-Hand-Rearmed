@@ -40,6 +40,9 @@ namespace ps2_host_input
     // game layer sets it (any thread); on until then. menuLayer(): the layer the last sample was built with.
     void setMenuLayer(bool on);
     [[nodiscard]] bool menuLayer();
+    // The pointer (K's hand) hidden wherever it would show (K, Nov 29: on the "Now Loading..." screen). The game layer
+    // sets it (any thread); off until then.
+    void setPointerHidden(bool hidden);
     // The keyboard in the menu layer (K, Nov 16): fixed keys on top of player 1's keyboard bindings. Arrows and WASD
     // the d-pad (WASD stay the left stick too), Enter / Space the menus' confirm button(s), Esc / Backspace their cancel
     // button(s), Q / E L1 / R1; the play bindings of those keys and every key on the d-pad are dropped there (so the

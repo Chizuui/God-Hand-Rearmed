@@ -205,6 +205,7 @@ namespace kamite::menu_screens
         // list at once; K, Nov 28: the stage-clear menu, which mode 1 alone missed). Both lists: up / down on the repeat
         // word move +0x130 (halfword) with 0x15F, 0..3 wrapping, but 1..3 in func_001643F8 while GameWork +0x584 bit 6
         // is set (no Save); OK 0x15E. Rows: entries 30..33 (y 197 / 241 / 285 / 331, x 344..484), 0..3 top down.
+        constexpr uint32_t kMapMove = 0x00164140u;
         bool mapActive(uint32_t self)
         {
             const uint8_t mode = *at(self + 0x64u);
@@ -297,10 +298,6 @@ namespace kamite::menu_screens
         {
             if (shopListActive(self) && value != static_cast<int8_t>(*at(self + 0x1B4u)))
                 shopSwitch(call, self, value);
-        }
-        bool shopOtherTab(uint32_t self, int value)
-        {
-            return shopTabsAllow(self, value) && value != static_cast<int8_t>(*at(self + 0x1B4u));
         }
         bool shopTabsActive(uint32_t self) { return *at(self + 0x5Au) == 1u && g_shopPending < 0; }
         // A tab pointed at with a list open: the tabs' marker (entry +0x88, its x the local +0x38) where the tabs would
@@ -837,12 +834,12 @@ namespace kamite::menu_screens
             return any && menu_mouse::fromWindow(rdram, box, out);
         }
         const Screen kScreens[] = {
-            {"stage-clear map", 0x00164140u, &mapActive, 0x130u, 2, 4, {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}, 0u,
+            {"stage-clear map", kMapMove, &mapActive, 0x130u, 2, 4, {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}, 0u,
              &mapAllows},
             {"shop entrance", 0x001682C8u, &entranceActive, 0x91u, 1, 3, {{0, {8, 11, -1}}, {1, {7, 10, -1}}, {-1, {9, 12, -1}}}},
             {"shop list", kShopMove, &shopListActive, 0x1D2u, 2, 6,
              {{0, {25, -1}}, {1, {26, -1}}, {2, {27, -1}}, {3, {28, -1}}, {4, {29, -1}}, {5, {30, -1}}}, 0xD0u, &shopListAllows},
-            {"shop list's tabs", kShopMove, &shopListActive, 0u, 0, 4, {{0, {-1}}, {1, {-1}}, {2, {-1}}, {3, {-1}}}, 0u, &shopOtherTab,
+            {"shop list's tabs", kShopMove, &shopListActive, 0u, 0, 4, {{0, {-1}}, {1, {-1}}, {2, {-1}}, {3, {-1}}}, 0u, &shopTabsAllow,
              nullptr, nullptr, &shopTabPlace, nullptr, &shopTabClick, &shopTabLit},
             {"shop tabs", kShopMove, &shopTabsActive, 0x1B4u, 1, 4, {{0, {-1}}, {1, {-1}}, {2, {-1}}, {3, {-1}}}, 0u, &shopTabsAllow,
              nullptr, nullptr, &shopTabPlace},
@@ -942,6 +939,10 @@ namespace kamite::menu_screens
                     g_tech.lit = -1;
                     techHintsSend(rdram);
                 }
+                // The map alone (the pause's "Display map", mode 0: func_001641B8 backs on cancel, closes on Start): no
+                // items, the pointer held so a right click is its cancel (K, Nov 29).
+                if (move == kMapMove && *at(self + 0x64u) == 0u)
+                    menu_mouse::hover(rdram, nullptr, 0);
                 return;
             }
             // Every entry of the items measured (menu_mouse keeps each one's last drawn extent).
@@ -1100,7 +1101,6 @@ namespace kamite::menu_screens
     namespace
     {
         constexpr uint32_t kTitleLayout = 0x80u;
-        constexpr uint16_t kSeTitleMove = 0x161u; // what titleGameSel / titleLevelSel play on left / right
         constexpr uint64_t kCmdLeft = 1ull << 27, kCmdRight = 1ull << 26; // repeat word bits 0x08000000 / 0x04000000
 
         uint32_t entryById(uint32_t layout, int id)
@@ -1128,7 +1128,7 @@ namespace kamite::menu_screens
         };
         TitleLight g_titleLight;
         uint32_t g_titleCalls = 0u;
-        int g_titlePointed = -1;  // the side item pointed at last call (the move sound on a change)
+        int g_titlePointed = -1;  // the place pointed at last call while it selected (the move sound on a change)
         int g_titleWheel = 0;     // wheel notches not yet given (+ = right): one left / right a call while it selects
         uint32_t g_titleWheelSelf = 0u;
 
@@ -1201,12 +1201,19 @@ namespace kamite::menu_screens
                 g_titleWheel = 0;
             g_titleWheel = std::clamp(g_titleWheel - h.wheel, -3, 3); // a notch up = left
 
-            const int pointed = h.item >= 0 && h.pointing && clicks[h.item] ? values[h.item] : -1;
-            if (pointed >= 0 && pointed != g_titlePointed)
-                sound(rdram, ctx, runtime, kSeTitleMove);
-            g_titlePointed = pointed;
+            // K (Nov 29): pointing at any item (the centre one too) plays the menus' move sound, the bloop; the swoosh is
+            // the game's own, when an item slides to the centre. Kept as a place (0 centre, 1 right, 2 left), and only
+            // while it selects: the pointer still on the item that just slid in is no change.
+            const int pointed = h.item >= 0 && h.pointing ? values[h.item] : -1;
+            if (selecting)
+            {
+                const int place = pointed >= 0 ? (pointed - cursor + 3) % 3 : -1;
+                if (place >= 0 && place != g_titlePointed)
+                    sound(rdram, ctx, runtime, kSeMove);
+                g_titlePointed = place;
+            }
             const int glow = difficulty ? 1 : 0;
-            if (pointed >= 0 && !(hardLocked && pointed == 2) && entries[pointed][glow] && entries[cursor][glow])
+            if (pointed >= 0 && pointed != cursor && !(hardLocked && pointed == 2) && entries[pointed][glow] && entries[cursor][glow])
                 g_titleLight = {layout, entries[cursor][glow], entries[pointed][glow], g_titleCalls};
             else if (g_titleLight.layout == layout)
                 g_titleLight = {};
@@ -1433,13 +1440,15 @@ namespace kamite::menu_screens
             menu_mouse::fontOption(option);
         }
         bool staBit(uint32_t bit) { return (rd32(0x007474A0u + 0x5E4u) & bit) != 0u; }
-        // A page's end (state 3): a left click anywhere is OK (the whole screen one item).
+        // A page's end (state 3): a left click anywhere is OK (the whole screen one item). Bit 4 set or not (K, Nov 29:
+        // the costume seller's "You have marvelous taste." took no click): whatever takes the pad then (the event's
+        // script) gets the click's OK as it gets the pad's.
         void onDialogWait(uint8_t *rdram, R5900Context *, PS2Runtime *)
         {
             if (!g_ram)
                 return;
             const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
-            menu_mouse::hover(rdram, &everywhere, staBit(0x10u) ? 0 : 1);
+            menu_mouse::hover(rdram, &everywhere, 1);
         }
         void dialogChoice(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, bool column)
         {

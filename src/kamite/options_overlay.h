@@ -209,6 +209,9 @@ namespace kamite::options_overlay
         // (K, Nov 13). A side with no neighbour (word "") shows nothing. lit: the name in the selected row's look.
         Hint prevHint, nextHint;
         bool resetLit = false; // BUTTON MAPPING / the keyboard page: the mouse points at the Reset hint
+        // "< BACK" in the top-left corner while the mouse is in use (K, Nov 29; the list and the categories' pages, not
+        // BUTTON MAPPING's whole-picture pages): out to the screen before (the title or the pause menu). lit: pointed at.
+        bool back = false, backLit = false;
         // CONTROLS > BUTTON MAPPING open: the whole picture is that page (title CONTROLS, no list, no L1 / R1).
         const MappingView *mapping = nullptr;
         // The keyboard's page instead (the same frame: title CONTROLS, no list).
@@ -251,6 +254,7 @@ namespace kamite::options_overlay
             PresetFace,
             PresetYes,
             PresetNo,
+            Back,       // "< BACK" (View::back)
         };
         Kind kind = Kind::ListRow;
         int row = -1, index = -1;

@@ -20,8 +20,23 @@ namespace kamite::gene_costume
         // 3..8, identical in all four; pl02 also bares the tattooed arm): K, Nov 29: likely the last level's, not
         // costumes. So the pick replaces the outfit and keeps the save's odd bit (a last-level switch stays one).
         constexpr uint32_t kGetCostumeNo = 0x001FC0A8u;
+        // cCoreSave_setCostumeNo (0x1FC0D8): called by no ELF code; in the rel modules by r000 (the shop room: the
+        // costume seller, after message 0x102F's choice, when getCostumeNo differs from it, returning to 0x79C524), r801
+        // (0 at 0x79953C) and r806 (the last level's odd switch). K (Nov 29): a costume bought from the seller is worn
+        // whatever the launcher picked, so his call ends the pick for the rest of the run (the save's number from then on).
+        constexpr uint32_t kSetCostumeNo = 0x001FC0D8u;
+        constexpr uint32_t kSellerSetReturn = 0x0079C524u;
         int g_picked = -2; // -2: not read yet
         PS2Runtime::RecompiledFunction g_inner = nullptr;
+
+        void onSetCostumeNo(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            if (g_picked < 0 || GPR_U32(ctx, 31) != kSellerSetReturn)
+                return;
+            KM_INFO(Game, "Gene's costume: " << (GPR_U32(ctx, 5) & 0xFFu) << " from the costume seller: the launcher's pick ("
+                                             << g_picked << ") ends for this run");
+            g_picked = -1;
+        }
 
         void getCostumeNo(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
@@ -65,6 +80,8 @@ namespace kamite::gene_costume
             g_picked = -1;
             return;
         }
+        if (!FunctionHooks::instance().observeEntry(kSetCostumeNo, "cCoreSave_setCostumeNo (the costume seller)", &onSetCostumeNo))
+            KM_WARN(Boot, "Gene's costume: cCoreSave_setCostumeNo (0x1FC0D8) is not hookable: the seller's costumes stay under the pick");
         KM_INFO(Boot, "Gene's costume: " << picked() << " (the launcher's pick; the save's own number unchanged)");
     }
 }

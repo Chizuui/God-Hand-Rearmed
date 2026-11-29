@@ -4,6 +4,10 @@ Newest first, one line per change; the code comments say how.
 
 ## November 29, 2026
 
+- Mouse: pointing at the item already selected sounds too (the title's menus, the shop's tabs, the OPTIONS list); the title's menus play the menus' move sound when pointed at, their swoosh only when an item turns to the middle.
+- OPTIONS: with the mouse in use, "< BACK" in the top-left corner goes back to the title or the pause menu; EXIT is EXIT GAME; on the keyboard the category hints show Q / E.
+- Mouse: right click backs out of the pause menu's map; the status panel's L1 / R1 can be clicked; no pointer on "Now Loading...".
+- Dialog boxes: the costume seller's last line takes the click; a costume bought from him is worn even with a launcher Costume picked (until the game is restarted).
 - Mouse on the title screen: a click on Press Start starts; in the mode and difficulty menus a click on a side item turns the menu to it (it lights up when pointed at), a click on the middle one confirms, the wheel turns the menu, right click goes back.
 - Mouse on the memory card screens (load, save): pointing at a file selects it, a click confirms, the arrows scroll the list, every Yes / No question takes the mouse.
 - Mouse in dialog boxes: a click moves the text on; Yes / No and other choices are pointed at and clicked, the wheel moves the choice.

@@ -154,7 +154,8 @@ namespace kamite::options_screen
         constexpr Text kLoadText{"LOAD GAME", "Select a save file and\nrestart the game."};
         constexpr Text kResetText{"RESET GAME", "Return to title screen"};
         constexpr Text kRestoreText{"RESTORE DEFAULTS", "Set every option back to\nits default."};
-        constexpr Text kExitText{"EXIT", "Quit game"}; // EXIT quits the game (K, Nov 26), here and in the pause menu
+        constexpr Text kExitText{"EXIT GAME", "Quit game"}; // quits the game (K, Nov 26), here and in the pause menu;
+                                                             // "EXIT GAME" (K, Nov 29: clearer)
         constexpr const char *kQuitQuestion = "Really? Quit the game?\nWhat are you, chicken?"; // K's; a second confirm quits
         constexpr const char *kResetQuestion = "Would you really like to reset?"; // the game's own (message 0x2008)
         constexpr const char *kRestoreQuestion = "Set every option back to its default?";
@@ -749,10 +750,12 @@ namespace kamite::options_screen
             // The mouse (optionsMouse; K, Nov 29): the list row and the hint it lights, and a drag under way (a slider's
             // row, or the scroll bar).
             int listLit = -1;
+            int listPointed = -1; // the list row under the pointer, the cursor's own too (K, Nov 29: its move sound)
             int hintLit = -1; // an options_overlay::Target::Kind (Confirm, Cancel, Prev, Next, Reset)
             int dragRow = -1;
             bool dragScroll = false;
             bool mouseReset = false;      // the Reset hint clicked this move (BUTTON MAPPING's left face button, the keys' Delete)
+            bool mouseBack = false;       // "< BACK" clicked this move (K, Nov 29): out of the screen
             bool keysWaitRelease = false; // a key capture ended: the mouse picks nothing until the left button is up
         };
         constexpr int kCustomSlot = presets::kCount; // CUSTOM's place in the carousel: after Sleazy Mode
@@ -1484,8 +1487,11 @@ namespace kamite::options_screen
             h.cancel = style == menu_buttons::Style::Western ? file(art.circle)
                        : style == menu_buttons::Style::Japanese ? file(art.cross)
                                                                 : file(art.triangle);
-            h.l1 = file(art.l1);
-            h.r1 = file(art.r1);
+            // The category scroller's keys are Q / E on the keyboard whatever else L1 / R1 have in the menus (K, Nov 29:
+            // the menus' R1 showed the play key kept there, R).
+            const bool keys = art.set == prompt_hd::Set::Keyboard;
+            h.l1 = file(keys ? std::string("Q") : art.l1);
+            h.r1 = file(keys ? std::string("E") : art.r1);
             KM_INFO(Game, "options screen: hints in " << prompt_hd::setName(art.set) << " art (" << menu_buttons::styleName(style)
                                                       << " menu buttons)");
             return h;
@@ -1978,6 +1984,11 @@ namespace kamite::options_screen
             view.prevHint.lit = s.hintLit == static_cast<int>(Target::Kind::Prev);
             view.nextHint.lit = s.hintLit == static_cast<int>(Target::Kind::Next);
             view.resetLit = s.hintLit == static_cast<int>(Target::Kind::Reset);
+            {
+                const ps2_host_input::MenuPointer pointer = ps2_host_input::menuPointer();
+                view.back = pointer.active && pointer.shown; // the mouse in use (K, Nov 29: not for the pad's cursor to pass)
+                view.backLit = view.back && s.hintLit == static_cast<int>(Target::Kind::Back);
+            }
             // An open page: L1 / R1 beside its title with the neighbouring categories (none past the ends: L1 / R1 stop).
             if (s.inPage && g_titleSwitch.dir != 0 && g_titleSwitch.fromRow >= 0 && g_titleSwitch.fromRow < k.rowCount)
             {
@@ -2444,7 +2455,7 @@ namespace kamite::options_screen
             const menu_mouse::Hover h = menu_mouse::hover(rdram, rects.data(), n, clicks);
             if (!h.active)
             {
-                s.listLit = s.hintLit = s.dragRow = -1;
+                s.listLit = s.listPointed = s.hintLit = s.dragRow = -1;
                 s.dragScroll = false;
                 return;
             }
@@ -2531,27 +2542,35 @@ namespace kamite::options_screen
             // The lights: a list row other than the cursor's, a hint.
             const bool presetAsking = presetsPage && s.inPage && s.presetAsking;
             const bool asking = s.confirmRow >= 0 || presetAsking;
-            int listLit = -1, hintLit = -1;
+            int listLit = -1, listPointed = -1, hintLit = -1;
             if (t && h.pointing)
             {
-                if (t->kind == T::Kind::ListRow && t->row != s.row && !asking)
-                    listLit = t->row;
+                if (t->kind == T::Kind::ListRow && !asking)
+                {
+                    listPointed = t->row;
+                    if (t->row != s.row)
+                        listLit = t->row;
+                }
                 else if (t->kind == T::Kind::Confirm || t->kind == T::Kind::Cancel || t->kind == T::Kind::Prev || t->kind == T::Kind::Next ||
-                         t->kind == T::Kind::Reset)
+                         t->kind == T::Kind::Reset || t->kind == T::Kind::Back)
                     hintLit = static_cast<int>(t->kind);
             }
-            if ((listLit >= 0 && listLit != s.listLit) || (hintLit >= 0 && hintLit != s.hintLit))
+            if ((listPointed >= 0 && listPointed != s.listPointed) || (hintLit >= 0 && hintLit != s.hintLit))
                 sound(rdram, ctx, runtime, kSeMove);
             s.listLit = listLit;
+            s.listPointed = listPointed;
             s.hintLit = hintLit;
 
             // The hints first (every page has them): their buttons.
-            if (t && h.click && (t->kind == T::Kind::Confirm || t->kind == T::Kind::Cancel || t->kind == T::Kind::Reset))
+            if (t && h.click && (t->kind == T::Kind::Confirm || t->kind == T::Kind::Cancel || t->kind == T::Kind::Reset ||
+                                 t->kind == T::Kind::Back))
             {
                 if (t->kind == T::Kind::Confirm)
                     pressed |= kOk;
                 else if (t->kind == T::Kind::Cancel)
                     pressed |= kCancel;
+                else if (t->kind == T::Kind::Back)
+                    s.mouseBack = true; // moveHook: out of the screen
                 else
                     s.mouseReset = true; // mappingInput / keysInput take it as the reset button
                 s.hintLit = -1;
@@ -2798,6 +2817,18 @@ namespace kamite::options_screen
                 g_voiceDueMs = 0;
                 previewSound(rdram, ctx, runtime, kSePickupLine); // the Voices slider settled
             }
+            if (std::exchange(s.mouseBack, false))
+            {
+                // "< BACK" (K, Nov 29): out to the screen before (the title or the pause menu) from wherever the cursor
+                // is, as Cancel on the list does; a question asking is dropped (a change waiting applies on the close).
+                s.inPage = s.inMapping = s.inKeys = s.presetAsking = s.quitArmed = false;
+                s.mapEdit.drum = false;
+                s.confirmRow = -1;
+                sound(rdram, ctx, runtime, kSeBack);
+                wr32(self + kResult, static_cast<uint32_t>(kResultBack));
+                ctx->pc = ra;
+                return;
+            }
             if (s.quitArmed)
             {
                 // EXIT asked: a second confirm quits, Cancel only takes the question back, any other press moves on.
@@ -3008,6 +3039,35 @@ namespace kamite::options_screen
         // move 0x165EB8).
         constexpr uint32_t kPauseLabels = 0x80u, kPauseMarker = 0x94u;
 
+        // The status panel's L1 / R1 (K, Nov 29: clickable): painted on the menu's backdrop beside the dial, not entries
+        // of their own. The pause root's layout (idsubscrmenu_us.idd, its first IDP: 36 records, entries in record
+        // order) is one of the cIDBases at +0x100 / +0x180 / +0x230 (func_001661A0 moves the three); its labels (+0x80)
+        // are records 14..18, the backdrop record 20 (id -1, 512 x 450, uv 0..512 x 0.5..450.6 of the 512 x 512 sheet),
+        // the dial over it records 24 / 25 (ids 0x14 / 0x15, at (456, 323)). The move 0x165EB8 takes R1 / L1 on the
+        // repeat word (bits 40 / 36, 0x165FA4 / 0x16600C: the Olivia picture +0x2A0 +1 / -1, sound 0x164) unless +0x2A2
+        // bit 1 is set. The badges in the sheet (its pixels, Nov 29): L1 x 409..431, R1 x 480..502, y 314..334 (the
+        // glyphs 413..426 / 485..497 x 319..330), mapped through the backdrop's drawn extent.
+        constexpr int kPauseRecords = 36, kPauseFirstLabel = 14, kPauseBackdrop = 20, kPauseDial = 25;
+        constexpr float kSheetU0 = 0.0f, kSheetU1 = 512.0f, kSheetV0 = 0.5f, kSheetV1 = 450.6f;
+        constexpr float kBadgeY0 = 314.0f, kBadgeY1 = 334.0f, kBadgeX[2][2] = {{409.0f, 431.0f}, {480.0f, 502.0f}};
+        constexpr uint64_t kCmdL1 = 1ull << 36, kCmdR1 = 1ull << 40;
+
+        // The backdrop entry, from the cIDBase holding the labels (0: not found as described).
+        uint32_t pauseBackdrop(uint32_t self, uint32_t label0)
+        {
+            for (const uint32_t base : {0x100u, 0x180u, 0x230u})
+            {
+                const uint32_t entries = rd32(self + base + 4u) & PS2_RAM_MASK;
+                const int32_t count = static_cast<int32_t>(rd32(self + base + 0xCu));
+                if (count != kPauseRecords || !valid(entries, 0xACu * kPauseRecords) || label0 != entries + 0xACu * kPauseFirstLabel)
+                    continue;
+                const uint32_t backdrop = entries + 0xACu * kPauseBackdrop, dial = entries + 0xACu * kPauseDial;
+                if (static_cast<int8_t>(*at(backdrop + 0x2Au)) == -1 && *at(dial + 0x2Au) == 0x15u)
+                    return backdrop;
+            }
+            return 0u;
+        }
+
         void pauseMouse(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t self)
         {
             uint32_t entries[6];
@@ -3018,7 +3078,9 @@ namespace kamite::options_screen
                     return;
             }
             static_assert(kPauseLabels + 4u * 5u == kPauseMarker, "the marker follows the five labels");
-            menu_mouse::watch(entries, 6);
+            const uint32_t backdrop = pauseBackdrop(self, entries[0]);
+            const uint32_t watched[7] = {entries[0], entries[1], entries[2], entries[3], entries[4], entries[5], backdrop};
+            menu_mouse::watch(watched, backdrop ? 7 : 6);
             const int8_t cursor = static_cast<int8_t>(*at(self + kPauseCursor));
             menu_mouse::Rect label;
             bool haveLabel = cursor >= 0 && cursor < 5 && menu_mouse::drawn(entries[cursor], label);
@@ -3065,10 +3127,11 @@ namespace kamite::options_screen
                     count = 5;
                 }
             }
-            // Confirm and Cancel in the corner: click items (their click is the button, given to this move).
-            std::array<menu_mouse::Rect, 7> items{};
-            bool clicks[7] = {};
-            int hintOf[7] = {-1, -1, -1, -1, -1, -1, -1};
+            // Confirm and Cancel in the corner, the status panel's L1 / R1: click items (their click is the button,
+            // given to this move).
+            std::array<menu_mouse::Rect, 9> items{};
+            bool clicks[9] = {};
+            int hintOf[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
             for (int i = 0; i < count; ++i)
                 items[static_cast<size_t>(i)] = rows[static_cast<size_t>(i)];
             int n = count;
@@ -3095,6 +3158,24 @@ namespace kamite::options_screen
                     ++n;
                 }
             }
+            if (backdrop)
+            {
+                menu_mouse::Rect rel;
+                float dx, dy;
+                const uint32_t bx = rd32(backdrop + 0x50u), by = rd32(backdrop + 0x54u); // IDBaseEnt kDrawX / kDrawY
+                std::memcpy(&dx, &bx, sizeof(dx));
+                std::memcpy(&dy, &by, sizeof(dy));
+                if (menu_mouse::drawn(backdrop, rel) && std::isfinite(dx) && std::isfinite(dy) && rel.x1 > rel.x0 && rel.y1 > rel.y0)
+                    for (int side = 0; side < 2; ++side)
+                    {
+                        const auto x = [&](float u) { return dx + rel.x0 + (u - kSheetU0) / (kSheetU1 - kSheetU0) * (rel.x1 - rel.x0); };
+                        const auto y = [&](float v) { return dy + rel.y0 + (v - kSheetV0) / (kSheetV1 - kSheetV0) * (rel.y1 - rel.y0); };
+                        items[static_cast<size_t>(n)] = {x(kBadgeX[side][0]), y(kBadgeY0), x(kBadgeX[side][1]), y(kBadgeY1)};
+                        clicks[n] = true;
+                        hintOf[n] = 2 + side; // 2 L1, 3 R1 (no light of ours: the game's art)
+                        ++n;
+                    }
+            }
             const menu_mouse::Hover hover = menu_mouse::hover(rdram, items.data(), n, clicks);
             const int pointed = hover.item >= 0 && hover.pointing ? hintOf[hover.item] : -1;
             if (pointed >= 0 && pointed != g_pauseHintLit)
@@ -3102,7 +3183,14 @@ namespace kamite::options_screen
             g_pauseHintLit = pointed;
             if (hover.item >= 0 && hintOf[hover.item] >= 0)
             {
-                if (hover.click)
+                if (hover.click && hintOf[hover.item] >= 2)
+                {
+                    // L1 / R1 on the repeat word, as the shoulder's press (the move reads them there).
+                    uint64_t rep = rd64(kCommand + 0x10u);
+                    rep = (rep & ~(kCmdL1 | kCmdR1)) | (hintOf[hover.item] == 2 ? kCmdL1 : kCmdR1);
+                    std::memcpy(at(kCommand + 0x10u), &rep, sizeof(rep));
+                }
+                else if (hover.click)
                 {
                     const uint64_t press = hintOf[hover.item] == 0 ? kOk : kCancel, none = 0u;
                     std::memcpy(at(kCommand), &press, sizeof(press)); // that button alone, this move

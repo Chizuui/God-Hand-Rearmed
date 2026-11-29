@@ -102,7 +102,7 @@ int main(int argc, char **argv)
         {"GRAPHICS", "Rendering and graphics settings."},
         {"INTERFACE", "The HUD, button prompts and gauges."}, {"GAMEPLAY", "Techniques, enemies and new\nways to play."},
         {"SOUND", "Sound mode and volume levels."}, {"LOAD GAME", "Select a save file and\nrestart the game."},
-        {"RESET GAME", "Return to title screen"}, {"RESTORE DEFAULTS", "Set every option back to\nits default."}, {"EXIT", ""}};
+        {"RESET GAME", "Return to title screen"}, {"RESTORE DEFAULTS", "Set every option back to\nits default."}, {"EXIT GAME", ""}};
     static const Row titleRows[] = {pauseRows[0], pauseRows[1], pauseRows[2], pauseRows[3], pauseRows[4], pauseRows[5], pauseRows[8], pauseRows[9]};
     constexpr int kCategories = 6; // CONTROLS .. SOUND
 
@@ -395,8 +395,8 @@ int main(int argc, char **argv)
         v.keys = &keys.view;
         v.prevHint = v.nextHint = Hint{};
     }
-    // The mouse (KAMITE_PREVIEW_MOUSE="lit|hint|outline": a list row lit, a hint lit (confirm, cancel, prev, next), 1 =
-    // the targets drawn as outlines and checked against what was drawn (stderr).
+    // The mouse (KAMITE_PREVIEW_MOUSE="lit|hint|outline|back": a list row lit, a hint lit (confirm, cancel, prev, next,
+    // back), 1 = the targets drawn as outlines and checked against what was drawn (stderr), 1 = "< BACK" shown.
     int mouseOutline = 0;
     if (const char *ms = getenv("KAMITE_PREVIEW_MOUSE"); ms && *ms)
     {
@@ -408,7 +408,10 @@ int main(int argc, char **argv)
         v.cancelHint.lit = hint == "cancel";
         v.prevHint.lit = hint == "prev";
         v.nextHint.lit = hint == "next";
-        mouseOutline = atoi(spec.substr(b + 1).c_str());
+        v.backLit = hint == "back";
+        const size_t c = spec.find('|', b + 1);
+        mouseOutline = atoi(spec.substr(b + 1, c == std::string::npos ? std::string::npos : c - b - 1).c_str());
+        v.back = c != std::string::npos && atoi(spec.substr(c + 1).c_str()) != 0;
     }
     std::vector<Pcsx2GsScreenItem> items;
     std::string strings;
@@ -580,7 +583,7 @@ int main(int argc, char **argv)
         // border), a list or page row's band holds its name, Yes / No hold their word; parts of one kind never overlap.
         static const char *kNames[] = {"ListRow", "PageRow", "Choice", "Left", "Right", "Slider", "Scroll", "Yes", "No",
                                        "Confirm", "Cancel", "Prev", "Next", "Reset", "MapLine", "Drum", "KeysRow",
-                                       "PresetL", "PresetR", "Preset", "PYes", "PNo"};
+                                       "PresetL", "PresetR", "Preset", "PYes", "PNo", "Back"};
         const auto box = [&](const Target &t, float out[4])
         {
             if (t.first < 0)

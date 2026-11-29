@@ -5,7 +5,7 @@ python tools/options/overlay_preview.py out.png [--size 1920x1080] [--title] [--
     [--menu western|japanese|classic] [--prompts xbox|playstation|nintendo|steam|keys] [--switch FROM:DIR:T]
     [--page mapping [--line PLACE] [--swap A:B ...] [--extra PLACE=VALUE ...] [--paddles 0|2|4] [--readonly] [--drum TURN] [--armed reset]
                     [--r3-turn]]
-    [--lit N] [--lit-hint confirm|cancel|prev|next] [--targets]
+    [--lit N] [--lit-hint confirm|cancel|prev|next|back] [--mouse] [--targets]
 
 Builds tools/options/overlay_preview.cpp (g++, the repo's ImGui) with the DLL's own drawing code cut from HostStubs.cpp,
 crops resources/options/wall.jpg to the size's shape and draws options_overlay.cpp's list over it. The pages are the
@@ -21,7 +21,7 @@ gives Modern: Hold's R3 the single-press turn (with --set Game.ControlStyle=hold
 PRESETS (the list's cursor on it, its carousel beside / instead of the list): set KAMITE_PREVIEW_PRESETS="N[:inuse[:ask[:dir[:t]]]]"
 (N 0..3 Classic..Sleazy Mode, 4 Custom; dir / t a turn under way) and KAMITE_PREVIEW_PRESET_ART=<dir of NN.png + NN.png.rgba>.
 KAMITE_PREVIEW_KBM=1: the pages' keyboard & mouse rows (the device in use), not the controller's.
-The mouse (K, Nov 29): --lit lights a list row, --lit-hint a hint; --targets outlines what the mouse can point at (parts
+The mouse (K, Nov 29): --lit lights a list row, --lit-hint a hint, --mouse shows "< BACK"; --targets outlines what the mouse can point at (parts
 yellow, rows' bands cyan, hints magenta) and checks each against what was drawn (stderr: TARGET lines, "problems N").
 Needs Pillow.
 """
@@ -122,7 +122,8 @@ def main():
     ap.add_argument('--menu', choices=['western', 'japanese', 'classic'], default='western')
     ap.add_argument('--prompts', choices=sorted(HINT_ART), default='xbox')
     ap.add_argument('--lit', type=int, default=-1, help='mouse: the list row it lights')
-    ap.add_argument('--lit-hint', choices=['', 'confirm', 'cancel', 'prev', 'next'], default='', help='mouse: the hint it lights')
+    ap.add_argument('--lit-hint', choices=['', 'confirm', 'cancel', 'prev', 'next', 'back'], default='', help='mouse: the hint it lights')
+    ap.add_argument('--mouse', action='store_true', help='the mouse in use: "< BACK" in the top-left corner')
     ap.add_argument('--targets', action='store_true', help="mouse: outline what it can point at, checked (stderr)")
     ap.add_argument('--line-hints', type=int, default=None, metavar='LIT',
                     help="the Techniques screen's hint lines as ours, alone (LIT: the line pointed at, -1 none)")
@@ -150,7 +151,8 @@ def main():
     page = {'controls': 0, 'display': 1, 'graphics': 2, 'interface': 3, 'gameplay': 4, 'sound': 5, 'mapping': 0, 'keys': 0}.get(a.page, -1)
     env = dict(os.environ, KAMITE_PREVIEW_HINTS='|'.join(hint_paths(work, a.menu, a.prompts)),
                KAMITE_PREVIEW_TITLES=title_letters(), KAMITE_PREVIEW_SWITCH=a.switch,
-               KAMITE_PREVIEW_MOUSE='%d|%s|%d' % (a.lit, a.lit_hint, 1 if a.targets else 0))
+               KAMITE_PREVIEW_MOUSE='%d|%s|%d|%d' % (a.lit, a.lit_hint, 1 if a.targets else 0,
+                                                     1 if a.mouse or a.lit_hint == 'back' else 0))
     if a.line_hints is not None:
         folder = HINT_ART[a.prompts][0]
         triggers = {'xbox360': ('360_LT', '360_RT'), 'ps3': ('PS3_L2', 'PS3_R2'), 'switch': ('Switch_LT', 'Switch_RT'),

@@ -640,6 +640,7 @@ namespace ps2_host_input
         std::atomic<bool> g_menuDelete{false};     // Delete pressed in the menu layer
         std::atomic<bool> g_keyboardDodge{false};  // the Dodge Modifier was held at player 1's last sample of play
         std::atomic<bool> g_menuLayerWanted{true}; // the game layer (EE vblank); on until Gene is first in play
+        std::atomic<bool> g_pointerHidden{false};  // setPointerHidden
         std::atomic<bool> g_menuLayerUsed{true};   // the layer the last sample of player 1 was built with
         bool g_latchLayer = true;                  // window thread: readPort(0)'s last layer
         uint16_t g_latched = 0u;                   // window thread: buttons dropped since the layer flipped, until released
@@ -2670,9 +2671,10 @@ namespace ps2_host_input
                 g_lastInputMouse = false;
             if (g_mouseLocked || !IsWindowFocused())
                 return;
-            if (g_lastInputMouse && IsCursorHidden())
+            const bool show = g_lastInputMouse && !g_pointerHidden.load(std::memory_order_relaxed);
+            if (show && IsCursorHidden())
                 ShowCursor();
-            else if (!g_lastInputMouse && !IsCursorHidden())
+            else if (!show && !IsCursorHidden())
                 HideCursor();
         }
     }
@@ -2840,6 +2842,11 @@ namespace ps2_host_input
     void setMenuLayer(bool on)
     {
         g_menuLayerWanted.store(on, std::memory_order_relaxed);
+    }
+
+    void setPointerHidden(bool hidden)
+    {
+        g_pointerHidden.store(hidden, std::memory_order_relaxed);
     }
 
     void setMenuKeys(uint16_t okButtons, uint16_t cancelButtons)
