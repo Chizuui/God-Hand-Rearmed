@@ -550,6 +550,16 @@ namespace kamite::options_overlay
                 }
                 else
                     presetFace(v.name, v.art, cx, artW, open, 0.0f, 1.0f);
+                // The mouse: the arrows (open), the name and photo, the Yes / No (below, while asking).
+                if (open)
+                {
+                    const float edgeL = cx - 0.5f * artW - kPresetArrowGap, edgeR = cx + 0.5f * artW + kPresetArrowGap;
+                    target(Target::Kind::PresetLeft, -1, -1, edgeL - 2.0f * kCursorHalfW - 8.0f, kPresetNameY - 14.0f, edgeL + 4.0f,
+                           kPresetNameY + 14.0f);
+                    target(Target::Kind::PresetRight, -1, -1, edgeR - 4.0f, kPresetNameY - 14.0f, edgeR + 2.0f * kCursorHalfW + 8.0f,
+                           kPresetNameY + 14.0f);
+                }
+                target(Target::Kind::PresetFace, -1, -1, cx - 0.5f * artW, kPresetNameY - 0.5f * kLabelCap - 4.0f, cx + 0.5f * artW, artBottom);
                 if (open)
                     for (int side = -1; side <= 1; side += 2)
                     {
@@ -578,6 +588,8 @@ namespace kamite::options_overlay
                          kNewLabel.tracking, v.yes ? kValueOn : kValue, v.yes ? kValueOnStroke : 0u, 0.0f, PCSX2GS_ALIGN_CENTRE);
                     text("NO", 2, labelFont, cx + 0.5f * kValueGap, at + 0.5f * kValueCap, kValueCap, kNewLabel.scaleX,
                          kNewLabel.tracking, !v.yes ? kValueOn : kValue, !v.yes ? kValueOnStroke : 0u, 0.0f, PCSX2GS_ALIGN_CENTRE);
+                    target(Target::Kind::PresetYes, -1, -1, cx - kValueGap, at - 0.5f * kPageStep, cx, at + 0.5f * kPageStep);
+                    target(Target::Kind::PresetNo, -1, -1, cx, at - 0.5f * kPageStep, cx + kValueGap, at + 0.5f * kPageStep);
                     return;
                 }
                 const float tc = v.taglineCap > 0.0f ? v.taglineCap : kHelpCap;
@@ -1268,6 +1280,8 @@ namespace kamite::options_overlay
                     for (int i = 0; i < t.n; ++i)
                         labelLine(l.text[i], l.inlineIcon, x0, bottom + t.base[i] * s, t.cap[i] * s, fill, edge, room);
                     dim = keep;
+                    if (!drum && !l.fixed) // the mouse: its panel's rectangle (none while the drum is open)
+                        target(Target::Kind::MapLine, r.line, -1, r.left(), r.top, r.right(), r.bottom);
                 });
                 if (!drum)
                     return;
@@ -1323,6 +1337,9 @@ namespace kamite::options_overlay
                     const bool hovered = a < 0.5f;
                     const float cap = kMapCap * scale, icon = kMapIcon * scale;
                     const float x0 = colL + 1.0f + lean;
+                    if (alpha > 0.05f) // the mouse: its band, half a pitch (at its size) either way
+                        target(Target::Kind::Drum, drumRow.line, k, colL + lean, y - 0.5f * kMapDrumPitch * scale, colR + lean,
+                               y + 0.5f * kMapDrumPitch * scale);
                     const float keep = dim;
                     dim = keep * alpha;
                     picture(m.drum[k].icon, x0, y - 0.5f * icon, x0 + icon * kLinesToUnits, y + 0.5f * icon, rgba(255, 255, 255));
@@ -1373,6 +1390,7 @@ namespace kamite::options_overlay
                     const float y0 = top + step * static_cast<float>(at), y1 = y0 + height;
                     const float inner = right ? cx + kKeysGutter : cx - kKeysGutter, outer = right ? inner + width : inner - width;
                     const float left = std::min(inner, outer), rightEnd = std::max(inner, outer);
+                    target(Target::Kind::KeysRow, i, -1, left, y0 - 0.5f * (step - height), rightEnd, y1 + 0.5f * (step - height));
                     const uint32_t tint = rgba(255, 255, 255, static_cast<uint32_t>(255.0f * (r.fixed ? kMapFixedAlpha : 1.0f)));
                     if (!r.fixed)
                         picture(k.panel, outer, y0, inner, y1, on ? kMapPanelOn : kMapPanelTint);
@@ -1605,6 +1623,15 @@ namespace kamite::options_overlay
         Builder b{items, strings, Space(std::clamp(view.aspect, 1.0f, 4.0f)), std::min(view.fade, 1.0f)};
         b.labelFont = b.add(g_labelFont.data(), g_labelFont.size());
         b.helpFont = b.add(g_helpFont.data(), g_helpFont.size());
+        b.targets = targets;
+        // The Reset hint on its own line: a Reset target (hints() names the one it is given first Confirm).
+        const auto resetHint = [&](const Hint &reset)
+        {
+            const size_t before = targets ? targets->list.size() : 0u;
+            b.hints(reset, Hint{}, kHintY - kHintLineStep);
+            if (targets && targets->list.size() > before)
+                targets->list.back().kind = Target::Kind::Reset;
+        };
         if (view.keys)
         {
             // The keyboard's BUTTON MAPPING: its columns under the CONTROLS title, the help and hints as the pad's.
@@ -1623,8 +1650,9 @@ namespace kamite::options_overlay
             reset.art[0] = k.resetArt;
             reset.word = k.resetWord;
             reset.squeeze = kResetSqueeze;
+            reset.lit = view.resetLit;
             b.hints(confirm, cancel);
-            b.hints(reset, Hint{}, kHintY - kHintLineStep);
+            resetHint(reset);
             return;
         }
         if (view.mapping)
@@ -1645,11 +1673,11 @@ namespace kamite::options_overlay
             reset.art[0] = m.resetArt;
             reset.word = m.resetWord;
             reset.squeeze = kResetSqueeze;
+            reset.lit = view.resetLit;
             b.hints(confirm, cancel);
-            b.hints(reset, Hint{}, kHintY - kHintLineStep); // its own line above, right-aligned (K, Nov 14)
+            resetHint(reset); // its own line above, right-aligned (K, Nov 14)
             return;
         }
-        b.targets = targets; // BUTTON MAPPING, the keyboard's page (above) and PRESETS have no mouse yet (K, Nov 29: next)
         const bool split = view.aspect >= kSplitAspect;
         const Page *page = view.page && (view.page->rowCount > 0 || view.presets) ? view.page : nullptr;
         const bool open = page && view.inPage;

@@ -547,7 +547,8 @@ int main(int argc, char **argv)
         // slot holds one text, an arrow's holds its triangle, a slider's a / b are its dark band's ends (less the
         // border), a list or page row's band holds its name, Yes / No hold their word; parts of one kind never overlap.
         static const char *kNames[] = {"ListRow", "PageRow", "Choice", "Left", "Right", "Slider", "Scroll", "Yes", "No",
-                                       "Confirm", "Cancel", "Prev", "Next"};
+                                       "Confirm", "Cancel", "Prev", "Next", "Reset", "MapLine", "Drum", "KeysRow",
+                                       "PresetL", "PresetR", "Preset", "PYes", "PNo"};
         const auto box = [&](const Target &t, float out[4])
         {
             if (t.first < 0)
@@ -603,9 +604,23 @@ int main(int argc, char **argv)
             std::string verdict = "ok";
             switch (t.kind)
             {
+            case Target::Kind::MapLine:
+            case Target::Kind::Drum:
+            case Target::Kind::KeysRow:
+            case Target::Kind::PresetFace:
+            {
+                const int c = textIn(b, &word);
+                if (c < 1)
+                    verdict = "MISS (no text)";
+                else if (c > 1)
+                    word += " (+" + std::to_string(c - 1) + " more)";
+                break;
+            }
             case Target::Kind::Choice:
             case Target::Kind::Yes:
             case Target::Kind::No:
+            case Target::Kind::PresetYes:
+            case Target::Kind::PresetNo:
             case Target::Kind::ListRow:
             {
                 const int c = textIn(b, &word);
@@ -619,6 +634,8 @@ int main(int argc, char **argv)
                 break;
             case Target::Kind::Left:
             case Target::Kind::Right:
+            case Target::Kind::PresetLeft:
+            case Target::Kind::PresetRight:
             {
                 int tris = 0;
                 for (const Pcsx2GsScreenItem &it : items)

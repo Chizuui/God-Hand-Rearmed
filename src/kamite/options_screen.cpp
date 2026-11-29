@@ -89,6 +89,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 void ps2xSetVsyncLockWanted(bool on) noexcept; // runtime Kernel/EeScheduler.cpp: VSync OFF unlocks the vblank
@@ -744,9 +745,11 @@ namespace kamite::options_screen
             // The mouse (optionsMouse; K, Nov 29): the list row and the hint it lights, and a drag under way (a slider's
             // row, or the scroll bar).
             int listLit = -1;
-            int hintLit = -1; // an options_overlay::Target::Kind (Confirm, Cancel, Prev, Next)
+            int hintLit = -1; // an options_overlay::Target::Kind (Confirm, Cancel, Prev, Next, Reset)
             int dragRow = -1;
             bool dragScroll = false;
+            bool mouseReset = false;      // the Reset hint clicked this move (BUTTON MAPPING's left face button, the keys' Delete)
+            bool keysWaitRelease = false; // a key capture ended: the mouse picks nothing until the left button is up
         };
         constexpr int kCustomSlot = presets::kCount; // CUSTOM's place in the carousel: after Sleazy Mode
         Screen g_screen[2];
@@ -1621,7 +1624,7 @@ namespace kamite::options_screen
                 }
                 return;
             }
-            const bool reset = ps2_host_input::takeMenuDelete();
+            const bool reset = ps2_host_input::takeMenuDelete() || std::exchange(s.mouseReset, false); // Delete, or the Reset hint
             const keys_page::Mode was = s.keysMode;
             s.keysMode = keys_page::Mode::Browse; // any press but the second one disarms
             if ((pressed & kCancel) != 0u && (pressed & kOk) == 0u)
@@ -1759,7 +1762,8 @@ namespace kamite::options_screen
                 sound(rdram, ctx, runtime, kSeBack);
                 return;
             }
-            if (resetBit != 0u && (pad & resetBit) != 0u && (pressed & (kOk | kCancel)) == 0u)
+            const bool mouseReset = std::exchange(s.mouseReset, false); // the Reset hint clicked
+            if (((resetBit != 0u && (pad & resetBit) != 0u) || mouseReset) && (pressed & (kOk | kCancel)) == 0u)
             {
                 if (armed == mapping_page::Armed::Reset)
                 {
@@ -1961,6 +1965,7 @@ namespace kamite::options_screen
             view.cancelHint.lit = s.hintLit == static_cast<int>(Target::Kind::Cancel);
             view.prevHint.lit = s.hintLit == static_cast<int>(Target::Kind::Prev);
             view.nextHint.lit = s.hintLit == static_cast<int>(Target::Kind::Next);
+            view.resetLit = s.hintLit == static_cast<int>(Target::Kind::Reset);
             // An open page: L1 / R1 beside its title with the neighbouring categories (none past the ends: L1 / R1 stop).
             if (s.inPage && g_titleSwitch.dir != 0 && g_titleSwitch.fromRow >= 0 && g_titleSwitch.fromRow < k.rowCount)
             {
@@ -2372,21 +2377,27 @@ namespace kamite::options_screen
         // page); on a page shown beside the list, a click opens it at that row. The words of choices side by side pick
         // theirs, < / > step, a slider's bar sets the stop under the pointer and follows a drag, the scroll bar scrolls
         // (the cursor kept among the rows shown), the hints are their buttons. The wheel steps the d-pad (rows only) and
-        // the right click is cancel (ps2_host_input). BUTTON MAPPING, the keyboard's page and PRESETS: next. pressed:
-        // the menu's command word for this move (OK / cancel OR'd in).
+        // the right click is cancel (ps2_host_input). BUTTON MAPPING (K, Nov 29): hover a label moves the cursor, a
+        // click opens its drum, a click on a drum's item picks it (the wheel turns it: the d-pad); the keyboard's page:
+        // hover a row, a click waits for its key (the mouse picks nothing while it waits, nor until the left button is
+        // up after: that click may be the binding); the Reset hint is the reset button (twice); PRESETS: < / > turn,
+        // the name / photo uses it (or opens the carousel beside the list), Yes / No while it asks. pressed / repeat:
+        // the menu's command words for this move (buttons OR'd in).
 #if defined(KAMITE_HAS_SCREEN_OVERLAY)
-        void optionsMouse(int kind, Screen &s, uint64_t &pressed, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        void optionsMouse(int kind, Screen &s, uint64_t &pressed, uint64_t &repeat, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             using T = options_overlay::Target;
             const Kind &k = kKinds[kind];
             const bool category = isCategory(k.actions[s.row]);
+            const bool presetsPage = k.actions[s.row] == Action::Presets;
+            s.mouseReset = false; // set and taken within one move
             constexpr int kMax = 128;
             std::array<menu_mouse::Rect, kMax> rects{};
             bool clicks[kMax] = {};
             int which[kMax] = {};
             int n = 0;
             // The parts first (a word, an arrow, a bar, the hints), the rows' bands after: the first hit wins.
-            for (int pass = 0; pass < 2 && !s.inMapping; ++pass)
+            for (int pass = 0; pass < 2; ++pass)
                 for (size_t i = 0; i < g_targets.list.size() && n < kMax; ++i)
                 {
                     const T &t = g_targets.list[i];
@@ -2418,10 +2429,20 @@ namespace kamite::options_screen
                     ++n;
                 }
             const menu_mouse::Hover h = menu_mouse::hover(rdram, rects.data(), n, clicks);
-            if (!h.active || s.inMapping)
+            if (!h.active)
             {
                 s.listLit = s.hintLit = s.dragRow = -1;
                 s.dragScroll = false;
+                return;
+            }
+            // A key awaited: the clicks are bindings. After it, nothing until the left button is up (the binding click).
+            if (s.inMapping && s.inKeys && s.keysMode == keys_page::Mode::Capture)
+                s.keysWaitRelease = true;
+            if (s.keysWaitRelease)
+            {
+                if (!h.leftDown && !(s.inMapping && s.inKeys && s.keysMode == keys_page::Mode::Capture))
+                    s.keysWaitRelease = false;
+                s.listLit = s.hintLit = -1;
                 return;
             }
             const T *t = h.item >= 0 && h.item < n ? &g_targets.list[static_cast<size_t>(which[h.item])] : nullptr;
@@ -2495,19 +2516,110 @@ namespace kamite::options_screen
             }
 
             // The lights: a list row other than the cursor's, a hint.
-            const bool asking = s.confirmRow >= 0;
+            const bool presetAsking = presetsPage && s.inPage && s.presetAsking;
+            const bool asking = s.confirmRow >= 0 || presetAsking;
             int listLit = -1, hintLit = -1;
             if (t && h.pointing)
             {
-                if (t->kind == T::Kind::ListRow && t->row != s.row)
+                if (t->kind == T::Kind::ListRow && t->row != s.row && !asking)
                     listLit = t->row;
-                else if (t->kind == T::Kind::Confirm || t->kind == T::Kind::Cancel || t->kind == T::Kind::Prev || t->kind == T::Kind::Next)
+                else if (t->kind == T::Kind::Confirm || t->kind == T::Kind::Cancel || t->kind == T::Kind::Prev || t->kind == T::Kind::Next ||
+                         t->kind == T::Kind::Reset)
                     hintLit = static_cast<int>(t->kind);
             }
             if ((listLit >= 0 && listLit != s.listLit) || (hintLit >= 0 && hintLit != s.hintLit))
                 sound(rdram, ctx, runtime, kSeMove);
             s.listLit = listLit;
             s.hintLit = hintLit;
+
+            // The hints first (every page has them): their buttons.
+            if (t && h.click && (t->kind == T::Kind::Confirm || t->kind == T::Kind::Cancel || t->kind == T::Kind::Reset))
+            {
+                if (t->kind == T::Kind::Confirm)
+                    pressed |= kOk;
+                else if (t->kind == T::Kind::Cancel)
+                    pressed |= kCancel;
+                else
+                    s.mouseReset = true; // mappingInput / keysInput take it as the reset button
+                s.hintLit = -1;
+                return;
+            }
+
+            // BUTTON MAPPING (the pad's): the labels, then the drum.
+            if (s.inMapping && !s.inKeys)
+            {
+                mapping_page::Edit &e = s.mapEdit;
+                const bool readOnly = g_mappingState.readOnly;
+                const auto placeOf = [&](int line) {
+                    return line >= 0 && line < static_cast<int>(g_mapping.places.size()) ? g_mapping.places[static_cast<size_t>(line)]
+                                                                                         : mapping_page::kNone;
+                };
+                if (t && t->kind == T::Kind::MapLine && !e.drum && !readOnly && placeOf(t->row) != mapping_page::kNone &&
+                    (h.moved || h.click) && placeOf(t->row) != s.mapCursor)
+                {
+                    s.mapCursor = placeOf(t->row);
+                    sound(rdram, ctx, runtime, kSeMove);
+                }
+                if (!t || !h.click)
+                    return;
+                if (t->kind == T::Kind::MapLine && !e.drum && !readOnly && placeOf(t->row) == s.mapCursor)
+                    pressed |= kOk; // its drum opens (a line with nothing to pick: nothing)
+                else if (t->kind == T::Kind::Drum && e.drum && g_mapping.view.drumCount > 0)
+                {
+                    // Turn to the item clicked (the short way round) and pick it.
+                    const int count = g_mapping.view.drumCount, now = ((e.target % count) + count) % count;
+                    int delta = ((t->index - now) % count + count) % count;
+                    if (delta > count / 2)
+                        delta -= count;
+                    e.target += delta;
+                    pressed |= kOk;
+                }
+                return;
+            }
+            // The keyboard's page: its rows.
+            if (s.inMapping && s.inKeys)
+            {
+                if (t && t->kind == T::Kind::KeysRow && (h.moved || h.click) && t->row != s.keysCursor &&
+                    t->row >= 0 && t->row < static_cast<int>(g_keys.defs.size()))
+                {
+                    s.keysCursor = t->row;
+                    sound(rdram, ctx, runtime, kSeMove);
+                }
+                if (t && h.click && t->kind == T::Kind::KeysRow && t->row == s.keysCursor)
+                    pressed |= kOk; // waits for its key (a fixed row: nothing)
+                return;
+            }
+            // PRESETS: the carousel.
+            if (presetsPage && t && (t->kind == T::Kind::PresetYes || t->kind == T::Kind::PresetNo) && presetAsking &&
+                (h.moved || h.click) && (t->kind == T::Kind::PresetYes) != s.presetYes)
+            {
+                s.presetYes = t->kind == T::Kind::PresetYes;
+                sound(rdram, ctx, runtime, kSeMove);
+            }
+            if (presetsPage && t && h.click)
+            {
+                switch (t->kind)
+                {
+                case T::Kind::PresetLeft:
+                case T::Kind::PresetRight:
+                    if (s.inPage && !presetAsking)
+                        repeat |= t->kind == T::Kind::PresetLeft ? kLeft : kRight; // a turn, as the d-pad's
+                    return;
+                case T::Kind::PresetFace:
+                    if (!s.inPage && s.confirmRow < 0)
+                        enterPage(kind, s, rdram, ctx, runtime); // beside the list: opens it
+                    else if (s.inPage && !presetAsking)
+                        pressed |= kOk; // uses it (asks first from custom settings)
+                    return;
+                case T::Kind::PresetYes:
+                case T::Kind::PresetNo:
+                    if (presetAsking)
+                        pressed |= kOk;
+                    return;
+                default:
+                    break;
+                }
+            }
 
             const bool pagePart = t && (t->kind == T::Kind::PageRow || t->kind == T::Kind::Choice || t->kind == T::Kind::Left ||
                                         t->kind == T::Kind::Right || t->kind == T::Kind::Slider);
@@ -2524,7 +2636,7 @@ namespace kamite::options_screen
             }
             if (!t || !h.click)
                 return;
-            if (asking && t->kind != T::Kind::Yes && t->kind != T::Kind::No && t->kind != T::Kind::Confirm && t->kind != T::Kind::Cancel)
+            if (asking && t->kind != T::Kind::Yes && t->kind != T::Kind::No)
                 return; // a Yes / No asks: only it and the hints, as the keys
             switch (t->kind)
             {
@@ -2589,14 +2701,6 @@ namespace kamite::options_screen
                 s.confirmYes = t->kind == T::Kind::Yes;
                 pressed |= kOk;
                 break;
-            case T::Kind::Confirm:
-                pressed |= kOk;
-                s.hintLit = -1;
-                break;
-            case T::Kind::Cancel:
-                pressed |= kCancel;
-                s.hintLit = -1;
-                break;
             case T::Kind::Prev:
             case T::Kind::Next:
                 if (!s.inPage)
@@ -2604,10 +2708,12 @@ namespace kamite::options_screen
                 switchCategory(kind, s, t->kind == T::Kind::Prev ? -1 : 1, rdram, ctx, runtime);
                 leavePending(rdram, ctx, runtime);
                 break;
+            default: // the hints, BUTTON MAPPING's, the keys' and PRESETS' parts: above
+                break;
             }
         }
 #else
-        void optionsMouse(int, Screen &, uint64_t &, uint8_t *, R5900Context *, PS2Runtime *) {}
+        void optionsMouse(int, Screen &, uint64_t &, uint64_t &, uint8_t *, R5900Context *, PS2Runtime *) {}
 #endif
 
         // Entry 2 (open), wrapped: our list starts at its top.
@@ -2662,9 +2768,8 @@ namespace kamite::options_screen
                 ctx->pc = ra;
                 return;
             }
-            uint64_t pressed = rd64(kCommand);
-            const uint64_t repeat = rd64(kCommandRepeat);
-            optionsMouse(N, s, pressed, rdram, ctx, runtime); // before the keys: a click is this move's OK / cancel
+            uint64_t pressed = rd64(kCommand), repeat = rd64(kCommandRepeat);
+            optionsMouse(N, s, pressed, repeat, rdram, ctx, runtime); // before the keys: a click is this move's buttons
             if (g_voiceDueMs)
             {
                 // Still held on the d-pad (the keyboard's arrows drive it too): wait on. The stick has no held word here,

@@ -207,6 +207,7 @@ namespace kamite::options_overlay
         // While a page is open: L1 / R1 beside its title, each with the neighbouring category's name outside it
         // (K, Nov 13). A side with no neighbour (word "") shows nothing. lit: the name in the selected row's look.
         Hint prevHint, nextHint;
+        bool resetLit = false; // BUTTON MAPPING / the keyboard page: the mouse points at the Reset hint
         // CONTROLS > BUTTON MAPPING open: the whole picture is that page (title CONTROLS, no list, no L1 / R1).
         const MappingView *mapping = nullptr;
         // The keyboard's page instead (the same frame: title CONTROLS, no list).
@@ -240,6 +241,15 @@ namespace kamite::options_overlay
             Cancel,
             Prev,     // L1 / R1 beside an open page's title
             Next,
+            Reset,    // BUTTON MAPPING's and the keyboard page's Reset hint
+            MapLine,  // a BUTTON MAPPING label (row: its line, MappingView::lines; fixed lines have none)
+            Drum,     // an item of the open drum (index: its item, MappingView::drum)
+            KeysRow,  // a row of the keyboard's page (row)
+            PresetLeft, // the PRESETS carousel's arrows, its name and photo, the Yes / No while it asks
+            PresetRight,
+            PresetFace,
+            PresetYes,
+            PresetNo,
         };
         Kind kind = Kind::ListRow;
         int row = -1, index = -1;
