@@ -407,15 +407,75 @@ namespace kamite::style_presets
             return id >= 0 && id < kMoveCount && (everyMove || skill[id] >= 0);
         }
 
-        // The moves of `from` the save can equip, in order; a single slot without one stays empty, the chain closes up.
-        // Returns how many were left out.
+        // The game has no empty single slot (issue #51, "stuck on Left Jab 1"; SLUS_215.03): cCoreSave_getCombo
+        // 0x1FB6C8 gives move 0 (Left Jab 1) for a slot at or past the set's max, ComboObj_startNext 0x126918 then
+        // plays it, and the Techniques picker sets a single slot with setCombo(set, 0, id) alone (0x16ED10), never its
+        // max (only the square chain's, 0x16EC94), so a set at max 0 shows and plays Left Jab 1 for good. Every
+        // single set starts at max 1 (cCoreSave_initCombos 0x1FBB50); these are its starting moves (sets 1..5).
+        constexpr int32_t kStartMoves[kSets] = {-1, 0x1D, 0x25, 0x54, 0x55, 0x34};
+
+        bool inSets(const Combo (&sets)[kSets], int32_t id)
+        {
+            for (int s = 0; s < kSets; ++s)
+                for (int i = 0; i < sets[s].max && i < kSlots; ++i)
+                    if (sets[s].id[i] == id)
+                        return true;
+            return false;
+        }
+
+        // The move for single set `s` of `sets` when it is left without one: `first` if not -1, then its starting
+        // move, then the first move the save can equip, each only if the save can equip it and no set has it (the
+        // picker swaps a move already set, 0x16EAF0, so the game never has one twice); with every one in use, the
+        // first of them the save can equip. -1: none.
+        int32_t singleFallback(const Combo (&sets)[kSets], int s, int32_t first, const int8_t *skill, bool everyMove)
+        {
+            const int32_t tries[] = {first, kStartMoves[s]};
+            for (const int32_t id : tries)
+                if (equippable(skill, id, everyMove) && !inSets(sets, id))
+                    return id;
+            for (int32_t id = 0; id < kMoveCount; ++id)
+                if (equippable(skill, id, everyMove) && !inSets(sets, id))
+                    return id;
+            for (const int32_t id : tries)
+                if (equippable(skill, id, everyMove))
+                    return id;
+            for (int32_t id = 0; id < kMoveCount; ++id)
+                if (equippable(skill, id, everyMove))
+                    return id;
+            return -1;
+        }
+
+        // `sets`' single sets at max 0 get singleFallback's move (`fromFirst`: id[0] tried first). Returns how many.
+        int fillSingles(Combo (&sets)[kSets], const int8_t *skill, bool everyMove, bool fromFirst)
+        {
+            int filled = 0;
+            for (int s = 1; s < kSets; ++s)
+            {
+                if (sets[s].max >= 1)
+                    continue;
+                const int32_t id = singleFallback(sets, s, fromFirst ? sets[s].id[0] : -1, skill, everyMove);
+                if (id < 0)
+                    continue;
+                sets[s].id[0] = id;
+                sets[s].lv[0] = 0;
+                sets[s].max = 1;
+                ++filled;
+            }
+            return filled;
+        }
+
+        // The moves of `from` the save can equip, in order (the chain closes up); a single slot left without one
+        // gets singleFallback's. Returns how many moves were left out plus the empty single slots filled (records
+        // stripped by builds before the fix have them).
         int keepEquippable(const Combo (&from)[kSets], Combo (&to)[kSets], const int8_t *skill, bool everyMove)
         {
-            int skipped = 0;
+            int changed = 0;
+            Combo kept[kSets] = {};
+            bool empty[kSets] = {};
             for (int s = 0; s < kSets; ++s)
             {
                 const Combo &f = from[s];
-                Combo t = {};
+                Combo &t = kept[s];
                 const int n = f.max < 0 ? 0 : f.max > kSlots ? kSlots : f.max;
                 int out = 0;
                 for (int i = 0; i < n; ++i)
@@ -423,7 +483,7 @@ namespace kamite::style_presets
                     const int32_t id = f.id[i];
                     if (!equippable(skill, id, everyMove))
                     {
-                        ++skipped;
+                        ++changed;
                         continue;
                     }
                     t.id[out] = id;
@@ -431,9 +491,28 @@ namespace kamite::style_presets
                     ++out;
                 }
                 t.max = out;
-                to[s] = t;
+                empty[s] = n == 0;
             }
-            return skipped;
+            fillSingles(kept, skill, everyMove, false);
+            for (int s = 1; s < kSets; ++s)
+                if (empty[s] && kept[s].max == 1)
+                    ++changed;
+            std::memcpy(to, kept, sizeof(kept));
+            return changed;
+        }
+
+        // The equipped sets: a single set at max 0 (left so by builds before the fix of issue #51, with Moveset
+        // Presets on) gets a move: its id[0] (the picker's last pick there) first. Run also with Moveset Presets
+        // off: only those builds made such a set.
+        void fillSingleSlots(uint32_t data, const int8_t *skill)
+        {
+            Combo now[kSets];
+            read(data, now);
+            if (fillSingles(now, skill, everyTechnique(), true) == 0)
+                return;
+            std::memcpy(g_ram + data + kCombos, now, kComboBytes);
+            KM_INFO(Game, "styles: single slot(s) without a move (an older build's load) given one: " << describe(now[1]) << " / "
+                          << describe(now[2]) << " / " << describe(now[3]) << " / " << describe(now[4]) << " / " << describe(now[5]));
         }
 
         const int8_t *skillsOf(uint32_t data) { return reinterpret_cast<const int8_t *>(g_ram + data + kSkills); }
@@ -561,6 +640,11 @@ namespace kamite::style_presets
             }
             const bool enabled = g_enabled.load(std::memory_order_relaxed);
             g_moment.store(enabled ? moment : Elsewhere, std::memory_order_relaxed);
+
+            // A single set without a move (issue #51) gets one, in play and on the Techniques screen, with Moveset
+            // Presets on or off.
+            if (data && (moment == Play || (subScreenOpen && static_cast<int32_t>(rd32(subScr + game::SubScr::kKind)) == kTechniquesKind)))
+                fillSingleSlots(data, skillsOf(data));
 
             // "Every technique owned" switched off: the equipped moves the save does not own come off, as a load
             // would leave them (K, Oct 30).
@@ -863,22 +947,15 @@ namespace kamite::style_presets
             Combo now[kSets];
             read(data, now);
             const int8_t *skill = reinterpret_cast<const int8_t *>(g_ram + data + kSkills);
-            const bool everyMove = everyTechnique();
+            Combo want[kSets];
+            keepEquippable(style, want, skill, everyTechnique());
             for (int s = 0; s < kSets; ++s)
             {
-                const int n = style[s].max < 0 ? 0 : style[s].max > kSlots ? kSlots : style[s].max;
-                int out = 0;
-                for (int i = 0; i < n; ++i)
-                {
-                    const int32_t id = style[s].id[i];
-                    if (!equippable(skill, id, everyMove))
-                        continue;
-                    if (out >= now[s].max || now[s].id[out] != id)
-                        return false;
-                    ++out;
-                }
-                if (out != now[s].max)
+                if (now[s].max != want[s].max)
                     return false;
+                for (int i = 0; i < want[s].max; ++i)
+                    if (now[s].id[i] != want[s].id[i])
+                        return false;
             }
             return true;
         }
