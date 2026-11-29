@@ -1794,9 +1794,11 @@ namespace kamite::menu_screens
     //     works 52 + 2i / 53 + 2i (y 272.5..295.5); work 46 the gold frame round the cursor's card (K's F6 of Nov 29:
     //     66.2 x 134.4 from y 128.7; the cards 58.6 wide on his screenshot, centred over their labels). A card's place:
     //     its label's centre, the frame's width, from the frame's top to the label's bottom.
-    //   9, 17, 19 the panel's two choices: +0x3040, left / right toggle it (func_001DF7D0 moves the hand, work 8):
-    //     0 = the left text (panel work 9, "Yes"), 1 = the right one (10, "No") (K, Nov 29: the first build had them
-    //     the other way round; K's F6 with the hand at No: work 8 at x 283, beside work 10).
+    //   9, 17, 19 the panel's two choices: +0x3040, left / right toggle it: 0 = the left text (panel work 9, "Yes"),
+    //     1 = the right one (10, "No"). The hand (work 8) is put by func_001DF7D0(panel, a), a != 0 at the left: the
+    //     states start +0x3040 at 0 with a = 1 (0x1D9EA0 / 0x1DB07C / 0x1DB5F0), a toggle to 1 passes 0, back to 0
+    //     passes 1 (0x1D9EF8...); cancel sets 1 with a = 0. (The first build had it the other way round, K Nov 29;
+    //     K's F6 at 148 s has the hand at x 283.1, beside work 10: +0x3040 1 by the above.)
     //     OK / cancel also skip their waits (0x1DA0C0, 0x1DAFB8, 0x1DB350, 0x1DB8C4): with neither text drawn a click
     //     anywhere is OK.
     //   10 the intro: OK / cancel skip (0x1DA1F8): a click anywhere is OK.
