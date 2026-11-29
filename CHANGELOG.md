@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## November 29, 2026
 
+- Mouse at slot machine 2 ("777 Big Chance"): a click on a coin lamp puts that many coins in (on 1 with one in: none), on the lever spins, on R1 Payout opens the pay table (a click closes it); right click leaves with no coin in; holding the left button pays out at once.
 - Mouse: a click skips "Load Completed" / "Save Completed"; at the Poker table the cards take the pointer (not only their HOLD labels), and Play High or Low's Yes / No are no longer swapped.
 - Mouse at the Poker table: the bet buttons, the cards (a click holds / lets go a card) and Draw, the two-choice panels; a click moves on the intro and the waits OK skips.
 - Busta-Chan Jive: K's new windows (a wall in r100, two walls in r200); the r100 and r200 walls that took a whole-wall jump now take it only through their windows.

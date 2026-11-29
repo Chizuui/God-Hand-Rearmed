@@ -2046,6 +2046,149 @@ namespace kamite::menu_screens
         }
     }
 
+    // Slot machine 2, "777 BIG CHANCE" (claude/menu-mouse.md "Slot machines"; K's stacks of Nov 29 21:00: Slot2_*).
+    // Slot2_update (0x1E4D48, self in a0) runs the state +0x4 from the table 0x3BE140: 0 Slot2_UpdateBet, 1 StartReels,
+    // 2 StopReels, 3 UpdatePayout, 4 endGameStep (leaving), 5 JudgeLines. UpdateBet's sub-step +0x8 1 takes the pad
+    // once the three reels are idle (+0x118 / +0x200 / +0x2E8 bit 0): with no coin in (+0x3D2) cancel (29) leaves;
+    // square (34) puts a coin in (up to 3, gold permitting); cancel takes one back; OK (28) or down spins with a coin in;
+    // R1 (40) opens the pay table (sub-steps 2-4; 3 closes it on any face or shoulder button, 0x1E51EC).
+    // UpdatePayout: a face button (32-35) held pays the rest at once (repeat word, 0x1E5E80...), one pressed moves a
+    // ticket message on (0x1E60EC / 0x1E61E0).
+    // The screen (K's screenshots of Nov 29, 4:3, 1756 x 1314; his F6 at 92.6 s): the coin lamps 3 / 2 / 1 / 2 / 3 down
+    // the left and the lever on the right are the machine's own art (no layout entries); R1 PAYOUT is work 9 of the
+    // owner's layout (self + 0x400, works at +0x50), drawn 417..507 x 392..432 in 4:3. The lamps and the lever are
+    // measured on the screenshot in 4:3 units and placed as work 9 is drawn (narrowed in widescreen).
+    // K's picks (Nov 29): a click on a lamp puts that many coins in (on 1 with one in: none); a click on the lever
+    // spins; R1 PAYOUT opens the pay table and a click closes it; right click is the cancel button (the input side's:
+    // with no coin in, leave); the left button held pays out at once.
+    namespace
+    {
+        constexpr uint32_t kSl2State = 0x4u, kSl2Step = 0x8u, kSl2Coins = 0x3D2u, kSl2Works = 0x400u + 0x50u;
+        constexpr uint32_t kSl2Reels[3] = {0x118u, 0x200u, 0x2E8u};
+        constexpr int kSl2PayWork = 9;
+        constexpr menu_mouse::Rect kSl2Pay{417.0f, 392.0f, 507.0f, 432.0f}; // work 9 in 4:3 (K's F6)
+        // The screenshot's lamps (gold rims at x 114..251 px, arrows to 270; y 283-420, 433-570, 601-737, 769-905,
+        // 919-1055 px) and lever (knob and shaft, x 1495..1750, y 190..760 px), at 3.4297 px / unit across, 2.933 down.
+        struct SlotLamp
+        {
+            menu_mouse::Rect rect;
+            int coins;
+        };
+        constexpr SlotLamp kSl2Lamps[5] = {{{33.2f, 96.5f, 78.7f, 143.2f}, 3}, {{33.2f, 147.6f, 78.7f, 194.3f}, 2},
+                                           {{33.2f, 204.9f, 78.7f, 251.3f}, 1}, {{33.2f, 262.2f, 78.7f, 308.6f}, 2},
+                                           {{33.2f, 313.3f, 78.7f, 359.7f}, 3}};
+        constexpr menu_mouse::Rect kSl2Lever{435.9f, 64.8f, 510.3f, 259.1f};
+        constexpr uint64_t kSlSquare = 1ull << 34, kSlCancel = 1ull << 29, kSlFace = 1ull << 33;
+        int g_slTarget = -1;    // the coins a lamp asked for, until they are in
+        int g_slPressedAt = -1; // the coins when the last square / cancel went in (unchanged since: it took nothing)
+        bool g_slSpin = false;  // the lever was clicked: OK once the reels are idle
+        void slPress(uint64_t trgBits, uint64_t repBits)
+        {
+            uint64_t rep, trg;
+            std::memcpy(&rep, at(kRep), sizeof(rep));
+            std::memcpy(&trg, at(kTrg), sizeof(trg));
+            trg |= trgBits, rep |= repBits;
+            std::memcpy(at(kRep), &rep, sizeof(rep));
+            std::memcpy(at(kTrg), &trg, sizeof(trg));
+        }
+        void onSlot2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, kSl2Works + 0x7Cu * 10u))
+                return;
+            const uint32_t state = rd32(self + kSl2State), step = rd32(self + kSl2Step);
+            const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+            const bool clickAnywhere[1] = {true};
+            if (state != 0u || step != 1u)
+                g_slTarget = -1, g_slPressedAt = -1, g_slSpin = false;
+            if (state == 3u) // paying out: a click moves a ticket message on, the left button held pays at once
+            {
+                const menu_mouse::Hover h = menu_mouse::hover(rdram, &everywhere, 1, clickAnywhere);
+                if (h.active)
+                    slPress(h.click ? kSlFace : 0u, h.leftDown ? kSlFace : 0u);
+                return;
+            }
+            if (state != 0u)
+                return; // the reels running, the lines judged, leaving: hands off
+            if (step >= 2u && step <= 4u) // the pay table: a click closes it once it is open
+            {
+                const menu_mouse::Hover h = menu_mouse::hover(rdram, &everywhere, 1, clickAnywhere);
+                if (h.active && h.click && step == 3u)
+                    slPress(kCmdR1, 0u);
+                return;
+            }
+            if (step != 1u)
+                return;
+            // The items: the lamps (0-4), the lever (5), R1 PAYOUT (6), all where work 9 is drawn.
+            menu_mouse::Rect rects[7];
+            int what[7]; // coins for a lamp, -1 the lever, -2 PAYOUT
+            int n = 0;
+            const uint32_t pay = rd32(self + kSl2Works + 0x7Cu * kSl2PayWork + 4u) & PS2_RAM_MASK;
+            menu_mouse::Rect rel;
+            if (valid(pay, ent::kSize))
+            {
+                menu_mouse::watch(&pay, 1);
+                const float dx = rdf(pay + ent::kDrawX), dy = rdf(pay + ent::kDrawY);
+                if (menu_mouse::drawn(pay, rel, true) && std::isfinite(dx) && std::isfinite(dy) && rel.x1 > rel.x0 && rel.y1 > rel.y0)
+                {
+                    const menu_mouse::Rect payAt{dx + rel.x0, dy + rel.y0, dx + rel.x1, dy + rel.y1};
+                    const float sx = (payAt.x1 - payAt.x0) / (kSl2Pay.x1 - kSl2Pay.x0), sy = (payAt.y1 - payAt.y0) / (kSl2Pay.y1 - kSl2Pay.y0);
+                    const auto place = [&](const menu_mouse::Rect &r) {
+                        return menu_mouse::Rect{payAt.x0 + (r.x0 - kSl2Pay.x0) * sx, payAt.y0 + (r.y0 - kSl2Pay.y0) * sy,
+                                                payAt.x0 + (r.x1 - kSl2Pay.x0) * sx, payAt.y0 + (r.y1 - kSl2Pay.y0) * sy};
+                    };
+                    for (const SlotLamp &lamp : kSl2Lamps)
+                        rects[n] = place(lamp.rect), what[n++] = lamp.coins;
+                    rects[n] = place(kSl2Lever), what[n++] = -1;
+                    rects[n] = payAt, what[n++] = -2;
+                }
+            }
+            bool clicks[7];
+            std::fill(std::begin(clicks), std::end(clicks), true);
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, clicks);
+            if (!h.active)
+            {
+                g_slTarget = -1, g_slPressedAt = -1, g_slSpin = false;
+                return;
+            }
+            const int coins = static_cast<int>(*reinterpret_cast<const uint16_t *>(at(self + kSl2Coins)));
+            if (h.click && h.item >= 0)
+            {
+                const int w = what[h.item];
+                g_slTarget = -1, g_slPressedAt = -1, g_slSpin = false;
+                if (w == -1)
+                    g_slSpin = true;
+                else if (w == -2)
+                    slPress(kCmdR1, 0u);
+                else if (w != coins)
+                    g_slTarget = w;
+                else if (w == 1)
+                    g_slTarget = 0; // 1 again with one coin in: none
+            }
+            bool idle = true;
+            for (const uint32_t reel : kSl2Reels)
+                idle = idle && (rd32(self + reel) & 1u) != 0u;
+            if (!idle)
+                return; // the game takes no pad until they are: the intent waits
+            if (g_slSpin)
+            {
+                g_slSpin = false;
+                if (coins > 0)
+                    slPress(kCmdOk, 0u);
+                return;
+            }
+            if (g_slTarget < 0)
+                return;
+            if (g_slTarget == coins || g_slPressedAt == coins) // there, or the last press took nothing (gold short)
+            {
+                g_slTarget = -1, g_slPressedAt = -1;
+                return;
+            }
+            g_slPressedAt = coins;
+            slPress(coins < g_slTarget ? kSlSquare : kSlCancel, 0u);
+        }
+    }
+
     namespace
     {
         // cIDBase_move (0x2AAA40, $a0 = the layout): the light on its screen's own layout, or the shop's marker back.
@@ -2112,6 +2255,8 @@ namespace kamite::menu_screens
             KM_WARN(Input, "menu mouse: BlackJack_Main not observed (no mouse at the Blackjack table)");
         if (!FunctionHooks::instance().observeEntry(0x001D7378u, "Poker_Main (menu mouse)", &onPoker))
             KM_WARN(Input, "menu mouse: Poker_Main not observed (no mouse at the Poker table)");
+        if (!FunctionHooks::instance().observeEntry(0x001E4D48u, "Slot2_update (menu mouse)", &onSlot2))
+            KM_WARN(Input, "menu mouse: Slot2_update not observed (no mouse at slot machine 2)");
         if (!FunctionHooks::instance().observeEntry(0x001FC170u, "roulette slot set (menu mouse: list first)", &onSlotSet))
             KM_WARN(Input, "menu mouse: func_001FC170 not observed (list first stays open after a move goes in)");
         // Room-DLL screens (recomp/modules/*.toml hooks, flag menu_mouse: always on; the hooks do nothing while a case
