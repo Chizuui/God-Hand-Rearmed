@@ -126,6 +126,8 @@ replace = true
 #   0x7C2130  cMcLoad::loadMenu: the file list (rows, the scroll arrows)
 #   0x7C51A0  cMcSave::saveMenu: the same list
 #   0x7C7E88  cMcSys::setChoise (a1 = the window): every card question's Yes / No
+#   0x7C29E8  cMcLoad::complete / 0x7C6458 cMcSave::complete: "Load / Save Completed", skipped by OK / cancel once the
+#             timer +0xE8 (90) is under 0x50 (0x7C2A88 / 0x7C653C): a click anywhere is OK (K, Nov 29)
 [[patches.hooks]]
 address = "0x007C2130"
 hook = "km_menu_mc_list"
@@ -139,4 +141,14 @@ flag = "menu_mouse"
 [[patches.hooks]]
 address = "0x007C7E88"
 hook = "km_menu_mc_choice"
+flag = "menu_mouse"
+
+[[patches.hooks]]
+address = "0x007C29E8"
+hook = "km_menu_mc_done"
+flag = "menu_mouse"
+
+[[patches.hooks]]
+address = "0x007C6458"
+hook = "km_menu_mc_done"
 flag = "menu_mouse"

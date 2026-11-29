@@ -1295,6 +1295,17 @@ namespace kamite::menu_screens
             menu_mouse::hover(rdram, &everywhere, 1);
         }
 
+        // "Load / Save Completed" (cMcLoad / cMcSave::complete, 0x7C29E8 / 0x7C6458; K, Nov 29: had to be waited out):
+        // OK or cancel skip it once its timer is under 0x50 of 90 (0x7C2A88 / 0x7C653C), so a click anywhere is OK.
+        void onMcDone(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, 0x110u) || rd32(self + 0xF4u) > 1u)
+                return;
+            const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+            menu_mouse::hover(rdram, &everywhere, 1);
+        }
+
         // The memory card screens (McPort.rel, linked at 0x7C0080: hooks in recomp/modules/mcport.toml, flag menu_mouse;
         // claude/menu-mouse.md "Load / save"). cMcLoad and cMcSave are cMcSys: the layout the cIDBase at +0x20 (SetIdDisp
         // 0x7C8950 and friends take ids), displayed while +0x74 bit 30 is set; the step +0xF0, its substep +0xF4.
@@ -1779,10 +1790,13 @@ namespace kamite::menu_screens
     //     (works 3-5) over 2 MAX BET (6-8), 3 DEAL (9-11) over 4 the bottom one (12-14). 1: L/R bet ? 3 : 4, U/D 2;
     //     2: L/R 4, U/D 1; 3: L/R 1 while bet < most, U/D 4; 4: L/R 2 while bet < most, U/D bet ? 3 : 1. OK 100 more...
     //   6 the cards: sub-step 1 the cursor +0x303C 0..4 (R +1 / L -1 wrapping, D to sub-step 2, OK holds / lets go the
-    //     card), 2 DRAW (works 9-11; U back to 1, OK draws). The cards: works 47 + i (at the table 0x42B628's x 63 / 159
-    //     / 255 / 352 / 448), their hold labels 52 + 2i, 53 + 2i (y 283).
-    //   9, 17, 19 the panel's two choices: +0x3040, left / right toggle it (func_001DF7D0 puts the hand, work 8, at
-    //     local x -97 / -79 for 1 and +25 / +18 for 0): 1 = the left text (panel work 9), 0 = the right one (10).
+    //     card), 2 DRAW (works 9-11; U back to 1, OK draws). The cards are 3D (no entries); under each its HOLD label,
+    //     works 52 + 2i / 53 + 2i (y 272.5..295.5); work 46 the gold frame round the cursor's card (K's F6 of Nov 29:
+    //     66.2 x 134.4 from y 128.7; the cards 58.6 wide on his screenshot, centred over their labels). A card's place:
+    //     its label's centre, the frame's width, from the frame's top to the label's bottom.
+    //   9, 17, 19 the panel's two choices: +0x3040, left / right toggle it (func_001DF7D0 moves the hand, work 8):
+    //     0 = the left text (panel work 9, "Yes"), 1 = the right one (10, "No") (K, Nov 29: the first build had them
+    //     the other way round; K's F6 with the hand at No: work 8 at x 283, beside work 10).
     //     OK / cancel also skip their waits (0x1DA0C0, 0x1DAFB8, 0x1DB350, 0x1DB8C4): with neither text drawn a click
     //     anywhere is OK.
     //   10 the intro: OK / cancel skip (0x1DA1F8): a click anywhere is OK.
@@ -1915,19 +1929,37 @@ namespace kamite::menu_screens
             }
             else if (state == 6u && (step == 1u || step == 2u))
             {
+                static constexpr int kFrame = 46;
                 for (int c = 0; c < 5; ++c)
                 {
-                    const int works[3] = {47 + c, 52 + 2 * c, 53 + 2 * c};
-                    watch(self, works, 3);
+                    const int works[2] = {52 + 2 * c, 53 + 2 * c};
+                    watch(self, works, 2);
                 }
+                watch(self, &kFrame, 1);
                 watch(self, kDraw, 3);
                 menu_mouse::watch(watched, w);
                 now = step == 2u ? 5 : static_cast<int32_t>(rd32(self + kPkCursor));
+                // The frame's last drawn size, for when it is not drawn (on DRAW, say).
+                static menu_mouse::Rect s_frame;
+                static bool s_haveFrame = false;
+                menu_mouse::Rect frame;
+                if (pkGroupRect(self, &kFrame, 1, frame) && frame.x1 > frame.x0 && frame.y1 > frame.y0)
+                    s_frame = frame, s_haveFrame = true;
+                frame = s_frame;
+                const bool haveFrame = s_haveFrame;
                 for (int c = 0; c < 5; ++c)
                 {
-                    const int works[3] = {47 + c, 52 + 2 * c, 53 + 2 * c};
-                    if (pkGroupRect(self, works, 3, rects[n]))
-                        places[n++] = c;
+                    const int works[2] = {52 + 2 * c, 53 + 2 * c};
+                    menu_mouse::Rect label;
+                    if (!pkGroupRect(self, works, 2, label))
+                        continue;
+                    rects[n] = label;
+                    if (haveFrame) // the card above it too, the frame's size
+                    {
+                        const float centre = 0.5f * (label.x0 + label.x1), half = 0.5f * (frame.x1 - frame.x0);
+                        rects[n] = {std::fmin(label.x0, centre - half), std::fmin(label.y0, frame.y0), std::fmax(label.x1, centre + half), label.y1};
+                    }
+                    places[n++] = c;
                 }
                 if (pkGroupRect(self, kDraw, 3, rects[n]))
                     places[n++] = 5;
@@ -1943,10 +1975,10 @@ namespace kamite::menu_screens
                 now = static_cast<int32_t>(rd32(self + kPkSel));
                 for (int o = 0; o < 2; ++o)
                 {
-                    // 9 / 17 / 19: the left text is 1, the right one 0; 14: the left pair 0, the right one 1.
+                    // The left choice is 0, the right one 1 (9 / 17 / 19: the texts; 14: the pairs).
                     const bool drawnNow = pairs ? pkGroupRect(panel, kPanelPairs[o], 2, rects[n]) : pkGroupRect(panel, &kPanelTexts[o], 1, rects[n]);
                     if (drawnNow)
-                        places[n++] = pairs ? o : 1 - o;
+                        places[n++] = o;
                 }
                 if (n == 0 && !pairs)
                 {
@@ -2094,6 +2126,7 @@ namespace kamite::menu_screens
         ps2xRegisterHostHook("km_menu_title_difficulty", &onTitleDifficulty);
         ps2xRegisterHostHook("km_menu_mc_list", &onMcList);
         ps2xRegisterHostHook("km_menu_mc_choice", &onMcChoice);
+        ps2xRegisterHostHook("km_menu_mc_done", &onMcDone);
         ps2xSetPatchFlag("menu_mouse", true);
     }
 }
