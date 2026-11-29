@@ -110,6 +110,7 @@ namespace kamite::menu_mouse
         // Pointing (a click item's light and sound) changes no cursor, so the wheel's hold does not wait it (K, Nov 28: the
         // sound came late; after the wheel it waited for the rest and a move).
         hover.pointing = pointer.active && pointer.shown && hover.item >= 0;
+        hover.moved = pointer.active && !pointer.held && moved;
         const bool inZone = wheelZone && x >= wheelZone->x0 && x < wheelZone->x1 && y >= wheelZone->y0 && y < wheelZone->y1;
         hover.wheel = pointer.active && inZone ? wheel : 0;
         ps2_host_input::setMenuPointer(pointer.active && hover.item >= 0, !clickItem, pointer.active && inZone);
@@ -124,6 +125,12 @@ namespace kamite::menu_mouse
         const float sx = screenWidth(rdram) / (rect[2] - rect[0]), sy = kScreenHeight / (rect[3] - rect[1]);
         out = {(window[0] - rect[0]) * sx, (window[1] - rect[1]) * sy, (window[2] - rect[0]) * sx, (window[3] - rect[1]) * sy};
         return true;
+    }
+
+    Rect fromPicture(const uint8_t *rdram, float x0, float y0, float x1, float y1)
+    {
+        const float w = screenWidth(rdram);
+        return Rect{x0 * w, y0 * kScreenHeight, x1 * w, y1 * kScreenHeight};
     }
 
     void watch(const uint32_t *entries, int count)

@@ -26,6 +26,8 @@ namespace kamite::menu_mouse
                            // while the wheel holds the pointer, ps2_host_input's MenuPointer::held)
         bool click = false; // a click item (clicks[item]) was clicked since the last call: the menu acts on it now
         bool pointing = false; // the pointer is on the item and shown (the menu may light a click item; held or not)
+        bool moved = false;    // the mouse moved since the last call (not while the wheel holds the pointer): a menu
+                               // that moves its cursor itself on hover (the OPTIONS screen's click items) takes it now
         int wheel = 0;         // wheel notches in wheelZone since the last call (+ up, - down): the menu scrolls itself
         float x = 0.0f, y = 0.0f; // the pointer in the game's 2D
         bool active = false, leftDown = false; // ps2_host_input::menuPointer's
@@ -41,6 +43,9 @@ namespace kamite::menu_mouse
     // A rectangle in window pixels (the port's own screen items: GSPcsx2Backend::ScreenItemRect) in the game's 2D, as
     // hover maps the pointer. False before the GS has presented.
     bool fromWindow(const uint8_t *rdram, const float window[4], Rect &out);
+    // A rectangle in fractions of the picture (0..1 across and down: the port's own screen items' x / y) in the game's
+    // 2D, as hover maps the pointer.
+    Rect fromPicture(const uint8_t *rdram, float x0, float y0, float x1, float y1);
 
     // Drawn entries' extents, for menus whose items are where the game draws them (game thread): watch(entries) names
     // up to 24 cIDBaseEnts each frame; hud_layout reports each 2D draw of them (onDraw, screen units); drawn(entry)

@@ -741,6 +741,12 @@ namespace kamite::options_screen
             int presetFrom = -1, presetDir = 0;
             std::chrono::steady_clock::time_point presetTurnStart;
             bool presetAsking = false, presetYes = false;
+            // The mouse (optionsMouse; K, Nov 29): the list row and the hint it lights, and a drag under way (a slider's
+            // row, or the scroll bar).
+            int listLit = -1;
+            int hintLit = -1; // an options_overlay::Target::Kind (Confirm, Cancel, Prev, Next)
+            int dragRow = -1;
+            bool dragScroll = false;
         };
         constexpr int kCustomSlot = presets::kCount; // CUSTOM's place in the carousel: after Sleazy Mode
         Screen g_screen[2];
@@ -1065,6 +1071,8 @@ namespace kamite::options_screen
 
         // Left / right (dir -1 / +1) on a page's row; ok: A on it (toggles flip, choices go round, sliders stay).
         // Returns true when the value changed (saved and applied).
+        bool commit(const settings::Setting &s, const std::string &before, const std::string &value);
+
         bool change(const PageData &d, int row, int dir, bool ok)
         {
             if (row < 0 || row >= static_cast<int>(d.rows.size()) || !d.setting[static_cast<size_t>(row)])
@@ -1129,6 +1137,12 @@ namespace kamite::options_screen
                 break;
             }
             }
+            return commit(s, before, value);
+        }
+
+        // The value written, saved and applied (at once, or when the cursor leaves the row).
+        bool commit(const settings::Setting &s, const std::string &before, const std::string &value)
+        {
             settings::write(g_ini, s, value); // Camera & FOV, Display Mode, Control Style / Switching: several keys
             if (!g_ini.save())
                 KM_WARN(Game, "options screen: could not write GHR.ini");
@@ -1142,6 +1156,31 @@ namespace kamite::options_screen
             else
                 apply(s);
             return true;
+        }
+
+        // The mouse (K, Nov 29): a word of a row's choices shown side by side picked (index as the page shows them:
+        // a toggle's ON, OFF; a choice's own order), or a slider's stop. False when it is the value already.
+        bool pick(const PageData &d, int row, int index)
+        {
+            if (row < 0 || row >= static_cast<int>(d.rows.size()) || !d.setting[static_cast<size_t>(row)])
+                return false;
+            const settings::Setting &s = *d.setting[static_cast<size_t>(row)];
+            const options_overlay::PageRow &r = d.rows[static_cast<size_t>(row)];
+            const std::string before = settings::value(g_ini, s);
+            std::string value;
+            if (s.kind == settings::Kind::Toggle && (index == 0 || index == 1))
+                value = index == 0 ? "1" : "0";
+            else if (s.kind == settings::Kind::Slider && index >= 0 && index < s.valueCount)
+                value = std::to_string(s.values[index]);
+            else if (s.kind == settings::Kind::Choice && s.gameSlider && r.values && index >= 0 && index < r.valueCount)
+                value = std::to_string(r.values[index]);
+            else if (s.kind == settings::Kind::Choice && !s.gameSlider && index >= 0 && index < s.choiceCount)
+                value = s.choices[index].value;
+            else
+                return false;
+            if (index == r.choice || value == before)
+                return false;
+            return commit(s, before, value);
         }
 
         // The row's change waiting for the cursor to leave it (Aspect Ratio, Internal Resolution, Post Effects), at once
@@ -1389,6 +1428,7 @@ namespace kamite::options_screen
 
         // ---- the overlay (options_overlay.cpp) ----------------------------------------------------------------
 #if defined(KAMITE_HAS_SCREEN_OVERLAY)
+        options_overlay::Targets g_targets; // what the mouse can point at in the last list sent (optionsMouse)
         std::vector<Pcsx2GsScreenItem> g_items;
         std::string g_strings;
 #endif
@@ -1914,6 +1954,13 @@ namespace kamite::options_screen
             view.confirmHint.word = "Confirm";
             view.cancelHint.art[0] = hints.cancel.c_str();
             view.cancelHint.word = "Cancel";
+            // The mouse's lights (optionsMouse).
+            using Target = options_overlay::Target;
+            view.listLit = s.listLit;
+            view.confirmHint.lit = s.hintLit == static_cast<int>(Target::Kind::Confirm);
+            view.cancelHint.lit = s.hintLit == static_cast<int>(Target::Kind::Cancel);
+            view.prevHint.lit = s.hintLit == static_cast<int>(Target::Kind::Prev);
+            view.nextHint.lit = s.hintLit == static_cast<int>(Target::Kind::Next);
             // An open page: L1 / R1 beside its title with the neighbouring categories (none past the ends: L1 / R1 stop).
             if (s.inPage && g_titleSwitch.dir != 0 && g_titleSwitch.fromRow >= 0 && g_titleSwitch.fromRow < k.rowCount)
             {
@@ -1958,7 +2005,7 @@ namespace kamite::options_screen
                 buildMapping(s);
                 view.mapping = &g_mapping.view;
             }
-            options_overlay::build(view, g_items, g_strings);
+            options_overlay::build(view, g_items, g_strings, &g_targets);
             if (const float black = blackout(); black > 0.0f)
                 options_overlay::appendBlackout(black, g_items); // over everything, the menu as it is
             GSPcsx2Backend::SetScreen(g_items.data(), static_cast<uint32_t>(g_items.size()), g_strings.data(),
@@ -2054,17 +2101,25 @@ namespace kamite::options_screen
                 sound(rdram, ctx, runtime, kSeMove);
         }
 
+        void switchCategory(int kind, Screen &s, int step, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+
         // LB / RB in an open page (the menu layer: the controller's default layout, byte-swapped from ps2x::iop order
         // into the game's pad word): the neighbouring category's page, PRESETS included. True when one was pressed.
         bool shoulderSwitch(int kind, Screen &s, uint16_t pad, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
-            const Kind &k = kKinds[kind];
             const auto gameBit = [](uint16_t iop) { return static_cast<uint16_t>((iop >> 8) | (iop << 8)); };
             const uint16_t lb = gameBit(ps2x::iop::PadButton::L1);
             const uint16_t rb = gameBit(ps2x::iop::PadButton::R1);
             if ((pad & (lb | rb)) == 0u)
                 return false;
-            const int step = (pad & rb) ? 1 : -1;
+            switchCategory(kind, s, (pad & rb) ? 1 : -1, rdram, ctx, runtime);
+            return true;
+        }
+
+        // An open page's neighbouring category (step -1 / +1; L1 / R1, their hints by mouse): none past the ends.
+        void switchCategory(int kind, Screen &s, int step, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const Kind &k = kKinds[kind];
             const int next = s.row + step;
             if (next >= 0 && next < k.rowCount && isPage(k.actions[next]))
             {
@@ -2080,7 +2135,6 @@ namespace kamite::options_screen
                 }
                 sound(rdram, ctx, runtime, kSeBack); // the swoosh, as left / right on the title screen (K, Nov 14)
             }
-            return true;
         }
 
         // The carousel (K, Nov 16): left / right turn it (round, CUSTOM after Sleazy Mode only while the settings are
@@ -2312,6 +2366,250 @@ namespace kamite::options_screen
             }
         }
 
+        // Mouse on the OPTIONS screen (K, Nov 29; claude/menu-mouse.md "OPTIONS screen"). Every target is a click item
+        // of menu_mouse's (no left click holds the game's OK): hovering a row of the open page (or a Yes / No) moves the
+        // cursor there; hovering a list row or a hint lights it; a click on a list row is OK on it (a category opens its
+        // page); on a page shown beside the list, a click opens it at that row. The words of choices side by side pick
+        // theirs, < / > step, a slider's bar sets the stop under the pointer and follows a drag, the scroll bar scrolls
+        // (the cursor kept among the rows shown), the hints are their buttons. The wheel steps the d-pad (rows only) and
+        // the right click is cancel (ps2_host_input). BUTTON MAPPING, the keyboard's page and PRESETS: next. pressed:
+        // the menu's command word for this move (OK / cancel OR'd in).
+#if defined(KAMITE_HAS_SCREEN_OVERLAY)
+        void optionsMouse(int kind, Screen &s, uint64_t &pressed, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            using T = options_overlay::Target;
+            const Kind &k = kKinds[kind];
+            const bool category = isCategory(k.actions[s.row]);
+            constexpr int kMax = 128;
+            std::array<menu_mouse::Rect, kMax> rects{};
+            bool clicks[kMax] = {};
+            int which[kMax] = {};
+            int n = 0;
+            // The parts first (a word, an arrow, a bar, the hints), the rows' bands after: the first hit wins.
+            for (int pass = 0; pass < 2 && !s.inMapping; ++pass)
+                for (size_t i = 0; i < g_targets.list.size() && n < kMax; ++i)
+                {
+                    const T &t = g_targets.list[i];
+                    const bool band = t.kind == T::Kind::ListRow || t.kind == T::Kind::PageRow;
+                    if (band != (pass == 1))
+                        continue;
+                    menu_mouse::Rect r;
+                    if (t.first >= 0)
+                    {
+                        float box[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+                        bool any = false;
+                        for (int item = t.first; item <= t.last; ++item)
+                        {
+                            float w[4];
+                            if (!GSPcsx2Backend::ScreenItemRect(static_cast<uint32_t>(item), w))
+                                continue;
+                            box[0] = std::fmin(box[0], w[0]), box[1] = std::fmin(box[1], w[1]);
+                            box[2] = std::fmax(box[2], w[2]), box[3] = std::fmax(box[3], w[3]);
+                            any = true;
+                        }
+                        if (!any || !menu_mouse::fromWindow(rdram, box, r))
+                            continue;
+                    }
+                    else
+                        r = menu_mouse::fromPicture(rdram, t.x0, t.y0, t.x1, t.y1);
+                    rects[static_cast<size_t>(n)] = r;
+                    clicks[n] = true;
+                    which[n] = static_cast<int>(i);
+                    ++n;
+                }
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects.data(), n, clicks);
+            if (!h.active || s.inMapping)
+            {
+                s.listLit = s.hintLit = s.dragRow = -1;
+                s.dragScroll = false;
+                return;
+            }
+            const T *t = h.item >= 0 && h.item < n ? &g_targets.list[static_cast<size_t>(which[h.item])] : nullptr;
+            if (category)
+                buildPage(g_page, tabOf(k.actions[s.row]));
+            const int rowCount = static_cast<int>(g_page.rows.size());
+            const auto option = [&](int row) { return category && row >= 0 && row < rowCount && !g_page.rows[static_cast<size_t>(row)].header; };
+            const auto find = [&](T::Kind kind, int row) -> const T *
+            {
+                for (const T &each : g_targets.list)
+                    if (each.kind == kind && each.row == row)
+                        return &each;
+                return nullptr;
+            };
+            // The page's cursor to a row; a change waiting on the row left starts now (pageInput no longer sees it move).
+            const auto moveCursor = [&](int row)
+            {
+                if (!option(row) || row == s.pageCursor)
+                    return;
+                s.pageCursor = row;
+                sound(rdram, ctx, runtime, kSeMove);
+                leavePending(rdram, ctx, runtime);
+            };
+            // A slider held: the stop nearest the pointer along its bar (the bar is the value's share of the largest).
+            const auto slide = [&](int row)
+            {
+                const T *bar = find(T::Kind::Slider, row);
+                if (!bar || !option(row))
+                    return false;
+                const options_overlay::PageRow &r = g_page.rows[static_cast<size_t>(row)];
+                if (!r.values || r.valueCount <= 0)
+                    return false;
+                const menu_mouse::Rect span = menu_mouse::fromPicture(rdram, bar->a, 0.0f, bar->b, 0.0f);
+                const float f = span.x1 > span.x0 ? std::clamp((h.x - span.x0) / (span.x1 - span.x0), 0.0f, 1.0f) : 0.0f;
+                const float want = f * static_cast<float>(std::max(r.values[r.valueCount - 1], 1));
+                int best = 0;
+                for (int v = 1; v < r.valueCount; ++v)
+                    if (std::fabs(static_cast<float>(r.values[v]) - want) < std::fabs(static_cast<float>(r.values[best]) - want))
+                        best = v;
+                if (pick(g_page, row, best))
+                    changedSound(g_page, row, rdram, ctx, runtime);
+                return true;
+            };
+            // The scroll bar held: the scroll whose thumb is nearest the pointer, the cursor kept among the rows shown.
+            const auto scroll = [&]()
+            {
+                const T *track = find(T::Kind::Scroll, -1);
+                if (!track || !category)
+                    return false;
+                const menu_mouse::Rect r = menu_mouse::fromPicture(rdram, 0.0f, track->y0, 0.0f, track->y1);
+                const float along = r.y1 > r.y0 ? (h.y - r.y0) / (r.y1 - r.y0) : 0.0f;
+                const float thumb = std::clamp(track->a, 0.0f, 1.0f);
+                const float tt = thumb < 1.0f ? std::clamp((along - 0.5f * thumb) / (1.0f - thumb), 0.0f, 1.0f) : 0.0f;
+                s.pageScroll = options_overlay::pageScrollAt(g_page.page, tt);
+                const int shown = options_overlay::pageRowsShown(g_page.page, s.pageScroll);
+                if (s.pageCursor < s.pageScroll)
+                    moveCursor(nextOption(g_page, s.pageScroll - 1, 1));
+                else if (s.pageCursor >= s.pageScroll + shown)
+                    moveCursor(nextOption(g_page, s.pageScroll + shown, -1));
+                return true;
+            };
+
+            // A drag under way follows the pointer until the left button is let go (or a fade starts: input waits).
+            if (s.dragRow >= 0 || s.dragScroll)
+            {
+                if (!h.leftDown || !s.inPage || !category || g_fade.step != FadeStep::Idle ||
+                    (s.dragRow >= 0 ? !slide(s.dragRow) : !scroll()))
+                    s.dragRow = -1, s.dragScroll = false;
+                s.listLit = s.hintLit = -1;
+                return;
+            }
+
+            // The lights: a list row other than the cursor's, a hint.
+            const bool asking = s.confirmRow >= 0;
+            int listLit = -1, hintLit = -1;
+            if (t && h.pointing)
+            {
+                if (t->kind == T::Kind::ListRow && t->row != s.row)
+                    listLit = t->row;
+                else if (t->kind == T::Kind::Confirm || t->kind == T::Kind::Cancel || t->kind == T::Kind::Prev || t->kind == T::Kind::Next)
+                    hintLit = static_cast<int>(t->kind);
+            }
+            if ((listLit >= 0 && listLit != s.listLit) || (hintLit >= 0 && hintLit != s.hintLit))
+                sound(rdram, ctx, runtime, kSeMove);
+            s.listLit = listLit;
+            s.hintLit = hintLit;
+
+            const bool pagePart = t && (t->kind == T::Kind::PageRow || t->kind == T::Kind::Choice || t->kind == T::Kind::Left ||
+                                        t->kind == T::Kind::Right || t->kind == T::Kind::Slider);
+            if (t && h.moved && !h.click)
+            {
+                // Hover: the open page's cursor (the list's only lights: K, Nov 29), or the Yes / No.
+                if (pagePart && s.inPage && !asking)
+                    moveCursor(t->row);
+                else if ((t->kind == T::Kind::Yes || t->kind == T::Kind::No) && asking && (t->kind == T::Kind::Yes) != s.confirmYes)
+                {
+                    s.confirmYes = t->kind == T::Kind::Yes;
+                    sound(rdram, ctx, runtime, kSeMove);
+                }
+            }
+            if (!t || !h.click)
+                return;
+            if (asking && t->kind != T::Kind::Yes && t->kind != T::Kind::No && t->kind != T::Kind::Confirm && t->kind != T::Kind::Cancel)
+                return; // a Yes / No asks: only it and the hints, as the keys
+            switch (t->kind)
+            {
+            case T::Kind::ListRow:
+                if (t->row < 0 || t->row >= k.rowCount || (t->row == s.row && s.inPage))
+                    break; // its page is open already
+                if (s.inPage)
+                {
+                    s.inPage = false;
+                    leavePending(rdram, ctx, runtime);
+                }
+                s.row = t->row;
+                s.listLit = -1;
+                pressed |= kOk; // OK on it (act): a category opens its page, EXIT asks (again: quits)
+                break;
+            case T::Kind::PageRow:
+                if (!option(t->row))
+                    break;
+                if (!s.inPage)
+                {
+                    enterPage(kind, s, rdram, ctx, runtime); // the page beside the list, at the row clicked
+                    if (s.inPage)
+                        s.pageCursor = t->row;
+                }
+                else
+                {
+                    moveCursor(t->row);
+                    if (t->row == g_page.mappingRow && g_fade.step == FadeStep::Idle)
+                        pressed |= kOk; // BUTTON MAPPING opens; other rows' names pick nothing
+                }
+                break;
+            case T::Kind::Choice:
+            case T::Kind::Left:
+            case T::Kind::Right:
+            case T::Kind::Slider:
+                if (!s.inPage || !option(t->row))
+                    break;
+                moveCursor(t->row);
+                if (g_fade.step != FadeStep::Idle)
+                    break; // the row left had a change waiting: its fade first, as the keys wait
+                if (t->kind == T::Kind::Choice)
+                {
+                    if (pick(g_page, t->row, t->index))
+                        changedSound(g_page, t->row, rdram, ctx, runtime);
+                }
+                else if (t->kind == T::Kind::Slider)
+                {
+                    if (slide(t->row))
+                        s.dragRow = t->row;
+                }
+                else if (change(g_page, t->row, t->kind == T::Kind::Left ? -1 : 1, false))
+                    changedSound(g_page, t->row, rdram, ctx, runtime);
+                break;
+            case T::Kind::Scroll:
+                if (s.inPage && scroll() && g_fade.step == FadeStep::Idle)
+                    s.dragScroll = true;
+                break;
+            case T::Kind::Yes:
+            case T::Kind::No:
+                if (!asking)
+                    break;
+                s.confirmYes = t->kind == T::Kind::Yes;
+                pressed |= kOk;
+                break;
+            case T::Kind::Confirm:
+                pressed |= kOk;
+                s.hintLit = -1;
+                break;
+            case T::Kind::Cancel:
+                pressed |= kCancel;
+                s.hintLit = -1;
+                break;
+            case T::Kind::Prev:
+            case T::Kind::Next:
+                if (!s.inPage)
+                    break;
+                switchCategory(kind, s, t->kind == T::Kind::Prev ? -1 : 1, rdram, ctx, runtime);
+                leavePending(rdram, ctx, runtime);
+                break;
+            }
+        }
+#else
+        void optionsMouse(int, Screen &, uint64_t &, uint8_t *, R5900Context *, PS2Runtime *) {}
+#endif
+
         // Entry 2 (open), wrapped: our list starts at its top.
         template <int N>
         void openHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -2364,7 +2662,9 @@ namespace kamite::options_screen
                 ctx->pc = ra;
                 return;
             }
-            const uint64_t pressed = rd64(kCommand), repeat = rd64(kCommandRepeat);
+            uint64_t pressed = rd64(kCommand);
+            const uint64_t repeat = rd64(kCommandRepeat);
+            optionsMouse(N, s, pressed, rdram, ctx, runtime); // before the keys: a click is this move's OK / cancel
             if (g_voiceDueMs)
             {
                 // Still held on the d-pad (the keyboard's arrows drive it too): wait on. The stick has no held word here,
