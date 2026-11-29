@@ -11,10 +11,12 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_memory.h" // PS2_RAM_MASK
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <utility>
 
 namespace kamite::menu_screens
 {
@@ -818,6 +820,310 @@ namespace kamite::menu_screens
         }
     }
 
+    // The title (cR020, r020.rel: room-DLL code linked at 0x799080, so recompiler hooks in recomp/modules/r020.toml, flag
+    // menu_mouse; claude/menu-mouse.md "Title"). Its layout is the cIDBase at +0x80 (cIDBase_getIDWork 0x2AA410 finds an
+    // entry by id: entries *(+4), count *(+0xC), the in-use bit 31 of +0x2C, the id the signed byte +0x2A).
+    namespace
+    {
+        constexpr uint32_t kTitleLayout = 0x80u;
+        constexpr uint16_t kSeTitleMove = 0x161u; // what titleGameSel / titleLevelSel play on left / right
+        constexpr uint64_t kCmdLeft = 1ull << 27, kCmdRight = 1ull << 26; // repeat word bits 0x08000000 / 0x04000000
+
+        uint32_t entryById(uint32_t layout, int id)
+        {
+            const uint32_t entries = rd32(layout + idb::kEnt) & PS2_RAM_MASK;
+            const int32_t count = static_cast<int32_t>(rd32(layout + idb::kEntNum));
+            if (!valid(entries) || count <= 0 || count > 512)
+                return 0u;
+            for (int32_t i = 0; i < count; ++i)
+            {
+                const uint32_t e = entries + ent::kSize * static_cast<uint32_t>(i);
+                if ((rd32(e + ent::kFlags) & 0x80000000u) != 0u && static_cast<int8_t>(*at(e + 0x2Au)) == id)
+                    return e;
+            }
+            return 0u;
+        }
+
+        // The pointed side item's light (K, Nov 29: the pulse moves to it, one light): TitleID (0x799A98) turns each item's
+        // glow phase into its glow entry's alpha (+0x4F) every frame, last thing before cIDBase_move on the title's layout
+        // (0x799E0C), so there the two alphas swap: the pointed item pulses, the selected centre one shows the others'.
+        struct TitleLight
+        {
+            uint32_t layout = 0u, selected = 0u, pointed = 0u; // the layout, the two glow entries
+            uint32_t stamp = 0u;
+        };
+        TitleLight g_titleLight;
+        uint32_t g_titleCalls = 0u;
+        int g_titlePointed = -1;  // the side item pointed at last call (the move sound on a change)
+        int g_titleWheel = 0;     // wheel notches not yet given (+ = right): one left / right a call while it selects
+        uint32_t g_titleWheelSelf = 0u;
+
+        // titleGameSel (0x79A498, modes: cursor +0x14) and titleLevelSel (0x79B0E0, difficulties: cursor +0x1C), each a
+        // carousel: step +2 == 1 takes left / right on the repeat word (+0x1B0 bits 27 / 26: the cursor -1 / +1, 0..2
+        // wrapping, 0x161) and OK / Start on the trigger word after 4 frames; the selected item is then slid to the centre
+        // (steps 2 / 3; SetPos_ModeID / SetPos_LevelID: x 256 + {0, 188, -192}[(i - cursor) mod 3], so i == cursor + 1
+        // is the right one). Items: each one's entries' drawn extents (modes: ids 0x31 + 3i .. 0x33 + 3i, the glow 0x31 +
+        // 3i; difficulties: the ids at +0x50 + 0xC i .. +0x58 + 0xC i, the glow the middle one: TitleID's 0x21 / 0x24 /
+        // 0x27, 0xC for Hard locked, whose ids are then 0xB..0xD and which never glows). K (Nov 29): the centre item's
+        // click is OK, a side item's click is the game's own left / right, the wheel steps left / right, right click backs.
+        void titleCarousel(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, bool difficulty)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, 0x100u))
+                return;
+            ++g_titleCalls;
+            if (g_titleWheelSelf != self)
+                g_titleWheel = 0;
+            g_titleWheelSelf = self;
+            const uint32_t layout = self + kTitleLayout;
+            const uint8_t step = *at(self + 2u);
+            const int cursor = static_cast<int32_t>(rd32(self + (difficulty ? 0x1Cu : 0x14u)));
+            uint32_t entries[3][3] = {};
+            uint32_t watched[9];
+            int w = 0;
+            for (int i = 0; i < 3; ++i)
+                for (int k = 0; k < 3; ++k)
+                {
+                    const int id = difficulty ? static_cast<int32_t>(rd32(self + 0x50u + 0xCu * i + 4u * k)) : 0x31 + 3 * i + k;
+                    entries[i][k] = entryById(layout, id);
+                    if (entries[i][k])
+                        watched[w++] = entries[i][k];
+                }
+            menu_mouse::watch(watched, w);
+            const bool selecting = step == 1u && cursor >= 0 && cursor <= 2;
+            const bool hardLocked = difficulty && static_cast<int32_t>(rd32(self + 0x68u)) == 0xB;
+            menu_mouse::Rect rects[3];
+            int values[3];
+            bool clicks[3] = {};
+            int n = 0;
+            for (int i = 0; selecting && i < 3; ++i)
+            {
+                menu_mouse::Rect r{1e9f, 1e9f, -1e9f, -1e9f};
+                bool any = false;
+                for (int k = 0; k < 3; ++k)
+                {
+                    const uint32_t e = entries[i][k];
+                    menu_mouse::Rect rel;
+                    if (!e || !menu_mouse::drawn(e, rel, true))
+                        continue;
+                    const float dx = rdf(e + ent::kDrawX), dy = rdf(e + ent::kDrawY);
+                    if (!std::isfinite(dx) || !std::isfinite(dy))
+                        continue;
+                    r = {std::fmin(r.x0, dx + rel.x0), std::fmin(r.y0, dy + rel.y0), std::fmax(r.x1, dx + rel.x1), std::fmax(r.y1, dy + rel.y1)};
+                    any = true;
+                }
+                if (!any)
+                    continue;
+                rects[n] = r;
+                values[n] = i;
+                clicks[n] = i != cursor;
+                ++n;
+            }
+            // The wheel anywhere on the screen while it selects or slides (notches kept through the slide).
+            const bool wheelOn = step >= 1u && step <= 3u;
+            const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, clicks, wheelOn ? &everywhere : nullptr);
+            if (!wheelOn || !h.active)
+                g_titleWheel = 0;
+            g_titleWheel = std::clamp(g_titleWheel - h.wheel, -3, 3); // a notch up = left
+
+            const int pointed = h.item >= 0 && h.pointing && clicks[h.item] ? values[h.item] : -1;
+            if (pointed >= 0 && pointed != g_titlePointed)
+                sound(rdram, ctx, runtime, kSeTitleMove);
+            g_titlePointed = pointed;
+            const int glow = difficulty ? 1 : 0;
+            if (pointed >= 0 && !(hardLocked && pointed == 2) && entries[pointed][glow] && entries[cursor][glow])
+                g_titleLight = {layout, entries[cursor][glow], entries[pointed][glow], g_titleCalls};
+            else if (g_titleLight.layout == layout)
+                g_titleLight = {};
+
+            int dir = 0;
+            if (h.item >= 0 && h.click && clicks[h.item])
+                dir = values[h.item] == (cursor + 1) % 3 ? 1 : -1;
+            else if (selecting && g_titleWheel != 0)
+            {
+                dir = g_titleWheel > 0 ? 1 : -1;
+                g_titleWheel -= dir;
+            }
+            if (dir == 0 || !selecting)
+                return;
+            g_titleLight = {};
+            uint64_t rep;
+            std::memcpy(&rep, at(kRep), sizeof(rep));
+            rep = (rep & ~(kCmdLeft | kCmdRight)) | (dir > 0 ? kCmdRight : kCmdLeft);
+            std::memcpy(at(kRep), &rep, sizeof(rep));
+        }
+        void onTitleModes(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { titleCarousel(rdram, ctx, runtime, false); }
+        void onTitleDifficulty(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { titleCarousel(rdram, ctx, runtime, true); }
+
+        // titlePressWait (0x79A050), step +2 == 1: OK or Start on the trigger word (0x79A204) leaves "Press Start". K (Nov
+        // 29): a left click anywhere is Start there (one item, the whole screen: its click holds OK).
+        void onTitlePress(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, 0x100u))
+                return;
+            const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+            menu_mouse::hover(rdram, &everywhere, *at(self + 2u) == 1u ? 1 : 0);
+        }
+
+        // The memory card screens (McPort.rel, linked at 0x7C0080: hooks in recomp/modules/mcport.toml, flag menu_mouse;
+        // claude/menu-mouse.md "Load / save"). cMcLoad and cMcSave are cMcSys: the layout the cIDBase at +0x20 (SetIdDisp
+        // 0x7C8950 and friends take ids), displayed while +0x74 bit 30 is set; the step +0xF0, its substep +0xF4.
+        constexpr uint32_t kMcLayout = 0x20u;
+        constexpr uint16_t kSeMcMove = 0x161u; // what the lists' up / down and the questions' left / right play
+        bool mcShown(uint32_t self) { return (rd32(self + 0x74u) & 0x40000000u) != 0u; }
+        // A drawn entry's extent in the game's 2D, moved by the world-position (+0x38 / +0x3C) difference from `place`:
+        // where `moving` would be drawn at that place (the game's CopyIdWorldPos puts it there).
+        bool drawnAt(uint32_t moving, uint32_t place, menu_mouse::Rect &out)
+        {
+            menu_mouse::Rect rel;
+            if (!moving || !place || !menu_mouse::drawn(moving, rel, true))
+                return false;
+            const float dx = rdf(moving + ent::kDrawX), dy = rdf(moving + ent::kDrawY);
+            const float ox = rdf(place + 0x38u) - rdf(moving + 0x38u), oy = rdf(place + 0x3Cu) - rdf(moving + 0x3Cu);
+            if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(ox) || !std::isfinite(oy))
+                return false;
+            out = {dx + rel.x0 + ox, dy + rel.y0 + oy, dx + rel.x1 + ox, dy + rel.y1 + oy};
+            return true;
+        }
+        bool drawnNow(uint32_t e, menu_mouse::Rect &out)
+        {
+            return drawnAt(e, e, out);
+        }
+        void unite(menu_mouse::Rect &r, const menu_mouse::Rect &add)
+        {
+            r = {std::fmin(r.x0, add.x0), std::fmin(r.y0, add.y0), std::fmax(r.x1, add.x1), std::fmax(r.y1, add.y1)};
+        }
+
+        // loadMenu (0x7C2130) / saveMenu (0x7C51A0): the 20 files, three rows shown: the top file +0xD4 (0..17), the row
+        // +0xD8 (0..2), the file (top + row) mod 20. Substeps +0xF4 1 / 2 poll the card and read the pad (2): up / down on
+        // the repeat word move the row, scrolling and wrapping at the ends (0x161); OK (+0xF4 = 4: the next frame takes
+        // the file) or cancel (leaves). SetDisp (0x7C7348, each frame) puts the highlight, id 5, at id 6 + row's world
+        // position; ids 0 / 1 are the scroll arrows (CursorAnim bobs them). Rows: id 5's drawn extent at ids 6 / 7 / 8;
+        // the arrows click items scrolling the list one file, the row kept (as the roulette setup's, K Nov 28; no light).
+        // Not in substep 4: there the next frame takes (top + row), so the row must not move under it.
+        void onMcList(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, 0x110u))
+                return;
+            const uint32_t substep = rd32(self + 0xF4u);
+            const uint32_t layout = self + kMcLayout;
+            const uint32_t marker = entryById(layout, 5), up = entryById(layout, 0), down = entryById(layout, 1);
+            uint32_t places[3];
+            uint32_t watched[3];
+            int w = 0;
+            for (uint32_t e : {marker, up, down})
+                if (e)
+                    watched[w++] = e;
+            for (int r = 0; r < 3; ++r)
+                places[r] = entryById(layout, 6 + r);
+            menu_mouse::watch(watched, w);
+            const bool active = (substep == 1u || substep == 2u) && mcShown(self);
+            menu_mouse::Rect rects[5];
+            int values[5];
+            bool clicks[5] = {};
+            int n = 0;
+            for (int r = 0; active && r < 3; ++r)
+                if (drawnAt(marker, places[r], rects[n]))
+                    values[n++] = r;
+            const uint32_t arrows[2] = {up, down};
+            for (int a = 0; active && a < 2; ++a)
+                if (drawnNow(arrows[a], rects[n]))
+                {
+                    values[n] = a == 0 ? -1 : 1;
+                    clicks[n++] = true;
+                }
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, clicks);
+            if (h.item < 0)
+                return;
+            const int value = values[h.item];
+            if (clicks[h.item])
+            {
+                if (!h.click)
+                    return;
+                int top = static_cast<int32_t>(rd32(self + 0xD4u)) + value;
+                top = top < 0 ? 17 : top > 17 ? 0 : top; // the game's own range (up / down wrap to 17 / 0)
+                const uint32_t v = static_cast<uint32_t>(top);
+                std::memcpy(at(self + 0xD4u), &v, 4);
+                sound(rdram, ctx, runtime, kSeMcMove);
+                return;
+            }
+            if (!h.take || static_cast<int32_t>(rd32(self + 0xD8u)) == value)
+                return;
+            const uint32_t v = static_cast<uint32_t>(value);
+            std::memcpy(at(self + 0xD8u), &v, 4);
+            sound(rdram, ctx, runtime, kSeMcMove);
+        }
+
+        // setChoise (0x7C7E88, a1 = the window: 0x40 or 0x42), from SetDisp each frame a question is shown, after the
+        // step that reads the pad: the choice +0x0C (1 Yes, 0 No; left / right flip it, 0x161) places the hand, id 0x50,
+        // at 0x51 / 0x52 (window 0x40, texts 0x55 / 0x56) or 0x53 / 0x54 (window 0x42, texts 0x57 + 0x74 / 0x58 + 0x75).
+        // Every card question (load, save, overwrite, format) is one. Yes / No as the shop's question (K, Nov 28: every
+        // yes / no gets the same): the text and the hand at its place. Not while this frame's OK or cancel is down: the
+        // step has just decided on +0x0C and takes it next frame.
+        void onMcChoice(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            const uint32_t window = GPR_U32(ctx, 5);
+            if (!g_ram || !valid(self, 0x110u) || (window != 0x40u && window != 0x42u))
+                return;
+            const uint32_t layout = self + kMcLayout;
+            const bool small = window == 0x42u;
+            const uint32_t hand = entryById(layout, 0x50);
+            const uint32_t yesPlace = entryById(layout, small ? 0x53 : 0x51), noPlace = entryById(layout, small ? 0x54 : 0x52);
+            const uint32_t texts[2][2] = {{entryById(layout, small ? 0x57 : 0x55), small ? entryById(layout, 0x74) : 0u},
+                                          {entryById(layout, small ? 0x58 : 0x56), small ? entryById(layout, 0x75) : 0u}};
+            uint32_t watched[5];
+            int w = 0;
+            for (uint32_t e : {hand, texts[0][0], texts[0][1], texts[1][0], texts[1][1]})
+                if (e)
+                    watched[w++] = e;
+            menu_mouse::watch(watched, w);
+            menu_mouse::Rect rects[2];
+            int values[2];
+            int n = 0;
+            for (int i = 0; mcShown(self) && i < 2; ++i)
+            {
+                menu_mouse::Rect r{1e9f, 1e9f, -1e9f, -1e9f}, part;
+                bool any = false;
+                for (uint32_t t : texts[i])
+                    if (drawnNow(t, part))
+                    {
+                        unite(r, part);
+                        any = true;
+                    }
+                if (any && drawnAt(hand, i == 0 ? yesPlace : noPlace, part))
+                    unite(r, part);
+                if (!any)
+                    continue;
+                rects[n] = r;
+                values[n++] = i == 0 ? 1 : 0;
+            }
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n);
+            uint64_t trg;
+            std::memcpy(&trg, at(kTrg), sizeof(trg));
+            if (h.item < 0 || !h.take || (trg & (kCmdOk | (kCmdOk << 1))) != 0u)
+                return;
+            if (*at(self + 0x0Cu) == static_cast<uint8_t>(values[h.item]))
+                return;
+            *at(self + 0x0Cu) = static_cast<uint8_t>(values[h.item]);
+            sound(rdram, ctx, runtime, kSeMcMove);
+        }
+
+        // cIDBase_move on the title's layout: the pointed item's light (the glow alphas TitleID has just set swapped).
+        bool titleLightAt(uint32_t layout)
+        {
+            if (!g_titleLight.layout || layout != g_titleLight.layout)
+                return false;
+            if (g_titleCalls - g_titleLight.stamp <= 1u && valid(g_titleLight.selected, ent::kSize) &&
+                valid(g_titleLight.pointed, ent::kSize))
+                std::swap(*at(g_titleLight.selected + 0x4Fu), *at(g_titleLight.pointed + 0x4Fu));
+            return true;
+        }
+    }
+
     namespace
     {
         // cIDBase_move (0x2AAA40, $a0 = the layout): the light on its screen's own layout, or the shop's marker back.
@@ -826,6 +1132,8 @@ namespace kamite::menu_screens
             if (!g_ram)
                 return;
             const uint32_t layout = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (titleLightAt(layout))
+                return;
             if (g_hidden.entry && layout == g_hidden.layout)
                 unhide(); // put back first: the light below hides it again while it stays
             if (g_light.fn && layout == g_light.self && g_observeCalls - g_light.stamp <= 2u)
@@ -871,5 +1179,13 @@ namespace kamite::menu_screens
             KM_WARN(Input, "menu mouse: cIDBase_move not observed (no lights on pointed click items)");
         if (!FunctionHooks::instance().observeEntry(0x001FC170u, "roulette slot set (menu mouse: list first)", &onSlotSet))
             KM_WARN(Input, "menu mouse: func_001FC170 not observed (list first stays open after a move goes in)");
+        // Room-DLL screens (recomp/modules/*.toml hooks, flag menu_mouse: always on; the hooks do nothing while a case
+        // records or replays, menu_mouse::hover).
+        ps2xRegisterHostHook("km_menu_title_press", &onTitlePress);
+        ps2xRegisterHostHook("km_menu_title_modes", &onTitleModes);
+        ps2xRegisterHostHook("km_menu_title_difficulty", &onTitleDifficulty);
+        ps2xRegisterHostHook("km_menu_mc_list", &onMcList);
+        ps2xRegisterHostHook("km_menu_mc_choice", &onMcChoice);
+        ps2xSetPatchFlag("menu_mouse", true);
     }
 }

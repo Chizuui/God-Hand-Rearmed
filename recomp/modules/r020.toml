@@ -252,3 +252,24 @@ address = "0x0079C3E8"
 hook = "km_fps60_r020_logo_hold"
 flag = "fps60"
 replace = true
+
+# Mouse in the title's menus (src/kamite/menu_screens.cpp; claude/menu-mouse.md "Title"; K, Nov 29). At each entry (the
+# first instruction, addiu sp), with this in a0: the item under the pointer, the clicks, the wheel, the pointed item's
+# light. Off while a test case records or replays (the hooks then touch nothing).
+#   0x79A050  titlePressWait: a left click anywhere is Start
+#   0x79A498  titleGameSel: the modes' carousel
+#   0x79B0E0  titleLevelSel: the difficulties' carousel
+[[patches.hooks]]
+address = "0x0079A050"
+hook = "km_menu_title_press"
+flag = "menu_mouse"
+
+[[patches.hooks]]
+address = "0x0079A498"
+hook = "km_menu_title_modes"
+flag = "menu_mouse"
+
+[[patches.hooks]]
+address = "0x0079B0E0"
+hook = "km_menu_title_difficulty"
+flag = "menu_mouse"

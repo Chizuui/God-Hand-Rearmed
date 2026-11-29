@@ -120,3 +120,23 @@ address = "0x007C8B54"
 hook = "km_fps60_mc_sleep"
 flag = "fps60"
 replace = true
+
+# Mouse on the memory card screens (src/kamite/menu_screens.cpp; claude/menu-mouse.md "Load / save"; K, Nov 29). At each
+# entry (the first instruction, addiu sp), with this in a0. Off while a test case records or replays (they touch nothing).
+#   0x7C2130  cMcLoad::loadMenu: the file list (rows, the scroll arrows)
+#   0x7C51A0  cMcSave::saveMenu: the same list
+#   0x7C7E88  cMcSys::setChoise (a1 = the window): every card question's Yes / No
+[[patches.hooks]]
+address = "0x007C2130"
+hook = "km_menu_mc_list"
+flag = "menu_mouse"
+
+[[patches.hooks]]
+address = "0x007C51A0"
+hook = "km_menu_mc_list"
+flag = "menu_mouse"
+
+[[patches.hooks]]
+address = "0x007C7E88"
+hook = "km_menu_mc_choice"
+flag = "menu_mouse"
