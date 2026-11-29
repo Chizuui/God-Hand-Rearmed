@@ -1142,6 +1142,24 @@ namespace kamite
             const float r = ctx->f[R];
             ctx->f[Dst] = ctx->f[A] + ctx->f[V] / (1.0f + (r > 0.0f ? std::sqrt(r) : 0.0f));
         }
+        // Enemy slides that copy their own velocity +0x5C0 into the null speed +0x330 every frame with no speed rate and
+        // damp it by a constant each frame (v *= d; null speed = v; addNullSpeed x 1.0): mode 0 phase 25 step 5 (the
+        // dash's run-out for the kinds that are not Elvis, d 0.95), mode 1 phase 3 step 3 (the slide along the floor
+        // after a knock-back, d 0.92) and mode 1 phase 35 step 3 (d 0.92); the census of every +0x330 write in the ELF
+        // found no other. At 60 they ran twice as fast (ROULETTE_SWITCH, kind 0x202: 4.12 m in 0.25 s against 0.47 s
+        // at 30). The damping takes mulRoot (sqrt d, at the mul.s) and each component of the copy v x sqrt d / (1 + sqrt d),
+        // so every second vblank has the 30 FPS velocity and position whichever half the slide starts in. DampBits =
+        // the game's own d (lui / ori at the site).
+        template <int F, int Base, uint32_t Offset, uint32_t DampBits>
+        void slideCopy(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // lwc1 F,Offset(Base): one velocity component
+        {
+            const uint32_t bits = DampBits;
+            float d = 0.0f, v = 0.0f;
+            std::memcpy(&d, &bits, sizeof(d));
+            std::memcpy(&v, rdram + ((GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK), sizeof(v));
+            const float r = std::sqrt(d);
+            ctx->f[F] = v * (r / (1.0f + r));
+        }
         template <int Reg>
         void countupReg(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // addiu Reg,Reg,1
         {
@@ -2849,6 +2867,15 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_lerp_root_f1f1f6", &lerpRoot<1, 1, 6>);
         ps2xRegisterHostHook("km_fps60_mul_root_f0f0f2", &mulRoot<0, 0, 2>);
         ps2xRegisterHostHook("km_fps60_mul_root_f0f0f4", &mulRoot<0, 0, 4>);
+        // The enemy slides (slideCopy, Nov 29): the damping mul.s f0,f0,f1 and the three loads of the copy.
+        ps2xRegisterHostHook("km_fps60_mul_root_f0f0f1", &mulRoot<0, 0, 1>);
+        ps2xRegisterHostHook("km_fps60_slide95_f0_s1", &slideCopy<0, 17, 0x5C0u, 0x3F733333u>); // lwc1 f0,0x5C0(s1)
+        ps2xRegisterHostHook("km_fps60_slide95_f1_v0", &slideCopy<1, 2, 0x4u, 0x3F733333u>);    // lwc1 f1,0x4(v0)
+        ps2xRegisterHostHook("km_fps60_slide95_f0_v0", &slideCopy<0, 2, 0x8u, 0x3F733333u>);    // lwc1 f0,0x8(v0)
+        ps2xRegisterHostHook("km_fps60_slide92_f0_s1", &slideCopy<0, 17, 0x5C0u, 0x3F6B851Fu>); // lwc1 f0,0x5C0(s1)
+        ps2xRegisterHostHook("km_fps60_slide92_f0_s2", &slideCopy<0, 18, 0x5C0u, 0x3F6B851Fu>); // lwc1 f0,0x5C0(s2)
+        ps2xRegisterHostHook("km_fps60_slide92_f1_v0", &slideCopy<1, 2, 0x4u, 0x3F6B851Fu>);    // lwc1 f1,0x4(v0)
+        ps2xRegisterHostHook("km_fps60_slide92_f0_v0", &slideCopy<0, 2, 0x8u, 0x3F6B851Fu>);    // lwc1 f0,0x8(v0)
         ps2xRegisterHostHook("km_fps60_geom_add_f1f1f2f4", &geomAdd<1, 1, 2, 4>);
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
         ps2xRegisterHostHook("km_fps60_r501_ball_move", &r501BallMove);

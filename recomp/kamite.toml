@@ -1251,6 +1251,68 @@ address = "0x002688E4"
 hook = "km_fps60_float_add_f0f1"
 replace = true
 flag = "fps60"
+# The enemy slides (Nov 29; frame_patches.cpp slideCopy): `v *= d; null speed = v` every frame with no rate, so at 60
+# they slid twice as fast. Each site: the damping mul.s -> x sqrt d, the copy's three loads -> x sqrt d / (1 + sqrt d).
+[[patches.hooks]] # mode 0 phase 25 step 5 (func_002236E8): +0x5C8 *= 0.95
+address = "0x00223DD4"
+hook = "km_fps60_mul_root_f0f0f1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00223DE0"
+hook = "km_fps60_slide95_f0_s1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00223DE8"
+hook = "km_fps60_slide95_f1_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00223DF0"
+hook = "km_fps60_slide95_f0_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]] # mode 1 phase 3 step 3 (func_0024F638, the knock-back's slide): +0x5C8 *= 0.92
+address = "0x002506BC"
+hook = "km_fps60_mul_root_f0f0f1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x002506C8"
+hook = "km_fps60_slide92_f0_s2"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x002506D0"
+hook = "km_fps60_slide92_f1_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x002506D8"
+hook = "km_fps60_slide92_f0_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]] # mode 1 phase 35 step 3 (func_0025D0B8): +0x5C8 *= 0.92
+address = "0x0025D494"
+hook = "km_fps60_mul_root_f0f0f1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0025D4A0"
+hook = "km_fps60_slide92_f0_s1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0025D4A8"
+hook = "km_fps60_slide92_f1_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0025D4B0"
+hook = "km_fps60_slide92_f0_v0"
+replace = true
+flag = "fps60"
 # The menu styles in the roulette (menu_buttons.cpp; flag menu_roulette, on for Western and Japanese): its OK tests
 # one button (bits 33|35 = cross|circle -> the cross for Western, the circle for Japanese), its cancel window (Gene
 # +0x626) is filled by the circle / the cross instead of the triangle, and the cancel clears that button's attack
