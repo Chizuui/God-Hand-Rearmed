@@ -4729,6 +4729,14 @@ namespace kamite::launcher
         // launcher: romhacking.net puts its pages behind a Cloudflare "verify you are human" check (the hack page: HTTP
         // 403 in a browser) and a fetch failed at every start (K's logs, Nov 28). mods.cpp knows his patch by its sha256.
         constexpr const char *kUncensorPatchPage = "https://www.romhacking.net/hacks/8942/";
+        // Gone once clicked (K, Nov 29: not to clutter the tab): [Launcher] UncensorLinkUsed.
+        bool uncensorLinkShown(const State &state) { return !state.ini.getBool("Launcher", "UncensorLinkUsed", false); }
+        void openUncensorLink(State &state)
+        {
+            platform::open(fs::path(kUncensorPatchPage));
+            state.ini.setBool("Launcher", "UncensorLinkUsed", true);
+            state.ini.save();
+        }
 
         bool isFresh(const mod_list::Mod &m)
         {
@@ -5163,8 +5171,9 @@ namespace kamite::launcher
             if (!input)
                 return;
             const ImVec2 at((b.rightMin.x + b.rightMax.x) * 0.5f, b.rightMax.y - 130.0f * u);
-            if (bookStamp(state, b, "##uncensor", "GET UNCENSOR PATCH", ImVec2(at.x, at.y - 70.0f * u), 20.0f * u, 1.0f))
-                platform::open(fs::path(kUncensorPatchPage));
+            if (uncensorLinkShown(state) &&
+                bookStamp(state, b, "##uncensor", "GET UNCENSOR PATCH", ImVec2(at.x, at.y - 70.0f * u), 20.0f * u, 1.0f))
+                openUncensorLink(state);
             if (bookStamp(state, b, "##zip", "INSTALL FROM ZIP", at, 20.0f * u, -1.5f))
                 installModZip(state);
             if (bookStamp(state, b, "##modsfolder", "OPEN MODS FOLDER", ImVec2(at.x, at.y + 70.0f * u), 20.0f * u, 1.0f))
@@ -5215,9 +5224,12 @@ namespace kamite::launcher
             }
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            if (ImGui::Button("Get Uncensor Patch"))
-                platform::open(fs::path(kUncensorPatchPage));
-            ImGui::SameLine();
+            if (uncensorLinkShown(state))
+            {
+                if (ImGui::Button("Get Uncensor Patch"))
+                    openUncensorLink(state);
+                ImGui::SameLine();
+            }
             if (ImGui::Button("Install from zip..."))
             {
                 const fs::path zip = platform::pickZip(GetWindowHandle());
@@ -6061,8 +6073,11 @@ namespace kamite::launcher
                 bookPresetsRight(state, pg, now, focusedPreset >= 0 ? focusedPreset : std::max(0, now));
             else
             {
-                // the Mods tab: the help stops above its three stamps and the line of keys that move a mod
-                state.bookHelpRoom = state.bookTab == kBookModsTab ? (b.rightMax.y - b.rightMin.y) / pg.u - 285.0f : 0.0f;
+                // the Mods tab: the help stops above its stamps (three with the Uncensor link, two once it's used) and the
+                // line of keys that move a mod
+                state.bookHelpRoom = state.bookTab == kBookModsTab
+                                         ? (b.rightMax.y - b.rightMin.y) / pg.u - (uncensorLinkShown(state) ? 285.0f : 215.0f)
+                                         : 0.0f;
                 bookHelpPage(state, pg);
                 if (state.bookTab == kBookModsTab)
                     bookModsRight(state, pg, input && !popup);
