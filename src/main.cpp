@@ -16,6 +16,7 @@
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/gs/gs_threaded_backend.h"
 #include "kamite/olivia_player.h"
+#include "kamite/gene_costume.h"
 #include "kamite/call_profile.h"
 #include "kamite/guest_symbols.h"
 #include "kamite/button_prompts.h"
@@ -1275,6 +1276,7 @@ int main(int argc, char *argv[])
         kamite::model_detail::install(); // the full character meshes at every distance (no distance LOD)
         kamite::body_detail::install(runtime); // the women's detailed bust / seat (Money / Cash above 100%), from the disc
         kamite::olivia_player::install(runtime); // [Mods] Character=olivia: her player files from the disc (after body_detail)
+        kamite::gene_costume::install(runtime); // [Mods] Costume for Gene: the launcher's pick answers cCoreSave_getCostumeNo
         kamite::installSteadyIdleCamera(runtime); // [Video] SteadyIdleCamera
         kamite::jukebox::install(runtime); // the shop's radio: Gene stays in the picture while it plays
         kamite::message_guard::install(runtime); // an empty message text no longer hangs the text measurer

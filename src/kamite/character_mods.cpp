@@ -50,7 +50,10 @@ namespace kamite::characters
 
     std::vector<Character> list(const fs::path &exeDir)
     {
-        std::vector<Character> out{{"gene", "Gene", "Vanilla Thrilla"}};
+        // Gene's outfits (K, Nov 29; gene_costume.h): the save's costume numbers 0 / 2 / 4 / 6 (the odd ones are the same
+        // outfits' last-level versions, not costumes). Names: placeholders for K's.
+        std::vector<Character> out{{"gene", "Gene", "Vanilla Thrilla",
+                                    {{"save", "As the save"}, {"0", "Classic"}, {"2", "Red"}, {"4", "Gi"}, {"6", "Fishnet"}}}};
 #if !defined(KAMITE_RELEASE)
         // Built from the disc at boot (olivia_player.h); testers only until K names her.
         out.push_back({"olivia", "Olivia", "Pre-Alpha", {{"dress", "Dress"}, {"bunny", "Bunny Suit"}}});

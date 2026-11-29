@@ -2,6 +2,13 @@
 
 Newest first, one line per change; the code comments say how.
 
+## November 29, 2026
+
+- Mouse on the OPTIONS screen: pointing at a row moves the cursor there (a category lights up; a click opens it), choices shown side by side are clicked, < > step a list, a slider's bar is clicked or dragged, the scroll bar drags, Yes / No and the hints are clicked, the wheel moves the cursor.
+- Mouse on BUTTON MAPPING (a label opens its list, an item clicked is picked), the keyboard's controls page (a row clicked waits for its key or mouse button) and PRESETS (< > turn it, the picture uses it); Reset works by click.
+- OPTIONS: Control Style, Switching and Texture Filtering go round at their ends like the other lists.
+- Launcher, Mods: a Costume row for Gene: as the save has it, or one of his four outfits (he wears it in game; the save keeps its own).
+
 ## November 28, 2026
 
 - Mouse: a hand pointer everywhere (launcher and game), shown when the mouse is used and hidden for keys or a controller; menus free the mouse, play takes it back.

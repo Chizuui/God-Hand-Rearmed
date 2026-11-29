@@ -113,7 +113,7 @@ namespace kamite::test_mode
                                                  "KAMITE_STEADY_IDLE_CAMERA", "KAMITE_ENEMY_VIEW", "KAMITE_CONTROL_STYLE",
                                                  "KAMITE_MODERN_AUTO", "KAMITE_MENU_BUTTONS", "KAMITE_L3_DASH",
                                                  "KAMITE_ROULETTE_TIMER", "KAMITE_ROULETTE_NO_ORBS", "KAMITE_STYLE_SWITCHING",
-                                                 "KAMITE_SPRINT_TRAVERSAL", "KAMITE_CHARACTER", "KAMITE_LIFT_CHAIRS",
+                                                 "KAMITE_SPRINT_TRAVERSAL", "KAMITE_CHARACTER", "KAMITE_COSTUME", "KAMITE_LIFT_CHAIRS",
                                                  "KAMITE_TENSION_PLACABLE", "KAMITE_OFF_THE_CUFF",
                                                  "KAMITE_BALL_BUSTER_WOMEN", "KAMITE_ROULETTE_CYCLE",
                                                  "KAMITE_BUCK_BREAKER", "KAMITE_CASE_DEVICE", "KAMITE_HOLD_MODE",
@@ -139,7 +139,9 @@ namespace kamite::test_mode
             // Hold's mode (K, Nov 20): cases before it ran Hold to Brawl.
             {"KAMITE_HOLD_MODE", "brawl"},
             // Mash Assistic (Nov 22): cases before it ran without.
-            {"KAMITE_MASH_ASSIST", "0"}};
+            {"KAMITE_MASH_ASSIST", "0"},
+            // Gene's costume from the launcher (K, Nov 29): cases before it ran with the save's own.
+            {"KAMITE_COSTUME", "save"}};
         const char *caseDefault(const std::string &name)
         {
             for (const CaseDefault &d : kCaseDefaults)

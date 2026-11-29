@@ -1,6 +1,7 @@
 // Style presets, stage 1. See style_presets.h.
 #include "kamite/menu_buttons.h"
 #include "kamite/style_presets.h"
+#include "kamite/gene_costume.h"
 #include "ps2_host_input.h"
 #include "kamite/style_pose.h"
 #include "kamite/style_sfx.h"
@@ -1294,7 +1295,7 @@ namespace kamite::style_presets
         void flash(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t gene)
         {
             const uint32_t data = dataPointer();
-            const uint32_t costume = data ? g_ram[data + 0xAEu] : 0u;
+            const uint32_t costume = gene_costume::seen(data ? g_ram[data + 0xAEu] : 0u); // the launcher's pick too
             if (costume < 8u && (costume & 1u) == 0u && (rd32(gene + 0x15F4u) & 0x10u) == 0u)
                 callGuest(rdram, ctx, runtime, kSetEffect, {0u, 0xEu, gene, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu});
         }
