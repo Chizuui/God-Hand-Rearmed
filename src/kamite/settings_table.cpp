@@ -207,8 +207,8 @@ namespace kamite::settings
         // hidden (K, Nov 26). The controller's Control Style and Switching read and write [Game] ControlStyle /
         // HoldMode (the hidden data rows after them; settings::value / write).
         live(onDevice(withId(gameList(choice(Tab::Controls, "Control Style", "Control Style: Pad",
-                                             "Classic Brawler: PS2's OG brawling. Modern Rambler: freecam.\n"
-                                             "Strafing Tiger: freecam, Gene faces it and strafes.",
+                                             "Classic tank controls, modern freecam, or strafing.\n"
+                                             "NOTE: If not Classic, Switching is important! READ!!!",
                                              "", "", "classic", kPadStyles)),
                              "PadStyle"),
                       kPad, "Control Style")),
@@ -241,8 +241,8 @@ namespace kamite::settings
                            "F2 > Controls sets the touchpad speed."),
                       kPad)),
         live(onDevice(gameList(choice(Tab::Controls, "Control Style", "Control Style: KBM",
-                                      "Keyboard & mouse. Classic Brawler: PS2's OG brawling.\n"
-                                      "Modern Rambler: mouse freecam. Strafing Tiger: Gene strafes in it.",
+                                      "Classic tank controls, modern freecam, or strafing.\n"
+                                      "NOTE: If not Classic, Switching is important! READ!!!",
                                       "Game", "KbmControlStyle", "modern", kKbmControlStyles)),
                       kKeyboard, "Control Style")),
         live(onDevice(sub(toggle(Tab::Controls, "Control Style", "Auto Brawl",
