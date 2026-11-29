@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## November 29, 2026
 
+- Dog race in widescreen: the gold number sits in its box again (drawn stretched like the box and the word GOLD, which are in the screen's backdrop).
 - Dog race: the mouse picks a dog (pointing moves the cursor, a click picks), the bet's arrows take clicks (held: they repeat), the bet's hints are ours and clickable, a click moves the results on; the 3-2-1 before a race keeps its time at 60 FPS; while a race runs, holding OK or the left mouse button fast forwards it (4x, sound off meanwhile; a "Fast Forward" hint bottom right).
 - Mouse at slot machine 2 ("777 Big Chance"): a click on a coin lamp puts that many coins in (on 1 with one in: none), on the lever spins, on R1 Payout opens the pay table (a click closes it); right click leaves with no coin in; holding the left button pays out at once.
 - Mouse: a click skips "Load Completed" / "Save Completed"; at the Poker table the cards take the pointer (not only their HOLD labels), and Play High or Low's Yes / No are no longer swapped.

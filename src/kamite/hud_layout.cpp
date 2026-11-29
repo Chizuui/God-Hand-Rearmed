@@ -239,6 +239,19 @@ namespace kamite::hud
                    read32(rdram, 0x007995CCu) == 0x26040010u;                                       // a0 = this + 0x10
         }
 
+        // The dog race's gold number (its screen's layout, drawn from 0x1ECE0C: entry 37; K Nov 29: in widescreen the
+        // number sat left of its box): the box and the word GOLD are in the screen's backdrop (the full-screen quad its
+        // draw puts down first, ra 0x1ECDEC), drawn as is (stretched across a wide picture); narrowed about the middle,
+        // the number left them. Drawn as is too, it keeps its 4:3 place in the box (stretched like the word GOLD).
+        constexpr uint32_t kDogRaceTransReturn = 0x001ECE0Cu, kDogRaceGold = 37u;
+        bool dogRaceGold(const uint8_t *rdram, uint32_t caller, uint32_t layout, uint32_t entry)
+        {
+            if (caller != kDogRaceTransReturn || layout < 0x100000u)
+                return false;
+            const uint32_t entries = read32(rdram, layout + idb::kEnt) & PS2_RAM_MASK;
+            return entries != 0u && entry == entries + ent::kSize * kDogRaceGold;
+        }
+
         bool casinoDimmer(const uint8_t *rdram, uint32_t caller, uint32_t layout, uint32_t entry)
         {
             const uint32_t index = caller == kBlackJackTransReturn ? 30u : caller == kSlotTransReturn ? 1u : 0u;
@@ -500,6 +513,12 @@ namespace kamite::hud
                     write32(rdram, address + 16u * i, static_cast<uint32_t>(static_cast<int32_t>(std::lround(x * 16.0f)) + offset));
                 }
                 return;
+            }
+            if (g_inIdTrans && g_wide && dogRaceGold(rdram, g_idCaller, g_curLayout, g_entry))
+            {
+                dumpPrim(tag, caller, x0, x1, y0, y1, "backdrop", none);
+                drawnAt(x0, x1, y0, y1);
+                return; // with its box in the backdrop: as is
             }
             if (!g_wide || menuNow() || ownNow())
             {
