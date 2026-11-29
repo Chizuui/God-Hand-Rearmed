@@ -5,6 +5,7 @@
 // the game's own split between the raw word (play) and the command word (menus) is what keeps this one to the menus.
 #include "kamite/menu_buttons.h"
 #include "kamite/disc_files.h"
+#include "kamite/function_hooks.h"
 #include "kamite/log.h"
 #include "kamite/game_layout.h"
 #include "ps2_host_gamepads.h"
@@ -549,13 +550,50 @@ namespace kamite::menu_buttons
             return a;
         }
 
+        // The stick's x for the turn: -1..1 past a 0.2 dead zone.
+        float turnStick()
+        {
+            float x = (static_cast<float>(g_rightX.load(std::memory_order_relaxed)) - 128.0f) / 127.0f;
+            constexpr float kDead = 0.2f;
+            return std::fabs(x) < kDead ? 0.0f : (x - std::copysign(kDead, x)) / (1.0f - kDead);
+        }
+
+        // ---- the shop's Techniques list: the same turn (K, Nov 28: the same implementation) ----
+        // The shop (cSubScr kind 7, cSubScrShopMain at cSubScr + 0xC40) shows Gene (shop +0x1D8, the player) on its
+        // Techniques list: state +0x5A == 3 runs func_00169358, the one list builder that drives him. It sets his rot
+        // (+0x100..+0x108) to 0 first, every frame (0x169390..0x1693C0), so the turn goes on after it: at the call that
+        // ends the builder on every path (func_0016BCE0 from 0x169DBC, $ra 0x169DC4, $a0 the shop) his heading is the
+        // turn. The stick turns it on that list, at the same rate and dead zone; the turn stays while the shop is open;
+        // closing the shop puts back the heading it saved at its opening (0x1689E8: shop +0x1F0 -> player +0x100).
+        float g_shopTurn = 0.0f;
+        void turnShopGene(uint32_t subScr, bool open, float dt)
+        {
+            if (!open)
+            {
+                g_shopTurn = 0.0f;
+                return;
+            }
+            if (g_ram[(subScr + 0xC40u + 0x5Au) & PS2_RAM_MASK] == 3u)
+                g_shopTurn = wrapPi(g_shopTurn + turnStick() * 3.14159265f * dt);
+        }
+        void onShopBuilderEnd(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            if (!g_ram || GPR_U32(ctx, 31) != 0x00169DC4u || g_shopTurn == 0.0f)
+                return;
+            const uint32_t player = rd32((GPR_U32(ctx, 4) & PS2_RAM_MASK) + 0x1D8u);
+            if (ramPointer(player, 0x700u))
+                wrF(player + 0x104u, g_shopTurn);
+        }
+
         void turnTechniquesGene()
         {
             const auto now = std::chrono::steady_clock::now();
             const float dt = std::min(0.1f, std::chrono::duration<float>(now - g_turnTime).count());
             g_turnTime = now;
             const uint32_t subScr = rd32(game::SubScr::kPointer);
-            const bool open = ramPointer(subScr, 0x1000u) && static_cast<int32_t>(rd32(subScr + game::SubScr::kKind)) == 1;
+            const int32_t kind = ramPointer(subScr, 0x1000u) ? static_cast<int32_t>(rd32(subScr + game::SubScr::kKind)) : -1;
+            turnShopGene(subScr, kind == 7, dt);
+            const bool open = kind == 1;
             const uint32_t player = open ? rd32(subScr + 0x310u + 0x264u) : 0u;
             if (!open || !ramPointer(player, 0x700u) || g_ram[(subScr + 0x310u + 0x5Au) & PS2_RAM_MASK] == 2u)
             {
@@ -571,9 +609,7 @@ namespace kamite::menu_buttons
             g_turnOpen = true;
             const uint32_t heading = player + 0x104u;
             const float now_ = rdF(heading);
-            float x = (static_cast<float>(g_rightX.load(std::memory_order_relaxed)) - 128.0f) / 127.0f;
-            constexpr float kDead = 0.2f;
-            x = std::fabs(x) < kDead ? 0.0f : (x - std::copysign(kDead, x)) / (1.0f - kDead);
+            const float x = turnStick();
             if (x != 0.0f && !g_turnHasBase)
             {
                 g_turnBase = now_;
@@ -886,6 +922,8 @@ namespace kamite::menu_buttons
         installDiscText();
         g_controllerPlaces = false;
         ps2x::pnach::addFrameHook(&onVblank);
+        if (!FunctionHooks::instance().observeEntry(0x0016BCE0u, "shop Techniques list end (Gene turned by the right stick)", &onShopBuilderEnd))
+            KM_WARN(Game, "menu buttons: func_0016BCE0 not observed (no right-stick turn in the shop)");
         std::thread(scanLoop).detach(); // idle unless scanNeeded()
     }
 

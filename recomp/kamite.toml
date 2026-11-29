@@ -1251,6 +1251,68 @@ address = "0x002688E4"
 hook = "km_fps60_float_add_f0f1"
 replace = true
 flag = "fps60"
+# The enemy slides (Nov 29; frame_patches.cpp slideCopy): `v *= d; null speed = v` every frame with no rate, so at 60
+# they slid twice as fast. Each site: the damping mul.s -> x sqrt d, the copy's three loads -> x sqrt d / (1 + sqrt d).
+[[patches.hooks]] # mode 0 phase 25 step 5 (func_002236E8): +0x5C8 *= 0.95
+address = "0x00223DD4"
+hook = "km_fps60_mul_root_f0f0f1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00223DE0"
+hook = "km_fps60_slide95_f0_s1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00223DE8"
+hook = "km_fps60_slide95_f1_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00223DF0"
+hook = "km_fps60_slide95_f0_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]] # mode 1 phase 3 step 3 (func_0024F638, the knock-back's slide): +0x5C8 *= 0.92
+address = "0x002506BC"
+hook = "km_fps60_mul_root_f0f0f1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x002506C8"
+hook = "km_fps60_slide92_f0_s2"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x002506D0"
+hook = "km_fps60_slide92_f1_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x002506D8"
+hook = "km_fps60_slide92_f0_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]] # mode 1 phase 35 step 3 (func_0025D0B8): +0x5C8 *= 0.92
+address = "0x0025D494"
+hook = "km_fps60_mul_root_f0f0f1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0025D4A0"
+hook = "km_fps60_slide92_f0_s1"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0025D4A8"
+hook = "km_fps60_slide92_f1_v0"
+replace = true
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0025D4B0"
+hook = "km_fps60_slide92_f0_v0"
+replace = true
+flag = "fps60"
 # The menu styles in the roulette (menu_buttons.cpp; flag menu_roulette, on for Western and Japanese): its OK tests
 # one button (bits 33|35 = cross|circle -> the cross for Western, the circle for Japanese), its cancel window (Gene
 # +0x626) is filled by the circle / the cross instead of the triangle, and the cancel clears that button's attack
@@ -5062,6 +5124,1680 @@ flag = "fps60"
 [[patches.hooks]]
 address = "0x0025E778"
 hook = "km_fps60_hold_handler_end"
+flag = "fps60"
+# 60 FPS, family 10 (Nov 29): the step stores that run straight on into the new step's code (setup step 2k stores
+# 2k + 1 and goes on). An observer before each records the step it writes (frame_patches.cpp stepFallThrough), so
+# the step hold doesn't hold the vblank after such a change: at 30 that frame was already the new step's first.
+# Generated: python3 tools/fps60/fallthrough_census.py <SLUS_215.03> recomp/kamite_functions.csv --toml
+# Gene's states: 69 stores
+[[patches.hooks]] # func_0010B9C0 -> step 1
+address = "0x0010BA74"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0010B9C0 -> step 3
+address = "0x0010BAE8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0010B9C0 -> step 5
+address = "0x0010BC98"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0010F720 -> step 1
+address = "0x0010F898"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0010F720 -> step 3
+address = "0x0010FB60"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0010F720 -> step 5
+address = "0x0010FC38"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001162C0 -> step 1
+address = "0x001163C8"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001162C0 -> step 3
+address = "0x001164AC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001162C0 -> step 5
+address = "0x001168D4"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001162C0 -> step 7
+address = "0x00116960"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00116A88 -> step 1
+address = "0x00116CA0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00116A88 -> step 3
+address = "0x00117018"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00116A88 -> step 5
+address = "0x00117530"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001179C8 -> step 1
+address = "0x00117AFC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001179C8 -> step 3
+address = "0x00117BB8"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001179C8 -> step 5
+address = "0x00117E64"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00118158 -> step 1
+address = "0x00118288"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00118158 -> step 3
+address = "0x001182F8"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00118158 -> step 5
+address = "0x00118538"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00118158 -> step 7
+address = "0x001185EC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00118690 -> step 1
+address = "0x001187C4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00118690 -> step 3
+address = "0x00118834"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00118690 -> step 5
+address = "0x00118A80"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00118B68 -> step 1
+address = "0x00118C9C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00118B68 -> step 3
+address = "0x00118D60"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00118B68 -> step 5
+address = "0x00118FF8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00118B68 -> step 7
+address = "0x001190F8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001191A0 -> step 1
+address = "0x001193DC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001191A0 -> step 3
+address = "0x00119450"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001191A0 -> step 5
+address = "0x001196A8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00119750 -> step 1
+address = "0x00119884"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00119750 -> step 3
+address = "0x001198F8"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00119750 -> step 5
+address = "0x00119B48"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00119BF0 -> step 1
+address = "0x00119D64"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00119BF0 -> step 3
+address = "0x00119DB4"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00119BF0 -> step 5
+address = "0x00119FE8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011A660 -> step 1
+address = "0x0011A704"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011A660 -> step 3
+address = "0x0011A774"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011A660 -> step 5
+address = "0x0011A7EC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011BAF8 -> step 1
+address = "0x0011BC2C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011BAF8 -> step 3
+address = "0x0011BCD4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011BAF8 -> step 5
+address = "0x0011BE6C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011BF20 -> step 1
+address = "0x0011C054"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011BF20 -> step 3
+address = "0x0011C0FC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011BF20 -> step 5
+address = "0x0011C294"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011C608 -> step 1
+address = "0x0011C718"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011C608 -> step 3
+address = "0x0011C7E4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011C608 -> step 5
+address = "0x0011C898"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011C608 -> step 7
+address = "0x0011C914"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011C988 -> step 1
+address = "0x0011CB28"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011C988 -> step 3
+address = "0x0011CC6C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011C988 -> step 5
+address = "0x0011CD98"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011C988 -> step 7
+address = "0x0011CE70"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011FD10 -> step 1
+address = "0x0011FE84"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011FD10 -> step 3
+address = "0x00120170"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0011FD10 -> step 5
+address = "0x00120510"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001205D8 -> step 1
+address = "0x001206F4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001205D8 -> step 3
+address = "0x001208BC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001205D8 -> step 5
+address = "0x00120944"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00120E00 -> step 1
+address = "0x00120F68"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00120E00 -> step 3
+address = "0x00121038"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00120E00 -> step 5
+address = "0x00121130"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00120E00 -> step 7
+address = "0x00121230"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001223F8 -> step 1
+address = "0x00122508"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001223F8 -> step 3
+address = "0x001225D4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001223F8 -> step 5
+address = "0x00122750"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001223F8 -> step 7
+address = "0x00122858"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00122A50 -> step 5
+address = "0x00122B68"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00122A50 -> step 7
+address = "0x00122BD4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+# the common enemy code: 348 stores
+[[patches.hooks]] # func_00212C08 -> step 1
+address = "0x00212D84"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00212C08 -> step 3
+address = "0x00212DEC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00212C08 -> step 5
+address = "0x00212EFC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00212C08 -> step 7
+address = "0x00212FBC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00212C08 -> step 9
+address = "0x00213060"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00215D40 -> step 1
+address = "0x00215DE4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00215D40 -> step 3
+address = "0x00215E98"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00215D40 -> step 5
+address = "0x0021601C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216078 -> step 1
+address = "0x00216140"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216078 -> step 3
+address = "0x002161E0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216078 -> step 5
+address = "0x0021640C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216078 -> step 7
+address = "0x00216498"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216760 -> step 1
+address = "0x00216814"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216760 -> step 3
+address = "0x002168D4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216760 -> step 5
+address = "0x00216A64"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216760 -> step 7
+address = "0x00216AF0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216B58 -> step 1
+address = "0x00216CF4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216B58 -> step 3
+address = "0x00216E64"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00216B58 -> step 5
+address = "0x00216FA4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00217980 -> step 1
+address = "0x00218268"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00217980 -> step 3
+address = "0x002184A4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00217980 -> step 5
+address = "0x0021868C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00217980 -> step 7
+address = "0x002189D0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00218C48 -> step 1
+address = "0x002193C8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00218C48 -> step 3
+address = "0x002195B0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00218C48 -> step 5
+address = "0x002197D0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00218C48 -> step 7
+address = "0x00219900"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00218C48 -> step 9
+address = "0x00219AA8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00218C48 -> step 11
+address = "0x00219D98"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0021FD50 -> step 1
+address = "0x00221754"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0021FD50 -> step 3
+address = "0x00221F34"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0021FD50 -> step 5
+address = "0x0022257C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0021FD50 -> step 7
+address = "0x00222BA0"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0021FD50 -> step 9
+address = "0x00222DFC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0021FD50 -> step 11
+address = "0x0022307C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0021FD50 -> step 13
+address = "0x0022326C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002236E8 -> step 1
+address = "0x00223A68"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002236E8 -> step 3
+address = "0x00223B6C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002236E8 -> step 5
+address = "0x00223D88"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002236E8 -> step 7
+address = "0x00223E88"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002236E8 -> step 9
+address = "0x00223FAC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00224090 -> step 1
+address = "0x00224308"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00224090 -> step 3
+address = "0x002244C0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00224090 -> step 5
+address = "0x00224978"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00225110 -> step 1
+address = "0x002251F0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00225110 -> step 3
+address = "0x002252D0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00225110 -> step 5
+address = "0x0022561C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002258C0 -> step 1
+address = "0x00225994"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002258C0 -> step 3
+address = "0x00225A58"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002258C0 -> step 5
+address = "0x00225B60"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002258C0 -> step 7
+address = "0x00225C60"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002258C0 -> step 9
+address = "0x00225D88"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002276B0 -> step 1
+address = "0x0022776C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002276B0 -> step 3
+address = "0x00227808"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002276B0 -> step 5
+address = "0x0022794C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002276B0 -> step 7
+address = "0x00227A28"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002276B0 -> step 9
+address = "0x00227AE4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002284C8 -> step 1
+address = "0x00228574"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002284C8 -> step 3
+address = "0x00228740"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002284C8 -> step 5
+address = "0x00228918"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002294E0 -> step 3
+address = "0x00229638"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002294E0 -> step 5
+address = "0x00229738"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002294E0 -> step 7
+address = "0x00229930"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00229D08 -> step 1
+address = "0x00229DC0"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00229D08 -> step 3
+address = "0x00229EC0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00229D08 -> step 7
+address = "0x0022A0DC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00229D08 -> step 9
+address = "0x0022A15C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00229D08 -> step 11
+address = "0x0022A1FC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022A3F8 -> step 1
+address = "0x0022A4B8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022A3F8 -> step 3
+address = "0x0022A5F8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022A3F8 -> step 5
+address = "0x0022A840"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0022A8D0 -> step 1
+address = "0x0022A9C8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022A8D0 -> step 3
+address = "0x0022AAF0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022A8D0 -> step 5
+address = "0x0022AC40"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022B358 -> step 1
+address = "0x0022B42C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022B358 -> step 3
+address = "0x0022B550"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022B358 -> step 5
+address = "0x0022B658"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022B9E0 -> step 1
+address = "0x0022BA84"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022B9E0 -> step 3
+address = "0x0022BB24"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022B9E0 -> step 5
+address = "0x0022BC04"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022BD10 -> step 1
+address = "0x0022BEC4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022BD10 -> step 3
+address = "0x0022BFF4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022BD10 -> step 5
+address = "0x0022C0E8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022C3F8 -> step 1
+address = "0x0022C554"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0022C3F8 -> step 3
+address = "0x0022C668"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022C3F8 -> step 5
+address = "0x0022C728"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022C3F8 -> step 7
+address = "0x0022C81C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022C3F8 -> step 9
+address = "0x0022C8AC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022C3F8 -> step 11
+address = "0x0022C934"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022C3F8 -> step 13
+address = "0x0022CB10"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022CBC8 -> step 1
+address = "0x0022CD30"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0022CBC8 -> step 3
+address = "0x0022CE40"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022CBC8 -> step 5
+address = "0x0022CF0C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022CBC8 -> step 7
+address = "0x0022D0D8"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022CBC8 -> step 9
+address = "0x0022D2EC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022CBC8 -> step 11
+address = "0x0022D390"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022CBC8 -> step 13
+address = "0x0022D614"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022CBC8 -> step 15
+address = "0x0022D758"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022CBC8 -> step 17
+address = "0x0022D8B4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022D938 -> step 1
+address = "0x0022DA58"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022D938 -> step 3
+address = "0x0022DC84"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022D938 -> step 5
+address = "0x0022DD38"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022D938 -> step 7
+address = "0x0022DE30"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022D938 -> step 9
+address = "0x0022DF64"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022DFF0 -> step 1
+address = "0x0022E110"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022DFF0 -> step 3
+address = "0x0022E2F8"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022DFF0 -> step 5
+address = "0x0022E43C"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022DFF0 -> step 7
+address = "0x0022E53C"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022DFF0 -> step 9
+address = "0x0022E644"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022E9E8 -> step 1
+address = "0x0022EB30"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022E9E8 -> step 3
+address = "0x0022EE34"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022E9E8 -> step 5
+address = "0x0022F0C0"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022E9E8 -> step 7
+address = "0x0022F220"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0022E9E8 -> step 9
+address = "0x0022F4E8"
+hook = "km_fps60_step_ft_s2_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00231300 -> step 1
+address = "0x002313D0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00231300 -> step 3
+address = "0x002314BC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00231300 -> step 5
+address = "0x002317D0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00231300 -> step 7
+address = "0x00231910"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00231300 -> step 9
+address = "0x00231994"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00231300 -> step 11
+address = "0x00231A5C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00234368 -> step 1
+address = "0x00234448"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00234368 -> step 3
+address = "0x00234570"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00234368 -> step 5
+address = "0x002346C0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00234368 -> step 7
+address = "0x002347C0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00234368 -> step 9
+address = "0x002348AC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00235DB8 -> step 1
+address = "0x00235ED4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00235DB8 -> step 3
+address = "0x0023602C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00235DB8 -> step 5
+address = "0x002360FC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002363E8 -> step 1
+address = "0x002364E0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002363E8 -> step 3
+address = "0x002365C0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002363E8 -> step 5
+address = "0x002366C8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002363E8 -> step 7
+address = "0x00236758"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002367C0 -> step 1
+address = "0x002368BC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002367C0 -> step 3
+address = "0x002369A0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002367C0 -> step 5
+address = "0x00236AE0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002367C0 -> step 7
+address = "0x00236B70"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00238898 -> step 1
+address = "0x00238974"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00238898 -> step 3
+address = "0x00238A20"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00238898 -> step 5
+address = "0x00238B24"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00238898 -> step 7
+address = "0x00238BC0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002397C0 -> step 1
+address = "0x002398B8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002397C0 -> step 3
+address = "0x0023994C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002397C0 -> step 5
+address = "0x00239A40"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002397C0 -> step 7
+address = "0x00239AE0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00239B88 -> step 1
+address = "0x00239C08"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00239B88 -> step 3
+address = "0x00239D74"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00239B88 -> step 5
+address = "0x00239E8C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00239B88 -> step 7
+address = "0x00239F30"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023A138 -> step 5
+address = "0x0023A21C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023A138 -> step 7
+address = "0x0023A2A4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023AAD0 -> step 1
+address = "0x0023AB64"
+hook = "km_fps60_step_ft_s0_a0"
+flag = "fps60"
+[[patches.hooks]] # func_0023AAD0 -> step 3
+address = "0x0023ABDC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023AAD0 -> step 5
+address = "0x0023AD50"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023ADB8 -> step 1
+address = "0x0023AE88"
+hook = "km_fps60_step_ft_s0_a1"
+flag = "fps60"
+[[patches.hooks]] # func_0023ADB8 -> step 3
+address = "0x0023AF24"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023ADB8 -> step 5
+address = "0x0023AF98"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023B968 -> step 1
+address = "0x0023C35C"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023B968 -> step 5
+address = "0x0023C478"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023B968 -> step 7
+address = "0x0023C53C"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023C620 -> step 1
+address = "0x0023D14C"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023C620 -> step 5
+address = "0x0023D268"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023C620 -> step 7
+address = "0x0023D32C"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023FA88 -> step 1
+address = "0x0023FC08"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023FA88 -> step 3
+address = "0x0023FDE0"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023FA88 -> step 5
+address = "0x00240120"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0023FA88 -> step 7
+address = "0x0024020C"
+hook = "km_fps60_step_ft_s2_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0023FA88 -> step 9
+address = "0x00240340"
+hook = "km_fps60_step_ft_s2_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0023FA88 -> step 11
+address = "0x00240478"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00240548 -> step 1
+address = "0x00240720"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00240548 -> step 3
+address = "0x00240A88"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00240548 -> step 5
+address = "0x00240C60"
+hook = "km_fps60_step_ft_s2_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00240548 -> step 7
+address = "0x00240D90"
+hook = "km_fps60_step_ft_s2_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00240548 -> step 9
+address = "0x00240EC8"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00241EB0 -> step 1
+address = "0x00241F74"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00241EB0 -> step 3
+address = "0x00242100"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00241EB0 -> step 5
+address = "0x0024216C"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00241EB0 -> step 7
+address = "0x00242268"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00241EB0 -> step 9
+address = "0x00242338"
+hook = "km_fps60_step_ft_s3_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00242B68 -> step 1
+address = "0x00242C74"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00242B68 -> step 3
+address = "0x00243084"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00242B68 -> step 5
+address = "0x002431B0"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00243408 -> step 1
+address = "0x002434B4"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00243408 -> step 5
+address = "0x002435E0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00243408 -> step 7
+address = "0x002436C8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00243408 -> step 9
+address = "0x00243790"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00243408 -> step 11
+address = "0x002438A4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002439A0 -> step 1
+address = "0x00243A4C"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_002439A0 -> step 3
+address = "0x00243B2C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002439A0 -> step 5
+address = "0x00243BF0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002439A0 -> step 7
+address = "0x00243CF0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002439A0 -> step 9
+address = "0x00243DEC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002439A0 -> step 11
+address = "0x00243EA4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00243FA0 -> step 1
+address = "0x00244034"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00243FA0 -> step 3
+address = "0x002440E0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00243FA0 -> step 5
+address = "0x00244234"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00243FA0 -> step 7
+address = "0x002442E4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002448E0 -> step 1
+address = "0x00244978"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002448E0 -> step 3
+address = "0x00244A20"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_002448E0 -> step 5
+address = "0x00244C90"
+hook = "km_fps60_step_ft_s0_a0"
+flag = "fps60"
+[[patches.hooks]] # func_00244FC8 -> step 1
+address = "0x00245100"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00244FC8 -> step 3
+address = "0x00245248"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00244FC8 -> step 5
+address = "0x002453C0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00244FC8 -> step 7
+address = "0x002454DC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002457D0 -> step 1
+address = "0x00245850"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002457D0 -> step 3
+address = "0x00245940"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_002457D0 -> step 5
+address = "0x002459C8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00245A18 -> step 1
+address = "0x00245ADC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00245A18 -> step 3
+address = "0x00245D54"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00245A18 -> step 5
+address = "0x00245F6C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00246D18 -> step 1
+address = "0x00246DA4"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00246D18 -> step 3
+address = "0x00246E10"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00246D18 -> step 5
+address = "0x00246E84"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00246D18 -> step 7
+address = "0x00246EF0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00247320 -> step 1
+address = "0x002473F8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00247320 -> step 3
+address = "0x00247494"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00247320 -> step 5
+address = "0x00247538"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00248058 -> step 1
+address = "0x00248110"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00248058 -> step 3
+address = "0x0024840C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00248058 -> step 5
+address = "0x0024861C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00249AB0 -> step 1
+address = "0x00249BB0"
+hook = "km_fps60_step_ft_s0_a0"
+flag = "fps60"
+[[patches.hooks]] # func_00249AB0 -> step 3
+address = "0x00249D18"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00249AB0 -> step 5
+address = "0x00249E28"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0024B660 -> step 1
+address = "0x0024B74C"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024B660 -> step 3
+address = "0x0024B8F8"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024B660 -> step 5
+address = "0x0024BA40"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024B660 -> step 7
+address = "0x0024BB08"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024C3C8 -> step 1
+address = "0x0024CC78"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024C3C8 -> step 3
+address = "0x0024D54C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024C3C8 -> step 5
+address = "0x0024D988"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024DA80 -> step 1
+address = "0x0024E218"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024DA80 -> step 3
+address = "0x0024EB54"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024DA80 -> step 5
+address = "0x0024EF5C"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024F638 -> step 1
+address = "0x00250028"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024F638 -> step 3
+address = "0x002505D8"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0024F638 -> step 5
+address = "0x002507B0"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002508D8 -> step 1
+address = "0x00250FC4"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002508D8 -> step 3
+address = "0x00251610"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002508D8 -> step 5
+address = "0x002519F4"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002508D8 -> step 7
+address = "0x00251E84"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00254450 -> step 1
+address = "0x002549B4"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00254450 -> step 3
+address = "0x00254E5C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00254450 -> step 5
+address = "0x002550D4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00254450 -> step 7
+address = "0x00255590"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00256898 -> step 1
+address = "0x00257190"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00256898 -> step 3
+address = "0x00257320"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00256898 -> step 5
+address = "0x00257510"
+hook = "km_fps60_step_ft_s2_v1"
+flag = "fps60"
+[[patches.hooks]] # func_002580B8 -> step 1
+address = "0x002582D4"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_002580B8 -> step 3
+address = "0x002584A8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002580B8 -> step 5
+address = "0x00258640"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002580B8 -> step 7
+address = "0x002587D8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002580B8 -> step 9
+address = "0x00258A44"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002580B8 -> step 11
+address = "0x00258B18"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002580B8 -> step 13
+address = "0x00258BAC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00259A88 -> step 1
+address = "0x00259E80"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00259A88 -> step 3
+address = "0x00259F18"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00259A88 -> step 5
+address = "0x00259F80"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00259A88 -> step 7
+address = "0x0025A034"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00259A88 -> step 9
+address = "0x0025A0EC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00259A88 -> step 11
+address = "0x0025A150"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00259A88 -> step 13
+address = "0x0025A25C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00259A88 -> step 15
+address = "0x0025A378"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025A3E8 -> step 1
+address = "0x0025A6B4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025A3E8 -> step 3
+address = "0x0025A7F4"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025A3E8 -> step 5
+address = "0x0025A894"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025A920 -> step 1
+address = "0x0025A9EC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025A920 -> step 3
+address = "0x0025AA74"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025A920 -> step 5
+address = "0x0025AB10"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025B158 -> step 1
+address = "0x0025B2C4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025B158 -> step 3
+address = "0x0025B428"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025B158 -> step 5
+address = "0x0025B548"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025C1D0 -> step 1
+address = "0x0025C28C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025C1D0 -> step 3
+address = "0x0025C360"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025C1D0 -> step 5
+address = "0x0025C478"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025C830 -> step 1
+address = "0x0025C8E0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025C830 -> step 3
+address = "0x0025C9A8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025C830 -> step 5
+address = "0x0025CAA8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025C830 -> step 7
+address = "0x0025CC0C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025CCC0 -> step 1
+address = "0x0025CDBC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025CCC0 -> step 3
+address = "0x0025CE8C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025CCC0 -> step 5
+address = "0x0025CF4C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025D0B8 -> step 1
+address = "0x0025D29C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025D0B8 -> step 3
+address = "0x0025D3BC"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025D0B8 -> step 5
+address = "0x0025D564"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025D678 -> step 1
+address = "0x0025D738"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025D678 -> step 3
+address = "0x0025D7B8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025D678 -> step 5
+address = "0x0025D8B8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025D678 -> step 7
+address = "0x0025D9F4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025DB70 -> step 3
+address = "0x0025DC50"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025DB70 -> step 5
+address = "0x0025DCD0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025DB70 -> step 7
+address = "0x0025DDC8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025DE58 -> step 1
+address = "0x0025DF30"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025DE58 -> step 3
+address = "0x0025DFF0"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0025DE58 -> step 5
+address = "0x0025E0C0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025E248 -> step 3
+address = "0x0025E3A8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025E248 -> step 5
+address = "0x0025E450"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025F1F0 -> step 1
+address = "0x0025F588"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025F1F0 -> step 3
+address = "0x0025F828"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0025F1F0 -> step 6
+address = "0x0025F97C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00278E18 -> step 1
+address = "0x00278EC4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00278E18 -> step 3
+address = "0x00278F70"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00278E18 -> step 5
+address = "0x002790E8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027C888 -> step 3
+address = "0x0027C998"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027C888 -> step 5
+address = "0x0027CA18"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027CA50 -> step 3
+address = "0x0027CADC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027CA50 -> step 5
+address = "0x0027CB24"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027CB58 -> step 3
+address = "0x0027CC10"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027CB58 -> step 5
+address = "0x0027CC58"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027CB58 -> step 7
+address = "0x0027CCBC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027F780 -> step 3
+address = "0x0027F858"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027F780 -> step 5
+address = "0x0027F8A0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027FBE8 -> step 1
+address = "0x0027FC60"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027FBE8 -> step 5
+address = "0x0027FCCC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027FEB0 -> step 3
+address = "0x0027FF3C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027FEB0 -> step 5
+address = "0x0027FF84"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0027FEB0 -> step 7
+address = "0x0027FFE0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00280770 -> step 3
+address = "0x00280858"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00280770 -> step 5
+address = "0x002808A0"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002808D8 -> step 3
+address = "0x00280984"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002808D8 -> step 5
+address = "0x002809CC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00281F38 -> step 3
+address = "0x00282004"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00281F38 -> step 5
+address = "0x00282048"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002821F0 -> step 1
+address = "0x00282298"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002821F0 -> step 5
+address = "0x00282354"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00282578 -> step 3
+address = "0x00282610"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00282578 -> step 5
+address = "0x00282654"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00282578 -> step 7
+address = "0x002826AC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00282A18 -> step 3
+address = "0x00282AFC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00282A18 -> step 5
+address = "0x00282B7C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00282BB0 -> step 3
+address = "0x00282CB0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00282BB0 -> step 5
+address = "0x00282D30"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00285F78 -> step 1
+address = "0x002860AC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00285F78 -> step 3
+address = "0x00286104"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00285F78 -> step 5
+address = "0x00286204"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00285F78 -> step 7
+address = "0x00286330"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00285F78 -> step 9
+address = "0x002863D8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00285F78 -> step 11
+address = "0x002864F4"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00285F78 -> step 13
+address = "0x00286588"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 1
+address = "0x00287478"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 3
+address = "0x002875D8"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 5
+address = "0x00287744"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 7
+address = "0x00287800"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 9
+address = "0x0028795C"
+hook = "km_fps60_step_ft_s2_v1"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 11
+address = "0x00287AB4"
+hook = "km_fps60_step_ft_s2_v1"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 13
+address = "0x00287B38"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 15
+address = "0x00287B90"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 17
+address = "0x00287C20"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 19
+address = "0x00287CAC"
+hook = "km_fps60_step_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_002873B8 -> step 21
+address = "0x00287E08"
+hook = "km_fps60_step_ft_s2_v0"
 flag = "fps60"
 # ... and the button-action requests (func_1F7858 / func_1F7900, the list at 0x568288 released every frame: the pickup
 # prompt; frame_patches.cpp ActionRequest, Nov 2: K's prompt flicker at 60).

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string_view>
@@ -199,7 +200,14 @@ namespace kamite::mod_list
                         it.disable_recursion_pending(); // the boot only needs the folder
                     continue;
                 }
-                if (!it->is_regular_file(error) || top.empty())
+                if (!it->is_regular_file(error))
+                    continue;
+                if ((top.empty() || top == "patches") && isDiscPatch(it->path()))
+                {
+                    m.xdeltas.push_back(it->path());
+                    continue;
+                }
+                if (top.empty())
                     continue;
                 if (underTextures(rel))
                 {
@@ -221,6 +229,9 @@ namespace kamite::mod_list
             m.textures.erase(std::unique(m.textures.begin(), m.textures.end()), m.textures.end());
             m.textureCount = m.textures.size();
             std::sort(m.patches.begin(), m.patches.end(), [](const fs::path &a, const fs::path &b) {
+                return lower(utf8(a.filename())) < lower(utf8(b.filename()));
+            });
+            std::sort(m.xdeltas.begin(), m.xdeltas.end(), [](const fs::path &a, const fs::path &b) {
                 return lower(utf8(a.filename())) < lower(utf8(b.filename()));
             });
         }
@@ -308,6 +319,45 @@ namespace kamite::mod_list
         if (lower(out) == "characters")
             out += " mod";
         return out;
+    }
+
+    bool isDiscPatch(const fs::path &file)
+    {
+        const std::string ext = lower(utf8(file.extension()));
+        return ext == ".xdelta" || ext == ".vcdiff";
+    }
+
+    std::vector<std::string> adoptLoose(const fs::path &modsDir)
+    {
+        std::vector<std::string> made;
+        std::error_code error;
+        std::vector<fs::path> loose;
+        for (const auto &entry : fs::directory_iterator(modsDir, error))
+            if (entry.is_regular_file(error) && isDiscPatch(entry.path()))
+                loose.push_back(entry.path());
+        std::sort(loose.begin(), loose.end());
+        for (const fs::path &file : loose)
+        {
+            const std::string stem = utf8(file.stem());
+            const std::string base = folderName(stem);
+            std::string folder = base;
+            for (int n = 2; fs::exists(modsDir / fromUtf8(folder), error) && n < 100; ++n)
+                folder = base + " (" + std::to_string(n) + ")";
+            const fs::path dir = modsDir / fromUtf8(folder);
+            if (fs::exists(dir, error) || !fs::create_directory(dir, error) || error)
+                continue;
+            fs::rename(file, dir / file.filename(), error);
+            if (error)
+            {
+                fs::remove(dir, error);
+                continue;
+            }
+            std::ofstream ini(dir / "mod.ini", std::ios::binary);
+            ini << "[Mod]\r\nName=" << stem << "\r\nDescription=A disc patch (" << utf8(file.filename())
+                << "), found loose in mods and given this folder.\r\n";
+            made.push_back(folder);
+        }
+        return made;
     }
 
     std::vector<Overrides> overrides(const std::vector<Mod> &mods)

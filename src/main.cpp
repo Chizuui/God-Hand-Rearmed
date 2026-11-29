@@ -16,12 +16,15 @@
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/gs/gs_threaded_backend.h"
 #include "kamite/olivia_player.h"
+#include "kamite/gene_costume.h"
 #include "kamite/call_profile.h"
 #include "kamite/guest_symbols.h"
 #include "kamite/button_prompts.h"
 #include "kamite/menu_buttons.h"
 #include "kamite/radar_glow.h"
 #include "kamite/tutorial_text.h"
+#include "kamite/menu_mouse.h"
+#include "kamite/menu_screens.h"
 #include "kamite/options_screen.h"
 #include "kamite/style_presets.h"
 #include "kamite/strafing_tiger.h"
@@ -1027,6 +1030,7 @@ int main(int argc, char *argv[])
         return kamite::findDiscImage(roots);
     };
     iso = resolveIso();
+    kamite::menu_mouse::install(); // K's hand as the window's pointer, from the launcher on (K, Nov 28)
 #if KAMITE_HAS_LAUNCHER
     const bool launcherAllowed = !headless && !isoFromCommandLine;
 #else
@@ -1242,15 +1246,19 @@ int main(int argc, char *argv[])
 #endif
         kamite::installDllLoadLogger(runtime); // observe only: [DLL] lines + KAMITE_DLL_LOG CSV
         kamite::installHiresFlipCopy(runtime); // PS2X_GS_SCALE > 1 only: flip copy without the flicker filter
-        kamite::button_prompts::install(runtime); // the button prompts show the bound keys (KAMITE_PROMPTS=0: PS2 art)
+        // menu_buttons first: its vblank hook sets the prompt mode that button_prompts' (after it) picks the sheets by.
         kamite::menu_buttons::install(runtime.memory().getRDRAM()); // [Game] MenuButtons: the menus' confirm/cancel buttons
+        kamite::button_prompts::install(runtime); // the button prompts show the bound keys (KAMITE_PROMPTS=0: PS2 art)
         kamite::radar_glow::install(runtime.memory().getRDRAM()); // Modern: the radar glows while the free camera is on
         kamite::tutorial_text::install(runtime.memory().getRDRAM()); // Tutorial 1 (Modern's switch and Auto), Tutorial 2 (the roulette's buttons)
         kamite::options_screen::install(runtime, exeDir); // the title and pause Options open God Hand: Rearmed's own screen
+        kamite::menu_screens::install(runtime); // the mouse in the game's sub screens (the map, the shop...)
         kamite::hotkeys::install(exeDir / "GHR.ini"); // [Hotkeys]: the port's shortcut keys
         kamite::dev_menu::install(exeDir / "GHR.ini"); // F2: the dev menu's tab order, Display and Gameplay
+        // Strafing Tiger (prototype, F2 > Controls): hooks addNullSpeed and the motion pose 0x158328, the pose first of
+        // all its wrappers (the innermost: style_pose's arm swing and the 60 FPS half frames go on top)
+        kamite::strafing_tiger::install(runtime);
         kamite::style_presets::install(runtime); // style presets: d-pad swaps in play, the Techniques screen's style row and L2 / R2
-        kamite::strafing_tiger::install(runtime); // Strafing Tiger (prototype, F2 > Controls): hooks addNullSpeed
         kamite::mash_assist::install(runtime);   // [Game] MashAssist: held input mashes in struggles and mash moves
         kamite::buck_breaker::install(runtime);  // [Game] BuckBreaker: the stun punish per style (the Techniques screen's punish slot)
         kamite::punish_fit::install(runtime, exeDir); // with it: the punishes fitted to every body (resources/punish_fit.txt)
@@ -1269,6 +1277,7 @@ int main(int argc, char *argv[])
         kamite::model_detail::install(); // the full character meshes at every distance (no distance LOD)
         kamite::body_detail::install(runtime); // the women's detailed bust / seat (Money / Cash above 100%), from the disc
         kamite::olivia_player::install(runtime); // [Mods] Character=olivia: her player files from the disc (after body_detail)
+        kamite::gene_costume::install(runtime); // [Mods] Costume for Gene: the launcher's pick answers cCoreSave_getCostumeNo
         kamite::installSteadyIdleCamera(runtime); // [Video] SteadyIdleCamera
         kamite::jukebox::install(runtime); // the shop's radio: Gene stays in the picture while it plays
         kamite::message_guard::install(runtime); // an empty message text no longer hangs the text measurer

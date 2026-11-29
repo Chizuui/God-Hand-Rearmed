@@ -29,4 +29,10 @@ namespace kamite::buck_breaker
     // goes; the picks stay saved.
     bool enabled();
     void setEnabled(bool on);
+    // The Techniques screen's slot, for the menu mouse (menu_screens; game thread): on the screen (on, and drawn the last
+    // time the screen was), the cursor on it, and the cursor put on it (the caller puts the game's own on the right
+    // column's row 0 first, where the slot's Up comes from) or taken off it.
+    bool techniquesSlotShown();
+    bool onTechniquesSlot();
+    void setTechniquesSlot(bool on);
 }

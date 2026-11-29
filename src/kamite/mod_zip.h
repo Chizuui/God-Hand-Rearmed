@@ -30,7 +30,8 @@ namespace kamite::mod_zip
     };
 
     // Reads the zip's table. A mod is every folder holding a mod.ini (the zip's root, or any folder below; a mod.ini in
-    // a folder of another mod's is that mod's file); files outside the mods (a readme next to them) are left out. error:
+    // a folder of another mod's is that mod's file); files outside the mods (a readme next to them) are left out. With
+    // no mod.ini: each folder holding a disc patch (.xdelta / .vcdiff) is a mod, else a texture pack's whole zip. error:
     // not a zip, no mod.ini, encrypted, packed some way other than stored / deflate, or a name leaving its folder.
     Plan inspect(const std::filesystem::path &zip, const std::filesystem::path &modsDir);
 

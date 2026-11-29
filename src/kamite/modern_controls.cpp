@@ -89,6 +89,10 @@ namespace kamite::modern
         constexpr float kDegToRad = kPi / 180.0f;
         constexpr int64_t kNoCameraMs = 150;   // no player camera update for this long: the game has the camera
         constexpr float kStickDeadzone = 0.18f;
+        // Strafing Tiger: the stick through the centre this long keeps its last direction while he walks / runs
+        // sideways (past this from his facing; straight ahead and back he stops as the game does).
+        constexpr int64_t kTigerBridgeMs = 120;
+        constexpr float kTigerBridgeFrom = 45.0f * 3.14159265f / 180.0f;
         constexpr float kSwitchMaxStick = 0.5f; // an R3 press with the right stick further out than this: a flick, no switch
         constexpr float kPitchMin = -1.2f, kPitchMax = 0.9f; // extra pitch, radians (the floor is camera.cpp's: above the ground)
         constexpr int64_t kQuickTurnFollowMs = 650;            // the camera stays behind Gene this long after one
@@ -99,6 +103,7 @@ namespace kamite::modern
         constexpr int64_t kFightLingerMs = 1500;               // ... or was, this long ago
         constexpr uint32_t kEnemyList = 0x5864F0u + 0x500u;    // cEmManage D_005864F0: the first used slot
         constexpr float kTurnRate = 900.0f * (3.14159265f / 180.0f); // Gene turned toward the stick, radians a second
+        constexpr float kSprintTurnRate = 2.88f * 30.0f * (3.14159265f / 180.0f); // Tiger: his run's own turn, a second
         constexpr uint32_t kPlayerPointer = game::GameWork::address(game::GameWork::kPlayerObj); // GameWork.playerObj (Getplayer)
 
         // Settings (F2 menu on the GS thread, read by the window and game threads): the controller's, the keyboard's.
@@ -134,6 +139,8 @@ namespace kamite::modern
         std::atomic<bool> g_holdL1{false};      // Hold: brawl mode by L1 (Hold to Brawl: L1 held; Hold to Cam: L1 not held long)
         std::atomic<float> g_stickX{0.0f}, g_stickY{0.0f};
         std::atomic<bool> g_moving{false};      // the left stick asks for a direction (Modern movement)
+        std::atomic<bool> g_sprinting{false};   // Strafing Tiger: Gene sprints (a dash and the run after it)
+        std::atomic<float> g_sprintTurn{0.0f};  // ... and the left stick's left / right then (-1..1, + = right)
         // The game has Gene's controls off (0x747A78: 0x02000000 KeyStop, 0x80000000 / 0x40000000 player off): menus
         // in the room (the fight ring's sign-up, T2's case Nov 4: KeyStop from the talk on), talks, events. The left
         // stick then goes to the game as it is: turned to the camera it read as other directions as Gene turned.
@@ -403,30 +410,95 @@ namespace kamite::modern
             const float lx = (static_cast<float>(state.leftX) - 128.0f) / 127.0f;
             const float ly = (static_cast<float>(state.leftY) - 128.0f) / 127.0f;
             const float magnitude = std::fmin(std::sqrt(lx * lx + ly * ly), 1.0f);
+            // Strafing Tiger walking / running sideways: a moment in the centre (A let go as D goes down, a flick
+            // across) keeps the last of the stick for the game, so he doesn't stop and start again in between (K, Nov
+            // 27: his idle a moment, his arms dropping, a nudge forward); strafing_tiger.cpp crosses the sides over. On
+            // the way through out of the dead zone it keeps the deflection (K, Nov 28: a flick across on the stick
+            // stuttered, not A -> D: the game runs only with x^2 + y^2 >= 10000 (0x124340, 0x10C8B4), and the stick on
+            // its way read under that, a walk for a frame or two).
+            static int64_t s_tigerMs = -100000;
+            static float s_tigerRelative = 0.0f, s_tigerMag = 0.0f;
+            static uint8_t s_tigerY = 0x80u;
+            // Strafing Tiger's back attacks (below): the attack buttons going down this sample (tracked on every one,
+            // the stick in its dead zone too, so a press then isn't taken for a new one later).
+            constexpr uint16_t kAttacks = ps2x::iop::PadButton::Square | ps2x::iop::PadButton::Triangle |
+                                          ps2x::iop::PadButton::Circle | ps2x::iop::PadButton::Cross;
+            static uint16_t s_attackWas = 0u;
+            const uint16_t attackDown = static_cast<uint16_t>(state.buttons & ~s_attackWas & kAttacks);
+            s_attackWas = state.buttons;
             if (magnitude < kStickDeadzone)
             {
+                if (strafing_tiger::enabled() && nowMs() - s_tigerMs < kTigerBridgeMs)
+                {
+                    strafing_tiger::setSlide(s_tigerRelative);
+                    g_moving = true;
+                    g_sprintTurn.store(0.0f, std::memory_order_relaxed);
+                    state.leftX = 0x80u;
+                    state.leftY = s_tigerY;
+                    return;
+                }
                 g_moving = false;
                 return;
             }
             const float desired = wrapAngle(g_cameraYaw.load(std::memory_order_relaxed) - std::atan2(lx, -ly));
+            const bool bridging = strafing_tiger::enabled() && nowMs() - s_tigerMs < kTigerBridgeMs && magnitude < s_tigerMag;
+            if (!bridging)
+                s_tigerMs = -100000;
             if (strafing_tiger::enabled())
             {
                 // Strafing Tiger (prototype): he keeps facing the camera (the camera side turns him); the game gets
-                // his walk / run forward, or the back-pedal for the stick's back three eighths (past 112.5 degrees
-                // from the camera's forward, +-10 of stickiness: straight sideways stays a walk, K Nov 26), at the
-                // stick's magnitude (walk or run as before), and the root delta is turned the rest of the way to
-                // where the stick points (strafing_tiger.cpp). Forward / back is judged on the stick against the
-                // camera, never against his yaw, which lags a turning camera.
-                static bool s_back = false;
+                // his walk / run forward at the stick's magnitude (walk or run as before), or his back-pedal for the
+                // stick's back three eighths (past 112.5 deg from the camera's forward, +-10 of stickiness: straight
+                // sideways stays a walk, K Nov 26; his back-pedal stays the game's own, K Nov 27, and so do the back
+                // attacks it gives), and strafing_tiger.cpp blends the side-steps on top and moves him where the stick
+                // points. Forward / back is judged against the camera (his yaw lags a turning camera) on the angle the
+                // blend draws (strafing_tiger::backPedal, K Nov 28); the blend's angle against his yaw. Sprinting (a
+                // dash and the run after it): no strafing, he runs where the camera points.
                 const float relative = wrapAngle(desired - g_geneYaw.load(std::memory_order_relaxed));
-                const float edge = (s_back ? 102.5f : 122.5f) * (3.14159265f / 180.0f);
-                s_back = std::fabs(std::atan2(lx, -ly)) > edge;
                 g_moveYaw = g_cameraYaw.load(std::memory_order_relaxed);
                 g_moving = true;
-                strafing_tiger::setSlide(s_back ? wrapAngle(relative - 3.14159265f) : relative);
-                const float up = s_back ? -magnitude : magnitude;
+                const bool sprinting = g_sprinting.load(std::memory_order_relaxed);
+                const float stick = std::atan2(lx, -ly);
+                const float offset = (bridging && !sprinting ? s_tigerMag : magnitude) * 127.0f;
+                strafing_tiger::setRunStick(offset >= 100.0f); // before the split: running, it is past the side-run's turn on
+                const bool back = strafing_tiger::backPedal(stick, sprinting);
+                // Sprinting (K, Nov 27): his run turned toward the stick up to the F2 angle (45 deg) as in his run, the
+                // stick past it turning him.
+                auto &rs = strafing_tiger::runStrafe();
+                const bool warp = sprinting && rs.sprintTurn.load(std::memory_order_relaxed) != 0;
+                const float most = warp ? std::fmin(std::fmax(rs.turn.load(std::memory_order_relaxed), 0.0f), 60.0f) * (3.14159265f / 180.0f) : 0.0f;
+                if (!sprinting)
+                    strafing_tiger::setSlide(relative, wrapAngle(relative + stick));
+                else if (warp)
+                    strafing_tiger::setSlide(std::fmin(std::fmax(relative, -most), most));
+                // Sprinting: the stick turns him as the game's run does (phase 2, 0x10C7B0: +0x608 the stick's angle
+                // from his facing, 30 deg of dead zone, then 0.4 x the rest a game frame, at most 2.88 deg (0x3BD478);
+                // the dash, phase 6, doesn't turn by the stick): the share of that most, + = right (camera side); with
+                // the turned run, from where it stops.
+                const float off = std::fabs(relative) - std::fmax(30.0f * (3.14159265f / 180.0f), most);
+                const float turn = std::fmin(std::fmax(off * 0.4f / (2.88f * (3.14159265f / 180.0f)), 0.0f), 1.0f);
+                g_sprintTurn.store(sprinting ? (relative > 0.0f ? -turn : turn) : 0.0f, std::memory_order_relaxed);
+                // The back attacks (K, Nov 29: a slider): the game picks one when the stick it sees points more than 135
+                // deg from up as an attack button's window opens (chooser 0x123DD8..: +0x608 > 2.356, +0x622 / +0x623;
+                // round 6's feed, Nov 27). Its back-pedal gives that, so the split decided them; with the side-run turned
+                // on past 3 / 9 the run's split moved back. Now for 150 ms after Square / Triangle / Circle / Cross goes
+                // down (not sprinting) the game sees the stick back if it is more than the F2 angle from ahead, else
+                // ahead, whatever its back-pedal.
+                static int64_t s_attackUntilMs = -100000;
+                static bool s_attackBack = false;
+                if (attackDown && !sprinting)
+                {
+                    const float from = std::fmin(std::fmax(rs.backAttack.load(std::memory_order_relaxed), 0.0f), 180.0f) * (3.14159265f / 180.0f);
+                    s_attackUntilMs = nowMs() + 150, s_attackBack = std::fabs(stick) > from;
+                }
+                const bool seenBack = !sprinting && nowMs() < s_attackUntilMs ? s_attackBack : back;
+                const auto stickY = [&](bool down) {
+                    return static_cast<uint8_t>(std::lround(std::fmin(std::fmax(down ? 128.0f + offset : 128.0f - offset, 0.0f), 255.0f)));
+                };
                 state.leftX = 0x80u;
-                state.leftY = static_cast<uint8_t>(std::lround(std::fmin(std::fmax(128.0f - up * 127.0f, 0.0f), 255.0f)));
+                state.leftY = stickY(seenBack);
+                if (!sprinting && !back && !bridging && std::fabs(relative) > kTigerBridgeFrom)
+                    s_tigerMs = nowMs(), s_tigerRelative = relative, s_tigerY = stickY(false), s_tigerMag = magnitude; // the move's, not a feed's
                 return;
             }
             g_moveYaw = desired;
@@ -646,7 +718,82 @@ namespace kamite::modern
                 checkbox(ui, "Auto Brawl: fighting starts brawl mode (the middle click switches back)##kbmauto", g_kbmAuto);
             ui->text_disabled("The style in effect is the device used last. Strafing Tiger: planned (the prototype below).");
             checkbox(ui, "Strafing Tiger (prototype): in Modern's free camera Gene faces the camera and the left stick "
-                         "strafes (his walk slides for now)##tiger", strafing_tiger::setting());
+                         "strafes##tiger", strafing_tiger::setting());
+            if (strafing_tiger::enabled())
+            {
+                // Stage 1 (K, Nov 27): the run's side-step at full deflection, legs and speed first (the arms held).
+                ui->separator_text("Running strafe: his run turned, then the side-step");
+                auto &rs = strafing_tiger::runStrafe();
+                static const char *const kLegs[] = {"The side-step (generated), its own body", "The side-steps (7)"};
+                int legs = rs.legs.load(std::memory_order_relaxed);
+                ui->set_next_width(340.0f);
+                if (ui->combo("##tigerlegs", &legs, kLegs, 2))
+                    rs.legs = legs;
+                if (legs == 0 && !strafing_tiger::sideRunBuilt())
+                    ui->text_disabled("The generated side-step didn't build: 7 / 16 play.");
+                if (legs == 0)
+                {
+                    static const char *const kFlip[] = {"As made (turned away from where he runs)", "Flipped (the other shoulder leads)"};
+                    int flip = rs.flip.load(std::memory_order_relaxed);
+                    ui->set_next_width(340.0f);
+                    if (ui->combo("##tigerflip", &flip, kFlip, 2))
+                        rs.flip = flip;
+                    slider(ui, "Arms (1 = its own, 0 = 7's ready pose)##tigerarms", rs.arms, 0.0f, 1.0f, "%.2f");
+                    slider(ui, "Torso and head (1 = its own, 0 = 7's)##tigertorso", rs.torso, 0.0f, 1.0f, "%.2f");
+                }
+                slider(ui, "Walking: step pace at 3 / 9 (higher = shorter steps)##tigerwalkpace", rs.walkPace, 0.8f, 1.8f, "%.2f");
+                slider(ui, "His run turned toward the stick up to##tigerturn", rs.turn, 0.0f, 60.0f, "%.0f deg");
+                slider(ui, "Running past 3 / 9: the side-run turned on toward the back up to##tigerbackturn", rs.backTurn, 0.0f, 60.0f, "%.0f deg");
+                ui->text_disabled("His back-pedal from 22.5 deg past that (at most 160); 0 = as before (112.5).");
+                slider(ui, "Back attacks: the stick more than this from ahead##tigerbackattack", rs.backAttack, 90.0f, 180.0f, "%.1f deg");
+                {
+                    int sprintTurn = rs.sprintTurn.load(std::memory_order_relaxed) != 0 ? 1 : 0; // the F2 UI's checkbox takes an int
+                    if (ui->checkbox("Sprinting too (the stick past it turns him)##tigersprintturn", &sprintTurn))
+                        rs.sprintTurn = sprintTurn != 0 ? 1 : 0;
+                }
+                slider(ui, "Speed at 3 / 9 (share of his run)##tigerspeed", rs.speed, 0.15f, 0.9f, "%.2f");
+                slider(ui, "Step pace at 3 / 9 (share of his run's)##tigerpace", rs.pace, 0.3f, 1.2f, "%.2f");
+                slider(ui, "Bounce (the hips' up-down)##tigerbounce", rs.bounce, 0.0f, 1.5f, "%.2f");
+                slider(ui, "Hips lowered##tigerhips", rs.hips, 0.0f, 8.0f, "%.1f cm");
+                char line[160];
+                const float pace = strafing_tiger::readPace(), steps = strafing_tiger::readSteps();
+                if (pace > 0.0f)
+                    std::snprintf(line, sizeof line, "At 3 / 9 the legs play x%.2f their own pace, steps x%.2f their own.", pace, steps);
+                else
+                    std::snprintf(line, sizeof line, "Run once to see the legs' pace and step length.");
+                ui->text(line);
+                // Two snapshots to flip between, and the values written to the log (K pastes them; they become the defaults).
+                struct Snap { int legs; float speed, pace, bounce, hips, arms, torso, turn; int flip; float walkPace, backTurn, backAttack; bool set; };
+                static Snap s_snap[2] = {};
+                for (int k = 0; k < 2; ++k)
+                {
+                    ui->push_id(k);
+                    if (ui->small_button(k ? "Store B" : "Store A"))
+                        s_snap[k] = {rs.legs.load(), rs.speed.load(), rs.pace.load(), rs.bounce.load(), rs.hips.load(), rs.arms.load(), rs.torso.load(), rs.turn.load(), rs.flip.load(), rs.walkPace.load(), rs.backTurn.load(), rs.backAttack.load(), true};
+                    ui->same_line();
+                    ui->begin_disabled(!s_snap[k].set);
+                    if (ui->small_button(k ? "Load B" : "Load A"))
+                    {
+                        const Snap &q = s_snap[k];
+                        rs.legs = q.legs, rs.speed = q.speed, rs.pace = q.pace, rs.bounce = q.bounce, rs.hips = q.hips;
+                        rs.arms = q.arms, rs.torso = q.torso, rs.turn = q.turn, rs.flip = q.flip, rs.walkPace = q.walkPace;
+                        rs.backTurn = q.backTurn, rs.backAttack = q.backAttack;
+                    }
+                    ui->end_disabled();
+                    ui->pop_id();
+                    if (k == 0)
+                        ui->same_line();
+                }
+                if (ui->small_button("Write these to the log##tigerlog"))
+                    KM_INFO(Game, "Strafing Tiger run: side " << (rs.legs.load() == 0 ? (rs.flip.load() ? "side-run flipped" : "side-run") : "side-steps") << ", speed "
+                                  << rs.speed.load() << ", pace " << rs.pace.load() << ", bounce " << rs.bounce.load() << ", hips "
+                                  << rs.hips.load() << " cm, arms " << rs.arms.load() << ", torso "
+                                  << rs.torso.load() << ", walk pace " << rs.walkPace.load() << ", turned run up to " << rs.turn.load() << " deg" << (rs.sprintTurn.load() ? " (sprinting too)" : "")
+                                  << ", past 3 / 9 turned on up to " << rs.backTurn.load() << " deg, back attacks past " << rs.backAttack.load() << " deg" << " (legs x" << pace << " own pace, steps x" << steps << ")");
+                if (ui->small_button("Reset to defaults##tigerreset"))
+                    strafing_tiger::resetTuning();
+                ui->text_disabled("Not saved: Write puts them in the log for the defaults; Reset puts back every Tiger value above.");
+            }
             // The Modern settings show only with Modern selected (K, Oct 27).
             if (style >= 1 || kbmStyle == 1)
             {
@@ -885,6 +1032,19 @@ namespace kamite::modern
                 yawStep += touch.x * perWidth * (g_invertX.load() ? -1.0f : 1.0f);
                 pitchStep += touch.y * perWidth * (g_invertY.load() ? -1.0f : 1.0f);
             }
+            if (strafing_tiger::enabled())
+            {
+                // Strafing Tiger (later.md round 2, first build): the camera keeps still while a move holds his
+                // facing (an attack, a dodge, a throw...): it turns again once he stands, walks, runs or back-pedals.
+                // A sprint isn't a move: the camera turns him then (K, Nov 27), and so does the left stick (A / D) in
+                // his run (phase 2) at the game's own run turn (2.88 deg a 30 FPS game frame: 86.4 deg a second).
+                const uint32_t gene = ram32(rdram, kPlayerPointer);
+                const bool sprinting = g_sprinting.load(std::memory_order_relaxed);
+                if (validPointer(gene) && !geneMoves(rdram, gene) && !backPedals(rdram, gene) && !sprinting)
+                    yawStep = 0.0f, pitchStep = 0.0f;
+                if (sprinting && validPointer(gene) && rdram[(gene + 0x2F5u) & PS2_RAM_MASK] == 2u)
+                    yawStep += g_sprintTurn.load(std::memory_order_relaxed) * kSprintTurnRate * dt;
+            }
             g_yaw = wrapAngle(g_yaw - yawStep);
             const float floor = std::fmax(kPitchMin, std::fmin(g_pitchFloor.load(std::memory_order_relaxed), 0.0f));
             g_pitch = std::fmin(std::fmax(g_pitch + pitchStep, floor), kPitchMax);
@@ -895,8 +1055,18 @@ namespace kamite::modern
             // Strafing Tiger: he faces the camera, standing too (the game turns him on the spot).
             const uint32_t player = ram32(rdram, kPlayerPointer);
             const bool tiger = strafing_tiger::enabled();
+            // Strafing Tiger: a dash (phase 6) and the run it carries into are a sprint until he stops or walks.
+            const bool dashing = validPointer(player) && rdram[(player + 0x2F4u) & PS2_RAM_MASK] == 0u && rdram[(player + 0x2F5u) & PS2_RAM_MASK] == 6u;
+            if (validPointer(player))
+            {
+                const uint8_t sub = rdram[(player + 0x2F5u) & PS2_RAM_MASK];
+                const bool sprint = tiger && rdram[(player + 0x2F4u) & PS2_RAM_MASK] == 0u &&
+                                    (sub == 6u || (sub == 2u && g_sprinting.load(std::memory_order_relaxed)));
+                g_sprinting.store(sprint, std::memory_order_relaxed);
+                strafing_tiger::setSprint(sprint);
+            }
             if ((tiger || g_moving.load(std::memory_order_relaxed)) && validPointer(player) &&
-                (geneMoves(rdram, player) || (tiger && backPedals(rdram, player))))
+                (geneMoves(rdram, player) || (tiger && (backPedals(rdram, player) || dashing))))
             {
                 const float target = tiger ? g_yaw : g_moveYaw.load(std::memory_order_relaxed);
                 const float step = std::fmin(std::fmax(wrapAngle(target - geneYaw), -kTurnRate * dt), kTurnRate * dt);

@@ -534,6 +534,7 @@ namespace kamite::buck_breaker
         constexpr uint32_t kTrans = 0x2AAC28u;                          // cIDBase_trans
 
         bool g_onSlot = false;   // the cursor is on our slot (the game's stays on row 0)
+        bool g_slotDrawn = false; // the slot's last draw call drew it (techniquesSlotShown)
         uint32_t g_faked = 0u;   // the screen whose cursor reads -1 for its update (put back at its last move call)
         uint32_t g_hidInfo = 0u; // "Attack Str", hidden by us while on the slot
 
@@ -776,6 +777,7 @@ namespace kamite::buck_breaker
             if (waza != techniquesScreen())
                 return;
             unfake();
+            g_slotDrawn = false;
             const uint32_t data = dataPointer();
             const uint32_t entries = rd32(waza + game::IDBase::kEnt) & PS2_RAM_MASK;
             const uint32_t count = rd32(waza + game::IDBase::kEntNum);
@@ -864,7 +866,7 @@ namespace kamite::buck_breaker
             for (int i = 0; i < 4; ++i)
                 wrFloat(button + kEntUv + 4u * static_cast<uint32_t>(i), keys ? kSelectUv[i] : kCircleUv[i]);
 
-            callGuest(rdram, ctx, runtime, kTrans, {waza});
+            g_slotDrawn = callGuest(rdram, ctx, runtime, kTrans, {waza});
 
             for (const Was &w : places)
             {
@@ -957,6 +959,21 @@ namespace kamite::buck_breaker
     }
 
     bool enabled() { return g_enabled.load(std::memory_order_relaxed); }
+
+    bool techniquesSlotShown() { return g_ram && g_enabled.load(std::memory_order_relaxed) && g_slotDrawn && techniquesScreen(); }
+
+    bool onTechniquesSlot() { return g_onSlot; }
+
+    void setTechniquesSlot(bool on)
+    {
+        const uint32_t waza = g_ram ? techniquesScreen() : 0u;
+        if (!waza)
+            return;
+        if (on)
+            g_onSlot = true;
+        else if (g_onSlot)
+            leaveSlot(waza);
+    }
 
     void setEnabled(bool on)
     {

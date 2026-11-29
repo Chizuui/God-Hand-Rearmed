@@ -35,6 +35,7 @@ namespace
     float g_presentRect[4] = {};
     std::mutex g_screenMutex;
     std::vector<Pcsx2GsScreenItem> g_screenItems;
+    std::vector<float> g_screenDrawn; // each item's drawn box (x0 y0 x1 y1, pixels; HostStubs.cpp's, e3a747d)
     std::string g_screenStrings;
     uint32_t g_screenStale = 0;
     constexpr uint32_t kScreenStaleLimit = 8;
@@ -393,9 +394,25 @@ int main(int argc, char **argv)
         v.keys = &keys.view;
         v.prevHint = v.nextHint = Hint{};
     }
+    // The mouse (KAMITE_PREVIEW_MOUSE="lit|hint|outline": a list row lit, a hint lit (confirm, cancel, prev, next), 1 =
+    // the targets drawn as outlines and checked against what was drawn (stderr).
+    int mouseOutline = 0;
+    if (const char *ms = getenv("KAMITE_PREVIEW_MOUSE"); ms && *ms)
+    {
+        const std::string spec = ms;
+        const size_t a = spec.find('|'), b = spec.find('|', a + 1);
+        v.listLit = atoi(spec.substr(0, a).c_str());
+        const std::string hint = spec.substr(a + 1, b - a - 1);
+        v.confirmHint.lit = hint == "confirm";
+        v.cancelHint.lit = hint == "cancel";
+        v.prevHint.lit = hint == "prev";
+        v.nextHint.lit = hint == "next";
+        mouseOutline = atoi(spec.substr(b + 1).c_str());
+    }
     std::vector<Pcsx2GsScreenItem> items;
     std::string strings;
-    build(v, items, strings);
+    Targets targets;
+    build(v, items, strings, &targets);
     // BUTTON MAPPING checks (stderr): leaders that cross, and leaders passing over another line's button.
     if (v.mapping)
     {
@@ -523,6 +540,164 @@ int main(int argc, char **argv)
                     }
             }
         }
+    }
+    if (mouseOutline)
+    {
+        // Each target: its box in pixels (the items' drawn boxes for a hint), printed, outlined, and checked: a word's
+        // slot holds one text, an arrow's holds its triangle, a slider's a / b are its dark band's ends (less the
+        // border), a list or page row's band holds its name, Yes / No hold their word; parts of one kind never overlap.
+        static const char *kNames[] = {"ListRow", "PageRow", "Choice", "Left", "Right", "Slider", "Scroll", "Yes", "No",
+                                       "Confirm", "Cancel", "Prev", "Next", "Reset", "MapLine", "Drum", "KeysRow",
+                                       "PresetL", "PresetR", "Preset", "PYes", "PNo"};
+        const auto box = [&](const Target &t, float out[4])
+        {
+            if (t.first < 0)
+            {
+                out[0] = t.x0 * W, out[1] = t.y0 * H, out[2] = t.x1 * W, out[3] = t.y1 * H;
+                return true;
+            }
+            out[0] = out[1] = 1e9f, out[2] = out[3] = -1e9f;
+            bool any = false;
+            for (int i = t.first; i <= t.last && 4u * size_t(i) + 3u < g_screenDrawn.size(); ++i)
+            {
+                const float *d = g_screenDrawn.data() + 4u * size_t(i);
+                if (d[2] - d[0] <= 0.5f || d[3] - d[1] <= 0.5f)
+                    continue;
+                out[0] = std::min(out[0], d[0]), out[1] = std::min(out[1], d[1]);
+                out[2] = std::max(out[2], d[2]), out[3] = std::max(out[3], d[3]);
+                any = true;
+            }
+            return any;
+        };
+        const auto textIn = [&](const float b[4], std::string *word)
+        {
+            int count = 0;
+            for (size_t i = 0; i < items.size() && 4u * i + 3u < g_screenDrawn.size(); ++i)
+            {
+                if (items[i].kind != PCSX2GS_SCREEN_TEXT)
+                    continue;
+                const float *d = g_screenDrawn.data() + 4u * i;
+                const float cx = 0.5f * (d[0] + d[2]), cy = 0.5f * (d[1] + d[3]);
+                if (d[2] - d[0] > 0.5f && cx >= b[0] && cx < b[2] && cy >= b[1] && cy < b[3])
+                {
+                    ++count;
+                    if (word)
+                        *word = strings.c_str() + items[i].text;
+                    if (d[0] < b[0] - 1.0f || d[2] > b[2] + 1.0f)
+                        fprintf(stderr, "   WIDE: \"%s\" %.0f..%.0f past %.0f..%.0f\n", strings.c_str() + items[i].text, d[0], d[2], b[0], b[2]);
+                }
+            }
+            return count;
+        };
+        int problems = 0;
+        for (size_t n = 0; n < targets.list.size(); ++n)
+        {
+            const Target &t = targets.list[n];
+            float b[4];
+            if (!box(t, b))
+            {
+                fprintf(stderr, "TARGET %s: nothing drawn\n", kNames[int(t.kind)]);
+                ++problems;
+                continue;
+            }
+            std::string word;
+            std::string verdict = "ok";
+            switch (t.kind)
+            {
+            case Target::Kind::MapLine:
+            case Target::Kind::Drum:
+            case Target::Kind::KeysRow:
+            case Target::Kind::PresetFace:
+            {
+                const int c = textIn(b, &word);
+                if (c < 1)
+                    verdict = "MISS (no text)";
+                else if (c > 1)
+                    word += " (+" + std::to_string(c - 1) + " more)";
+                break;
+            }
+            case Target::Kind::Choice:
+            case Target::Kind::Yes:
+            case Target::Kind::No:
+            case Target::Kind::PresetYes:
+            case Target::Kind::PresetNo:
+            case Target::Kind::ListRow:
+            {
+                const int c = textIn(b, &word);
+                if (c != 1)
+                    verdict = "MISS (" + std::to_string(c) + " texts)";
+                break;
+            }
+            case Target::Kind::PageRow:
+                if (textIn(b, &word) < 1)
+                    verdict = "MISS (no name)";
+                break;
+            case Target::Kind::Left:
+            case Target::Kind::Right:
+            case Target::Kind::PresetLeft:
+            case Target::Kind::PresetRight:
+            {
+                int tris = 0;
+                for (const Pcsx2GsScreenItem &it : items)
+                    if (it.kind == PCSX2GS_SCREEN_TRIANGLE)
+                    {
+                        const float cx = (it.x + it.x1 + it.x2) / 3.0f * W, cy = (it.y + it.y1 + it.y2) / 3.0f * H;
+                        tris += cx >= b[0] && cx < b[2] && cy >= b[1] && cy < b[3];
+                    }
+                if (tris != 1)
+                    verdict = "MISS (" + std::to_string(tris) + " arrows)";
+                break;
+            }
+            case Target::Kind::Slider:
+            {
+                // The dark band: a RECT item whose y spans the row's centre and whose x encloses a..b.
+                bool found = false;
+                for (const Pcsx2GsScreenItem &it : items)
+                    if (it.kind == PCSX2GS_SCREEN_RECT && it.y < 0.5f * (t.y0 + t.y1) && it.y1 > 0.5f * (t.y0 + t.y1) &&
+                        std::fabs(it.x - t.a) < 0.01f && std::fabs(it.x1 - t.b) < 0.01f)
+                    {
+                        found = true;
+                        word = "band " + std::to_string(int(it.x * W)) + ".." + std::to_string(int(it.x1 * W)) + " bar " +
+                               std::to_string(int(t.a * W)) + ".." + std::to_string(int(t.b * W));
+                    }
+                if (!found)
+                    verdict = "MISS (no band at a..b)";
+                break;
+            }
+            default:
+                break;
+            }
+            if (verdict != "ok")
+                ++problems;
+            fprintf(stderr, "TARGET %-7s row %2d idx %2d  %5.0f %5.0f %5.0f %5.0f  %s %s\n", kNames[int(t.kind)], t.row, t.index,
+                    b[0], b[1], b[2], b[3], verdict.c_str(), word.c_str());
+            for (size_t m = 0; m < n; ++m)
+            {
+                const Target &o = targets.list[m];
+                const bool band = t.kind == Target::Kind::ListRow || t.kind == Target::Kind::PageRow;
+                const bool obBand = o.kind == Target::Kind::ListRow || o.kind == Target::Kind::PageRow;
+                float ob[4];
+                if (band != obBand || !box(o, ob))
+                    continue;
+                if (std::min(b[2], ob[2]) - std::max(b[0], ob[0]) > 0.5f && std::min(b[3], ob[3]) - std::max(b[1], ob[1]) > 0.5f)
+                {
+                    fprintf(stderr, "   OVERLAP with %s row %d idx %d\n", kNames[int(o.kind)], o.row, o.index);
+                    ++problems;
+                }
+            }
+            // The outline: parts yellow, bands cyan, hints magenta.
+            const float col[3] = {t.kind == Target::Kind::ListRow || t.kind == Target::Kind::PageRow ? 0.0f : 1.0f,
+                                  t.first >= 0 ? 0.0f : 1.0f, t.kind == Target::Kind::ListRow || t.kind == Target::Kind::PageRow || t.first >= 0 ? 1.0f : 0.0f};
+            const int x0 = std::clamp(int(b[0]), 0, W - 1), x1 = std::clamp(int(b[2]) - 1, 0, W - 1);
+            const int y0 = std::clamp(int(b[1]), 0, H - 1), y1 = std::clamp(int(b[3]) - 1, 0, H - 1);
+            for (int x = x0; x <= x1; ++x)
+                for (int y : {y0, y1})
+                    for (int c = 0; c < 3; ++c) img[(size_t(y) * W + x) * 3 + c] = col[c];
+            for (int y = y0; y <= y1; ++y)
+                for (int x : {x0, x1})
+                    for (int c = 0; c < 3; ++c) img[(size_t(y) * W + x) * 3 + c] = col[c];
+        }
+        fprintf(stderr, "targets %zu, problems %d\n", targets.list.size(), problems);
     }
     std::vector<unsigned char> out(img.size());
     for (size_t i = 0; i < img.size(); ++i) out[i] = (unsigned char)std::lround(std::clamp(img[i], 0.0f, 1.0f) * 255);

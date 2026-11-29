@@ -94,7 +94,8 @@ namespace kamite::button_prompts
         // The OPTIONS screen's confirm / cancel hints (menuArt()): the set and the labels of the menu buttons.
         std::mutex g_menuArtMutex;
         MenuArt g_menuArt;
-        std::shared_ptr<const Images> g_images;
+        constexpr int kModes = 3;                       // menu_buttons::PromptMode: Play, Menu, Roulette
+        std::shared_ptr<const Images> g_images[kModes]; // a controller's three are the same
 
         // ---- EE thread only ----
         uint8_t *g_ram = nullptr;
@@ -280,10 +281,13 @@ namespace kamite::button_prompts
             if (!g_captured.load(std::memory_order_relaxed) && !capture(core))
                 return;
 
+            // The keyboard's art for the prompt mode now (menu_buttons' vblank hook, installed before this one, set it
+            // this vblank).
+            const int mode = std::clamp(static_cast<int>(menu_buttons::promptMode()), 0, kModes - 1);
             std::shared_ptr<const Images> images;
             {
                 std::unique_lock<std::mutex> lock(g_imagesMutex, std::try_to_lock);
-                images = lock.owns_lock() ? g_images : g_applied;
+                images = lock.owns_lock() ? g_images[mode] : g_applied;
             }
             if (!images)
                 return;
@@ -708,7 +712,6 @@ namespace kamite::button_prompts
             bindings::Device lastDevice = bindings::Device::Keys;
             bindings::PadStyle lastStyle = bindings::PadStyle::Unknown;
             bool lastModern = false, lastPack = hd_textures::packOn();
-            menu_buttons::PromptMode lastMode = menu_buttons::PromptMode::Play;
             bool built = false;
             uint64_t version = 0u;
             for (;;)
@@ -732,22 +735,16 @@ namespace kamite::button_prompts
                 const bool setNew = g_promptsRebuild.exchange(false, std::memory_order_acq_rel);
                 const bool modern = modern::enabled();
                 const bool pack = hd_textures::packOn(); // the stick sheet's PlayStation / keys art follows it
-                // The keyboard's art follows the menu layer (its fixed keys); a controller's never changes with it.
-                const menu_buttons::PromptMode mode =
-                    device == bindings::Device::Keys ? menu_buttons::promptMode() : menu_buttons::PromptMode::Play;
                 if (built && !crateNew && !setNew && generation == lastGeneration && device == lastDevice && style == lastStyle &&
-                    modern == lastModern && mode == lastMode && pack == lastPack)
+                    modern == lastModern && pack == lastPack)
                     continue;
                 lastModern = modern;
                 lastPack = pack;
-                lastMode = mode;
                 built = true;
                 lastGeneration = generation;
                 lastDevice = device;
                 lastStyle = style;
 
-                auto images = std::make_shared<Images>();
-                images->version = ++version;
                 // The art set: keys get the keyboard's; a controller the one [Game] ButtonPrompts names, or with Auto the
                 // one its type asks for (PlayStation pads keep the game's own art).
                 prompt_hd::Set set = prompt_hd::Set::Keyboard;
@@ -769,137 +766,159 @@ namespace kamite::button_prompts
                     }
                 }
                 const bool playStation = set == prompt_hd::Set::PlayStation;
-                const sheets::PromptLabels labels = labelsFor(bindings::snapshot(), device, mode);
+                // Every prompt mode's sheets at once (K, Nov 28: after a menu the play prompt showed Esc for 0.1-0.3 s while
+                // the Play sheets were built after the mode flipped): the keyboard's art differs by mode (menu_buttons
+                // PromptMode: play's keys, the menu layer's fixed keys, the roulette's mouse), a controller's does not.
+                // The EE thread picks the mode's set at the vblank the mode changes.
+                const bool keys = device == bindings::Device::Keys;
+                std::shared_ptr<Images> variants[kModes];
+                std::string summaries;
+                for (int m = 0; m < kModes; ++m)
                 {
-                    std::lock_guard<std::mutex> lock(g_menuArtMutex);
-                    // The menus' buttons by their place on the pad (menu_buttons.h "Pinned menus"): cross = the south
-                    // button's label, circle the east's, triangle the north's. Sheet icons and text icons share numbers.
-                    const menu_buttons::Places places =
-                        menu_buttons::placesFor(bindings::snapshot(), device == bindings::Device::Controller);
-                    const auto placed = [&](uint8_t input, sheets::Icon fallback) {
-                        static constexpr int kSheetIcon[12] = {sheets::Cross, sheets::Circle, sheets::Square, sheets::Triangle,
-                                                               sheets::L1,    sheets::R1,     sheets::L2,     sheets::R2,
-                                                               sheets::L3,    sheets::R3,     sheets::Start,  sheets::Select};
-                        return labels.icon[input < 12u ? kSheetIcon[input] : fallback];
-                    };
-                    // LB / RB by their place too (the OPTIONS categories: the physical bumpers, the menu layer).
-                    const bool pad = device == bindings::Device::Controller;
-                    const auto shoulder = [&](uint8_t place) {
-                        const uint8_t input = pad ? menu_buttons::inputOnPlace(bindings::snapshot(), place) : place;
-                        return input == 0xFFu ? place : input;
-                    };
-                    g_menuArt = MenuArt{true, set, placed(places.south, sheets::Cross), placed(places.east, sheets::Circle),
-                                        placed(places.north, sheets::Triangle), placed(shoulder(4u), sheets::L1),
-                                        placed(shoulder(5u), sheets::R1)};
-                }
-                std::string summary = std::string(prompt_hd::setName(set)) + " prompts";
-                // Every set starts from the disc's art. PlayStation keeps it; the others get full-resolution images
-                // (prompt_hd) of the pack's buttons over it, under the sheets' own texture names. The CLUT's mark makes the
-                // names: the set, and a hash of the labels (a rebinding gets new images), so a texture pack's image for
-                // the original sheets (often Xbox buttons) never applies over them.
-                for (int i = 0; i < kSheetCount; ++i)
-                {
-                    images->payload[i] = g_origPayload[i];
-                    images->clut[i] = g_origClut[i];
-                    images->patched[i] = true;
-                }
-                if (!playStation)
-                    summary += std::string(device == bindings::Device::Controller ? " (controller" : " (keys") + ": circle " +
-                               labels.icon[sheets::Circle] + ", triangle " + labels.icon[sheets::Triangle] + ", square " +
-                               labels.icon[sheets::Square] + ", cross " + labels.icon[sheets::Cross] + ", start " +
-                               labels.icon[sheets::Start] + ")";
-                // The style list's arrows in the icon sheet's empty cells (every set, PlayStation's too).
-                if (images->patched[0] && !sheets::addStyleArrows(images->payload[0].data(), images->clut[0].data()))
-                    summary += " (style arrows not added: the icon sheet's empty cells are not empty)";
-                // The set's mark: the red of the first CLUT entry with alpha 0 (nothing draws it) gets the set's number,
-                // so each set's sheets have their own texture names, then the full-resolution images for them.
-                bool added = false;
-                for (int i = 0; i < kSheetCount; ++i)
-                {
-                    if (!images->patched[i])
-                        continue;
-                    markClut(images->payload[i].data(), images->clut[i].data(), static_cast<uint8_t>(static_cast<int>(set) + 1),
-                             playStation ? 0u : labelsHash(labels));
-                    if (playStation || !hd_textures::enabled())
-                        continue;
-                    const std::string name = hd_textures::name8(images->payload[i].data(), 64, 64, images->clut[i].data(),
-                                                                sheets::kSheetSize, sheets::kSheetSize);
-                    const auto path = hd_textures::generatedDir() / (name + ".png");
-                    std::error_code ec;
-                    if (!std::filesystem::exists(path, ec))
+                    if (!keys && m > 0)
                     {
-                        hd_textures::Image hd;
-                        if (!prompt_hd::compose(set, i, images->payload[i].data(), images->clut[i].data(), labels, hd) ||
-                            !hd_textures::savePng(path, hd))
-                            continue;
+                        variants[m] = variants[0];
+                        continue;
                     }
-                    const std::u8string native = path.u8string();
-                    GSPcsx2Backend::SetOption("texture_add", std::string(native.begin(), native.end()).c_str());
-                    added = true;
-                }
-                if (!playStation && !added)
-                    summary += " (no full-resolution images: the disc's art shows)";
-                if (added)
-                {
-                    summary += ", full resolution";
-                    // The GS adds the images at its next vsync: they are there before the sheets change.
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                }
-                if (!playStation)
-                {
-                    if (g_crateCaptured.load(std::memory_order_acquire))
+                    const menu_buttons::PromptMode mode = keys ? static_cast<menu_buttons::PromptMode>(m) : menu_buttons::PromptMode::Play;
+                    const sheets::PromptLabels labels = labelsFor(bindings::snapshot(), device, mode);
+                    if (mode == (keys ? menu_buttons::PromptMode::Menu : menu_buttons::PromptMode::Play))
                     {
-                        // The cannon game is a minigame: it sees the controller's default layout (the menu layer, K Nov
-                        // 14), so the crates name the default buttons in the set; keys keep their bindings.
-                        const bool padCrates = device == bindings::Device::Controller;
-                        const std::array<std::string, 4> crateLabels =
-                            padCrates ? std::array<std::string, 4>{art::padButtonLabel(ps2_host_gamepads::North).compact,
-                                                                   art::padButtonLabel(ps2_host_gamepads::East).compact,
-                                                                   art::padButtonLabel(ps2_host_gamepads::West).compact,
-                                                                   art::padButtonLabel(ps2_host_gamepads::South).compact}
-                                      : std::array<std::string, 4>{labels.icon[sheets::Triangle], labels.icon[sheets::Circle],
-                                                                   labels.icon[sheets::Square], labels.icon[sheets::Cross]};
-                        std::array<uint32_t, 4> crateColours{};
-                        for (int c = 0; c < 4; ++c)
-                            crateColours[c] = crateColour(set, crateLabels[c]);
-                        hd_textures::Image crateHd;
-                        const bool wantHd = hd_textures::enabled();
-                        images->cratePatched = crate_prompts::build(g_crateOrig.data(), g_crateOrigClut.data(), crateLabels, crateColours,
-                                                                    images->crate.data(), images->crateClut.data(),
-                                                                    wantHd ? &crateHd : nullptr);
-                        bool crateHdAdded = false;
-                        if (images->cratePatched)
+                        std::lock_guard<std::mutex> lock(g_menuArtMutex);
+                        // The menus' buttons by their place on the pad (menu_buttons.h "Pinned menus"): cross = the south
+                        // button's label, circle the east's, triangle the north's. Sheet icons and text icons share numbers.
+                        const menu_buttons::Places places =
+                            menu_buttons::placesFor(bindings::snapshot(), device == bindings::Device::Controller);
+                        const auto placed = [&](uint8_t input, sheets::Icon fallback) {
+                            static constexpr int kSheetIcon[12] = {sheets::Cross, sheets::Circle, sheets::Square, sheets::Triangle,
+                                                                   sheets::L1,    sheets::R1,     sheets::L2,     sheets::R2,
+                                                                   sheets::L3,    sheets::R3,     sheets::Start,  sheets::Select};
+                            return labels.icon[input < 12u ? kSheetIcon[input] : fallback];
+                        };
+                        // LB / RB by their place too (the OPTIONS categories: the physical bumpers, the menu layer).
+                        const bool pad = device == bindings::Device::Controller;
+                        const auto shoulder = [&](uint8_t place) {
+                            const uint8_t input = pad ? menu_buttons::inputOnPlace(bindings::snapshot(), place) : place;
+                            return input == 0xFFu ? place : input;
+                        };
+                        g_menuArt = MenuArt{true, set, placed(places.south, sheets::Cross), placed(places.east, sheets::Circle),
+                                            placed(places.north, sheets::Triangle), placed(shoulder(4u), sheets::L1),
+                                            placed(shoulder(5u), sheets::R1)};
+                    }
+                    auto images = std::make_shared<Images>();
+                    images->version = ++version;
+                    std::string summary = std::string(prompt_hd::setName(set)) + " prompts";
+                    // Every set starts from the disc's art. PlayStation keeps it; the others get full-resolution images
+                    // (prompt_hd) of the pack's buttons over it, under the sheets' own texture names. The CLUT's mark makes the
+                    // names: the set, and a hash of the labels (a rebinding gets new images), so a texture pack's image for
+                    // the original sheets (often Xbox buttons) never applies over them.
+                    for (int i = 0; i < kSheetCount; ++i)
+                    {
+                        images->payload[i] = g_origPayload[i];
+                        images->clut[i] = g_origClut[i];
+                        images->patched[i] = true;
+                    }
+                    if (!playStation)
+                        summary += std::string(device == bindings::Device::Controller ? " (controller" : " (keys") + ": circle " +
+                                   labels.icon[sheets::Circle] + ", triangle " + labels.icon[sheets::Triangle] + ", square " +
+                                   labels.icon[sheets::Square] + ", cross " + labels.icon[sheets::Cross] + ", start " +
+                                   labels.icon[sheets::Start] + ")";
+                    // The style list's arrows in the icon sheet's empty cells (every set, PlayStation's too).
+                    if (images->patched[0] && !sheets::addStyleArrows(images->payload[0].data(), images->clut[0].data()))
+                        summary += " (style arrows not added: the icon sheet's empty cells are not empty)";
+                    // The set's mark: the red of the first CLUT entry with alpha 0 (nothing draws it) gets the set's number,
+                    // so each set's sheets have their own texture names, then the full-resolution images for them.
+                    bool added = false;
+                    for (int i = 0; i < kSheetCount; ++i)
+                    {
+                        if (!images->patched[i])
+                            continue;
+                        markClut(images->payload[i].data(), images->clut[i].data(), static_cast<uint8_t>(static_cast<int>(set) + 1),
+                                 playStation ? 0u : labelsHash(labels));
+                        if (playStation || !hd_textures::enabled())
+                            continue;
+                        const std::string name = hd_textures::name8(images->payload[i].data(), 64, 64, images->clut[i].data(),
+                                                                    sheets::kSheetSize, sheets::kSheetSize);
+                        const auto path = hd_textures::generatedDir() / (name + ".png");
+                        std::error_code ec;
+                        if (!std::filesystem::exists(path, ec))
                         {
-                            images->crateHash = fnv1a64(images->crate.data(), crate_prompts::kPayloadBytes);
-                            builtCrates.push_back(images->crateHash);
-                            builtCrateCluts.push_back(fnv1a64(images->crateClut.data(), crate_prompts::kClutBytes));
-                            if (wantHd && crateHd.width > 0)
+                            hd_textures::Image hd;
+                            if (!prompt_hd::compose(set, i, images->payload[i].data(), images->clut[i].data(), labels, hd) ||
+                                !hd_textures::savePng(path, hd))
+                                continue;
+                        }
+                        const std::u8string native = path.u8string();
+                        GSPcsx2Backend::SetOption("texture_add", std::string(native.begin(), native.end()).c_str());
+                        added = true;
+                    }
+                    if (!playStation && !added)
+                        summary += " (no full-resolution images: the disc's art shows)";
+                    if (added)
+                    {
+                        summary += ", full resolution";
+                        // The GS adds the images at its next vsync: they are there before the sheets change.
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                    if (!playStation)
+                    {
+                        if (g_crateCaptured.load(std::memory_order_acquire))
+                        {
+                            // The cannon game is a minigame: it sees the controller's default layout (the menu layer, K Nov
+                            // 14), so the crates name the default buttons in the set; keys keep their bindings.
+                            const bool padCrates = device == bindings::Device::Controller;
+                            const std::array<std::string, 4> crateLabels =
+                                padCrates ? std::array<std::string, 4>{art::padButtonLabel(ps2_host_gamepads::North).compact,
+                                                                       art::padButtonLabel(ps2_host_gamepads::East).compact,
+                                                                       art::padButtonLabel(ps2_host_gamepads::West).compact,
+                                                                       art::padButtonLabel(ps2_host_gamepads::South).compact}
+                                          : std::array<std::string, 4>{labels.icon[sheets::Triangle], labels.icon[sheets::Circle],
+                                                                       labels.icon[sheets::Square], labels.icon[sheets::Cross]};
+                            std::array<uint32_t, 4> crateColours{};
+                            for (int c = 0; c < 4; ++c)
+                                crateColours[c] = crateColour(set, crateLabels[c]);
+                            hd_textures::Image crateHd;
+                            const bool wantHd = hd_textures::enabled();
+                            images->cratePatched = crate_prompts::build(g_crateOrig.data(), g_crateOrigClut.data(), crateLabels, crateColours,
+                                                                        images->crate.data(), images->crateClut.data(),
+                                                                        wantHd ? &crateHd : nullptr);
+                            bool crateHdAdded = false;
+                            if (images->cratePatched)
                             {
-                                const auto path = hd_textures::generatedDir() /
-                                                  (hd_textures::name4(images->crate.data(), images->crateClut.data()) + ".png");
-                                std::error_code ec;
-                                if (std::filesystem::exists(path, ec) || hd_textures::savePng(path, crateHd))
+                                images->crateHash = fnv1a64(images->crate.data(), crate_prompts::kPayloadBytes);
+                                builtCrates.push_back(images->crateHash);
+                                builtCrateCluts.push_back(fnv1a64(images->crateClut.data(), crate_prompts::kClutBytes));
+                                if (wantHd && crateHd.width > 0)
                                 {
-                                    const std::u8string native = path.u8string();
-                                    GSPcsx2Backend::SetOption("texture_add", std::string(native.begin(), native.end()).c_str());
-                                    crateHdAdded = true;
-                                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                                    const auto path = hd_textures::generatedDir() /
+                                                      (hd_textures::name4(images->crate.data(), images->crateClut.data()) + ".png");
+                                    std::error_code ec;
+                                    if (std::filesystem::exists(path, ec) || hd_textures::savePng(path, crateHd))
+                                    {
+                                        const std::u8string native = path.u8string();
+                                        GSPcsx2Backend::SetOption("texture_add", std::string(native.begin(), native.end()).c_str());
+                                        crateHdAdded = true;
+                                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                                    }
                                 }
                             }
+                            summary += images->cratePatched ? (crateHdAdded ? "; minigame crates too (full resolution)" : "; minigame crates too")
+                                                            : "; minigame crates kept: build failed";
                         }
-                        summary += images->cratePatched ? (crateHdAdded ? "; minigame crates too (full resolution)" : "; minigame crates too")
-                                                        : "; minigame crates kept: build failed";
                     }
+                    for (int i = 0; i < kSheetCount; ++i)
+                        if (images->patched[i])
+                            images->hash[i] = fnv1a64(images->payload[i].data(), sheets::kPayloadBytes);
+                    variants[m] = images;
+                    summaries += (m ? "; " : "") + std::string(keys ? (m == 0 ? "play: " : m == 1 ? "menus: " : "roulette: ") : "") + summary;
                 }
                 updateSticks(set, modern);
-                for (int i = 0; i < kSheetCount; ++i)
-                    if (images->patched[i])
-                        images->hash[i] = fnv1a64(images->payload[i].data(), sheets::kPayloadBytes);
                 {
                     std::lock_guard<std::mutex> lock(g_imagesMutex);
-                    g_images = std::move(images);
+                    for (int m = 0; m < kModes; ++m)
+                        g_images[m] = std::move(variants[m]);
                 }
-                KM_INFO(Game, "button prompts: " << summary);
+                KM_INFO(Game, "button prompts: " << summaries);
             }
         }
     }

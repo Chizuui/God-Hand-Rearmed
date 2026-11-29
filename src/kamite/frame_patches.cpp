@@ -540,8 +540,33 @@ namespace kamite
         struct EnemyStep
         {
             uint32_t state = 0, counter = 0, motion = 0;
+            uint32_t after = 0; // the +0x2F4 word as the handler left it (handlerEnd; the entry's until then)
         };
         std::unordered_map<uint32_t, EnemyStep> g_enemyStep;
+        // A step store that runs straight on into the new step's code (Nov 29; tools/fps60/fallthrough_census.py, the
+        // generated block in kamite.toml): setup step 2k stores 2k + 1 and runs on, so at 30 that frame is already the
+        // new step's first. Held, the new step lost half a 30 FPS frame of its own work at every such change (a float
+        // timer by the rate, a move by the rate: LEVELDIE_DEMON_ORB's blink, phase 18 step 3, lasted 6 vblanks for 4;
+        // Elvis's DIE dash lost 0.96 m). An observer before each such store records the step it writes; a change the
+        // tick's handler ended on with that store is not held: the second half runs the new step's second half.
+        struct StepFallThrough
+        {
+            uint32_t counter = 0;
+            uint8_t step = 0;
+        };
+        std::unordered_map<uint32_t, StepFallThrough> g_stepFallThrough;
+        template <int Base, int Val>
+        void stepFallThrough(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // before sb Val,0x2F6(Base)
+        {
+            g_stepFallThrough[GPR_U32(ctx, Base)] = StepFallThrough{gameFrames(rdram), static_cast<uint8_t>(GPR_U32(ctx, Val))};
+        }
+        // The tick's handler ended on a fall-through store: same mode and phase, the step it stored, nothing after.
+        bool fellThrough(uint32_t obj, uint32_t counter, uint32_t before, uint32_t state)
+        {
+            const auto it = g_stepFallThrough.find(obj);
+            return it != g_stepFallThrough.end() && it->second.counter + 1u == counter &&
+                   (before & 0xFFFFu) == (state & 0xFFFFu) && ((state >> 16) & 0xFFu) == it->second.step;
+        }
         // A guest function run to its end on a copy of the registers (game_options.cpp callGuest).
         void callGuest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t address, uint32_t a0, float f12)
         {
@@ -615,6 +640,7 @@ namespace kamite
         };
         std::unordered_map<uint32_t, HandlerMoves> g_handlerMoves;
         uint32_t g_handlerStack[8] = {};
+        uint32_t g_dispatchStack[8] = {}; // the object of every dispatch, ticks and second halves alike
         int g_handlerDepth = 0;
         bool g_holdCalling = false;
         HandlerMoves *tickMoves(uint8_t *rdram, uint32_t obj)
@@ -695,6 +721,12 @@ namespace kamite
             if (g_handlerDepth <= 0)
                 return;
             const uint32_t obj = g_handlerStack[--g_handlerDepth];
+            if (const uint32_t any = g_dispatchStack[g_handlerDepth]; any != 0u)
+            {
+                auto st = g_enemyStep.find(any);
+                if (st != g_enemyStep.end() && st->second.counter == gameFrames(rdram))
+                    std::memcpy(&st->second.after, &ram8(rdram, any + 0x2F4u), sizeof(st->second.after));
+            }
             if (obj != 0u)
             {
                 auto mv = g_handlerMoves.find(obj);
@@ -745,25 +777,24 @@ namespace kamite
             const uint32_t counter = gameFrames(rdram);
             EnemyStep &last = g_enemyStep[obj];
             bool changed = last.counter + 1u == counter && last.state != state;
-            // A hit that landed in this update (mode 1 / 2 at step 0 with its damage take, +0x698): at 30 the
-            // reaction's step 0 runs in the hit's own frame and reads the blow's direction from the take, which the
-            // enemy's update frees at its end (func_00208858). Held to the tick, step 0 ran without it (Nov 1, K's
-            // demon counters: launched sideways). Not held: the reaction starts in the frame of the hit, as at 30.
-            // Any mode (Nov 3, T1's "Azel sweep broken"): a blow on a guard starts a mode 0 reaction (Azel's phase 112
-            // func_0023E6B0, step 0 at 0x23ED24: the attacker's position into +0x5D0 and +0x5F0 = 10 frames of turning
-            // toward it before the counter). Held, step 0 found no take: no turn, the sweep came out facing the old way.
-            if (!CarryPress && changed)
-            {
-                const uint8_t step = ram8(rdram, obj + 0x2F6u);
-                uint32_t take = 0;
-                std::memcpy(&take, &ram8(rdram, obj + 0x698u), sizeof(take));
-                if (step == 0u && take != 0u)
-                    changed = false;
-            }
-            last = EnemyStep{state, counter, motion};
+            // Only a change the enemy's own handler made is held: at 30 it takes effect the next frame. A change made
+            // outside it since (a hit: the damage pass and the update set mode 1 / 2 or a guard's mode 0 reaction
+            // before the dispatch) takes effect in the same frame at 30, so it runs now: the reaction's step 0 reads
+            // the blow in the hit's own frame (Nov 1, K's demon counters: held, they launched sideways; Nov 3, T1's
+            // "Azel sweep broken": Azel's phase 112 step 0 turns toward the attacker, held it found no blow). Until
+            // Nov 29 that test was "step 0 with a take, +0x698", but +0x698 is the enemy's take unit for its whole life
+            // (func_1FE218 at its set-up, released only by func_00208858 on removal; ELVIS_1MINUTE_30FPS: 0x578140 in
+            // every snapshot), so no change into a step 0 was ever held: every new phase of every enemy began a vblank
+            // early after a first half (Elvis 0.1 s ahead of the 30 FPS run after 9 s).
+            if (!CarryPress && changed && state != last.after)
+                changed = false;
+            if (changed && state == last.after && fellThrough(obj, counter, last.state, state))
+                changed = false; // the new step already began on the tick (fall-through): its second half runs now
+            last = EnemyStep{state, counter, motion, state};
             // The handler about to run (handlerEnd pops it); on a tick its motion calls are recorded for the hold.
             if (g_handlerDepth >= 8)
                 g_handlerDepth = 0;
+            g_dispatchStack[g_handlerDepth] = obj;
             g_handlerStack[g_handlerDepth++] = thinkSkipped(rdram) ? 0u : obj;
             if (CarryPress && !thinkSkipped(rdram))
             {
@@ -864,6 +895,9 @@ namespace kamite
             if ((counter & 0x3FFu) == 0u)
                 for (auto it = g_handlerMoves.begin(); it != g_handlerMoves.end();)
                     it = counter - it->second.counter > 2u ? g_handlerMoves.erase(it) : std::next(it);
+            if ((counter & 0x3FFu) == 0u)
+                for (auto it = g_stepFallThrough.begin(); it != g_stepFallThrough.end();)
+                    it = counter - it->second.counter > 2u ? g_stepFallThrough.erase(it) : std::next(it);
             if ((counter & 0x3FFu) == 0u)
                 for (auto it = g_enemyFlags.begin(); it != g_enemyFlags.end();)
                     it = counter - it->second.counter > 2u ? g_enemyFlags.erase(it) : std::next(it);
@@ -1141,6 +1175,24 @@ namespace kamite
         {
             const float r = ctx->f[R];
             ctx->f[Dst] = ctx->f[A] + ctx->f[V] / (1.0f + (r > 0.0f ? std::sqrt(r) : 0.0f));
+        }
+        // Enemy slides that copy their own velocity +0x5C0 into the null speed +0x330 every frame with no speed rate and
+        // damp it by a constant each frame (v *= d; null speed = v; addNullSpeed x 1.0): mode 0 phase 25 step 5 (the
+        // dash's run-out for the kinds that are not Elvis, d 0.95), mode 1 phase 3 step 3 (the slide along the floor
+        // after a knock-back, d 0.92) and mode 1 phase 35 step 3 (d 0.92); the census of every +0x330 write in the ELF
+        // found no other. At 60 they ran twice as fast (ROULETTE_SWITCH, kind 0x202: 4.12 m in 0.25 s against 0.47 s
+        // at 30). The damping takes mulRoot (sqrt d, at the mul.s) and each component of the copy v x sqrt d / (1 + sqrt d),
+        // so every second vblank has the 30 FPS velocity and position whichever half the slide starts in. DampBits =
+        // the game's own d (lui / ori at the site).
+        template <int F, int Base, uint32_t Offset, uint32_t DampBits>
+        void slideCopy(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // lwc1 F,Offset(Base): one velocity component
+        {
+            const uint32_t bits = DampBits;
+            float d = 0.0f, v = 0.0f;
+            std::memcpy(&d, &bits, sizeof(d));
+            std::memcpy(&v, rdram + ((GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK), sizeof(v));
+            const float r = std::sqrt(d);
+            ctx->f[F] = v * (r / (1.0f + r));
         }
         template <int Reg>
         void countupReg(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // addiu Reg,Reg,1
@@ -2849,6 +2901,15 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_lerp_root_f1f1f6", &lerpRoot<1, 1, 6>);
         ps2xRegisterHostHook("km_fps60_mul_root_f0f0f2", &mulRoot<0, 0, 2>);
         ps2xRegisterHostHook("km_fps60_mul_root_f0f0f4", &mulRoot<0, 0, 4>);
+        // The enemy slides (slideCopy, Nov 29): the damping mul.s f0,f0,f1 and the three loads of the copy.
+        ps2xRegisterHostHook("km_fps60_mul_root_f0f0f1", &mulRoot<0, 0, 1>);
+        ps2xRegisterHostHook("km_fps60_slide95_f0_s1", &slideCopy<0, 17, 0x5C0u, 0x3F733333u>); // lwc1 f0,0x5C0(s1)
+        ps2xRegisterHostHook("km_fps60_slide95_f1_v0", &slideCopy<1, 2, 0x4u, 0x3F733333u>);    // lwc1 f1,0x4(v0)
+        ps2xRegisterHostHook("km_fps60_slide95_f0_v0", &slideCopy<0, 2, 0x8u, 0x3F733333u>);    // lwc1 f0,0x8(v0)
+        ps2xRegisterHostHook("km_fps60_slide92_f0_s1", &slideCopy<0, 17, 0x5C0u, 0x3F6B851Fu>); // lwc1 f0,0x5C0(s1)
+        ps2xRegisterHostHook("km_fps60_slide92_f0_s2", &slideCopy<0, 18, 0x5C0u, 0x3F6B851Fu>); // lwc1 f0,0x5C0(s2)
+        ps2xRegisterHostHook("km_fps60_slide92_f1_v0", &slideCopy<1, 2, 0x4u, 0x3F6B851Fu>);    // lwc1 f1,0x4(v0)
+        ps2xRegisterHostHook("km_fps60_slide92_f0_v0", &slideCopy<0, 2, 0x8u, 0x3F6B851Fu>);    // lwc1 f0,0x8(v0)
         ps2xRegisterHostHook("km_fps60_geom_add_f1f1f2f4", &geomAdd<1, 1, 2, 4>);
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
         ps2xRegisterHostHook("km_fps60_r501_ball_move", &r501BallMove);
@@ -2990,6 +3051,15 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_gene_step_hold", &enemyStepHold<6, 7, true>);
         ps2xRegisterHostHook("km_fps60_motion_speed_hold", &motionSpeedHold);
         ps2xRegisterHostHook("km_fps60_hold_move_motion", &moveMotionCalled);
+        ps2xRegisterHostHook("km_fps60_step_ft_s0_v0", &stepFallThrough<16, 2>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s0_v1", &stepFallThrough<16, 3>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s0_a0", &stepFallThrough<16, 4>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s0_a1", &stepFallThrough<16, 5>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s1_v0", &stepFallThrough<17, 2>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s1_v1", &stepFallThrough<17, 3>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s2_v0", &stepFallThrough<18, 2>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s2_v1", &stepFallThrough<18, 3>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s3_v0", &stepFallThrough<19, 2>);
         ps2xRegisterHostHook("km_fps60_hold_null_rotation", &nullRotationCalled);
         ps2xRegisterHostHook("km_fps60_hold_null_speed", &nullSpeedCalled);
         ps2xRegisterHostHook("km_fps60_hold_handler_end", &handlerEnd);

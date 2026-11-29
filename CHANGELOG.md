@@ -2,13 +2,43 @@
 
 Newest first, one line per change; the code comments say how.
 
+## November 29, 2026
+
+- Mouse on the OPTIONS screen: pointing at a row moves the cursor there (a category lights up; a click opens it), choices shown side by side are clicked, < > step a list, a slider's bar is clicked or dragged, the scroll bar drags, Yes / No and the hints are clicked, the wheel moves the cursor.
+- Mouse on BUTTON MAPPING (a label opens its list, an item clicked is picked), the keyboard's controls page (a row clicked waits for its key or mouse button) and PRESETS (< > turn it, the picture uses it); Reset works by click.
+- OPTIONS: Control Style, Switching and Texture Filtering go round at their ends like the other lists.
+- Launcher, Mods: a Costume row for Gene: Original (as the save has it), Karate, Carnival or Devilhand (he wears it in game; the save keeps its own).
+- Launcher, Mods: Get Uncensor Patch goes away once clicked.
+- 60 FPS: enemies knocked back slide along the floor at the 30 FPS speed and distance (they slid twice as fast); same for two other enemy slides.
+- 60 FPS: enemies start each new move on the 30 FPS beat again (they began every move a sixtieth of a second early and ran slowly ahead in a fight).
+- 60 FPS: a move whose set-up frame runs straight into it no longer loses half a frame of it (enemies and Gene; the demon's blink took a frame too long, Elvis's dash fell short).
+- Moveset Presets: a technique slot whose move the save doesn't own (one equipped with Debug's Every technique owned) gets the slot's starting move instead of being left empty, which showed and played Left Jab 1 and couldn't be changed (issue #51); saves left that way are mended in play or on the Techniques screen.
+
 ## November 28, 2026
 
 - Performance: the line checks against the stage's collision (shadows, the camera's see-through, floors, IK, walls), whole or in steps, run as native code.
 - Presets: Remastered plays Classic Brawler on controller and keyboard & mouse; Cash and Money 101% from Remastered up; new texts, on two lines in game and in the launcher's Presets, three on the first-run posters.
 - Test cases: replays run with Money and Cash at 115% whatever GHR.ini says, so changing them no longer changes a replay's results.
 - Performance: the whole collision check of a line, the stage's boxes and boards included, runs as native code.
+- Mouse: a hand pointer everywhere (launcher and game), shown when the mouse is used and hidden for keys or a controller; menus free the mouse, play takes it back.
+- Mouse in the pause menu: pointing at a row selects it, left click confirms, right click goes back, the wheel scrolls.
+- Mouse in the stage-clear menu, the shop's entrance, the shop's category tabs and lists, the Techniques slots and move list, the roulette setup's slots and move list.
+- Keyboard prompts: leaving a menu no longer shows the menu's keys (Esc) on play prompts for a moment.
+- Mouse in menus: while the wheel scrolls, the pointer picks nothing until the wheel rests and the mouse moves (or a click).
+- Mouse in the shop: another tab works with a list open (click it, or Q / E and L1 / R1); the buy / sell question takes Yes / No.
+- Mouse on the Techniques screen: the bottom slot (Down + A), Buck Breaker's slot and RETURN.
+- Mouse in the roulette setup: RETURN, the list's arrows move it one move, and a move clicked first goes into the slot clicked next.
+- Mouse: tabs, list moves and RETURN that a click works light up and sound when pointed at; RETURN works with a list open.
+- Roulette setup: after a move clicked first goes into a slot, the screen goes back to the slots.
+- Shop: the right stick turns Gene on the Techniques list, as on the Techniques screen.
+- Mouse: one highlight at a time (the roulette's slots and list, RETURN and a list); the shop's EXIT tab lights at its own width.
+- Mouse in the roulette setup: the wheel over the move list scrolls the list from the slots too.
+- Launcher, Controls: "Hold: dodge moves" (the longer text ran into the binding).
+- Linux: fullscreen covers the desktop's panels (XFCE, KDE on the Steam Deck's desktop) and stays up on Alt+Tab (#49).
+- Mouse in the pause menu: Confirm and Cancel in the corner can be clicked (Cancel leaves the menu) and light up when pointed at.
 - Performance: checking a line against the stage's collision grid and its polygons, triangles included (walls, floors, shadows, the camera), runs as native code.
+- Mods: disc patches (.xdelta) work as mods: in a mod's folder, dropped loose into mods (it gets a folder of its own) or installed from a zip. GHR applies them to your disc image as the game reads it; what they change in the game's code is left out.
+- Mods: Get Uncensor Patch on the Mods tab opens Gledson999's romhacking.net page for his Uncensor Patch (the magazines' Japanese art, Chihuahua Curry in the shop); install his zip with Install from zip. With it on, Dead Pan is on the roulette from the start.
 
 ## November 27, 2026
 
@@ -34,6 +64,22 @@ Newest first, one line per change; the code comments say how.
 - Keyboard: duck, back flip and both sidesteps can be bound to keys on the in-game BUTTON MAPPING page.
 - New help texts for BUTTON MAPPING and Swap Sticks.
 - F2 > Controls: Strafing Tiger prototype (off by default).
+- Strafing Tiger prototype: real side-steps (built from the disc at start), blended with Gene's walk, run and back-pedal by the stick's angle; the camera holds still during moves.
+- Strafing Tiger prototype: letting go of the stick eases out of the side-steps (it snapped into the idle).
+- Strafing Tiger prototype: the back-pedal is blended like the side-steps, so going round in a circle is smooth; no strafing while sprinting (he runs where the camera points); stopping eases into the idle; the sideways run keeps his guard up.
+- Strafing Tiger prototype: the slow strafe follows Tension (one animation normally, a livelier one with a full gauge, blended into the back-pedal's arms); full-deflection back-diagonals walk; F2 > Controls has the strafes' choices and arm sliders (for comparing; not saved).
+- Strafing Tiger prototype: the run's side-steps use the slow strafe's animations, its speed sweeping from the run's (ahead) to the back-pedal's; back attacks work while back-pedalling again; the stick turns him while sprinting; the full-gauge back-pedal keeps some arm swing.
+- Strafing Tiger prototype: the back-pedal is the game's own again (straight back unchanged but for the full-gauge arms), the side-steps blending into it; turning while sprinting at the game's own run turning speed.
+- Strafing Tiger prototype: running toward the diagonals turns his own run toward the stick (up to 45 degrees, his chest still facing the camera), then a smooth sideways step with its own guard takes over by 3 / 9; walking sideways takes shorter, quicker steps; F2 > Controls tunes the angle, speed, pace, arms, torso, bounce, hips and walking step pace, with a reset to defaults (not saved).
+- Strafing Tiger prototype: switching straight from one side to the other (A to D, a flick across) turns him over without stopping or a nudge forward; the slow walk sideways takes evener, shorter steps.
+- Strafing Tiger prototype: the slow strafe is one animation at any Tension (the full-gauge one is out, with its F2 sliders and the strafe choice).
+- Strafing Tiger prototype: no stutter going between the back diagonals and the sides; sprinting turns his run toward the stick up to 45 degrees too, the stick past it turning him (F2 switch).
+- Strafing Tiger prototype: spinning the stick: in and out of the back-pedal he keeps his step (no leg thrown out) and turns at most 1.5 times a second; the back-pedal follows the direction he's drawn in, so a stick flicked from side to side no longer back-pedals on the way.
+- Strafing Tiger prototype: no hitch coming out of the back-pedal; a stick flicked from side to side while running no longer drops to a walk on the way.
+- Strafing Tiger prototype: spinning the stick, his steps keep one rhythm round the circle (the back-pedal's quickens toward the run's) and the arms sweep round with the stick.
+- Strafing Tiger prototype: spinning the stick (about a turn a second or faster), the arms settle into one guard and the steps get shorter and quicker; he follows the stick's direction in half the time; the back diagonals take shorter, quicker steps (the walk's leg no longer thrown out, the run's a little shorter).
+- Signal Style Switch's sound follows the Sound Effects volume.
+- Modern: the radar's free-camera glow shows again when the game started on a device whose style isn't Modern.
 - Performance: enemies whose upper body twists (most of them) keep their bones' passes in native code (they fell back to the recompiled code every frame).
 
 ## November 25, 2026

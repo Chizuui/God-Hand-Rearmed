@@ -83,12 +83,16 @@ namespace
     float g_sceneOffset[2] = {2048.0f - 320.0f, 2048.0f - 224.0f}; // GS thread: the scene draws' XYOFFSET, pixels
     float g_presentRect[4] = {};             // GS thread: the frame's place in the window at the last present
     float g_presentSize[2] = {640.0f, 448.0f}; // GS thread: the frame's size in GS pixels
+    std::mutex g_presentMutex;               // g_presentShared, for PresentRect (other threads)
+    float g_presentShared[4] = {};
+
 
     // The port's own screen (set_screen, any thread -> RenderOSD on the GS thread): the OPTIONS screen's text.
     std::mutex g_screenMutex;
     std::vector<Pcsx2GsScreenItem> g_screenItems;
     std::string g_screenStrings;  // the items' strings (ends with a 0)
     uint32_t g_screenStale = 0;   // presents since the list was last sent
+    std::vector<float> g_screenDrawn; // each item's place at the last draw (x0 y0 x1 y1, client pixels; 0s: none)
     constexpr uint32_t kScreenStaleLimit = 8; // a screen gone without clearing its list
     struct ScreenFont
     {
@@ -362,7 +366,10 @@ void pcsx2gs::SetScreen(const Pcsx2GsScreenItem *items, uint32_t count, const ch
     g_screenItems.clear();
     g_screenStrings.clear();
     if (!items || count == 0u)
+    {
+        g_screenDrawn.clear();
         return;
+    }
     count = std::min(count, 1024u);
     g_screenItems.assign(items, items + count);
     if (strings && bytes)
@@ -387,7 +394,26 @@ void pcsx2gs::SetPresentRect(float x0, float y0, float x1, float y1, float width
         g_presentSize[0] = width;
         g_presentSize[1] = height;
     }
+    std::lock_guard<std::mutex> lock(g_presentMutex);
+    std::memcpy(g_presentShared, g_presentRect, sizeof(g_presentShared));
 }
+
+bool pcsx2gs::ScreenItemRect(uint32_t index, float *out)
+{
+    std::lock_guard<std::mutex> lock(g_screenMutex);
+    if (4u * static_cast<size_t>(index) + 4u > g_screenDrawn.size())
+        return false;
+    std::memcpy(out, g_screenDrawn.data() + 4u * index, 4u * sizeof(float));
+    return out[2] - out[0] > 0.5f && out[3] - out[1] > 0.5f;
+}
+
+bool pcsx2gs::PresentRect(float *out)
+{
+    std::lock_guard<std::mutex> lock(g_presentMutex);
+    std::memcpy(out, g_presentShared, sizeof(g_presentShared));
+    return out[2] - out[0] > 1.0f && out[3] - out[1] > 1.0f;
+}
+
 
 void pcsx2gs::SetOsd(const char *top, uint32_t topRgba, float topAlpha, const char *bottom)
 {
@@ -933,7 +959,7 @@ namespace
     }
 
     void DrawScreenText(ImDrawList *list, const Pcsx2GsScreenItem &item, const char *text, const char *fontPath, float x0,
-                        float y0, float w, float h)
+                        float y0, float w, float h, float *drawn)
     {
         const float cap = item.size * h;
         ScreenFont *font = cap >= 1.0f && *text ? ScreenFontFor(fontPath) : nullptr;
@@ -979,6 +1005,11 @@ namespace
             ScreenRunDraw(list, run, text, end, x, top, item.fill);
         g_lastTextEnd = x + width;
         g_lastLeft = x;
+        // The letters' box: the cap above the baseline (item.y), as wide as the run.
+        drawn[0] = x;
+        drawn[1] = y0 + item.y * h - cap;
+        drawn[2] = x + width;
+        drawn[3] = y0 + item.y * h;
     }
 
     void DrawScreenTriangle(ImDrawList *list, const Pcsx2GsScreenItem &item, float x0, float y0, float w, float h)
@@ -1120,13 +1151,18 @@ namespace
         return tex;
     }
 
-    void DrawScreenImage(ImDrawList *list, const Pcsx2GsScreenItem &item, const char *path, float x0, float y0, float w, float h)
+    void DrawScreenImage(ImDrawList *list, const Pcsx2GsScreenItem &item, const char *path, float x0, float y0, float w, float h,
+                         float *drawn)
     {
         const bool before = item.align == PCSX2GS_ALIGN_BEFORE_LAST, after = item.align == PCSX2GS_ALIGN_AFTER_TEXT;
         const float left = after ? g_lastTextEnd + item.x * h : 0.0f;
         const float right = before ? g_lastLeft - item.x * h : after ? left + item.x1 * h : x0 + item.x1 * w;
         const ImVec2 a(before ? right - item.x1 * h : after ? left : x0 + item.x * w, y0 + item.y * h), b(right, y0 + item.y1 * h);
         g_lastLeft = a.x;
+        drawn[0] = a.x;
+        drawn[1] = a.y;
+        drawn[2] = b.x;
+        drawn[3] = b.y;
         if (after)
             g_lastTextEnd = b.x; // the line goes on after it
         if ((item.fill >> 24) == 0u || b.y - a.y < 1.0f)
@@ -1191,21 +1227,25 @@ namespace
         const auto str = [](uint32_t offset) { return offset < g_screenStrings.size() ? g_screenStrings.c_str() + offset : ""; };
         ImDrawList *list = ImGui::GetBackgroundDrawList();
         list->PushClipRect(ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), true);
-        for (const Pcsx2GsScreenItem &item : g_screenItems)
+        g_screenDrawn.assign(4u * g_screenItems.size(), 0.0f);
+        for (size_t i = 0; i < g_screenItems.size(); ++i)
         {
+            const Pcsx2GsScreenItem &item = g_screenItems[i];
+            float *drawn = g_screenDrawn.data() + 4u * i;
             if (item.kind == PCSX2GS_SCREEN_TEXT)
-                DrawScreenText(list, item, str(item.text), str(item.font), x0, y0, w, h);
+                DrawScreenText(list, item, str(item.text), str(item.font), x0, y0, w, h, drawn);
             else if (item.kind == PCSX2GS_SCREEN_TRIANGLE)
                 DrawScreenTriangle(list, item, x0, y0, w, h);
             else if (item.kind == PCSX2GS_SCREEN_RECT)
                 DrawScreenRect(list, item, x0, y0, w, h);
             else if (item.kind == PCSX2GS_SCREEN_IMAGE)
-                DrawScreenImage(list, item, str(item.text), x0, y0, w, h);
+                DrawScreenImage(list, item, str(item.text), x0, y0, w, h, drawn);
             else if (item.kind == PCSX2GS_SCREEN_LINE)
                 DrawScreenLine(list, item, str(item.text), x0, y0, w, h);
         }
         list->PopClipRect();
     }
+
 }
 
 // The port's overlays (the host loop draws them with raylib under its own GS): a message box at the top left

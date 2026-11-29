@@ -1,0 +1,875 @@
+// Mouse in the game's sub screens beyond the pause menu (menu_screens.h; K, Nov 28; claude/menu-mouse.md "Screens").
+#include "kamite/menu_screens.h"
+
+#include "kamite/buck_breaker.h"
+#include "kamite/function_hooks.h"
+#include "kamite/game_layout.h"
+#include "kamite/log.h"
+#include "kamite/menu_mouse.h"
+#include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
+#include "runtime/ps2_memory.h" // PS2_RAM_MASK
+
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <string>
+
+namespace kamite::menu_screens
+{
+    namespace
+    {
+        namespace ent = game::IDBaseEnt;
+        namespace idb = game::IDBase;
+        constexpr uint32_t kSePlay = 0x2CB8A0u;  // (0x5FEE00, 0, id, -1, -1, 0, 0): the menus' sound calls
+        constexpr uint32_t kSeManager = 0x5FEE00u;
+        constexpr uint16_t kSeMove = 0x15Fu;     // what the screens' own up / down / left / right play
+
+        uint8_t *g_ram = nullptr;
+        uint8_t *at(uint32_t a) { return g_ram + (a & PS2_RAM_MASK); }
+        uint32_t rd32(uint32_t a)
+        {
+            uint32_t v;
+            std::memcpy(&v, at(a), 4);
+            return v;
+        }
+        float rdf(uint32_t a)
+        {
+            float v;
+            std::memcpy(&v, at(a), 4);
+            return v;
+        }
+        bool valid(uint32_t a, uint32_t bytes = 4u) { return a >= 0x100000u && a + bytes <= PS2_RDRAM_SIZE; }
+
+        // A guest function run to its end on a copy of the registers (as options_screen.cpp's).
+        void sound(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint16_t id)
+        {
+            if (!runtime || !runtime->hasFunction(kSePlay))
+                return;
+            PS2Runtime::RecompiledFunction fn = runtime->lookupFunction(kSePlay);
+            if (!fn)
+                return;
+            const R5900Context saved = *ctx;
+            const uint32_t args[] = {kSeManager, 0u, id, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u};
+            for (int i = 0; i < 7; ++i)
+                SET_GPR_U32(ctx, 4 + i, args[i]);
+            ctx->pc = kSePlay;
+            runtime->eeScheduler().beginHostCall();
+            fn(rdram, ctx, runtime);
+            runtime->eeScheduler().endHostCall();
+            *ctx = saved;
+        }
+
+        // A screen's click item acts with the call's registers (its sound).
+        struct Call
+        {
+            uint8_t *rdram;
+            R5900Context *ctx;
+            PS2Runtime *runtime;
+        };
+        constexpr uint16_t kSeOk = 0x15Eu;  // the screens' OK
+        constexpr uint32_t kTrg = 0x007474A0u + 0x1A0u; // GameWork's command word, pressed this frame
+        constexpr uint32_t kRep = 0x007474A0u + 0x1B0u; // ... and its repeat word
+        constexpr uint64_t kCmdOk = 1ull << 28;
+        constexpr uint32_t kNoDraw = game::kIdentFlagNoDraw;
+        // A press of OK alone, this frame (what a screen's move reads next): the game's own OK path for a click that
+        // needs one after the screen's state was moved under it.
+        void clearNoDraw(uint32_t e)
+        {
+            const uint32_t flags = rd32(e + ent::kFlags) & ~kNoDraw;
+            std::memcpy(at(e + ent::kFlags), &flags, sizeof(flags));
+        }
+        void setNoDraw(uint32_t e)
+        {
+            const uint32_t flags = rd32(e + ent::kFlags) | kNoDraw;
+            std::memcpy(at(e + ent::kFlags), &flags, sizeof(flags));
+        }
+        void pressOkAlone()
+        {
+            const uint64_t ok = kCmdOk, none = 0u;
+            std::memcpy(at(kTrg), &ok, sizeof(ok));
+            std::memcpy(at(kRep), &none, sizeof(none));
+        }
+        constexpr uint64_t kCmdL1 = 1ull << 36, kCmdR1 = 1ull << 40; // 0x3C3D50[36] = 0x4, [40] = 0x8 (L1, R1)
+
+        // One item: the cursor value it is, and the layout entries (indices) whose drawn extents make it (none: the
+        // screen's place gives it).
+        constexpr int kItemEntries = 6, kItems = 14;
+        struct Item
+        {
+            int value;
+            int entries[kItemEntries]; // -1 ends the list
+        };
+        struct Screen
+        {
+            const char *name;
+            uint32_t move;
+            bool (*active)(uint32_t self); // the state the items take the mouse in
+            uint32_t cursor;               // the cursor field
+            int width;                     // 1 (signed byte) or 2 (signed halfword)
+            int itemCount;
+            Item items[kItems];
+            uint32_t layout = 0u;          // the items' cIDBase: the screen object + this
+            bool (*allows)(uint32_t self, int value) = nullptr; // a value the screen cannot take now (a list's rows
+                                                                 // past its end) is no item
+            // A cursor of more than one field (the value encodes them), instead of cursor / width.
+            int (*read)(uint32_t self) = nullptr;
+            void (*write)(uint32_t self, int value) = nullptr;
+            // Items with no entries: where they are (the game positions them from a table, or an entry not drawn).
+            bool (*place)(uint32_t self, uint32_t entries, int value, menu_mouse::Rect &out) = nullptr;
+            // Items with entries: the drawn extent changed or refused (false: no item).
+            bool (*adjust)(uint32_t self, uint32_t entries, int value, menu_mouse::Rect &r) = nullptr;
+            // Click items (no cursor place): a left click does this, hovering takes nothing (menu_mouse::hover).
+            void (*action)(const Call &call, uint32_t self, int value) = nullptr;
+            // A click item pointed at (K, Nov 28: no light and no sound felt wrong): the move sound when it becomes the
+            // one pointed at, and this lights it, at the screen's own cIDBase_move (onLayoutMove). One light on the
+            // screen at a time (K: never two): it hides the game's own there.
+            void (*lit)(uint32_t self, int value) = nullptr;
+            // A part the screen scrolls itself with the wheel (K, Nov 28: the roulette's list from the slots): where it
+            // is, the drawn extent of these entries (-1 ends; the wheel steps no d-pad there), and its scroll by the
+            // notches (+ up).
+            int zone[12] = {-1};
+            void (*wheel)(const Call &call, uint32_t self, int notches) = nullptr;
+        };
+
+        // The light of the click item pointed at: put on at the screen layout's cIDBase_move (0x2AAA40), each update's
+        // last call on the screen's own layout (0x16223C the roulette setup, 0x169214 the shop, 0x16DBC8 Techniques), so
+        // after the update has set its entries' flags and places for the frame (buck_breaker puts its frame there too).
+        struct Light
+        {
+            uint32_t self = 0u;
+            void (*fn)(uint32_t self, int value) = nullptr;
+            int value = 0;
+            uint32_t stamp = 0u;
+        };
+        Light g_light;
+        uint32_t g_observeCalls = 0u;
+        void (*g_pointedLit)(uint32_t, int) = nullptr; // what was pointed at (its light and value): the sound on a change
+        int g_pointedValue = 0;
+        uint32_t g_markerShop = 0u; // a shop whose tab marker the light moved (put back once unlit)
+        // An entry a light hid that the screen's update does not set each frame (its flag put back once unlit).
+        struct Hidden
+        {
+            uint32_t layout = 0u, entry = 0u;
+            bool was = false;
+        };
+        Hidden g_hidden;
+        void hideUntilUnlit(uint32_t layout, uint32_t e)
+        {
+            if (g_hidden.entry != e)
+                g_hidden = {layout, e, (rd32(e + ent::kFlags) & kNoDraw) != 0u};
+            setNoDraw(e);
+        }
+        void unhide()
+        {
+            if (g_hidden.entry && !g_hidden.was)
+                clearNoDraw(g_hidden.entry);
+            g_hidden = {};
+        }
+
+        // An entry's box where it would draw, drawn or not: its draw position (+0x50 / +0x54, kept by the layout's
+        // move for entries not drawn too: K's F6 dumps) is its centre, its size +0x68 / +0x6C (K's save state of Nov
+        // 24: the pause labels), times its draw scale.
+        bool entryBox(uint32_t e, menu_mouse::Rect &out)
+        {
+            if (!valid(e, ent::kSize))
+                return false;
+            const float x = rdf(e + ent::kDrawX), y = rdf(e + ent::kDrawY), w = rdf(e + 0x68u), h = rdf(e + 0x6Cu);
+            float sx = rdf(e + ent::kDrawSclX), sy = rdf(e + ent::kDrawSclY);
+            if (!std::isfinite(sx) || sx <= 0.0f)
+                sx = 1.0f;
+            if (!std::isfinite(sy) || sy <= 0.0f)
+                sy = 1.0f;
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) || w < 1.0f || h < 1.0f ||
+                w > 512.0f || h > 448.0f)
+                return false;
+            out = {x - w * sx * 0.5f, y - h * sy * 0.5f, x + w * sx * 0.5f, y + h * sy * 0.5f};
+            return true;
+        }
+
+        // The stage-clear map (cSubScrMap, kind 3, vtable 0x41F5E0; K's F6 dump 8). Its move 0x164140 runs mode +0x64:
+        // 0 func_001641B8 (the map alone), 1 func_00164238 (the list once +0x5B == +0x5C == 2), 2 / 3 func_001643F8 (the
+        // list at once; K, Nov 28: the stage-clear menu, which mode 1 alone missed). Both lists: up / down on the repeat
+        // word move +0x130 (halfword) with 0x15F, 0..3 wrapping, but 1..3 in func_001643F8 while GameWork +0x584 bit 6
+        // is set (no Save); OK 0x15E. Rows: entries 30..33 (y 197 / 241 / 285 / 331, x 344..484), 0..3 top down.
+        bool mapActive(uint32_t self)
+        {
+            const uint8_t mode = *at(self + 0x64u);
+            return (mode == 1u && static_cast<int8_t>(*at(self + 0x5Bu)) == 2 && static_cast<int8_t>(*at(self + 0x5Cu)) == 2) ||
+                   mode == 2u || mode == 3u;
+        }
+        bool mapAllows(uint32_t, int value) { return value != 0 || ((rd32(0x007474A0u + 0x584u) >> 6) & 1u) == 0u; }
+        // The shop's entrance (cSubScrShopEntrance, kind 8, vtable 0x41FC60; dump 11). Its move 0x1682C8, in state +0x5A
+        // == 1: +0x91 (signed byte) 0 the left choice, 1 the right one (left / right on the trigger word, from either), -1
+        // the bottom one (down; up from it goes to 0), each with 0x15F; OK 0x15E: -1 leaves (+0x5A = 2), 0 / 1 enter (+0x60
+        // = 7). Left (Buy): entries 8, 11; right (Sell): 7, 10; bottom (Leave): 9, 12. Entries 4-6 are the selection's
+        // frame, which moves to the choice selected: never part of an item (K, Nov 28: with it Buy covered Sell and the
+        // two took the cursor from each other every frame).
+        bool entranceActive(uint32_t self) { return *at(self + 0x5Au) == 1u; }
+        // The shop (cSubScrShopMain, kind 7, vtable 0x41FDF8; dumps 12-15). Its move 0x16AE38 runs state +0x5A (jump table
+        // 0x41FD90); states 3 / 4 / 5 call func_0016B1F8 with the list's length (the word at 0x5FEC68, +0x202, +0x204), which
+        // in sub-state +0x5B == 1 moves the row +0x1D2 (halfword, 0..5 on screen) on up / down with 0x15F, scrolling +0x1D0
+        // past the ends (left / right page). The list is its own cIDBase at +0xD0 (cIDBase_trans a0 = s4 + 0xD0 at
+        // 0x16ADF8); its rows are entries 25..30 (x 23.5..318.5, y 151.5 / 184.5 ... 316.5), the rows past the list's end
+        // no items.
+        bool shopListActive(uint32_t self)
+        {
+            const uint8_t state = *at(self + 0x5Au);
+            return state >= 3u && state <= 5u && static_cast<int8_t>(*at(self + 0x5Bu)) == 1;
+        }
+        bool shopListAllows(uint32_t self, int value)
+        {
+            const uint8_t state = *at(self + 0x5Au);
+            int16_t half;
+            int32_t length = 0;
+            if (state == 3u)
+                length = static_cast<int32_t>(rd32(0x005FEC68u));
+            else
+            {
+                std::memcpy(&half, at(self + (state == 4u ? 0x202u : 0x204u)), 2);
+                length = half;
+            }
+            int16_t top;
+            std::memcpy(&top, at(self + 0x1D0u), 2);
+            return value < length - top;
+        }
+
+        // The shop's category tabs (state +0x5A == 1, its move from 0x16AE7C): left / right on the trigger word move +0x1B4
+        // (byte) with 0x15F, 0..3 wrapping (0..1 while cSubScr +0xEDD == 1); OK 0x15E. The update (0x168E70) puts the
+        // tab's marker (entry +0x88) at x = the float table 0x41FE50[+0x1B4]: 19 / 148 / 278 / 407, y 21..55 as drawn
+        // (dumps 13-15). A tab: from its x to the next one's (the last as wide, to the screen's edge).
+        constexpr float kShopTabX[4] = {19.0f, 148.0f, 278.0f, 407.0f};
+        int shopEdd()
+        {
+            const uint32_t sub = rd32(0x003BD930u) & PS2_RAM_MASK; // cSubScr
+            return valid(sub, 0xEE0u) ? static_cast<int8_t>(*at(sub + 0xEDDu)) : -1;
+        }
+        bool shopTabsAllow(uint32_t, int value)
+        {
+            const int edd = shopEdd();
+            return edd >= 0 && value >= 0 && value <= (edd == 1 ? 1 : 3);
+        }
+        bool shopTabPlace(uint32_t, uint32_t, int value, menu_mouse::Rect &out)
+        {
+            if (value < 0 || value > 3)
+                return false;
+            const float x1 = value < 3 ? kShopTabX[value + 1] : std::fmin(512.0f, kShopTabX[3] + (kShopTabX[3] - kShopTabX[2]));
+            out = {kShopTabX[value], 21.0f, x1, 55.0f};
+            return true;
+        }
+        // The tabs' OK (0x16AFC0..0x16B034): cSubScr +0xEDD == 0 (four tabs): 0..2 open their lists (+0x1D2 = +0x1D0 = 0,
+        // +0x5A = 2: the update slides the list in, then +0x5A = 3 / 4 / 5 by +0x1B4), 3 leaves (+0x5A = 7); +0xEDD == 1
+        // (two): 0 its list, 1 leaves; any other +0xEDD leaves.
+        bool shopListTab(int tab)
+        {
+            const int edd = shopEdd();
+            return (edd == 0 && tab >= 0 && tab <= 2) || (edd == 1 && tab == 0);
+        }
+        // Another tab while a list is open (K, Nov 28: the mouse into another tab, Q / E and L1 / R1, no prompts): the way
+        // the list's own Cancel goes back to the tabs (func_00169258's +0x5B == 4 with nothing bought: +0x5A = 6, the
+        // update slides the list out and gives +0x5A = 1, +0x5B = 0; the "set it now?" question after a buy, +0x5B = 3,
+        // stays for the real Cancel), then on the tabs that tab (one frame for the update to put its marker there) and
+        // the tabs' OK.
+        int g_shopPending = -1, g_shopStep = 0;
+        uint32_t g_shopSelf = 0u;
+        void shopSwitch(const Call &call, uint32_t self, int tab)
+        {
+            g_shopPending = tab;
+            g_shopStep = 0;
+            g_shopSelf = self;
+            *at(self + 0x5Au) = 6u;
+            sound(call.rdram, call.ctx, call.runtime, kSeMove);
+        }
+        void shopTabClick(const Call &call, uint32_t self, int value)
+        {
+            if (shopListActive(self) && value != static_cast<int8_t>(*at(self + 0x1B4u)))
+                shopSwitch(call, self, value);
+        }
+        bool shopOtherTab(uint32_t self, int value)
+        {
+            return shopTabsAllow(self, value) && value != static_cast<int8_t>(*at(self + 0x1B4u));
+        }
+        bool shopTabsActive(uint32_t self) { return *at(self + 0x5Au) == 1u && g_shopPending < 0; }
+        // A tab pointed at with a list open: the tabs' marker (entry +0x88, its x the local +0x38) where the tabs would
+        // put it for that tab (0x41FE50); the list's own tab gets it back once nothing is pointed at (the update places
+        // it on the tabs only, 0x168E70).
+        // Its width as the tabs give it (0x168E9C / 0x168FD0): scale x (+0x40) 1.0, 0.67 (0x3F2B851F) on the Leave tab
+        // (K, Nov 28: the full width stuck out past EXIT).
+        void shopMarkerAt(uint32_t self, int tab)
+        {
+            const uint32_t marker = rd32(self + 0x88u) & PS2_RAM_MASK;
+            const float x = rdf(0x0041FE50u + 4u * static_cast<uint32_t>(tab));
+            if (tab < 0 || tab > 3 || !valid(marker, ent::kSize) || !std::isfinite(x))
+                return;
+            std::memcpy(at(marker + 0x38u), &x, sizeof(x));
+            const uint32_t scale = shopListTab(tab) ? 0x3F800000u : 0x3F2B851Fu;
+            std::memcpy(at(marker + 0x40u), &scale, sizeof(scale));
+        }
+        void shopTabLit(uint32_t self, int value)
+        {
+            shopMarkerAt(self, value);
+            g_markerShop = self;
+        }
+        // Each move call, before the items: the switch under way, or L1 / R1 in a list (the lists test neither).
+        void shopStep(const Call &call, uint32_t self)
+        {
+            const uint8_t state = *at(self + 0x5Au);
+            if (g_shopPending >= 0)
+            {
+                if (self != g_shopSelf || (state != 6u && state != 1u))
+                    g_shopPending = -1; // something else took the screen (Start leaves from 6)
+                else if (state == 1u && g_shopStep == 0)
+                {
+                    *at(self + 0x1B4u) = static_cast<uint8_t>(g_shopPending);
+                    g_shopStep = 1;
+                }
+                else if (state == 1u)
+                {
+                    sound(call.rdram, call.ctx, call.runtime, kSeOk);
+                    if (shopListTab(g_shopPending))
+                    {
+                        std::memset(at(self + 0x1D2u), 0, 2);
+                        std::memset(at(self + 0x1D0u), 0, 2);
+                        *at(self + 0x5Au) = 2u;
+                    }
+                    else
+                        *at(self + 0x5Au) = 7u;
+                    g_shopPending = -1;
+                }
+                return;
+            }
+            if (!shopListActive(self))
+                return;
+            uint64_t trg;
+            std::memcpy(&trg, at(kTrg), sizeof(trg));
+            const int step = (trg & kCmdR1) ? 1 : (trg & kCmdL1) ? -1 : 0;
+            if (step == 0)
+                return;
+            const int now = static_cast<int8_t>(*at(self + 0x1B4u));
+            const int tabs = shopEdd() == 1 ? 2 : 4;
+            for (int i = 1; i < tabs; ++i)
+            {
+                const int tab = ((now + step * i) % tabs + tabs) % tabs;
+                if (shopListTab(tab))
+                {
+                    if (tab != now)
+                        shopSwitch(call, self, tab);
+                    return;
+                }
+            }
+        }
+        // The buy / sell question (K's F6 dumps of Nov 28, 17:43): func_0016B1F8's +0x5B == 2 (OK on an item whose name
+        // has colour set 6), left / right on the repeat word flip +0x1D4 (byte: 0 Yes, 1 No) with 0x15F, OK 0x15E (Yes
+        // buys / sells), Cancel back to the list; +0x5B == 3 the same with +0x1D4 (the question after a buy). The shop's
+        // own layout: Yes entries 11 / 12 (text 0x2003 and its shadow, x 73..105), No 13 / 14 (0x2004, x 197..221), y
+        // 400..430; the hand that marks the answer (entry 10, 32 wide) at x = the float table 0x41FE78[+0x1D4] (62 / 186,
+        // func_00169258), so an answer reaches left to its hand.
+        bool shopAskActive(uint32_t self)
+        {
+            const uint8_t state = *at(self + 0x5Au);
+            const int8_t sub = static_cast<int8_t>(*at(self + 0x5Bu));
+            return state >= 3u && state <= 5u && (sub == 2 || sub == 3);
+        }
+        bool shopAskAdjust(uint32_t, uint32_t, int value, menu_mouse::Rect &r)
+        {
+            const float hand = rdf(0x0041FE78u + 4u * static_cast<uint32_t>(value));
+            if (std::isfinite(hand) && hand > 0.0f && hand < 512.0f)
+                r.x0 = std::fmin(r.x0, hand - 16.0f);
+            return true;
+        }
+        // Techniques (cSubScrWaza, kind 1, vtable 0x41FF44: move 0x16DF38, update 0x16C730; dumps 5-6; layout
+        // id/local/us/idsubscrwaza_us.idd, record = entry). State +0x5A == 0, the slots: column +0x284 (0 / 1, left / right)
+        // and row +0x25C (bytes; up / down skip slots func_001FB830 says are out). Column 0 (the chain): boxes entries
+        // 14..19, rows 0..5, as many as the chain has drawn. Column 1: boxes 32..36, rows 0..4 (4 is Down + A, the
+        // bottom; the move keeps the column's rows -1..4). Row -1, either column, is RETURN (OK there leaves, 0x16E1F8):
+        // its frame entry 45 (99 x 50 at (59, 397), drawn only when lit), bottom left. Buck Breaker's slot (on): one row
+        // step above column 1's row 0, the cursor there buck_breaker's own (value 15). Value = column * 8 + row, -1 RETURN.
+        constexpr int kWazaBuck = 15;
+        bool techniquesActive(uint32_t self) { return *at(self + 0x5Au) == 0u; }
+        int techniquesRead(uint32_t self)
+        {
+            if (buck_breaker::onTechniquesSlot())
+                return kWazaBuck;
+            const int row = static_cast<int8_t>(*at(self + 0x25Cu));
+            return row == -1 ? -1 : static_cast<int8_t>(*at(self + 0x284u)) * 8 + row;
+        }
+        void techniquesWrite(uint32_t self, int value)
+        {
+            if (value == kWazaBuck)
+            {
+                *at(self + 0x284u) = 1u;
+                *at(self + 0x25Cu) = 0u;
+                buck_breaker::setTechniquesSlot(true);
+                return;
+            }
+            buck_breaker::setTechniquesSlot(false);
+            if (value == -1)
+            {
+                *at(self + 0x25Cu) = 0xFFu;
+                return;
+            }
+            *at(self + 0x284u) = static_cast<uint8_t>(value / 8);
+            *at(self + 0x25Cu) = static_cast<uint8_t>(value % 8);
+        }
+        // Column 0's rows as left / right leave them (0x16E07C..0x16E0FC): up to +0x25D - 1 and up to the chain's
+        // length (func_001FB830(0x569B70, 0): the word at *0x569B70 + 0x1D0; the row after the last move is the one
+        // that adds a move), else -1.
+        bool techniquesAllows(uint32_t self, int value)
+        {
+            if (value < 0 || value >= 8)
+                return true;
+            if (value > static_cast<int8_t>(*at(self + 0x25Du)) - 1)
+                return false;
+            const uint32_t chain = rd32(0x00569B70u) & PS2_RAM_MASK;
+            return valid(chain + 0x1D0u) && value <= static_cast<int32_t>(rd32(chain + 0x1D0u));
+        }
+        bool techniquesPlace(uint32_t, uint32_t entries, int value, menu_mouse::Rect &out)
+        {
+            return value == -1 && entryBox(entries + ent::kSize * 45u, out);
+        }
+        bool techniquesAdjust(uint32_t, uint32_t entries, int value, menu_mouse::Rect &r)
+        {
+            if (value != kWazaBuck)
+                return true;
+            if (!buck_breaker::techniquesSlotShown())
+                return false;
+            const float step = rdf(entries + ent::kSize * 33u + ent::kDrawY) - rdf(entries + ent::kSize * 32u + ent::kDrawY);
+            if (!(step > 10.0f && step < 100.0f))
+                return false;
+            r.y0 -= step;
+            r.y1 -= step;
+            return true;
+        }
+        // Its move list (state 1, the picker; its own cIDBase at +0x170, cIDBase_trans a0 = s4 + 0x170 at 0x16DD6C):
+        // up / down move +0x25E (halfword, rows 0..7 on screen) with 0x15F, scrolling +0x260 past the ends; the list's
+        // length is the word at 0x5FEC68 (0x5FEC58 + 0x10). Rows: entries 26, 25 ... 19 top down (y 110 + 33 * row,
+        // x 174.7..339.1; 18 is the highlight).
+        bool pickerActive(uint32_t self) { return *at(self + 0x5Au) == 1u; }
+        // RETURN with the list open (K, Nov 28: it should work always): the list's Cancel (0x16ED34: 0x161, +0x5A = 0,
+        // nothing else) without its sound, then RETURN's OK in the same move (+0x25C = -1, OK alone: 0x15E, +0x60 = 0xA,
+        // +0x5A = 2). Lit: its frame (parts[0x18], +0xE0) shown, as the update shows it on row -1 (0x16C890).
+        void pickerReturn(const Call &, uint32_t self, int)
+        {
+            *at(self + 0x5Au) = 0u;
+            *at(self + 0x25Cu) = 0xFFu;
+            pressOkAlone();
+        }
+        // ... and the list's highlight (+0x204, the picker layout's record 18) hidden meanwhile: one light at a time.
+        void pickerReturnLit(uint32_t self, int)
+        {
+            const uint32_t frame = rd32(self + 0xE0u) & PS2_RAM_MASK, bar = rd32(self + 0x204u) & PS2_RAM_MASK;
+            if (valid(frame, ent::kSize))
+                clearNoDraw(frame);
+            if (valid(bar, ent::kSize))
+                hideUntilUnlit(self, bar);
+        }
+        bool pickerAllows(uint32_t self, int value)
+        {
+            int16_t top;
+            std::memcpy(&top, at(self + 0x260u), 2);
+            return value + top < static_cast<int32_t>(rd32(0x005FEC68u));
+        }
+
+        // The roulette setup (cSubScrGodReel, kind 2, vtable 0x41F388: move 0x162298, update 0x161D08; dump 7; layout
+        // idsubscrgodreel_us.idd). State +0x5A == 0, the slots: row +0xEC (up / down, -1..4 wrapping) and column +0xED
+        // (left / right), bytes, with 0x15F; OK 0x15E opens the list (+0x5A = 1), or on row -1 (RETURN: its frame entry
+        // 33, parts[0x14] at +0xD0, 104 x 50 at (61, 401), bottom left) leaves. The update puts the slot highlight (+0x80,
+        // drawn 149 x 41 about its place) at x = 0x41F3F8[column] (96 / 254), y = 0x41F3E0[row] (132 / 178 / 225 / 270 /
+        // 317): the slots are those places. Value = column * 8 + row, -1 RETURN.
+        constexpr float kReelX[2] = {96.0f, 254.0f}, kReelY[5] = {132.0f, 178.0f, 225.0f, 270.0f, 317.0f};
+        uint32_t g_reelListFirst = 0u; // the screen whose list was clicked first (K, Nov 28): its slots take the move
+        bool reelSlotsActive(uint32_t self) { return *at(self + 0x5Au) == 0u; }
+        int reelSlotsRead(uint32_t self)
+        {
+            const int row = static_cast<int8_t>(*at(self + 0xECu));
+            return row == -1 ? -1 : static_cast<int8_t>(*at(self + 0xEDu)) * 8 + row;
+        }
+        void reelSlotsWrite(uint32_t self, int value)
+        {
+            if (value == -1)
+            {
+                *at(self + 0xECu) = 0xFFu;
+                return;
+            }
+            *at(self + 0xEDu) = static_cast<uint8_t>(value / 8);
+            *at(self + 0xECu) = static_cast<uint8_t>(value % 8);
+        }
+        bool reelSlotPlace(uint32_t, uint32_t entries, int value, menu_mouse::Rect &out)
+        {
+            if (value == -1)
+                return entryBox(entries + ent::kSize * 33u, out);
+            const int column = value / 8, row = value % 8;
+            if (column < 0 || column > 1 || row < 0 || row > 4)
+                return false;
+            out = {kReelX[column] - 74.5f, kReelY[row] - 20.5f, kReelX[column] + 74.5f, kReelY[row] + 20.5f};
+            return true;
+        }
+        // Its move list (state 1): up / down move +0xEE (byte, rows 0..5 on screen) with 0x15F, scrolling +0xEF past the
+        // ends (wrapping: up past the top to row 5 at +0xEF = length - 6, down past +0xEF + 5 = length - 1 to the top),
+        // the list's length +0xF0. OK 0x15E: the move at +0xEE + +0xEF into the slot +0xEC / +0xED (func_001FC170) when its
+        // name (parts[0xC + row]) has colour set 6, else 0x160; the list stays. Rows: entries 30, 29 ... 25 top down (x
+        // 343..487, y 107 + 40.6 * row).
+        bool reelListActive(uint32_t self) { return *at(self + 0x5Au) == 1u && g_reelListFirst != self; }
+        bool reelListAllows(uint32_t self, int value)
+        {
+            return value + static_cast<int8_t>(*at(self + 0xEFu)) < static_cast<int8_t>(*at(self + 0xF0u));
+        }
+        // The list first (K, Nov 28: click in the list, then a slot): a row clicked while the slots have the cursor
+        // opens the list there (as the slots' OK would, the slot's row from RETURN to 0), and while it is open so the
+        // slots take the pointer (the slot under it is the one the move goes in) and a click there is the list's OK;
+        // its rows then take a click only (no hover: on the way to the slots the pointer crosses them).
+        bool reelBrowseActive(uint32_t self) { return *at(self + 0x5Au) == 0u; }
+        // A row pointed at (K, Nov 28: from the slots too): the list's highlight (parts[1], +0x84) shown there, as the
+        // update shows it in the list's state (0x162050) at the row's place (0x41F400[row], 0x161D80).
+        void reelListLit(uint32_t self, int value)
+        {
+            const uint32_t bar = rd32(self + 0x84u) & PS2_RAM_MASK;
+            const float y = rdf(0x0041F400u + 4u * static_cast<uint32_t>(value));
+            if (value < 0 || value > 5 || !valid(bar, ent::kSize) || !std::isfinite(y))
+                return;
+            clearNoDraw(bar);
+            std::memcpy(at(bar + 0x3Cu), &y, sizeof(y));
+            // One highlight (K, Nov 28): the slots' (+0x80; the update sets its flag each frame) off meanwhile.
+            const uint32_t slot = rd32(self + 0x80u) & PS2_RAM_MASK;
+            if (valid(slot, ent::kSize))
+                setNoDraw(slot);
+        }
+        // The list from the slots: the wheel scrolls it there (K, Nov 28), over its bar (entries 14..17), rows (25..30)
+        // and arrows (31 / 32), as the arrows do.
+        // RETURN with the list open (K, Nov 28): the list's Cancel (0x1626C4: 0x161, +0x5A = 0) without its sound, then
+        // RETURN's OK in the same move (+0xEC = -1, OK alone: func_00162720 leaves). Lit: its frame (+0xD0) shown, as
+        // the update shows it on row -1 (0x161F6C).
+        void reelReturn(const Call &, uint32_t self, int)
+        {
+            *at(self + 0x5Au) = 0u;
+            *at(self + 0xECu) = 0xFFu;
+            if (g_reelListFirst == self)
+                g_reelListFirst = 0u;
+            pressOkAlone();
+        }
+        void reelReturnLit(uint32_t self, int)
+        {
+            const uint32_t frame = rd32(self + 0xD0u) & PS2_RAM_MASK, bar = rd32(self + 0x84u) & PS2_RAM_MASK;
+            if (valid(frame, ent::kSize))
+                clearNoDraw(frame);
+            if (valid(bar, ent::kSize))
+                setNoDraw(bar); // the list's highlight (its flag the update's each frame, 0x162050) off meanwhile
+        }
+        bool reelListOpen(uint32_t self) { return *at(self + 0x5Au) == 1u; }
+        // A move set in a slot with the list clicked first (K, Nov 28: back to the slots then, nothing left selected):
+        // the list's OK calls func_001FC170 (0x16265C) only when the move went in; the screen's next move call closes
+        // the list as its Cancel does, without the sound.
+        bool g_reelAssigned = false;
+        void reelListFirst(const Call &call, uint32_t self, int value)
+        {
+            if (!reelListAllows(self, value))
+                return;
+            *at(self + 0xEEu) = static_cast<uint8_t>(value);
+            if (static_cast<int8_t>(*at(self + 0xECu)) == -1)
+                *at(self + 0xECu) = 0u;
+            *at(self + 0x5Au) = 1u;
+            g_reelListFirst = self;
+            sound(call.rdram, call.ctx, call.runtime, kSeOk);
+        }
+        bool reelFirstActive(uint32_t self) { return *at(self + 0x5Au) == 1u && g_reelListFirst == self; }
+        void reelListPick(const Call &call, uint32_t self, int value)
+        {
+            if (!reelListAllows(self, value) || static_cast<int8_t>(*at(self + 0xEEu)) == value)
+                return;
+            *at(self + 0xEEu) = static_cast<uint8_t>(value);
+            sound(call.rdram, call.ctx, call.runtime, kSeMove);
+        }
+        bool reelFirstSlotsAllow(uint32_t, int value) { return value != -1; }
+        // The list's orange arrows (entries 31 (417, 97) and 32 (416, 353), 18 x 14): a click moves the list one move
+        // (K, Nov 28), with the slots or the list up; the row stays, its move changes.
+        bool reelAnyActive(uint32_t self) { return *at(self + 0x5Au) <= 1u; }
+        bool reelArrowAllows(uint32_t self, int value)
+        {
+            const int top = static_cast<int8_t>(*at(self + 0xEFu)), length = static_cast<int8_t>(*at(self + 0xF0u));
+            return value < 0 ? top > 0 : top + 6 < length;
+        }
+        void reelScroll(const Call &call, uint32_t self, int value)
+        {
+            if (!reelArrowAllows(self, value))
+                return;
+            *at(self + 0xEFu) = static_cast<uint8_t>(static_cast<int8_t>(*at(self + 0xEFu)) + (value < 0 ? -1 : 1));
+            sound(call.rdram, call.ctx, call.runtime, kSeMove);
+        }
+        void reelListWheel(const Call &call, uint32_t self, int notches)
+        {
+            for (int n = notches; n != 0; n += n > 0 ? -1 : 1)
+                reelScroll(call, self, n > 0 ? -1 : 1); // up: toward the list's top
+        }
+
+        constexpr uint32_t kShopMove = 0x0016AE38u, kReelMove = 0x00162298u;
+        const Screen kScreens[] = {
+            {"stage-clear map", 0x00164140u, &mapActive, 0x130u, 2, 4, {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}, 0u,
+             &mapAllows},
+            {"shop entrance", 0x001682C8u, &entranceActive, 0x91u, 1, 3, {{0, {8, 11, -1}}, {1, {7, 10, -1}}, {-1, {9, 12, -1}}}},
+            {"shop list", kShopMove, &shopListActive, 0x1D2u, 2, 6,
+             {{0, {25, -1}}, {1, {26, -1}}, {2, {27, -1}}, {3, {28, -1}}, {4, {29, -1}}, {5, {30, -1}}}, 0xD0u, &shopListAllows},
+            {"shop list's tabs", kShopMove, &shopListActive, 0u, 0, 4, {{0, {-1}}, {1, {-1}}, {2, {-1}}, {3, {-1}}}, 0u, &shopOtherTab,
+             nullptr, nullptr, &shopTabPlace, nullptr, &shopTabClick, &shopTabLit},
+            {"shop tabs", kShopMove, &shopTabsActive, 0x1B4u, 1, 4, {{0, {-1}}, {1, {-1}}, {2, {-1}}, {3, {-1}}}, 0u, &shopTabsAllow,
+             nullptr, nullptr, &shopTabPlace},
+            {"shop question", kShopMove, &shopAskActive, 0x1D4u, 1, 2, {{0, {11, 12, -1}}, {1, {13, 14, -1}}}, 0u, nullptr, nullptr,
+             nullptr, nullptr, &shopAskAdjust},
+            {"Techniques", 0x0016DF38u, &techniquesActive, 0u, 0, 13,
+             {{0, {14, -1}}, {1, {15, -1}}, {2, {16, -1}}, {3, {17, -1}}, {4, {18, -1}}, {5, {19, -1}}, {8, {32, -1}}, {9, {33, -1}},
+              {10, {34, -1}}, {11, {35, -1}}, {12, {36, -1}}, {kWazaBuck, {32, -1}}, {-1, {-1}}},
+             0u, &techniquesAllows, &techniquesRead, &techniquesWrite, &techniquesPlace, &techniquesAdjust},
+            {"Techniques list", 0x0016DF38u, &pickerActive, 0x25Eu, 2, 8,
+             {{0, {26, -1}}, {1, {25, -1}}, {2, {24, -1}}, {3, {23, -1}}, {4, {22, -1}}, {5, {21, -1}}, {6, {20, -1}}, {7, {19, -1}}},
+             0x170u, &pickerAllows},
+            {"Techniques list's RETURN", 0x0016DF38u, &pickerActive, 0u, 0, 1, {{-1, {-1}}}, 0u, nullptr, nullptr, nullptr,
+             &techniquesPlace, nullptr, &pickerReturn, &pickerReturnLit},
+            {"roulette setup", kReelMove, &reelSlotsActive, 0u, 0, 11,
+             {{0, {-1}}, {1, {-1}}, {2, {-1}}, {3, {-1}}, {4, {-1}}, {8, {-1}}, {9, {-1}}, {10, {-1}}, {11, {-1}}, {12, {-1}}, {-1, {-1}}},
+             0u, nullptr, &reelSlotsRead, &reelSlotsWrite, &reelSlotPlace},
+            {"roulette setup's list", kReelMove, &reelBrowseActive, 0u, 0, 6,
+             {{0, {30, -1}}, {1, {29, -1}}, {2, {28, -1}}, {3, {27, -1}}, {4, {26, -1}}, {5, {25, -1}}}, 0u, &reelListAllows, nullptr,
+             nullptr, nullptr, nullptr, &reelListFirst, &reelListLit, {14, 15, 16, 17, 25, 26, 27, 28, 29, 30, 31, 32}, &reelListWheel},
+            {"roulette setup list", kReelMove, &reelListActive, 0xEEu, 1, 6,
+             {{0, {30, -1}}, {1, {29, -1}}, {2, {28, -1}}, {3, {27, -1}}, {4, {26, -1}}, {5, {25, -1}}}, 0u, &reelListAllows},
+            {"roulette setup list (first)", kReelMove, &reelFirstActive, 0u, 0, 6,
+             {{0, {30, -1}}, {1, {29, -1}}, {2, {28, -1}}, {3, {27, -1}}, {4, {26, -1}}, {5, {25, -1}}}, 0u, &reelListAllows, nullptr,
+             nullptr, nullptr, nullptr, &reelListPick, &reelListLit},
+            {"roulette setup slots (list first)", kReelMove, &reelFirstActive, 0u, 0, 10,
+             {{0, {-1}}, {1, {-1}}, {2, {-1}}, {3, {-1}}, {4, {-1}}, {8, {-1}}, {9, {-1}}, {10, {-1}}, {11, {-1}}, {12, {-1}}}, 0u,
+             &reelFirstSlotsAllow, &reelSlotsRead, &reelSlotsWrite, &reelSlotPlace},
+            {"roulette setup list's RETURN", kReelMove, &reelListOpen, 0u, 0, 1, {{-1, {-1}}}, 0u, nullptr, nullptr, nullptr,
+             &reelSlotPlace, nullptr, &reelReturn, &reelReturnLit},
+            {"roulette setup arrows", kReelMove, &reelAnyActive, 0u, 0, 2, {{-1, {31, -1}}, {1, {32, -1}}}, 0u, &reelArrowAllows, nullptr,
+             nullptr, nullptr, nullptr, &reelScroll},
+        };
+        constexpr int kScreenCount = static_cast<int>(sizeof(kScreens) / sizeof(kScreens[0]));
+
+        // One call per move call: every screen of that move in its state gives its items, one hover over them all (the
+        // mouse's moves and clicks count once), the item under the pointer's screen acts.
+        void observe(uint32_t move, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, 0x300u))
+                return;
+            const Call call{rdram, ctx, runtime};
+            ++g_observeCalls;
+            if (move == kShopMove)
+                shopStep(call, self);
+            if (move == kReelMove)
+            {
+                if (g_reelAssigned && g_reelListFirst == self && *at(self + 0x5Au) == 1u)
+                    *at(self + 0x5Au) = 0u;
+                g_reelAssigned = false;
+                if (g_reelListFirst == self && *at(self + 0x5Au) != 1u)
+                    g_reelListFirst = 0u;
+            }
+
+            constexpr int kMax = 40;
+            uint32_t watched[24];
+            int w = 0;
+            int active[kScreenCount];
+            uint32_t entriesOf[kScreenCount];
+            int32_t countOf[kScreenCount];
+            int screens = 0;
+            for (int n = 0; n < kScreenCount; ++n)
+            {
+                const Screen &s = kScreens[n];
+                if (s.move != move || !s.active(self))
+                    continue;
+                const uint32_t layout = self + s.layout;
+                const uint32_t entries = rd32(layout + idb::kEnt) & PS2_RAM_MASK;
+                const int32_t count = static_cast<int32_t>(rd32(layout + idb::kEntNum));
+                if (!valid(entries) || count <= 0 || count > 512)
+                    continue;
+                active[screens] = n;
+                entriesOf[screens] = entries;
+                countOf[screens] = count;
+                ++screens;
+                for (int i = 0; i < s.itemCount; ++i)
+                    for (int k = 0; k < kItemEntries && s.items[i].entries[k] >= 0; ++k)
+                        if (s.items[i].entries[k] < count && w < 24)
+                            watched[w++] = entries + ent::kSize * static_cast<uint32_t>(s.items[i].entries[k]);
+                for (int k = 0; k < 12 && s.zone[k] >= 0; ++k)
+                {
+                    const uint32_t e = entries + ent::kSize * static_cast<uint32_t>(s.zone[k]);
+                    bool seen = false;
+                    for (int j = 0; j < w; ++j)
+                        seen = seen || watched[j] == e;
+                    if (!seen && s.zone[k] < count && w < 24)
+                        watched[w++] = e;
+                }
+            }
+            if (screens == 0)
+                return;
+            // Every entry of the items measured (menu_mouse keeps each one's last drawn extent).
+            menu_mouse::watch(watched, w);
+            std::array<menu_mouse::Rect, kMax> rects{};
+            std::array<int, kMax> owner{}, values{};
+            bool clicks[kMax] = {};
+            int n_items = 0;
+            for (int a = 0; a < screens; ++a)
+            {
+                const Screen &s = kScreens[active[a]];
+                const uint32_t entries = entriesOf[a];
+                for (int i = 0; i < s.itemCount && n_items < kMax; ++i)
+                {
+                    const Item &item = s.items[i];
+                    if (s.allows && !s.allows(self, item.value))
+                        continue;
+                    menu_mouse::Rect r{1e9f, 1e9f, -1e9f, -1e9f};
+                    bool any = false;
+                    if (item.entries[0] < 0)
+                        any = s.place && s.place(self, entries, item.value, r);
+                    for (int k = 0; k < kItemEntries && item.entries[k] >= 0; ++k)
+                    {
+                        const int index = item.entries[k];
+                        if (index >= countOf[a])
+                            continue;
+                        const uint32_t e = entries + ent::kSize * static_cast<uint32_t>(index);
+                        menu_mouse::Rect rel;
+                        if (!menu_mouse::drawn(e, rel, true)) // on screen now (the no-draw flag is no guide)
+                            continue;
+                        const float dx = rdf(e + ent::kDrawX), dy = rdf(e + ent::kDrawY);
+                        if (!std::isfinite(dx) || !std::isfinite(dy))
+                            continue;
+                        r = {std::fmin(r.x0, dx + rel.x0), std::fmin(r.y0, dy + rel.y0), std::fmax(r.x1, dx + rel.x1), std::fmax(r.y1, dy + rel.y1)};
+                        any = true;
+                    }
+                    if (any && item.entries[0] >= 0 && s.adjust)
+                        any = s.adjust(self, entries, item.value, r);
+                    if (!any)
+                        continue;
+                    rects[static_cast<size_t>(n_items)] = r;
+                    owner[static_cast<size_t>(n_items)] = active[a];
+                    values[static_cast<size_t>(n_items)] = item.value;
+                    clicks[n_items] = s.action != nullptr;
+                    ++n_items;
+                }
+            }
+            // The first screen in its state with a part it scrolls itself: that part's drawn extent.
+            menu_mouse::Rect zone{1e9f, 1e9f, -1e9f, -1e9f};
+            int zoneScreen = -1;
+            for (int a = 0; a < screens && zoneScreen < 0; ++a)
+            {
+                const Screen &s = kScreens[active[a]];
+                for (int k = 0; k < 12 && s.zone[k] >= 0; ++k)
+                {
+                    const uint32_t e = entriesOf[a] + ent::kSize * static_cast<uint32_t>(s.zone[k]);
+                    menu_mouse::Rect rel;
+                    if (s.zone[k] >= countOf[a] || !menu_mouse::drawn(e, rel, true))
+                        continue;
+                    const float dx = rdf(e + ent::kDrawX), dy = rdf(e + ent::kDrawY);
+                    if (!std::isfinite(dx) || !std::isfinite(dy))
+                        continue;
+                    zone = {std::fmin(zone.x0, dx + rel.x0), std::fmin(zone.y0, dy + rel.y0), std::fmax(zone.x1, dx + rel.x1),
+                            std::fmax(zone.y1, dy + rel.y1)};
+                    zoneScreen = active[a];
+                }
+            }
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects.data(), n_items, clicks, zoneScreen >= 0 ? &zone : nullptr);
+            if (h.wheel != 0 && zoneScreen >= 0 && kScreens[zoneScreen].wheel)
+                kScreens[zoneScreen].wheel(call, self, h.wheel);
+            const int pointed = h.item >= 0 && h.pointing && clicks[h.item] ? owner[static_cast<size_t>(h.item)] : -1;
+            if (pointed < 0 || !kScreens[pointed].lit)
+            {
+                g_pointedLit = nullptr;
+                if (g_light.self == self)
+                    g_light = {};
+            }
+            else
+            {
+                const int value = values[static_cast<size_t>(h.item)];
+                if (kScreens[pointed].lit != g_pointedLit || value != g_pointedValue)
+                    sound(rdram, ctx, runtime, kSeMove);
+                g_pointedLit = kScreens[pointed].lit;
+                g_pointedValue = value;
+                g_light = {self, kScreens[pointed].lit, value, g_observeCalls};
+            }
+            if (h.item < 0)
+                return;
+            const Screen &s = kScreens[owner[static_cast<size_t>(h.item)]];
+            const int value = values[static_cast<size_t>(h.item)];
+            if (s.action)
+            {
+                if (h.click)
+                {
+                    g_light = {};
+                    s.action(call, self, value);
+                }
+                return;
+            }
+            if (!h.take)
+                return;
+            const int now = s.read ? s.read(self)
+                            : s.width == 2 ? static_cast<int16_t>(rd32(self + s.cursor) & 0xFFFFu) : static_cast<int8_t>(*at(self + s.cursor));
+            if (value == now)
+                return;
+            if (s.write)
+                s.write(self, value);
+            else if (s.width == 2)
+            {
+                const int16_t v = static_cast<int16_t>(value);
+                std::memcpy(at(self + s.cursor), &v, 2);
+            }
+            else
+                *at(self + s.cursor) = static_cast<uint8_t>(static_cast<int8_t>(value));
+            sound(rdram, ctx, runtime, kSeMove);
+        }
+    }
+
+    namespace
+    {
+        // cIDBase_move (0x2AAA40, $a0 = the layout): the light on its screen's own layout, or the shop's marker back.
+        void onLayoutMove(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            if (!g_ram)
+                return;
+            const uint32_t layout = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (g_hidden.entry && layout == g_hidden.layout)
+                unhide(); // put back first: the light below hides it again while it stays
+            if (g_light.fn && layout == g_light.self && g_observeCalls - g_light.stamp <= 2u)
+            {
+                g_light.fn(g_light.self, g_light.value);
+                return;
+            }
+            if (g_markerShop && layout == g_markerShop)
+            {
+                const int tab = static_cast<int8_t>(*at(layout + 0x1B4u));
+                shopMarkerAt(layout, tab);
+                g_markerShop = 0u;
+            }
+        }
+        // func_001FC170 (a move into a roulette slot): from the roulette setup's list OK (0x16265C, returns to 0x162664).
+        void onSlotSet(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            if (GPR_U32(ctx, 31) == 0x00162664u)
+                g_reelAssigned = true;
+        }
+    }
+
+    void install(PS2Runtime &runtime)
+    {
+        g_ram = runtime.memory().getRDRAM();
+        // Entry observers, not replacements: a later observer of the same move (buck_breaker's, on the Techniques
+        // screen's 0x16DF38) still runs, after these; a replace() here had left it out.
+        for (int n = 0; n < kScreenCount; ++n)
+        {
+            const uint32_t move = kScreens[n].move;
+            bool first = true;
+            for (int i = 0; i < n; ++i)
+                first = first && kScreens[i].move != move;
+            if (!first)
+                continue; // observed with an earlier screen
+            if (FunctionHooks::instance().observeEntry(move, std::string(kScreens[n].name) + " move (menu mouse)",
+                                                      [move](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) { observe(move, rdram, ctx, rt); }))
+                KM_INFO(Input, "menu mouse: " << kScreens[n].name << " observed");
+            else
+                KM_WARN(Input, "menu mouse: " << kScreens[n].name << " move 0x" << std::hex << move << " not observed");
+        }
+        if (!FunctionHooks::instance().observeEntry(0x002AAA40u, "cIDBase_move (menu mouse lights)", &onLayoutMove))
+            KM_WARN(Input, "menu mouse: cIDBase_move not observed (no lights on pointed click items)");
+        if (!FunctionHooks::instance().observeEntry(0x001FC170u, "roulette slot set (menu mouse: list first)", &onSlotSet))
+            KM_WARN(Input, "menu mouse: func_001FC170 not observed (list first stays open after a move goes in)");
+    }
+}

@@ -54,6 +54,33 @@ namespace kamite::options_overlay
         return shown;
     }
 
+    int pageScrollAt(const Page &page, float t)
+    {
+        float total = 0.0f;
+        for (int i = 0; i < page.rowCount; ++i)
+            total += rowHeight(page.rows[i]);
+        const float visible = kPageBottom - kPageTop;
+        if (page.rowCount <= 0 || total <= visible + 0.01f)
+            return 0;
+        // As far as the keys scroll: the first scroll that shows the last row.
+        int last = 0;
+        while (last < page.rowCount - 1 && last + pageRowsShown(page, last) < page.rowCount)
+            ++last;
+        int best = 0;
+        float bestGap = 1e9f, before = 0.0f;
+        for (int scroll = 0; scroll <= last; ++scroll)
+        {
+            const float at = std::clamp(before / std::max(total - visible, 1.0f), 0.0f, 1.0f); // the thumb's place (page())
+            if (std::fabs(at - t) < bestGap)
+            {
+                bestGap = std::fabs(at - t);
+                best = scroll;
+            }
+            before += rowHeight(page.rows[scroll]);
+        }
+        return best;
+    }
+
     void setScrollBar(const std::string &track, const std::string &thumb)
     {
         g_scrollTrack = track;
@@ -273,6 +300,31 @@ namespace kamite::options_overlay
             float dim = 1.0f; // a page shown before it is opened: half strength
             float helpCap = kHelpCap, helpLine = kHelpLine; // the PRESETS band text may be smaller (fitPresetText)
             bool helpOnHints = false; // BUTTON MAPPING (K, Nov 14): the help's last line on the hints' line, bottom left
+            Targets *targets = nullptr; // what the mouse can point at (build's caller asked)
+
+            // A mouse target: x in units, y in lines (a / b passed through).
+            void target(Target::Kind kind, int row, int index, float x0, float y0, float x1, float y1, float a = 0.0f, float b = 0.0f)
+            {
+                if (!targets)
+                    return;
+                Target t;
+                t.kind = kind;
+                t.row = row;
+                t.index = index;
+                t.x0 = space.x(x0), t.y0 = Space::y(y0), t.x1 = space.x(x1), t.y1 = Space::y(y1);
+                t.a = a, t.b = b;
+                targets->list.push_back(t);
+            }
+            // A mouse target made of overlay items first..last (their drawn boxes).
+            void targetItems(Target::Kind kind, int first, int last)
+            {
+                if (!targets || first < 0 || last < first)
+                    return;
+                Target t;
+                t.kind = kind;
+                t.first = first, t.last = last;
+                targets->list.push_back(t);
+            }
 
             uint32_t add(const char *text, size_t length)
             {
@@ -498,6 +550,16 @@ namespace kamite::options_overlay
                 }
                 else
                     presetFace(v.name, v.art, cx, artW, open, 0.0f, 1.0f);
+                // The mouse: the arrows (open), the name and photo, the Yes / No (below, while asking).
+                if (open)
+                {
+                    const float edgeL = cx - 0.5f * artW - kPresetArrowGap, edgeR = cx + 0.5f * artW + kPresetArrowGap;
+                    target(Target::Kind::PresetLeft, -1, -1, edgeL - 2.0f * kCursorHalfW - 8.0f, kPresetNameY - 14.0f, edgeL + 4.0f,
+                           kPresetNameY + 14.0f);
+                    target(Target::Kind::PresetRight, -1, -1, edgeR - 4.0f, kPresetNameY - 14.0f, edgeR + 2.0f * kCursorHalfW + 8.0f,
+                           kPresetNameY + 14.0f);
+                }
+                target(Target::Kind::PresetFace, -1, -1, cx - 0.5f * artW, kPresetNameY - 0.5f * kLabelCap - 4.0f, cx + 0.5f * artW, artBottom);
                 if (open)
                     for (int side = -1; side <= 1; side += 2)
                     {
@@ -526,6 +588,8 @@ namespace kamite::options_overlay
                          kNewLabel.tracking, v.yes ? kValueOn : kValue, v.yes ? kValueOnStroke : 0u, 0.0f, PCSX2GS_ALIGN_CENTRE);
                     text("NO", 2, labelFont, cx + 0.5f * kValueGap, at + 0.5f * kValueCap, kValueCap, kNewLabel.scaleX,
                          kNewLabel.tracking, !v.yes ? kValueOn : kValue, !v.yes ? kValueOnStroke : 0u, 0.0f, PCSX2GS_ALIGN_CENTRE);
+                    target(Target::Kind::PresetYes, -1, -1, cx - kValueGap, at - 0.5f * kPageStep, cx, at + 0.5f * kPageStep);
+                    target(Target::Kind::PresetNo, -1, -1, cx, at - 0.5f * kPageStep, cx + kValueGap, at + 0.5f * kPageStep);
                     return;
                 }
                 const float tc = v.taglineCap > 0.0f ? v.taglineCap : kHelpCap;
@@ -667,6 +731,26 @@ namespace kamite::options_overlay
                     label(row.name, centre, on, x, values - 10.0f - x, row.sub ? kSubCap : kLabelCap);
                     if (on)
                         cursor(centre, left); // the cursor keeps its column, clear of a sub-option's mark
+                    // The mouse: the row's band from its cursor's column to the values' end; its values' parts first.
+                    const float top = centre - 0.5f * kPageStep, bottom = centre + 0.5f * kPageStep;
+                    if (!namesOnly && row.valueCount > 0 && row.values)
+                    {
+                        const float barEnd = values + kValueBlock - kSliderNumber;
+                        target(Target::Kind::Slider, i, -1, values - 4.0f, top, barEnd + 4.0f, bottom, space.x(values), space.x(barEnd));
+                    }
+                    else if (!namesOnly && row.choiceCount > 0 && row.choiceCount <= 3 && !row.list)
+                    {
+                        const float slot = kValueBlock / static_cast<float>(row.choiceCount);
+                        for (int c = 0; c < row.choiceCount; ++c)
+                            target(Target::Kind::Choice, i, c, values + slot * static_cast<float>(c), top,
+                                   values + slot * static_cast<float>(c + 1), bottom);
+                    }
+                    else if (!namesOnly && row.choiceCount > 0)
+                    {
+                        target(Target::Kind::Left, i, -1, values - 6.0f, top, values + 22.0f, bottom);
+                        target(Target::Kind::Right, i, -1, values + kValueBlock - 22.0f, top, values + kValueBlock + 6.0f, bottom);
+                    }
+                    target(Target::Kind::PageRow, i, -1, left - kCursorHalfW - 4.0f, top, values + kValueBlock + 4.0f, bottom);
                     if (namesOnly)
                         continue;
                     if (row.valueCount > 0 && row.values)
@@ -705,12 +789,13 @@ namespace kamite::options_overlay
                     const float length = std::max(span * (kPageBottom - kPageTop) / total, 18.0f);
                     const float at = top + (span - length) * std::clamp(before / std::max(total - (kPageBottom - kPageTop), 1.0f), 0.0f, 1.0f);
                     bar(add(g_scrollThumb.data(), g_scrollThumb.size()), x0, at, right, at + length);
+                    target(Target::Kind::Scroll, -1, -1, x0 - 6.0f, top, right + 6.0f, top + span, length / span);
                 }
             }
 
             // One help-look line, from the right: the word ends at right (units) or, with right < 0, gap units before
             // the last text or image drawn.
-            void hintWord(const char *word, float right, float gap, float y = kHintY, float squeeze = 1.0f)
+            void hintWord(const char *word, float right, float gap, float y = kHintY, float squeeze = 1.0f, bool lit = false)
             {
                 const size_t length = std::strlen(word);
                 if (length == 0u)
@@ -720,8 +805,9 @@ namespace kamite::options_overlay
                 item.align = right < 0.0f ? PCSX2GS_ALIGN_BEFORE_LAST : PCSX2GS_ALIGN_RIGHT;
                 item.text = add(word, length);
                 item.font = helpFont;
-                item.fill = faded(kHelp);
-                item.stroke = 0u;
+                item.fill = faded(lit ? kLabelOn : kHelp);
+                item.stroke = lit ? faded(kLabelOnStroke) : 0u; // pointed at: the selected row's look
+                item.stroke_width = lit ? Space::y(kStroke) : 0.0f;
                 item.x = right < 0.0f ? Space::h(gap) : space.x(right);
                 item.y = Space::y(y + 0.5f * kHelpCap);
                 item.size = Space::y(kHelpCap);
@@ -748,14 +834,15 @@ namespace kamite::options_overlay
             }
 
             // "[A] Confirm  [B] Cancel", laid out from the right end.
-            void hints(const Hint &confirm, const Hint &cancel, float y = kHintY)
+            void hints(const Hint &confirm, const Hint &cancel, float y = kHintY, HintItems *where = nullptr)
             {
                 float gap = -1.0f; // the first word: at the edge
                 for (const Hint *h : {&cancel, &confirm})
                 {
                     if (!h->word || !*h->word)
                         continue;
-                    hintWord(h->word, gap < 0.0f ? space.area - kHintRight : -1.0f, gap, y, h->squeeze);
+                    const int first = static_cast<int>(items.size());
+                    hintWord(h->word, gap < 0.0f ? space.area - kHintRight : -1.0f, gap, y, h->squeeze, h->lit);
                     float artGap = kHintArtGap;
                     for (int i = 1; i >= 0; --i) // drawn right to left: art[1] beside the word
                         if (h->art[i] && *h->art[i])
@@ -764,6 +851,13 @@ namespace kamite::options_overlay
                             artGap = 0.0f;
                         }
                     gap = kHintGap;
+                    if (where)
+                    {
+                        const int which = h == &confirm ? 0 : 1;
+                        where->first[which] = first;
+                        where->last[which] = static_cast<int>(items.size()) - 1;
+                    }
+                    targetItems(h == &confirm ? Target::Kind::Confirm : Target::Kind::Cancel, first, static_cast<int>(items.size()) - 1);
                 }
             }
 
@@ -791,27 +885,31 @@ namespace kamite::options_overlay
                     item.y1 = Space::y(kTitleHintY + 0.5f * kTitleHintArt);
                     items.push_back(item);
                 };
-                const auto label = [&](const char *word, float x, uint32_t align, float room)
+                const auto label = [&](const char *word, float x, uint32_t align, float room, bool lit)
                 {
                     if (room <= 4.0f)
                         return;
                     text(word, std::strlen(word), labelFont, x, kTitleHintY + 0.5f * kTitleNameCap, kTitleNameCap, kNewLabel.scaleX,
-                         kNewLabel.tracking, kLabel, 0u, room, align);
+                         kNewLabel.tracking, lit ? kLabelOn : kLabel, lit ? kLabelOnStroke : 0u, room, align);
                 };
                 if (*prev.word)
                 {
+                    const int first = static_cast<int>(items.size());
                     const float x0 = lettersLeft - kTitleHintGap - art;
                     if (prev.art[0] && *prev.art[0])
                         image(prev.art[0], x0);
-                    label(prev.word, x0 - kTitleNameGap, PCSX2GS_ALIGN_RIGHT, x0 - kTitleNameGap - kTitleNameMargin);
+                    label(prev.word, x0 - kTitleNameGap, PCSX2GS_ALIGN_RIGHT, x0 - kTitleNameGap - kTitleNameMargin, prev.lit);
+                    targetItems(Target::Kind::Prev, first, static_cast<int>(items.size()) - 1);
                 }
                 if (*next.word)
                 {
+                    const int first = static_cast<int>(items.size());
                     const float x0 = lettersRight + kTitleHintGap;
                     if (next.art[0] && *next.art[0])
                         image(next.art[0], x0);
                     label(next.word, x0 + art + kTitleNameGap, PCSX2GS_ALIGN_LEFT,
-                          space.area - kTitleNameMargin - (x0 + art + kTitleNameGap));
+                          space.area - kTitleNameMargin - (x0 + art + kTitleNameGap), next.lit);
+                    targetItems(Target::Kind::Next, first, static_cast<int>(items.size()) - 1);
                 }
             }
 
@@ -1182,6 +1280,8 @@ namespace kamite::options_overlay
                     for (int i = 0; i < t.n; ++i)
                         labelLine(l.text[i], l.inlineIcon, x0, bottom + t.base[i] * s, t.cap[i] * s, fill, edge, room);
                     dim = keep;
+                    if (!drum && !l.fixed) // the mouse: its panel's rectangle (none while the drum is open)
+                        target(Target::Kind::MapLine, r.line, -1, r.left(), r.top, r.right(), r.bottom);
                 });
                 if (!drum)
                     return;
@@ -1237,6 +1337,9 @@ namespace kamite::options_overlay
                     const bool hovered = a < 0.5f;
                     const float cap = kMapCap * scale, icon = kMapIcon * scale;
                     const float x0 = colL + 1.0f + lean;
+                    if (alpha > 0.05f) // the mouse: its band, half a pitch (at its size) either way
+                        target(Target::Kind::Drum, drumRow.line, k, colL + lean, y - 0.5f * kMapDrumPitch * scale, colR + lean,
+                               y + 0.5f * kMapDrumPitch * scale);
                     const float keep = dim;
                     dim = keep * alpha;
                     picture(m.drum[k].icon, x0, y - 0.5f * icon, x0 + icon * kLinesToUnits, y + 0.5f * icon, rgba(255, 255, 255));
@@ -1287,6 +1390,7 @@ namespace kamite::options_overlay
                     const float y0 = top + step * static_cast<float>(at), y1 = y0 + height;
                     const float inner = right ? cx + kKeysGutter : cx - kKeysGutter, outer = right ? inner + width : inner - width;
                     const float left = std::min(inner, outer), rightEnd = std::max(inner, outer);
+                    target(Target::Kind::KeysRow, i, -1, left, y0 - 0.5f * (step - height), rightEnd, y1 + 0.5f * (step - height));
                     const uint32_t tint = rgba(255, 255, 255, static_cast<uint32_t>(255.0f * (r.fixed ? kMapFixedAlpha : 1.0f)));
                     if (!r.fixed)
                         picture(k.panel, outer, y0, inner, y1, on ? kMapPanelOn : kMapPanelTint);
@@ -1546,15 +1650,26 @@ namespace kamite::options_overlay
         return fit;
     }
 
-    void build(const View &view, std::vector<Pcsx2GsScreenItem> &items, std::string &strings)
+    void build(const View &view, std::vector<Pcsx2GsScreenItem> &items, std::string &strings, Targets *targets)
     {
         items.clear();
         strings.clear();
+        if (targets)
+            targets->list.clear();
         if (view.fade <= 0.0f || !view.rows || view.rowCount <= 0)
             return;
         Builder b{items, strings, Space(std::clamp(view.aspect, 1.0f, 4.0f)), std::min(view.fade, 1.0f)};
         b.labelFont = b.add(g_labelFont.data(), g_labelFont.size());
         b.helpFont = b.add(g_helpFont.data(), g_helpFont.size());
+        b.targets = targets;
+        // The Reset hint on its own line: a Reset target (hints() names the one it is given first Confirm).
+        const auto resetHint = [&](const Hint &reset)
+        {
+            const size_t before = targets ? targets->list.size() : 0u;
+            b.hints(reset, Hint{}, kHintY - kHintLineStep);
+            if (targets && targets->list.size() > before)
+                targets->list.back().kind = Target::Kind::Reset;
+        };
         if (view.keys)
         {
             // The keyboard's BUTTON MAPPING: its columns under the CONTROLS title, the help and hints as the pad's.
@@ -1573,8 +1688,9 @@ namespace kamite::options_overlay
             reset.art[0] = k.resetArt;
             reset.word = k.resetWord;
             reset.squeeze = kResetSqueeze;
+            reset.lit = view.resetLit;
             b.hints(confirm, cancel);
-            b.hints(reset, Hint{}, kHintY - kHintLineStep);
+            resetHint(reset);
             return;
         }
         if (view.mapping)
@@ -1595,8 +1711,9 @@ namespace kamite::options_overlay
             reset.art[0] = m.resetArt;
             reset.word = m.resetWord;
             reset.squeeze = kResetSqueeze;
+            reset.lit = view.resetLit;
             b.hints(confirm, cancel);
-            b.hints(reset, Hint{}, kHintY - kHintLineStep); // its own line above, right-aligned (K, Nov 14)
+            resetHint(reset); // its own line above, right-aligned (K, Nov 14)
             return;
         }
         const bool split = view.aspect >= kSplitAspect;
@@ -1651,7 +1768,15 @@ namespace kamite::options_overlay
         const float cap = std::min(kLabelCap, kListCapPerStep * step);
         for (int i = 0; i < view.rowCount; ++i)
             if (i != cursor)
-                b.label(view.rows[i].name, kFirstRowY + step * static_cast<float>(i), false, kLabelX, kMaxLabel, cap);
+                b.label(view.rows[i].name, kFirstRowY + step * static_cast<float>(i), i == view.listLit, kLabelX, kMaxLabel, cap);
+        // The mouse: each row's band, from the cursor's column to the bracket (or past the longest name); none while
+        // a Yes / No asks (its own two only, as the keys).
+        const float listRight = split ? kBracketX - 4.0f : kLabelX + kMaxLabel + 8.0f;
+        for (int i = 0; i < view.rowCount && view.confirmRow < 0; ++i)
+        {
+            const float y = kFirstRowY + step * static_cast<float>(i);
+            b.target(Target::Kind::ListRow, i, -1, kCursorX - kCursorHalfW - 4.0f, y - 0.5f * step, listRight, y + 0.5f * step);
+        }
         const float centre = kFirstRowY + step * static_cast<float>(cursor);
         b.label(view.rows[cursor].name, centre, true, kLabelX, kMaxLabel, cap); // last, so the bracket starts at its end
         if (!open)
@@ -1688,6 +1813,9 @@ namespace kamite::options_overlay
             const float at = kFirstRowY + step * static_cast<float>(view.confirmRow);
             b.value("YES", kValueX, at, view.confirmYes);
             b.value("NO", kValueX + kValueGap, at, !view.confirmYes);
+            b.target(Target::Kind::Yes, view.confirmRow, -1, kValueX - 8.0f, at - 0.5f * step, kValueX + kValueGap - 8.0f, at + 0.5f * step);
+            b.target(Target::Kind::No, view.confirmRow, -1, kValueX + kValueGap - 8.0f, at - 0.5f * step,
+                     kValueX + 2.0f * kValueGap - 8.0f, at + 0.5f * step);
             b.help(view.question);
         }
         else if (open && view.presets)
@@ -1702,8 +1830,10 @@ namespace kamite::options_overlay
     }
 
     void buildHints(float aspect, float fade, const Hint &confirm, const Hint &cancel, std::vector<Pcsx2GsScreenItem> &items,
-                    std::string &strings)
+                    std::string &strings, HintItems *where)
     {
+        if (where)
+            *where = {};
         items.clear();
         strings.clear();
         if (fade <= 0.0f)
@@ -1711,7 +1841,7 @@ namespace kamite::options_overlay
         Builder b{items, strings, Space(std::clamp(aspect, 1.0f, 4.0f)), std::min(fade, 1.0f)};
         b.labelFont = b.add(g_labelFont.data(), g_labelFont.size());
         b.helpFont = b.add(g_helpFont.data(), g_helpFont.size());
-        b.hints(confirm, cancel);
+        b.hints(confirm, cancel, kHintY, where);
     }
 #endif
 #if !defined(KAMITE_HAS_SCREEN_OVERLAY)

@@ -126,7 +126,8 @@
 // keeps it but hides it outside Japanese: func_00125048 tests GameWork +0x56C (language, 0 = Japanese) at 0x1250A8,
 // 0x1251CC, 0x125264 and 0x125338 (the PCSX2 restore patch makes all four read 0). Here they read 0 once it is earned:
 // the game-clear room r022 sets 0x747A28 (GameWork +0x588) |= 0x20000000 when the Kick Me Sign is still on (cCoreSave
-// ckPaper; the same clear gives the KMS jukebox CD), or with F2's "Every roulette reel owned" (DBG_ALL_GOD_REEL).
+// ckPaper; the same clear gives the KMS jukebox CD), or with F2's "Every roulette reel owned" (DBG_ALL_GOD_REEL), or
+// from the start with Gledson999's Uncensor Patch on (mods::uncensorPatch: its own code forces all four to 0).
 // As in Japanese it then joins the roulette without being bought (the first reel list, 0x1250BC), and at Level 3 and
 // DIE a second copy goes on the wheel (0x125338: getGameLevel >= 3 appends 0xB to the third list; Japanese code).
 //
@@ -142,6 +143,7 @@
 #include "kamite/frame_patches.h"
 #include "kamite/function_hooks.h"
 #include "kamite/log.h"
+#include "kamite/mods.h"
 #include "ps2x/iop/iop_host.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ps2_game_menu.h"
@@ -231,12 +233,13 @@ namespace kamite
         template <int Reg>
         void deadPanLanguage(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            const bool earned = (ram32(rdram, kSaveFlags) & kKickMeSignClear) != 0u || (ram32(rdram, kDbgWord2) & 0x2u) != 0u;
+            const bool earned = (ram32(rdram, kSaveFlags) & kKickMeSignClear) != 0u || (ram32(rdram, kDbgWord2) & 0x2u) != 0u ||
+                                mods::uncensorPatch(); // Gledson999's patch reads Japanese here (K, Nov 28: from the start with it)
             SET_GPR_U32(ctx, Reg, earned ? 0u : ram32(rdram, kLanguage));
         }
 
         // The volumes as gains: the player's percent squared (an audio taper: 50 % is about -12 dB).
-        std::atomic<float> g_musicGain{1.0f}, g_voicesGain{1.0f};
+        std::atomic<float> g_musicGain{1.0f}, g_voicesGain{1.0f}, g_effectsGain{1.0f};
         float gainOf(int percent)
         {
             const float v = static_cast<float>(std::clamp(percent, 0, 100)) / 100.0f;
@@ -1709,8 +1712,11 @@ namespace kamite
     {
         g_musicGain.store(gainOf(music), std::memory_order_relaxed);
         g_voicesGain.store(gainOf(voices), std::memory_order_relaxed);
+        g_effectsGain.store(gainOf(effects), std::memory_order_relaxed);
         ps2x::iop::setVoiceGain(gainOf(effects));
     }
+
+    float effectsGain() { return g_effectsGain.load(std::memory_order_relaxed); }
 
     void reapplyStreamVolumes(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {

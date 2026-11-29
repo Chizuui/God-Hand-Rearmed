@@ -22,6 +22,7 @@
 #include "kamite/settings_table.h"
 #include "kamite/version.h"
 #include "ps2_host_gamepads.h"
+#include "ps2_host_cursor.h"
 #include "ps2_host_input.h"
 #include "runtime/ps2_display_options.h"
 #include "runtime/ps2_hotkeys.h"
@@ -2764,7 +2765,7 @@ namespace kamite::launcher
             {"RDown", "Back flip", "Right stick down"},
             {"RLeft", "Sidestep left", "Right stick left"},
             {"RRight", "Sidestep right", "Right stick right"},
-            {"DodgeModifier", "Hold: the move keys dodge", "Dodge modifier", true},
+            {"DodgeModifier", "Hold: dodge moves", "Dodge modifier", true},
         };
         constexpr int kControlRowCount = static_cast<int>(std::size(kControlRows));
         constexpr int kKeyColumns = 2; // Key 1, Key 2 (a third binding in the file is kept as it is)
@@ -4796,6 +4797,20 @@ namespace kamite::launcher
 
         fs::path modsFolder(const State &state) { return state.context->exeDir / "mods"; }
 
+        // Gledson999's Uncensor Patch (K, Nov 28): the Mods tab's "Get Uncensor Patch" opens his romhacking.net page in
+        // the player's browser; it goes in with Install from zip (mod_zip: a zip holding an .xdelta). No download by the
+        // launcher: romhacking.net puts its pages behind a Cloudflare "verify you are human" check (the hack page: HTTP
+        // 403 in a browser) and a fetch failed at every start (K's logs, Nov 28). mods.cpp knows his patch by its sha256.
+        constexpr const char *kUncensorPatchPage = "https://www.romhacking.net/hacks/8942/";
+        // Gone once clicked (K, Nov 29: not to clutter the tab): [Launcher] UncensorLinkUsed.
+        bool uncensorLinkShown(const State &state) { return !state.ini.getBool("Launcher", "UncensorLinkUsed", false); }
+        void openUncensorLink(State &state)
+        {
+            platform::open(fs::path(kUncensorPatchPage));
+            state.ini.setBool("Launcher", "UncensorLinkUsed", true);
+            state.ini.save();
+        }
+
         bool isFresh(const mod_list::Mod &m)
         {
             const std::vector<std::string> &f = g_modsPage.fresh;
@@ -4823,9 +4838,11 @@ namespace kamite::launcher
                 if (now < p.nextCheck)
                     return;
                 p.nextCheck = now + 1.5;
-                if (mod_list::folderNames(modsFolder(state)) == p.folders)
+                if (mod_list::adoptLoose(modsFolder(state)).empty() && mod_list::folderNames(modsFolder(state)) == p.folders)
                     return;
             }
+            else
+                mod_list::adoptLoose(modsFolder(state)); // a .xdelta dropped in mods/: a folder of its own
             p.scanned = true;
             p.nextCheck = now + 1.5;
             p.folders = mod_list::folderNames(modsFolder(state));
@@ -4900,7 +4917,11 @@ namespace kamite::launcher
             if (!m.patches.empty())
                 parts.push_back(countOf(m.patches.size(), "patch file"));
             text += std::string(text.empty() ? "" : "\n\n") +
-                    (parts.empty() ? "No game files, textures or patches in it." : "It replaces " + joinWords(parts) + ".");
+                    (parts.empty() ? (m.xdeltas.empty() ? "No game files, textures or patches in it." : "")
+                                   : "It replaces " + joinWords(parts) + ".");
+            if (!m.xdeltas.empty())
+                text += std::string(parts.empty() ? "" : " ") + (m.xdeltas.size() == 1 ? std::string("A disc patch") : std::to_string(m.xdeltas.size()) + " disc patches") +
+                        " (xdelta): applied to your disc image as the game reads it; the game's code it changes is left out.";
             if (m.hasCharacters)
                 text += " Its characters/ come in a later version of GHR.";
             if (i < p.overrides.size())
@@ -5223,6 +5244,9 @@ namespace kamite::launcher
             if (!input)
                 return;
             const ImVec2 at((b.rightMin.x + b.rightMax.x) * 0.5f, b.rightMax.y - 130.0f * u);
+            if (uncensorLinkShown(state) &&
+                bookStamp(state, b, "##uncensor", "GET UNCENSOR PATCH", ImVec2(at.x, at.y - 70.0f * u), 20.0f * u, 1.0f))
+                openUncensorLink(state);
             if (bookStamp(state, b, "##zip", "INSTALL FROM ZIP", at, 20.0f * u, -1.5f))
                 installModZip(state);
             if (bookStamp(state, b, "##modsfolder", "OPEN MODS FOLDER", ImVec2(at.x, at.y + 70.0f * u), 20.0f * u, 1.0f))
@@ -5233,7 +5257,7 @@ namespace kamite::launcher
             }
         }
 
-        // The plain Options panel's version (when the saloon can't load): a box, Up / Down per mod; the two buttons.
+        // The plain Options panel's version (when the saloon can't load): a box, Up / Down per mod; the three buttons.
         void drawModList(State &state)
         {
             ModsPage &p = g_modsPage;
@@ -5273,6 +5297,12 @@ namespace kamite::launcher
             }
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
+            if (uncensorLinkShown(state))
+            {
+                if (ImGui::Button("Get Uncensor Patch"))
+                    openUncensorLink(state);
+                ImGui::SameLine();
+            }
             if (ImGui::Button("Install from zip..."))
             {
                 const fs::path zip = platform::pickZip(GetWindowHandle());
@@ -6134,8 +6164,11 @@ namespace kamite::launcher
                 bookPresetsRight(state, pg, now, focusedPreset >= 0 ? focusedPreset : std::max(0, now));
             else
             {
-                // the Mods tab: the help stops above its stamps and the line of keys that move a mod
-                state.bookHelpRoom = state.bookTab == kBookModsTab ? (b.rightMax.y - b.rightMin.y) / pg.u - 215.0f : 0.0f;
+                // the Mods tab: the help stops above its stamps (three with the Uncensor link, two once it's used) and the
+                // line of keys that move a mod
+                state.bookHelpRoom = state.bookTab == kBookModsTab
+                                         ? (b.rightMax.y - b.rightMin.y) / pg.u - (uncensorLinkShown(state) ? 285.0f : 215.0f)
+                                         : 0.0f;
                 bookHelpPage(state, pg);
                 if (state.bookTab == kBookModsTab)
                     bookModsRight(state, pg, input && !popup);
@@ -6792,6 +6825,8 @@ namespace kamite::launcher
                 book::endFrame(bookSpace);
             else
                 rlImGuiEnd();
+            // K's hand as the pointer (K, Nov 28: everywhere, the launcher too); ImGui's text and resize pointers stay.
+            ps2_host_cursor::apply(ImGui::GetMouseCursor() == ImGuiMouseCursor_Arrow);
             if (!logoUnder)
             {
                 drawLogo(state);

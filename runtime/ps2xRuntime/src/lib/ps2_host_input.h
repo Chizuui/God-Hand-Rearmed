@@ -51,6 +51,32 @@ namespace ps2_host_input
     // cancel button (Esc cancels too), W / S step it (the d-pad), A / D cycle the target (Target Select's d-pad); the
     // mouse wheel steps it whatever device is in use (a d-pad up / down tap per notch). Any thread.
     void setMenuRoulette(bool open);
+    // Mouse in the game's own menus (K, Nov 28; src/kamite/menu_mouse.cpp): a menu with mouse support calls this each
+    // time its move runs (the game thread); it lapses 100 ms after the last call. While it holds, in the menu layer: a
+    // left click pressed while onItem (the pointer over one of the menu's items) holds the OK button(s) until released,
+    // a right click the cancel button, the wheel steps the d-pad as in the roulette; the mouse buttons' own bindings
+    // are off there. Every menu (the menu layer but the roulette, the F2 menu) has the pointer free, K's hand
+    // (ps2_host_cursor), shown when the mouse is used and hidden when a key or a controller is; back in play the mouse
+    // camera takes the mouse again at once. clickIsOk false (an item whose click is the menu's own action, not the
+    // game's OK): that left click holds no button; the menu sees it in MenuPointer::presses. wheelHere (the pointer on
+    // a part of the menu its own code scrolls): the wheel's notches step no d-pad; the menu sees them in
+    // MenuPointer::wheel.
+    void setMenuPointer(bool onItem, bool clickIsOk = true, bool wheelHere = false);
+    struct MenuPointer
+    {
+        bool active = false;    // setMenuPointer holds and the window has the focus
+        float x = 0.0f, y = 0.0f; // client pixels
+        uint32_t moves = 0;     // counts the samples the mouse moved in (while active)
+        bool leftDown = false;  // the left button, while active
+        uint32_t presses = 0;   // counts the left presses (while active)
+        // The wheel stepped the menu (K, Nov 28: scrolling while the mouse moved jumped between the two): the pointer's
+        // place picks nothing until the wheel has rested 250 ms and the mouse moves, or the left button is pressed.
+        bool held = false;
+        bool shown = false;     // the mouse was the last used (the hand shows): a pointer resting while keys or a
+                                // controller work the menu points at nothing
+        int32_t wheel = 0;      // counts the notches given to the menu (wheelHere): + up, - down
+    };
+    MenuPointer menuPointer(); // any thread
     // A digit key 0-4 pressed while the menu layer was in use (the Techniques screen's direct style picks): 0..4, or
     // -1 for none since the last call. Any thread.
     [[nodiscard]] int takeMenuDigit();

@@ -23,6 +23,10 @@ namespace kamite::mods
     // converted to ADX first (mod_audio.h, cached under <exe>/cache/mod-audio).
     void installFiles();
 
+    // Gledson999's Uncensor Patch is on (its .xdelta applied, known by its hash): its code changes come from GHR
+    // (game_options: Dead Pan on the roulette from the start). After installFiles.
+    bool uncensorPatch();
+
     // The enabled mod (its name) whose file replaces a game file ("em/em06.dat", lower case), or nullptr. For the
     // port's own features on the game's files: they step aside for a modded file (decision 3, until step 3).
     const std::string *replacing(std::string_view path);

@@ -54,7 +54,9 @@ set(KAMITE_HOST_SOURCES
     kamite/style_presets.cpp
     kamite/style_sfx.cpp
     kamite/style_pose.cpp
+    kamite/mot_sample.cpp
     kamite/strafing_tiger.cpp
+    kamite/strafe_motions.cpp
     kamite/buck_breaker.cpp
     kamite/mash_assist.cpp
     kamite/punish_fit.cpp
@@ -64,6 +66,7 @@ set(KAMITE_HOST_SOURCES
     kamite/body_detail_build.cpp
     kamite/olivia_model.cpp
     kamite/olivia_player.cpp
+    kamite/gene_costume.cpp
     kamite/olivia_player_build.cpp
     kamite/jukebox.cpp
     kamite/widescreen.cpp
@@ -80,6 +83,7 @@ set(KAMITE_HOST_SOURCES
     kamite/afs_archive.cpp
     kamite/mod_audio.cpp
     kamite/mods.cpp
+    kamite/vcdiff.cpp
     kamite/modern_controls.cpp
     kamite/near_geometry.cpp
     kamite/render/character_skin.cpp
@@ -100,6 +104,8 @@ set(KAMITE_HOST_SOURCES
     kamite/hotkeys.cpp
     kamite/dev_menu.cpp
     kamite/roulette_bar.cpp
+    kamite/menu_mouse.cpp
+    kamite/menu_screens.cpp
     kamite/radar_glow.cpp
     kamite/tutorial_text.cpp
     kamite/options_overlay.cpp

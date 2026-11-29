@@ -173,6 +173,12 @@ namespace kamite::options_overlay
         const char *art[2] = {nullptr, nullptr};
         const char *word = "";
         float squeeze = 1.0f; // the word narrower than the help's (Button Mapping's Reset over Back)
+        bool lit = false;     // the mouse points at it (the pause menu's; menu_mouse): drawn as a selected row's name
+    };
+    // Where buildHints put each hint (indices into its items, first..last; -1: not there): [0] confirm, [1] cancel.
+    struct HintItems
+    {
+        int first[2] = {-1, -1}, last[2] = {-1, -1};
     };
 
     struct View
@@ -183,6 +189,8 @@ namespace kamite::options_overlay
         const Row *rows = nullptr;
         int rowCount = 0;
         int cursor = 0;
+        int listLit = -1;            // a row the mouse points at (K, Nov 29: hover lights, a click picks): drawn as
+                                     // the selected one's name; -1 none
         int confirmRow = -1;         // a Yes / No beside this row (-1 = none)
         bool confirmYes = false;
         const char *question = "";   // the help box while asking
@@ -197,8 +205,9 @@ namespace kamite::options_overlay
         // load menu words them, in the help text's look, on the list, in pages and while asking Yes / No).
         Hint confirmHint, cancelHint;
         // While a page is open: L1 / R1 beside its title, each with the neighbouring category's name outside it
-        // (K, Nov 13). A side with no neighbour (word "") shows nothing.
+        // (K, Nov 13). A side with no neighbour (word "") shows nothing. lit: the name in the selected row's look.
         Hint prevHint, nextHint;
+        bool resetLit = false; // BUTTON MAPPING / the keyboard page: the mouse points at the Reset hint
         // CONTROLS > BUTTON MAPPING open: the whole picture is that page (title CONTROLS, no list, no L1 / R1).
         const MappingView *mapping = nullptr;
         // The keyboard's page instead (the same frame: title CONTROLS, no list).
@@ -212,6 +221,49 @@ namespace kamite::options_overlay
         int titleDir = 0;
         float titleT = 0.0f;
     };
+    // Where build() put what the mouse can point at (K, Nov 29; options_screen.cpp optionsMouse), in draw order. A
+    // target is a rectangle in fractions of the picture (the screen items' own x / y), or overlay items (first..last:
+    // their drawn boxes, pcsx2gs_get_screen_item_rect) where the renderer measures the text (the hints).
+    struct Target
+    {
+        enum class Kind : uint8_t
+        {
+            ListRow,  // a row of the list (row)
+            PageRow,  // a page's row, the whole band (row: its index in the page's rows)
+            Choice,   // one of the words of a row's choices shown side by side (row, index)
+            Left,     // a < value > row's arrows (row)
+            Right,
+            Slider,   // a slider's bar (row; a / b: the bar's x0 / x1, fractions)
+            Scroll,   // the scroll bar's track (a: the thumb's length as a share of it)
+            Yes,      // the Yes / No beside the row asking
+            No,
+            Confirm,  // the confirm / cancel hints
+            Cancel,
+            Prev,     // L1 / R1 beside an open page's title
+            Next,
+            Reset,    // BUTTON MAPPING's and the keyboard page's Reset hint
+            MapLine,  // a BUTTON MAPPING label (row: its line, MappingView::lines; fixed lines have none)
+            Drum,     // an item of the open drum (index: its item, MappingView::drum)
+            KeysRow,  // a row of the keyboard's page (row)
+            PresetLeft, // the PRESETS carousel's arrows, its name and photo, the Yes / No while it asks
+            PresetRight,
+            PresetFace,
+            PresetYes,
+            PresetNo,
+        };
+        Kind kind = Kind::ListRow;
+        int row = -1, index = -1;
+        float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+        int first = -1, last = -1;
+        float a = 0.0f, b = 0.0f;
+    };
+    struct Targets
+    {
+        std::vector<Target> list;
+    };
+    // The scroll that puts a page's scroll bar thumb nearest t (0 = the top, 1 = as far down as the keys scroll).
+    int pageScrollAt(const Page &page, float t);
+
     // The page sits beside the list from this aspect on (16:10 and wider); narrower, an open page replaces the list.
     inline constexpr float kSplitAspect = 1.595f;
     // How long a title switch (View::titleDir) takes, in seconds.
@@ -235,13 +287,13 @@ namespace kamite::options_overlay
     // two: a band that fits on one line split over two anyway (the presets; K, Nov 28), else left on one (Custom).
     PresetFit fitPresetText(const char *tagline, const char *band, float aspect, bool two = true);
 #if defined(KAMITE_HAS_SCREEN_OVERLAY)
-    void build(const View &view, std::vector<Pcsx2GsScreenItem> &items, std::string &strings);
+    void build(const View &view, std::vector<Pcsx2GsScreenItem> &items, std::string &strings, Targets *targets = nullptr);
     // A line of the help font's text at this cap height (lines), in layout units (calibrated against the renderer).
     float helpTextWidth(const char *text, size_t length, float cap);
     // Black over the whole picture at this strength (0..1): the fade behind an OPTIONS change.
     void appendBlackout(float alpha, std::vector<Pcsx2GsScreenItem> &items);
     // Only the confirm / cancel hints, where the OPTIONS screen has them (the pause menu's, K Nov 26).
     void buildHints(float aspect, float fade, const Hint &confirm, const Hint &cancel, std::vector<Pcsx2GsScreenItem> &items,
-                    std::string &strings);
+                    std::string &strings, HintItems *where = nullptr);
 #endif
 }
