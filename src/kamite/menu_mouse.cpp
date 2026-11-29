@@ -189,6 +189,101 @@ namespace kamite::menu_mouse
         }
     }
 
+    namespace
+    {
+        // The font's draws of up to four message windows (fontBegin's key), each option's glyph extent and the marker.
+        struct FontSet
+        {
+            uint32_t key = 0u, stamp = 0u;
+            Rect option[kFontMaxOptions];
+            bool has[kFontMaxOptions] = {};
+            Rect marker;
+            int markerOption = -1;
+        };
+        FontSet g_fontSets[4];
+        FontSet *g_fontNow = nullptr; // collecting into (nullptr: not)
+        int g_fontOption = -1;
+        uint32_t g_fontStamps = 0u;
+
+        void unite(Rect &r, bool &has, float x0, float x1, float y0, float y1)
+        {
+            if (!has)
+                r = {x0, y0, x1, y1};
+            else
+                r = {std::fmin(r.x0, x0), std::fmin(r.y0, y0), std::fmax(r.x1, x1), std::fmax(r.y1, y1)};
+            has = true;
+        }
+    }
+
+    void fontBegin(uint32_t key)
+    {
+        FontSet *slot = &g_fontSets[0];
+        for (FontSet &s : g_fontSets)
+            if (s.key == key)
+            {
+                slot = &s;
+                break;
+            }
+            else if (s.stamp < slot->stamp)
+                slot = &s;
+        *slot = {};
+        slot->key = key;
+        slot->stamp = ++g_fontStamps;
+        g_fontNow = slot;
+        g_fontOption = -1;
+    }
+
+    void fontPass() { g_fontOption = -1; }
+
+    void fontOption(int option) { g_fontOption = g_fontNow && option >= 0 && option < kFontMaxOptions ? option : -1; }
+
+    void fontEnd()
+    {
+        g_fontNow = nullptr;
+        g_fontOption = -1;
+    }
+
+    void onFont(uint32_t caller, float x0, float x1, float y0, float y1)
+    {
+        if (!g_fontNow || g_fontOption < 0 || !std::isfinite(x0) || !std::isfinite(x1) || !std::isfinite(y0) || !std::isfinite(y1))
+            return;
+        if (caller == kFontGlyphCaller)
+            unite(g_fontNow->option[g_fontOption], g_fontNow->has[g_fontOption], x0, x1, y0, y1);
+        else if (caller == kFontMarkerCaller)
+        {
+            bool has = g_fontNow->markerOption == g_fontOption;
+            unite(g_fontNow->marker, has, x0, x1, y0, y1);
+            g_fontNow->markerOption = g_fontOption;
+        }
+    }
+
+    int fontOptions(uint32_t key, Rect *out, bool *present, int max)
+    {
+        const FontSet *set = nullptr;
+        for (const FontSet &s : g_fontSets)
+            if (s.key == key && key != 0u)
+                set = &s;
+        if (!set)
+            return 0;
+        const int n = std::min(max, kFontMaxOptions);
+        const int m = set->markerOption;
+        const bool marker = m >= 0 && m < kFontMaxOptions && set->has[m];
+        for (int i = 0; i < n; ++i)
+        {
+            present[i] = set->has[i];
+            if (!present[i])
+                continue;
+            out[i] = set->option[i];
+            if (marker) // the marker's place beside this option, as it sits beside the selected one
+            {
+                const float dx = set->option[i].x0 - set->option[m].x0, dy = set->option[i].y0 - set->option[m].y0;
+                out[i] = {std::fmin(out[i].x0, set->marker.x0 + dx), std::fmin(out[i].y0, set->marker.y0 + dy),
+                          std::fmax(out[i].x1, set->marker.x1 + dx), std::fmax(out[i].y1, set->marker.y1 + dy)};
+            }
+        }
+        return n;
+    }
+
     bool drawn(uint32_t entry, Rect &relative, bool now)
     {
         for (int i = 0; i < g_watchCount; ++i)

@@ -45,22 +45,26 @@ namespace kamite::menu_screens
         bool valid(uint32_t a, uint32_t bytes = 4u) { return a >= 0x100000u && a + bytes <= PS2_RDRAM_SIZE; }
 
         // A guest function run to its end on a copy of the registers (as options_screen.cpp's).
-        void sound(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint16_t id)
+        void guestCall(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t address, const uint32_t *args, int count)
         {
-            if (!runtime || !runtime->hasFunction(kSePlay))
+            if (!runtime || !runtime->hasFunction(address))
                 return;
-            PS2Runtime::RecompiledFunction fn = runtime->lookupFunction(kSePlay);
+            PS2Runtime::RecompiledFunction fn = runtime->lookupFunction(address);
             if (!fn)
                 return;
             const R5900Context saved = *ctx;
-            const uint32_t args[] = {kSeManager, 0u, id, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u};
-            for (int i = 0; i < 7; ++i)
+            for (int i = 0; i < count; ++i)
                 SET_GPR_U32(ctx, 4 + i, args[i]);
-            ctx->pc = kSePlay;
+            ctx->pc = address;
             runtime->eeScheduler().beginHostCall();
             fn(rdram, ctx, runtime);
             runtime->eeScheduler().endHostCall();
             *ctx = saved;
+        }
+        void sound(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint16_t id)
+        {
+            const uint32_t args[] = {kSeManager, 0u, id, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u};
+            guestCall(rdram, ctx, runtime, kSePlay, args, 7);
         }
 
         // A screen's click item acts with the call's registers (its sound).
@@ -1112,6 +1116,111 @@ namespace kamite::menu_screens
             sound(rdram, ctx, runtime, kSeMcMove);
         }
 
+        // Dialog boxes (cMessageWin; K, Nov 29: a click advances the text, choices hover-select; claude/menu-mouse.md
+        // "Dialog boxes"). Every window shares the font drawer 0x5E7510: its draw func_002B1C80 (a0 = the window) draws
+        // the text with cMessDrawFont_draw (0x2AF728) once or twice (the second when +0xA4 != 2); each option starts with
+        // a 0xA8 code, whose handler func_002B00A0 (a0 = the drawer, its code at *(+0x64), the option in code[1]) draws
+        // the marker at the selected one (+0x54). The window's move func_002B2438 runs state +0xC: 3 func_002B3D70 waits
+        // for OK at a page's end, 4 func_002B3EC8 a row of choices (left / right, clamped to 0..count - 1), 5
+        // func_002B4028 a column (up / down, wrapping); the choice +0x94 (halfword), count +0x96; their sound
+        // cSnd_SeCallGlobal(window, 0, 0x15F, 0). The wait takes no pad while GameWork +0x5E4 (0x747A84) bit 4 is set,
+        // the row while its bit 27 is; the column always does.
+        constexpr uint32_t kFontDrawer = 0x005E7510u;
+        constexpr uint32_t kSeGlobal = 0x002B46F0u;
+        uint32_t g_dlgDrawn = 0u; // the window being drawn (its font draws are collected)
+        int g_dlgPasses = 0;      // its font draws so far
+        int g_dlgWheel = 0;
+        uint32_t g_dlgWheelWindow = 0u;
+        void onDialogDraw(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            if (!g_ram)
+                return;
+            g_dlgDrawn = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            g_dlgPasses = 0;
+            menu_mouse::fontBegin(g_dlgDrawn);
+        }
+        void onFontDraw(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            if (g_dlgDrawn && (GPR_U32(ctx, 4) & PS2_RAM_MASK) == kFontDrawer && g_dlgPasses < 2)
+            {
+                ++g_dlgPasses;
+                menu_mouse::fontPass();
+                return;
+            }
+            g_dlgDrawn = 0u; // another draw has the font now
+            menu_mouse::fontEnd();
+        }
+        void onFontMarker(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t drawer = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !g_dlgDrawn || drawer != kFontDrawer)
+                return;
+            const uint32_t code = rd32(drawer + 0x64u) & PS2_RAM_MASK;
+            if (!valid(code))
+                return;
+            uint16_t option;
+            std::memcpy(&option, at(code + 2u), 2);
+            menu_mouse::fontOption(option);
+        }
+        bool staBit(uint32_t bit) { return (rd32(0x007474A0u + 0x5E4u) & bit) != 0u; }
+        // A page's end (state 3): a left click anywhere is OK (the whole screen one item).
+        void onDialogWait(uint8_t *rdram, R5900Context *, PS2Runtime *)
+        {
+            if (!g_ram)
+                return;
+            const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+            menu_mouse::hover(rdram, &everywhere, staBit(0x10u) ? 0 : 1);
+        }
+        void dialogChoice(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, bool column)
+        {
+            const uint32_t window = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(window, 0xB4u))
+                return;
+            menu_mouse::fontEnd(); // the window's last draw is complete
+            g_dlgDrawn = 0u;
+            if (g_dlgWheelWindow != window)
+                g_dlgWheel = 0;
+            g_dlgWheelWindow = window;
+            int16_t choice, count;
+            std::memcpy(&choice, at(window + 0x94u), 2);
+            std::memcpy(&count, at(window + 0x96u), 2);
+            menu_mouse::Rect found[menu_mouse::kFontMaxOptions], rects[menu_mouse::kFontMaxOptions];
+            bool present[menu_mouse::kFontMaxOptions] = {};
+            int values[menu_mouse::kFontMaxOptions];
+            const bool off = !column && staBit(0x08000000u);
+            const int options = off || count <= 0 ? 0 : menu_mouse::fontOptions(window, found, present, count);
+            int n = 0;
+            for (int i = 0; i < options; ++i)
+                if (present[i])
+                {
+                    rects[n] = found[i];
+                    values[n++] = i;
+                }
+            const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, nullptr, n > 0 ? &everywhere : nullptr);
+            if (!h.active)
+                g_dlgWheel = 0;
+            g_dlgWheel = std::clamp(g_dlgWheel - h.wheel, -3, 3); // a notch up = back one
+            int next = choice;
+            if (h.item >= 0 && h.take)
+                next = values[h.item];
+            else if (g_dlgWheel != 0 && count > 0)
+            {
+                const int step = g_dlgWheel > 0 ? 1 : -1;
+                g_dlgWheel -= step;
+                next = choice + step;
+                next = column ? (next + count) % count : std::clamp(next, 0, count - 1); // as the game's own moves
+            }
+            if (next == choice || next < 0 || next >= count)
+                return;
+            const int16_t v = static_cast<int16_t>(next);
+            std::memcpy(at(window + 0x94u), &v, 2);
+            const uint32_t args[] = {window, 0u, kSeMove, 0u};
+            guestCall(rdram, ctx, runtime, kSeGlobal, args, 4);
+        }
+        void onDialogRow(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { dialogChoice(rdram, ctx, runtime, false); }
+        void onDialogColumn(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { dialogChoice(rdram, ctx, runtime, true); }
+
         // cIDBase_move on the title's layout: the pointed item's light (the glow alphas TitleID has just set swapped).
         bool titleLightAt(uint32_t layout)
         {
@@ -1181,6 +1290,13 @@ namespace kamite::menu_screens
             KM_WARN(Input, "menu mouse: func_001FC170 not observed (list first stays open after a move goes in)");
         // Room-DLL screens (recomp/modules/*.toml hooks, flag menu_mouse: always on; the hooks do nothing while a case
         // records or replays, menu_mouse::hover).
+        // Dialog boxes (cMessageWin): the window's draw, the font's draws and option markers, the three input states.
+        const std::pair<uint32_t, EntryObserver> dialog[] = {
+            {0x002B1C80u, &onDialogDraw}, {0x002AF728u, &onFontDraw},     {0x002B00A0u, &onFontMarker},
+            {0x002B3D70u, &onDialogWait}, {0x002B3EC8u, &onDialogRow},    {0x002B4028u, &onDialogColumn}};
+        for (const auto &[address, fn] : dialog)
+            if (!FunctionHooks::instance().observeEntry(address, "dialog box (menu mouse)", fn))
+                KM_WARN(Input, "menu mouse: dialog function 0x" << std::hex << address << " not observed");
         ps2xRegisterHostHook("km_menu_title_press", &onTitlePress);
         ps2xRegisterHostHook("km_menu_title_modes", &onTitleModes);
         ps2xRegisterHostHook("km_menu_title_difficulty", &onTitleDifficulty);

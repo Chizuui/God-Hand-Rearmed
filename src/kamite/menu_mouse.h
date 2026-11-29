@@ -55,4 +55,20 @@ namespace kamite::menu_mouse
     void watch(const uint32_t *entries, int count);
     void onDraw(const uint8_t *rdram, uint32_t entry, float x0, float x1, float y0, float y1);
     bool drawn(uint32_t entry, Rect &relative, bool now = false);
+
+    // A message window's choices, where the font draws them (game thread; menu_screens.cpp's dialog boxes): fontBegin(key)
+    // as the window's draw starts (its options' extents start over), fontPass() as each of its font draws starts,
+    // fontOption(n) at each option's marker code (the glyphs after it are option n's), fontEnd() when another draw takes
+    // the font. hud_layout reports every 2D draw's final extent (onFont: the font's glyphs, caller kFontGlyphCaller, and
+    // the selected option's marker, kFontMarkerCaller). fontOptions(key): each option's glyphs with the marker's place
+    // beside them (the marker's offset from the selected option's glyphs, given every option), for the last draw of key.
+    inline constexpr uint32_t kFontGlyphCaller = 0x002AFE50u;  // cMessDrawFont_draw's glyph call (func_002A53A8)
+    inline constexpr uint32_t kFontMarkerCaller = 0x002B01F8u; // func_002B00A0's marker (Gp_draw_polyFT4)
+    inline constexpr int kFontMaxOptions = 8;
+    void fontBegin(uint32_t key);
+    void fontPass();
+    void fontOption(int option);
+    void fontEnd();
+    void onFont(uint32_t caller, float x0, float x1, float y0, float y1);
+    int fontOptions(uint32_t key, Rect *out, bool *present, int max);
 }
