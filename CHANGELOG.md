@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## November 29, 2026
 
+- Mouse at the Poker table: the bet buttons, the cards (a click holds / lets go a card) and Draw, the two-choice panels; a click moves on the intro and the waits OK skips.
 - Busta-Chan Jive: K's new windows (a wall in r100, two walls in r200); the r100 and r200 walls that took a whole-wall jump now take it only through their windows.
 - Mouse on the load screen opened from the title (the title's menu, still running under it, took the mouse back every frame).
 - Mouse: a click moves on the costume seller's "You have marvelous taste." and Blackjack's results (Win, Lose, Push, Blackjack, Five Card); the pause menu's L1 / R1 badges can be clicked.

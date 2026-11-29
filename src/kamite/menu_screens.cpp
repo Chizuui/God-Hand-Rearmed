@@ -1771,6 +1771,247 @@ namespace kamite::menu_screens
         }
     }
 
+    // Poker (claude/menu-mouse.md "Poker"). Poker_Main (0x1D7378, self in a0) runs the state byte +0x3024 from the
+    // table 0x3BE000, its sub-step byte +0x3025; flags +0x3020 (bit 1: Select's rules page), bet +0x3034, its most
+    // +0x3030; 77 CustomIDWorks at +0x60 (0x7C each, the entry at a work's +4); the panel at +0x25B0 (17 works at its
+    // +0x60). The input states:
+    //   1-4 the bet grid (the cursor the state; left / right and up / down each one move, both ways alike): 1 ADD BET
+    //     (works 3-5) over 2 MAX BET (6-8), 3 DEAL (9-11) over 4 the bottom one (12-14). 1: L/R bet ? 3 : 4, U/D 2;
+    //     2: L/R 4, U/D 1; 3: L/R 1 while bet < most, U/D 4; 4: L/R 2 while bet < most, U/D bet ? 3 : 1. OK 100 more...
+    //   6 the cards: sub-step 1 the cursor +0x303C 0..4 (R +1 / L -1 wrapping, D to sub-step 2, OK holds / lets go the
+    //     card), 2 DRAW (works 9-11; U back to 1, OK draws). The cards: works 47 + i (at the table 0x42B628's x 63 / 159
+    //     / 255 / 352 / 448), their hold labels 52 + 2i, 53 + 2i (y 283).
+    //   9, 17, 19 the panel's two choices: +0x3040, left / right toggle it (func_001DF7D0 puts the hand, work 8, at
+    //     local x -97 / -79 for 1 and +25 / +18 for 0): 1 = the left text (panel work 9), 0 = the right one (10).
+    //     OK / cancel also skip their waits (0x1DA0C0, 0x1DAFB8, 0x1DB350, 0x1DB8C4): with neither text drawn a click
+    //     anywhere is OK.
+    //   10 the intro: OK / cancel skip (0x1DA1F8): a click anywhere is OK.
+    //   14 the panel's other two: +0x3040, left / right toggle it; 0 pulses panel work 2 (func_001DF048, the left pair
+    //     2 / 3 at x 177), 1 work 4 (func_001DF0F0, the right pair 4 / 5 at x 338).
+    // As Blackjack's: pointing walks the cursor there with the game's presses, a click is OK there.
+    namespace
+    {
+        constexpr uint32_t kPkState = 0x3024u, kPkStep = 0x3025u, kPkFlags = 0x3020u, kPkBet = 0x3034u, kPkMost = 0x3030u;
+        constexpr uint32_t kPkCursor = 0x303Cu, kPkSel = 0x3040u, kPkPanel = 0x25B0u;
+        enum PkKey { kPkSide, kPkVertical };
+        int pkGridNext(int state, int key, int bet, int most)
+        {
+            switch (state)
+            {
+            case 1: return key == kPkSide ? (bet ? 3 : 4) : 2;
+            case 2: return key == kPkSide ? 4 : 1;
+            case 3: return key == kPkVertical ? 4 : bet < most ? 1 : -1;
+            case 4: return key == kPkVertical ? (bet ? 3 : 1) : bet < most ? 2 : -1;
+            default: return -1;
+            }
+        }
+        int pkGridFirstKey(int from, int to, int bet, int most)
+        {
+            if (from == to)
+                return -1;
+            for (int k = 0; k < 2; ++k)
+                if (pkGridNext(from, k, bet, most) == to)
+                    return k;
+            for (int k = 0; k < 2; ++k) // two moves at most in a 2 x 2 grid
+            {
+                const int mid = pkGridNext(from, k, bet, most);
+                if (mid > 0)
+                    for (int k2 = 0; k2 < 2; ++k2)
+                        if (pkGridNext(mid, k2, bet, most) == to)
+                            return k;
+            }
+            return -1;
+        }
+        uint32_t pkWorkEntry(uint32_t base, int work)
+        {
+            const uint32_t e = rd32(base + 0x60u + 0x7Cu * static_cast<uint32_t>(work) + 4u) & PS2_RAM_MASK;
+            return valid(e, ent::kSize) ? e : 0u;
+        }
+        // The drawn extent (this frame) of a group of works' entries.
+        bool pkGroupRect(uint32_t base, const int *works, int count, menu_mouse::Rect &out)
+        {
+            menu_mouse::Rect r{1e9f, 1e9f, -1e9f, -1e9f};
+            bool any = false;
+            for (int i = 0; i < count; ++i)
+            {
+                const uint32_t e = pkWorkEntry(base, works[i]);
+                menu_mouse::Rect rel;
+                if (!e || !menu_mouse::drawn(e, rel, true))
+                    continue;
+                const float dx = rdf(e + ent::kDrawX), dy = rdf(e + ent::kDrawY);
+                if (!std::isfinite(dx) || !std::isfinite(dy))
+                    continue;
+                r = {std::fmin(r.x0, dx + rel.x0), std::fmin(r.y0, dy + rel.y0), std::fmax(r.x1, dx + rel.x1), std::fmax(r.y1, dy + rel.y1)};
+                any = true;
+            }
+            out = r;
+            return any;
+        }
+        int g_pkTarget = -1; // where the pointer asked to go (the state's own numbering below)
+        bool g_pkOkThere = false;
+        uint32_t g_pkState = 0u; // the state the target belongs to
+        void pkPress(uint64_t repBits, bool ok)
+        {
+            uint64_t rep, trg;
+            std::memcpy(&rep, at(kRep), sizeof(rep));
+            std::memcpy(&trg, at(kTrg), sizeof(trg));
+            if (ok)
+                trg = kCmdOk, rep = 0u; // OK alone, as its press
+            else
+            {
+                rep = (rep & ~((1ull << 24) | (1ull << 25) | (1ull << 26) | (1ull << 27))) | repBits;
+                trg &= ~(kCmdOk | (kCmdOk << 1)); // no OK / cancel on the way
+            }
+            std::memcpy(at(kRep), &rep, sizeof(rep));
+            std::memcpy(at(kTrg), &trg, sizeof(trg));
+        }
+        void onPoker(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, kPkPanel + 0x60u + 0x7Cu * 17u))
+                return;
+            const uint8_t state = *at(self + kPkState), step = *at(self + kPkStep);
+            const uint32_t panel = self + kPkPanel;
+            const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+            if (g_pkState != state)
+                g_pkTarget = -1, g_pkOkThere = false;
+            g_pkState = state;
+            if ((rd32(self + kPkFlags) & 2u) != 0u)
+            {
+                g_pkTarget = -1, g_pkOkThere = false;
+                return; // the rules page
+            }
+            if (state == 10u)
+            {
+                menu_mouse::hover(rdram, &everywhere, 1);
+                return;
+            }
+            // The items of this state: rects, the place each stands for, and where the cursor is now.
+            menu_mouse::Rect rects[6];
+            int places[6];
+            int n = 0, now = -1;
+            uint32_t watched[24];
+            int w = 0;
+            const auto watch = [&](uint32_t base, const int *works, int count)
+            {
+                for (int i = 0; i < count && w < 24; ++i)
+                    if (const uint32_t e = pkWorkEntry(base, works[i]))
+                        watched[w++] = e;
+            };
+            const int bet = static_cast<int32_t>(rd32(self + kPkBet)), most = static_cast<int32_t>(rd32(self + kPkMost));
+            static constexpr int kGrid[4][3] = {{3, 4, 5}, {6, 7, 8}, {9, 10, 11}, {12, 13, 14}};
+            static constexpr int kDraw[3] = {9, 10, 11};
+            static constexpr int kPanelPairs[2][2] = {{2, 3}, {4, 5}};
+            static constexpr int kPanelTexts[2] = {9, 10};
+            if (state >= 1u && state <= 4u)
+            {
+                for (int b = 0; b < 4; ++b)
+                    watch(self, kGrid[b], 3);
+                menu_mouse::watch(watched, w);
+                now = state;
+                for (int b = 0; b < 4; ++b)
+                    if ((b + 1 == state || pkGridFirstKey(state, b + 1, bet, most) >= 0) && pkGroupRect(self, kGrid[b], 3, rects[n]))
+                        places[n++] = b + 1;
+            }
+            else if (state == 6u && (step == 1u || step == 2u))
+            {
+                for (int c = 0; c < 5; ++c)
+                {
+                    const int works[3] = {47 + c, 52 + 2 * c, 53 + 2 * c};
+                    watch(self, works, 3);
+                }
+                watch(self, kDraw, 3);
+                menu_mouse::watch(watched, w);
+                now = step == 2u ? 5 : static_cast<int32_t>(rd32(self + kPkCursor));
+                for (int c = 0; c < 5; ++c)
+                {
+                    const int works[3] = {47 + c, 52 + 2 * c, 53 + 2 * c};
+                    if (pkGroupRect(self, works, 3, rects[n]))
+                        places[n++] = c;
+                }
+                if (pkGroupRect(self, kDraw, 3, rects[n]))
+                    places[n++] = 5;
+            }
+            else if (state == 9u || state == 17u || state == 19u || state == 14u)
+            {
+                const bool pairs = state == 14u;
+                if (pairs)
+                    watch(panel, &kPanelPairs[0][0], 4);
+                else
+                    watch(panel, kPanelTexts, 2);
+                menu_mouse::watch(watched, w);
+                now = static_cast<int32_t>(rd32(self + kPkSel));
+                for (int o = 0; o < 2; ++o)
+                {
+                    // 9 / 17 / 19: the left text is 1, the right one 0; 14: the left pair 0, the right one 1.
+                    const bool drawnNow = pairs ? pkGroupRect(panel, kPanelPairs[o], 2, rects[n]) : pkGroupRect(panel, &kPanelTexts[o], 1, rects[n]);
+                    if (drawnNow)
+                        places[n++] = pairs ? o : 1 - o;
+                }
+                if (n == 0 && !pairs)
+                {
+                    g_pkTarget = -1, g_pkOkThere = false;
+                    menu_mouse::hover(rdram, &everywhere, 1); // a wait OK / cancel skips
+                    return;
+                }
+            }
+            else
+            {
+                g_pkTarget = -1, g_pkOkThere = false;
+                return; // dealing, scoring...: hands off the mouse
+            }
+            bool clicks[6];
+            std::fill(std::begin(clicks), std::end(clicks), true);
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, clicks);
+            if (!h.active)
+            {
+                g_pkTarget = -1, g_pkOkThere = false;
+                return;
+            }
+            if (h.item < 0 || !h.pointing)
+            {
+                if (!g_pkOkThere)
+                    g_pkTarget = -1;
+            }
+            else if (h.moved)
+                g_pkTarget = places[h.item];
+            if (h.item >= 0 && h.click)
+                g_pkTarget = places[h.item], g_pkOkThere = true;
+            if (g_pkTarget < 0)
+                return;
+            if (g_pkTarget == now)
+            {
+                g_pkTarget = -1;
+                if (std::exchange(g_pkOkThere, false))
+                    pkPress(0u, true);
+                return;
+            }
+            uint64_t bits = 0u;
+            if (state >= 1u && state <= 4u)
+            {
+                const int key = pkGridFirstKey(now, g_pkTarget, bet, most);
+                bits = key == kPkSide ? (1ull << 26) : key == kPkVertical ? (1ull << 25) : 0u;
+            }
+            else if (state == 6u)
+            {
+                if (g_pkTarget == 5)
+                    bits = 1ull << 25; // down to DRAW
+                else if (now == 5)
+                    bits = 1ull << 24; // up to the cards
+                else
+                    bits = ((g_pkTarget - now + 5) % 5) <= 2 ? (1ull << 26) : (1ull << 27);
+            }
+            else
+                bits = 1ull << 26; // the two choices: either side toggles
+            if (bits == 0u)
+            {
+                g_pkTarget = -1, g_pkOkThere = false;
+                return;
+            }
+            pkPress(bits, false);
+        }
+    }
+
     namespace
     {
         // cIDBase_move (0x2AAA40, $a0 = the layout): the light on its screen's own layout, or the shop's marker back.
@@ -1835,6 +2076,8 @@ namespace kamite::menu_screens
             KM_WARN(Input, "menu mouse: cIDBase_move not observed (no lights on pointed click items)");
         if (!FunctionHooks::instance().observeEntry(0x001D1208u, "BlackJack_Main (menu mouse)", &onBlackjack))
             KM_WARN(Input, "menu mouse: BlackJack_Main not observed (no mouse at the Blackjack table)");
+        if (!FunctionHooks::instance().observeEntry(0x001D7378u, "Poker_Main (menu mouse)", &onPoker))
+            KM_WARN(Input, "menu mouse: Poker_Main not observed (no mouse at the Poker table)");
         if (!FunctionHooks::instance().observeEntry(0x001FC170u, "roulette slot set (menu mouse: list first)", &onSlotSet))
             KM_WARN(Input, "menu mouse: func_001FC170 not observed (list first stays open after a move goes in)");
         // Room-DLL screens (recomp/modules/*.toml hooks, flag menu_mouse: always on; the hooks do nothing while a case
