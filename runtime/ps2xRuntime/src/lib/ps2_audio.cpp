@@ -935,6 +935,16 @@ bool ps2x::timecontrol::muted()
     return g_audioMuted.load(std::memory_order_relaxed);
 }
 
+void ps2x::audio::setFastForwardQuiet(bool on)
+{
+#if !defined(PLATFORM_VITA)
+    if (IsAudioDeviceReady())
+        SetMasterVolume(on || g_audioMuted.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+#else
+    (void)on;
+#endif
+}
+
 void ps2x::audio::setProLogicDecode(bool on)
 {
     g_proLogicWanted.store(on, std::memory_order_relaxed);

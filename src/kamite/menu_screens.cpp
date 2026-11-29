@@ -12,14 +12,17 @@
 #include "kamite/options_screen.h"
 #include "kamite/style_presets.h"
 #include "kamite/test_mode.h"
+#include "kamite/hud_layout.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_memory.h" // PS2_RAM_MASK
+#include "runtime/ps2_time_control.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -817,12 +820,9 @@ namespace kamite::menu_screens
             t.recorded = true;
         }
         // A line's clickable place: its overlay items' drawn boxes (the last send's).
-        bool techHintRect(const uint8_t *rdram, int hint, menu_mouse::Rect &out)
+        bool overlayItemsRect(const uint8_t *rdram, std::pair<int, int> range, menu_mouse::Rect &out)
         {
-            const TechHints &t = g_tech;
-            if (hint < 0 || hint >= static_cast<int>(t.where.size()))
-                return false;
-            const auto [first, last] = t.where[static_cast<size_t>(hint)];
+            const auto [first, last] = range;
             float box[4] = {1e9f, 1e9f, -1e9f, -1e9f};
             bool any = false;
             for (int i = first; first >= 0 && i <= last; ++i)
@@ -835,6 +835,13 @@ namespace kamite::menu_screens
                 any = true;
             }
             return any && menu_mouse::fromWindow(rdram, box, out);
+        }
+        bool techHintRect(const uint8_t *rdram, int hint, menu_mouse::Rect &out)
+        {
+            const TechHints &t = g_tech;
+            if (hint < 0 || hint >= static_cast<int>(t.where.size()))
+                return false;
+            return overlayItemsRect(rdram, t.where[static_cast<size_t>(hint)], out);
         }
         const Screen kScreens[] = {
             {"stage-clear map", kMapMove, &mapActive, 0x130u, 2, 4, {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}, 0u,
@@ -2189,6 +2196,357 @@ namespace kamite::menu_screens
         }
     }
 
+    // The dog race, "CHIHUAHUA RACE" (claude/menu-mouse.md "Dog race"; K's F6 dumps of Nov 29 at 368.9 / 405.0 /
+    // 454.0 s). Its dispatch func_001EA1A8 (self in a0, every frame the race task runs) runs the state +0x4 from the
+    // table 0x3BE528: 0 func_001EA1F8 (the pick and the bet), 1 func_001EA830 (the race), 2 func_001EB030 (the
+    // results), 3 the fade out. State 0's sub-step +0x8 (table 0x42BCC0): 2 the pick: repeat-word up / down (24 / 25)
+    // move the cursor +0x1B4 over the five dogs (wrapping), OK (trigger 28) picks it (sub-step 4), cancel (29) leaves;
+    // 4 the bet: repeat up / down add / take back 500 gold (+0x1B8, up to +0x1BC), OK starts the race with a bet in,
+    // cancel gives the bet back (sub-step 2). The race's sub-step 3 (table 0x42BCE0) is the running, after the 3-2-1.
+    // The results read OK | cancel on the trigger word (0x1EB4E8, 0x1EB5A0).
+    // The screen (self + 0x210: layout at +0x10, 45 works at +0x60 + 0x7C i, work i = entry i): row r's ball is work
+    // 5 - r, its name 9 + r, its odds 14 + 3r .. 16 + 3r; the bet's up arrow 34, its down arrow 35 (drawn with a bet in);
+    // the bottom text work 30 (shadow 44), message 0x101B "PLACE YOUR BET / [x][o]BEGIN RACE   [tri]CANCEL" (r000.dat's
+    // message bank; the pick's 0x101A has no buttons).
+    // K's picks (Nov 29): the dogs and the arrows take the mouse; the bet's hints ours and clickable, as the Techniques
+    // screen's; a Fast Forward hint while the race runs (bottom right), the OK button or the left button held.
+    namespace
+    {
+        constexpr uint32_t kDrState = 0x4u, kDrStep = 0x8u, kDrUi = 0x210u, kDrCursor = 0x1B4u;
+        constexpr int kDrRows = 5, kDrUp = 34, kDrDown = 35, kDrText = 30, kDrShadow = 44;
+        constexpr uint16_t kDrNewline = 0xA001u;
+        constexpr float kDrLineTwo = 30.0f; // the text's second line starts this far below its draw y (dumps: 35.5)
+        constexpr uint32_t kFastForward = 4u;
+        int g_drTarget = -1; // the dog the pointer asked for (the pick)
+        bool g_drOkThere = false;
+        int g_drArrow = -1; // the bet's arrow held (0 up, 1 down) and when it next steps
+        std::chrono::steady_clock::time_point g_drArrowNext;
+        // The bet's hints, ours: the game's second line decoded (icons and words) and placed where it draws them.
+        struct DrHints
+        {
+            options_overlay::LineHint hints[2];
+            std::string text[2][options_overlay::LineHint::kParts], art[2][options_overlay::LineHint::kParts];
+            uint64_t press[2] = {}; // each hint's trigger word bit, 0 = not clickable
+            int count = 0, lit = -1, frames = 0;
+            std::vector<std::pair<int, int>> where;
+        };
+        DrHints g_dr;
+
+        // Message id's halfwords up to its end (0x8001), as cMessage_getMessageAddr finds it (hintParts' way).
+        bool drMessage(uint16_t id, std::vector<uint16_t> &out)
+        {
+            out.clear();
+            const uint32_t holder = rd32(kHolderPtr);
+            if (!valid(holder, 0x40u))
+                return false;
+            const uint32_t bank = rd32(holder + 4u * (id >> 12)) & PS2_RAM_MASK;
+            if (!valid(bank, 0x100u))
+                return false;
+            const uint32_t text = bank + rd32(bank + 8u * (id & 0xFFFu) + 4u);
+            for (uint32_t a = text; valid(a, 2u) && a < text + 2u * 128u;)
+            {
+                uint16_t c;
+                std::memcpy(&c, at(a), 2);
+                if (c == 0x8001u)
+                    return true;
+                out.push_back(c);
+                a += c >= 0x8000u ? 2u * std::max(1u, static_cast<uint32_t>(c & 0xFu)) : 2u;
+            }
+            return false;
+        }
+        char drChar(uint16_t c)
+        {
+            if (c >= 0x40u && c < 0x5Au)
+                return static_cast<char>('A' + (c - 0x40u));
+            if (c >= 0x5Au && c < 0x74u)
+                return static_cast<char>('a' + (c - 0x5Au));
+            if (c >= 0x36u && c < 0x40u)
+                return static_cast<char>('0' + (c - 0x36u));
+            switch (c)
+            {
+            case 0x10u: case 0x35u: return ' ';
+            case 0x21u: return '.';
+            case 0x23u: return '!';
+            default: return 0;
+            }
+        }
+        // The hints from the text's second line: a hint starts at each run of icons; placed at its first icon's draw
+        // (the glyph draws of the last frame: one per halfword, icons too). False: not ready (nothing to send).
+        bool drHintsBuild(uint32_t text)
+        {
+            DrHints &d = g_dr;
+            d.count = 0;
+            uint16_t id;
+            std::memcpy(&id, at(text + ent::kMsg), 2);
+            std::vector<uint16_t> m;
+            if (id == 0xFFFFu || !drMessage(id, m))
+                return false;
+            size_t newline = m.size(), drawsBefore = 0u;
+            for (size_t i = 0; i < m.size(); ++i)
+            {
+                if (m[i] == kDrNewline)
+                {
+                    newline = i;
+                    break;
+                }
+                if (m[i] < 0x8000u)
+                    ++drawsBefore;
+            }
+            if (newline == m.size())
+                return false;
+            const std::vector<menu_mouse::Rect> &draws = menu_mouse::glyphs();
+            size_t draw = drawsBefore;
+            bool lastIcon = false;
+            int part = 0;
+            std::string word;
+            const auto flush = [&]() {
+                while (!word.empty() && word.back() == ' ')
+                    word.pop_back();
+                if (!word.empty() && d.count > 0 && part < options_overlay::LineHint::kParts)
+                {
+                    d.text[d.count - 1][part] = word;
+                    d.art[d.count - 1][part++].clear();
+                }
+                word.clear();
+            };
+            for (size_t i = newline + 1u; i < m.size(); ++i)
+            {
+                const uint16_t c = m[i];
+                if (c >= 0x8000u)
+                    continue;
+                const size_t here = draw++;
+                if (c <= 13u)
+                {
+                    if (!lastIcon) // a new hint
+                    {
+                        flush();
+                        if (d.count == 2 || here >= draws.size())
+                            return false;
+                        options_overlay::LineHint &h = d.hints[d.count];
+                        h.x = draws[here].x0;
+                        h.y = 0.5f * (draws[here].y0 + draws[here].y1);
+                        for (int p = 0; p < options_overlay::LineHint::kParts; ++p)
+                            d.text[d.count][p].clear(), d.art[d.count][p].clear();
+                        ++d.count;
+                        part = 0;
+                    }
+                    lastIcon = true;
+                    if (part < options_overlay::LineHint::kParts)
+                    {
+                        d.art[d.count - 1][part] = button_prompts::menuIconArt(c);
+                        d.text[d.count - 1][part++].clear();
+                    }
+                    continue;
+                }
+                lastIcon = false;
+                if (const char ch = drChar(c); ch && !(ch == ' ' && word.empty()))
+                    word.push_back(ch);
+            }
+            flush();
+            if (draw != draws.size() || d.count == 0)
+                return false; // the draws don't match the text: leave the game's
+            // 0x101B's hints, in its order: "BEGIN RACE" is the game's OK (28), "CANCEL" its cancel (29) (by place, not by
+            // icon: the menu styles reword the icons, menu_buttons.h). Any other text: not clickable.
+            const bool bet = id == 0x101Bu && d.count == 2;
+            d.press[0] = bet ? kCmdOk : 0u;
+            d.press[1] = bet ? kCmdOk << 1 : 0u;
+            for (int h = 0; h < d.count; ++h)
+            {
+                options_overlay::LineHint &hint = d.hints[h];
+                hint.count = 0;
+                for (int p = 0; p < options_overlay::LineHint::kParts; ++p)
+                {
+                    if (!d.art[h][p].empty())
+                        hint.parts[hint.count++] = {d.art[h][p].c_str(), nullptr};
+                    else if (!d.text[h][p].empty())
+                        hint.parts[hint.count++] = {nullptr, d.text[h][p].c_str()};
+                }
+                hint.lit = h == d.lit;
+            }
+            return true;
+        }
+
+        void drTrigger(uint64_t bits)
+        {
+            const uint64_t none = 0u;
+            std::memcpy(at(kTrg), &bits, sizeof(bits));
+            std::memcpy(at(kRep), &none, sizeof(none));
+        }
+
+        // The pick: the five rows, the cursor walked there (the shorter way round), a click OK there.
+        void drPick(uint8_t *rdram, uint32_t self)
+        {
+            const uint32_t ui = self + kDrUi;
+            uint32_t watched[kDrRows * 5];
+            int w = 0;
+            menu_mouse::Rect rects[kDrRows];
+            int places[kDrRows], n = 0;
+            for (int r = 0; r < kDrRows; ++r)
+            {
+                const int works[5] = {5 - r, 9 + r, 14 + 3 * r, 15 + 3 * r, 16 + 3 * r};
+                for (const int k : works)
+                    if (const uint32_t e = pkWorkEntry(ui, k))
+                        watched[w++] = e;
+                if (pkGroupRect(ui, works, 5, rects[n]))
+                    places[n++] = r;
+            }
+            menu_mouse::watch(watched, w);
+            bool clicks[kDrRows];
+            std::fill(std::begin(clicks), std::end(clicks), true); // the walk's own OK there (Poker's way)
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, clicks);
+            if (!h.active)
+            {
+                g_drTarget = -1, g_drOkThere = false;
+                return;
+            }
+            if (h.item >= 0 && h.pointing && h.moved)
+                g_drTarget = places[h.item];
+            if (h.item >= 0 && h.click)
+                g_drTarget = places[h.item], g_drOkThere = true;
+            if (g_drTarget < 0)
+                return;
+            const int now = static_cast<int32_t>(rd32(self + kDrCursor));
+            if (g_drTarget == now)
+            {
+                g_drTarget = -1;
+                if (std::exchange(g_drOkThere, false))
+                    pkPress(0u, true);
+                return;
+            }
+            pkPress(((g_drTarget - now + kDrRows) % kDrRows) <= 2 ? (1ull << 25) : (1ull << 24), false);
+        }
+
+        // The bottom text's second line off this frame (the game's hints; ours in their place).
+        void drHideLineTwo(uint32_t ui)
+        {
+            for (const int k : {kDrText, kDrShadow})
+                if (const uint32_t e = pkWorkEntry(ui, k))
+                    hud::hideDrawsFrom(g_ram, e, rdf(e + ent::kDrawY) + kDrLineTwo);
+        }
+        // The bet: the arrows (a click one step, held a step every 80 ms after 400 ms) and our hints; input: the bet
+        // takes the pad (sub-step 4; 5 is its fade out, ours still drawn).
+        void drBetInput(uint8_t *rdram, uint32_t ui)
+        {
+            DrHints &d = g_dr;
+            const int arrows[2] = {kDrUp, kDrDown};
+            menu_mouse::Rect rects[4];
+            int what[4], n = 0; // 0 / 1 the arrows, 2 / 3 the hints
+            uint32_t watched[2];
+            int w = 0;
+            for (int a = 0; a < 2; ++a)
+                if (const uint32_t e = pkWorkEntry(ui, arrows[a]))
+                    watched[w++] = e;
+            menu_mouse::watch(watched, w);
+            for (int a = 0; a < 2; ++a)
+                if (pkGroupRect(ui, &arrows[a], 1, rects[n]))
+                    what[n++] = a;
+            for (int i = 0; i < static_cast<int>(d.where.size()) && i < 2; ++i)
+                if (d.press[i] != 0u && overlayItemsRect(rdram, d.where[static_cast<size_t>(i)], rects[n]))
+                    what[n++] = 2 + i;
+            bool clicks[4];
+            std::fill(std::begin(clicks), std::end(clicks), true);
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, clicks);
+            const int pointed = h.active && h.pointing && h.item >= 0 ? what[h.item] : -1;
+            d.lit = pointed >= 2 ? pointed - 2 : -1;
+            if (!h.active)
+            {
+                g_drArrow = -1;
+                return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (h.click && pointed >= 2)
+            {
+                g_drArrow = -1;
+                drTrigger(d.press[pointed - 2]);
+                return;
+            }
+            if (h.click && pointed >= 0)
+            {
+                g_drArrow = pointed;
+                g_drArrowNext = now + std::chrono::milliseconds(400);
+                pkPress(pointed == 0 ? (1ull << 24) : (1ull << 25), false);
+                return;
+            }
+            if (g_drArrow >= 0 && (!h.leftDown || pointed != g_drArrow))
+                g_drArrow = -1;
+            if (g_drArrow >= 0 && now >= g_drArrowNext)
+            {
+                g_drArrowNext = now + std::chrono::milliseconds(80);
+                pkPress(g_drArrow == 0 ? (1ull << 24) : (1ull << 25), false);
+            }
+        }
+        void drBet(uint8_t *rdram, uint32_t self, bool input)
+        {
+            const uint32_t ui = self + kDrUi;
+            DrHints &d = g_dr;
+            const uint32_t text = pkWorkEntry(ui, kDrText);
+            if (text)
+                menu_mouse::glyphsWatch(text);
+            ++d.frames;
+            if (input)
+                drBetInput(rdram, ui); // the hints' places from the last send; their light goes out with this one
+            else
+                d.lit = -1, g_drArrow = -1;
+            const bool built = text && drHintsBuild(text);
+            if (built && !(test_mode::recording() || test_mode::replayFrame() != test_mode::kReplayIdle))
+            {
+                std::vector<std::pair<int, int>> where;
+                if (options_screen::showLineHints(d.hints, d.count, static_cast<float>(rd32(0x003C1180u)), where))
+                    d.where = std::move(where);
+                else
+                    d.where.clear();
+            }
+            else
+                d.where.clear();
+            // The game's second line off while ours are up (and the first frames, before its draws were seen once).
+            if (!d.where.empty() || d.frames <= 2)
+                drHideLineTwo(ui);
+        }
+
+        // The race running: the OK button or the left button held is fast forward, its hint bottom right.
+        void drRace(uint8_t *rdram)
+        {
+            const uint32_t language = rd32(game::GameWork::address(game::GameWork::kLanguage));
+            const uint32_t debug = rd32(game::GameWork::address(game::GameWork::kDebugFlags));
+            const uint32_t table = language != 0u || (debug & 0x800u) != 0u ? 0x3C3E50u : 0x3C3D50u; // menu_buttons.cpp
+            const uint32_t held = rd32(game::GameWork::address(game::GameWork::kPadHeld)) & 0xFFFFu;
+            const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+            const bool clickAnywhere[1] = {true};
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, &everywhere, 1, clickAnywhere);
+            const bool fast = (held & rd32(table + 4u * 28u)) != 0u || (h.active && h.leftDown);
+            if (fast)
+                ps2x::timecontrol::holdFast(kFastForward);
+            std::pair<int, int> where;
+            options_screen::showCornerHint("Fast Forward", fast, where);
+        }
+
+        void onDogRace(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, kDrUi + 0x60u + 0x7Cu * 45u))
+                return;
+            const uint32_t state = rd32(self + kDrState), step = rd32(self + kDrStep);
+            if (!(state == 0u && step == 2u))
+                g_drTarget = -1, g_drOkThere = false;
+            if (!(state == 0u && (step == 4u || step == 5u)))
+                g_dr.frames = 0, g_dr.where.clear(), g_dr.lit = -1, g_drArrow = -1;
+            if (state == 0u && step == 2u)
+            {
+                drHideLineTwo(self + kDrUi); // the frame OK picks a dog draws the bet's text already
+                drPick(rdram, self);
+            }
+            else if (state == 0u && (step == 4u || step == 5u))
+                drBet(rdram, self, step == 4u);
+            else if (state == 1u && step == 3u)
+                drRace(rdram);
+            else if (state == 2u)
+            {
+                const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+                menu_mouse::hover(rdram, &everywhere, 1); // the results: a click is OK (skip the count, leave)
+            }
+        }
+    }
+
     namespace
     {
         // cIDBase_move (0x2AAA40, $a0 = the layout): the light on its screen's own layout, or the shop's marker back.
@@ -2257,6 +2615,8 @@ namespace kamite::menu_screens
             KM_WARN(Input, "menu mouse: Poker_Main not observed (no mouse at the Poker table)");
         if (!FunctionHooks::instance().observeEntry(0x001E4D48u, "Slot2_update (menu mouse)", &onSlot2))
             KM_WARN(Input, "menu mouse: Slot2_update not observed (no mouse at slot machine 2)");
+        if (!FunctionHooks::instance().observeEntry(0x001EA1A8u, "dog race dispatch (menu mouse, fast forward)", &onDogRace))
+            KM_WARN(Input, "menu mouse: the dog race's dispatch not observed (no mouse or fast forward at the dog race)");
         if (!FunctionHooks::instance().observeEntry(0x001FC170u, "roulette slot set (menu mouse: list first)", &onSlotSet))
             KM_WARN(Input, "menu mouse: func_001FC170 not observed (list first stays open after a move goes in)");
         // Room-DLL screens (recomp/modules/*.toml hooks, flag menu_mouse: always on; the hooks do nothing while a case

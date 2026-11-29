@@ -2739,7 +2739,8 @@ namespace kamite
         // so halving the timer would fire those twice (room DLLs, Nov 2): their "running" bit test `lwu v0,0(Base)`
         // reads the bits in Mask clear on second halves, so the whole driver runs once per 30 FPS frame (the ID anims it
         // starts run at their own rate). r301's start countdown (r301CannonGameId::ExecCountDownAnim, K: the 3-2-1 ran
-        // twice as fast), r040's FIGHT / YOU WIN / TIME UP banners (PetitDevilId::ExecFight / ExecYouWin / ExecTimeUp).
+        // twice as fast), r040's FIGHT / YOU WIN / TIME UP banners (PetitDevilId::ExecFight / ExecYouWin / ExecTimeUp),
+        // the dog race's 3-2-1 (func_001ED848, the object at DogRace +0x1840; K Nov 29).
         template <int Base, uint32_t Mask>
         void tickOnlyGate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
@@ -2830,6 +2831,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_r301_cd_s1_78", &countdownLoadExact<17, 0x78u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_r301_cd_s2_70", &countdownLoadExact<18, 0x70u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_r301_countdown_tick", &tickOnlyGate<17, 1u>);
+        ps2xRegisterHostHook("km_fps60_dograce_countdown_tick", &tickOnlyGate<17, 1u>); // the dog race's 3-2-1 (kamite.toml)
         ps2xRegisterHostHook("km_fps60_r206_spawn_gate", &r206SpawnGate);
         // Saved-register counters in sleep(1) loops (census Nov 25, claude/room-dll-census.md; recomp/modules/r*.toml).
         // Spawn waits: r206's second spawner (s0, 30 s), r700 (s5, 25 s), r701 (s5, 15 s), r201 (s5 up, 15 s).

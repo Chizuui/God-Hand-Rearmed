@@ -24,4 +24,12 @@ namespace ps2x::timecontrol
     // Mutes the game's sound output (the host stream's master volume; ps2_audio.cpp), e.g. for slow motion.
     void setMuted(bool muted);
     [[nodiscard]] bool muted();
+
+    // Fast forward (the dog race's, K Nov 29): the next vblanks come multiplier times sooner in real time (2..8; EE
+    // time, and the IOP and SPU2 on it, unchanged: the game runs the same frames, closer together, as fast as the host
+    // keeps up). It holds for the next 8 vblanks after each call, so the caller repeats it every game frame it wants it
+    // and it ends on its own when the caller stops calling. No effect with slow motion on. The sound is silenced while
+    // it runs (the SPU2 makes samples faster than they play: the stream would drop most of them).
+    void holdFast(uint32_t multiplier);
+    [[nodiscard]] bool fast();
 }

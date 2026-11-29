@@ -55,6 +55,9 @@ namespace ps2x::audio
     // channels (issue #18; a stereo device keeps the stereo, for a receiver to decode). Any thread; applied with the
     // next audio the game makes.
     void setProLogicDecode(bool on);
+    // Fast forward's quiet (ps2_time_control.h holdFast): the stream's master volume to 0 while on, back to the F2
+    // mute's when off. Any thread.
+    void setFastForwardQuiet(bool on);
 }
 
 #endif

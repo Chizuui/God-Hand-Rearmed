@@ -43,6 +43,11 @@ namespace kamite::hud
 
     // The F2 menu (any thread): the HUD layout (0 = 16:9 at the edges, 1 = 4:3) and the menu width (0 = 4:3 with
     // side bars, 1 = stretched); a request is applied at the next game frame.
+    // This game frame (GameWork's frame count), the layout entry's 2D draws whose top is at y or below are drawn with no
+    // width (after the mouse has seen where they are: menu_mouse::onDraw / glyphs): a game text's line that ours replaces
+    // (the dog race's bet hints, menu_screens.cpp). Up to 4 entries a frame; game thread.
+    void hideDrawsFrom(const uint8_t *rdram, uint32_t entry, float y);
+
     int layoutIndex();
     void requestLayout(int index);
     int menuModeIndex();

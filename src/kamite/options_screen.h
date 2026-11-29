@@ -35,4 +35,8 @@ namespace kamite::options_screen
     // while the pause menu's own hints are up. width2d: the game's 2D width; where: each hint's first and last overlay
     // item (GSPcsx2Backend::ScreenItemRect), -1 when it has none.
     bool showLineHints(const options_overlay::LineHint *hints, int count, float width2d, std::vector<std::pair<int, int>> &where);
+    // The confirm button's hint alone where the OPTIONS hints are (bottom right; lit: the selected row's look), sent
+    // this game frame as showLineHints is (the dog race's "Fast Forward", K Nov 29). where: its first and last overlay
+    // item (-1 when not shown). False while the pause menu's own hints are up.
+    bool showCornerHint(const char *word, bool lit, std::pair<int, int> &where);
 }

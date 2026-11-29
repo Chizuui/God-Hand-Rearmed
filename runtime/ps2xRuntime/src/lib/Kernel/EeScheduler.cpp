@@ -7,6 +7,7 @@
 #include "runtime/ps2_async_vif.h"
 #include "runtime/ps2_pnach.h"
 #include "runtime/ps2_time_control.h"
+#include "runtime/ps2_audio.h"
 #include "GuestKernelMemory.h"
 
 // Defined in ps2_memory.cpp: latches bits in INTC_STAT (W1C register).
@@ -231,6 +232,12 @@ namespace
     std::atomic<bool> g_timePaused{false};
     std::atomic<uint32_t> g_stepBudget{0u};  // vblanks still let through while paused
     std::atomic<uint32_t> g_stepVblanks{1u}; // one step's vblanks (the game's vblanks per frame)
+    // Fast forward (holdFast): vblanks are counted here so a hold can run out without the caller.
+    std::atomic<uint64_t> g_fieldsSeen{0u};
+    std::atomic<uint64_t> g_fastUntil{0u};
+    std::atomic<uint32_t> g_fastMultiplier{1u};
+    std::atomic<bool> g_fastOn{false};
+    constexpr uint64_t kFastHoldFields = 8u;
 }
 
 void ps2x::timecontrol::setSlowDivisor(uint32_t divisor)
@@ -253,6 +260,12 @@ void ps2x::timecontrol::step()
     }
     g_stepBudget.store(g_stepVblanks.load(std::memory_order_relaxed), std::memory_order_relaxed);
 }
+void ps2x::timecontrol::holdFast(uint32_t multiplier)
+{
+    g_fastMultiplier.store(std::clamp(multiplier, 2u, 8u), std::memory_order_relaxed);
+    g_fastUntil.store(g_fieldsSeen.load(std::memory_order_relaxed) + kFastHoldFields, std::memory_order_relaxed);
+}
+bool ps2x::timecontrol::fast() { return g_fastOn.load(std::memory_order_relaxed); }
 void ps2x::timecontrol::setStepVblanks(uint32_t vblanks)
 {
     g_stepVblanks.store(std::clamp(vblanks, 1u, 4u), std::memory_order_relaxed);
@@ -2892,16 +2905,28 @@ void EeScheduler::processDueDeadlines()
                 // Slow motion (ps2_time_control.h): the next field comes divisor times later in real time; EE time
                 // (cycles) is unchanged, so the guest runs the same frames, only further apart.
                 const uint32_t slow = g_slowDivisor.load(std::memory_order_relaxed);
+                // Fast forward (ps2_time_control.h holdFast): the next field comes multiplier times sooner, while held.
+                const uint64_t fieldsSeen = g_fieldsSeen.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                const uint32_t fast = slow <= 1u && fieldsSeen <= g_fastUntil.load(std::memory_order_relaxed)
+                                          ? g_fastMultiplier.load(std::memory_order_relaxed)
+                                          : 1u;
+                if ((fast > 1u) != g_fastOn.load(std::memory_order_relaxed))
+                {
+                    g_fastOn.store(fast > 1u, std::memory_order_relaxed);
+                    ps2x::audio::setFastForwardQuiet(fast > 1u);
+                }
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-                              hostStart + kVBlankDuration * slow,
+                              hostStart + kVBlankDuration * slow / fast,
                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
-                const auto nextDeadline = slow > 1u ? hostStart + vblankPeriod() * slow
-                                                    : lockToHostVsync(hostStart + vblankPeriod());
+                const auto nextDeadline = slow > 1u   ? hostStart + vblankPeriod() * slow
+                                          : fast > 1u ? hostStart + vblankPeriod() / fast
+                                                      : lockToHostVsync(hostStart + vblankPeriod());
                 // The emulated time this field loses against real time (and that much SPU2 sound), net: the re-anchor's
                 // drop plus the lock's own move of the next deadline (negative when it pulls lost time back). The audio's
                 // time-stretch switches on from it while the game runs below full speed (audio_stretch_control.h, issue
-                // #5). A single drop over 50 ms is a stall, not a slowdown, and is left out. Slow motion is not a loss.
-                if (slow <= 1u)
+                // #5). A single drop over 50 ms is a stall, not a slowdown, and is left out. Slow motion and fast forward
+                // are not a loss.
+                if (slow <= 1u && fast <= 1u)
                 {
                     const auto ns = [](std::chrono::steady_clock::duration d)
                     { return std::chrono::duration_cast<std::chrono::nanoseconds>(d).count(); };

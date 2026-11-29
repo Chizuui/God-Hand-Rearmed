@@ -353,6 +353,30 @@ namespace kamite::hud
         }
 
         // n vertices, x at address + i*16 (y at +4), in GS units: screen*16 + offset (offset 0 for the font drawer).
+        // hideDrawsFrom: entries whose draws from a y down go with no width, this game frame.
+        struct HiddenFrom
+        {
+            uint32_t entry = 0u, frame = 0u;
+            float y = 0.0f;
+        };
+        HiddenFrom g_hiddenFrom[4];
+        uint32_t gameFrame(const uint8_t *rdram)
+        {
+            uint32_t frame;
+            std::memcpy(&frame, rdram + game::GameWork::address(game::GameWork::kFrameCount), sizeof(frame));
+            return frame;
+        }
+        bool hiddenFrom(const uint8_t *rdram, uint32_t entry, float top)
+        {
+            if (entry == 0u)
+                return false;
+            const uint32_t frame = gameFrame(rdram);
+            for (const HiddenFrom &h : g_hiddenFrom)
+                if (h.entry == entry && h.frame == frame && top >= h.y)
+                    return true;
+            return false;
+        }
+
         void narrowVertices(uint8_t *rdram, uint32_t address, int n, uint32_t caller, const char *tag, bool withOffset = true)
         {
             const float width = screenWidth(rdram);
@@ -376,6 +400,13 @@ namespace kamite::hud
             {
                 if (g_inIdTrans)
                     menu_mouse::onDraw(rdram, g_entry, a0, a1, b0, b1);
+                // hideDrawsFrom: seen where it is, then no width (every vertex at the first one's x as written by now).
+                if (g_inIdTrans && hiddenFrom(rdram, g_entry, b0))
+                {
+                    const uint32_t first = read32(rdram, address);
+                    for (int i = 1; i < n; ++i)
+                        write32(rdram, address + 16u * i, first);
+                }
             };
             // F6: each layout entry's draw slot (list, position), once per entry.
             if (g_dumping && g_inIdTrans && g_entry >= 0x100000u && g_entry != g_dumpSlotEntry && g_curLayout >= 0x100000u)
@@ -1064,6 +1095,23 @@ namespace kamite::hud
         g_k = k;
         const float aspect = (4.0f / 3.0f) / k;
         g_edgeShare = aspect >= 16.0f / 9.0f - 0.01f ? std::min(1.0f, (16.0f / 9.0f) / aspect) : 0.0f;
+    }
+
+    void hideDrawsFrom(const uint8_t *rdram, uint32_t entry, float y)
+    {
+        if (!rdram)
+            return;
+        const uint32_t frame = gameFrame(rdram);
+        HiddenFrom *slot = nullptr;
+        for (HiddenFrom &h : g_hiddenFrom)
+            if (h.entry == entry || (!slot && h.frame != frame))
+            {
+                slot = &h;
+                if (h.entry == entry)
+                    break;
+            }
+        if (slot)
+            *slot = {entry, frame, y};
     }
 
     int layoutIndex()

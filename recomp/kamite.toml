@@ -7116,3 +7116,11 @@ address = "0x001F1C2C"
 hook = "km_fps60_countup_self"
 flag = "fps60"
 replace = true
+# The dog race's 3-2-1 countdown (DogRace +0x1840, its driver func_001ED848; K Nov 29: ran twice as fast at 60): the
+# driver runs on the 30 FPS tick only, its running-bit load (lwu v0,0x0(s1)) reading 0 on second halves (frame_patches.cpp
+# tickOnlyGate, as r301's 3-2-1): its +0x34C waits (30 / 10 / 20 frames) and its beeps on timer 15 then keep their time.
+[[patches.hooks]]
+address = "0x001ED86C"
+hook = "km_fps60_dograce_countdown_tick"
+flag = "fps60"
+replace = true

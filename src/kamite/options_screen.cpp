@@ -3411,6 +3411,33 @@ namespace kamite::options_screen
 #endif
     }
 
+    bool showCornerHint(const char *word, bool lit, std::pair<int, int> &where)
+    {
+        where = {-1, -1};
+#if defined(KAMITE_HAS_SCREEN_OVERLAY)
+        float rect[4];
+        if (g_pauseShown || !GSPcsx2Backend::PresentRect(rect) || rect[2] - rect[0] < 1.0f || rect[3] - rect[1] < 1.0f)
+            return false;
+        const HintArt &art = hintArt();
+        options_overlay::Hint confirm, none;
+        confirm.art[0] = art.confirm[0].c_str();
+        confirm.art[1] = art.confirm[1].c_str();
+        confirm.word = word;
+        confirm.lit = lit;
+        options_overlay::HintItems items;
+        options_overlay::buildHints((rect[2] - rect[0]) / (rect[3] - rect[1]), screenFade(), confirm, none, g_items, g_strings, &items);
+        GSPcsx2Backend::SetScreen(g_items.data(), static_cast<uint32_t>(g_items.size()), g_strings.data(),
+                                  static_cast<uint32_t>(g_strings.size()));
+        where = {items.first[0], items.last[0]};
+        g_lineHintsShown = true;
+        g_lineHintsFrame = g_frameCount;
+        return true;
+#else
+        (void)word, (void)lit;
+        return false;
+#endif
+    }
+
     void onFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (!g_ram)
