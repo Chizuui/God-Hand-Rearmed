@@ -7,7 +7,7 @@ r0 WAL_8 window -41.498 0.250 -60.680 -0.2839 0.9588 0.299 0.949 2.799 1.149 0.0
 r0 WAL_8 window -43.389 0.250 -54.354 -0.2871 0.9578 -0.149 0.949 2.799 1.149 0.000
 r100 Fx_2h00 jump slide
 r100 Fx_3h00 jump
-r100 H01_koya jump
+r100 H01_koya window 6.768 0.000 24.356 1.0000 0.0000 0.600 1.050 4.200 1.020 0.324
 r100 H02_kk00 jump slide
 r100 H03_kk0 jump slide
 r101 r101_10t jump slide
@@ -30,7 +30,8 @@ r200 ak20 jump
 r200 ak22 jump
 r200 ak25 jump
 r200 ak65 jump
-r200 ak83 jump
+r200 ak83 window 1.735 -16.961 114.639 1.0000 0.0000 0.540 0.400 5.840 1.400 1.144 oneway
+r200 ak87 window -0.494 -16.961 111.952 0.0000 1.0000 -0.180 0.940 0.980 1.380 1.888
 r201 act_ak jump slide
 r201 wall1 jump
 r201 wall2 jump
