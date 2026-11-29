@@ -13,6 +13,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: enemies start each new move on the 30 FPS beat again (they began every move a sixtieth of a second early and ran slowly ahead in a fight).
 - 60 FPS: a move whose set-up frame runs straight into it no longer loses half a frame of it (enemies and Gene; the demon's blink took a frame too long, Elvis's dash fell short).
 - Moveset Presets: a technique slot whose move the save doesn't own (one equipped with Debug's Every technique owned) gets the slot's starting move instead of being left empty, which showed and played Left Jab 1 and couldn't be changed (issue #51); saves left that way are mended in play or on the Techniques screen.
+- Controls: Strafing Tiger is a Control Style in the launcher and in game, for the controller and for keyboard & mouse (the controller's Switching, Auto Brawl and Trackpad Tango work with it, as with Modern Rambler); F2's prototype switch is replaced by the same three styles.
 
 ## November 28, 2026
 

@@ -935,10 +935,11 @@ namespace kamite::options_screen
 
         void apply(const settings::Setting &s)
         {
-            // The controller's Control Style / Switching: their data rows ([Game] ControlStyle / HoldMode) applied.
+            // The controller's Control Style / Switching: their data rows ([Game] ControlStyle / HoldMode /
+            // PadStrafingTiger) applied.
             if (std::strcmp(s.id, "PadStyle") == 0 || std::strcmp(s.id, "Switching") == 0)
             {
-                for (const char *data : {"ControlStyle", "HoldMode"})
+                for (const char *data : {"ControlStyle", "HoldMode", "PadStrafingTiger"})
                     if (const settings::Setting *d = settings::find(data))
                         apply(*d);
                 return;
@@ -1019,10 +1020,15 @@ namespace kamite::options_screen
                 mash_assist::setEnabled(on);
             else if (id == "HoldMode")
                 modern::setHoldCam(value == "cam");
+            else if (id == "PadStrafingTiger")
+                modern::setPadTiger(on);
             else if (id == "ModernAuto" || id == "ModernAutoHold")
                 modern::setAuto(on);
             else if (id == "KbmControlStyle")
-                modern::setKbmModern(value == "modern");
+            {
+                modern::setKbmTiger(value == "tiger");
+                modern::setKbmModern(value == "modern" || value == "tiger");
+            }
             else if (id == "KbmModernAuto")
                 modern::setKbmAuto(on);
             else if (id == "MouseCamera")

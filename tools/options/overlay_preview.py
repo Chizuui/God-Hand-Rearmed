@@ -20,6 +20,7 @@ gives Modern: Hold's R3 the single-press turn (with --set Game.ControlStyle=hold
 --keys-mode capture / reset, --keys-label Key=Label (Cross=J) over the defaults; use --prompts keys for its hints.
 PRESETS (the list's cursor on it, its carousel beside / instead of the list): set KAMITE_PREVIEW_PRESETS="N[:inuse[:ask[:dir[:t]]]]"
 (N 0..3 Classic..Sleazy Mode, 4 Custom; dir / t a turn under way) and KAMITE_PREVIEW_PRESET_ART=<dir of NN.png + NN.png.rgba>.
+KAMITE_PREVIEW_KBM=1: the pages' keyboard & mouse rows (the device in use), not the controller's.
 The mouse (K, Nov 29): --lit lights a list row, --lit-hint a hint; --targets outlines what the mouse can point at (parts
 yellow, rows' bands cyan, hints magenta) and checks each against what was drawn (stderr: TARGET lines, "problems N").
 Needs Pillow.

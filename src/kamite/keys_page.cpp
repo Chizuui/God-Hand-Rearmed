@@ -17,7 +17,7 @@ namespace kamite::keys_page
         o.clickStickDash = on("L3Dash");
         o.presets = on("StyleSwitching");
         if (const settings::Setting *s = settings::find("KbmControlStyle"))
-            o.modern = settings::value(ini, *s) == "modern";
+            o.modern = settings::value(ini, *s) != "classic"; // Modern Rambler or Strafing Tiger
         return o;
     }
 

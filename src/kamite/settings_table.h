@@ -96,7 +96,10 @@ namespace kamite::settings
     bool on(const IniFile &ini, const Setting &setting); // a Toggle's value
     // Whether a sub-option's parent lets it show (and a freeCamera row: either device on Modern).
     bool parentAllows(const IniFile &ini, const Setting &setting);
-    // Whether the device's Control Style is a Modern one (kPad: Modern: Toggle / Hold; kKeyboard: Modern; -1: either).
+    // A sub-option's parentValue against its parent's value: one value, or several split by '|' ("modern|tiger").
+    bool parentValueIs(const std::string &value, const char *parentValue);
+    // Whether the device's Control Style has the free camera: Modern Rambler or Strafing Tiger (kPad: ControlStyle
+    // modern / hold; kKeyboard: KbmControlStyle modern / tiger; -1: either).
     bool modernStyle(const IniFile &ini, int8_t device);
     int choiceIndex(const Setting &setting, const std::string &value); // -1: none of them
     // Camera & FOV ([Video] CameraPreset): the preset four camera values match ("custom" for none), and a pick written
@@ -106,6 +109,7 @@ namespace kamite::settings
     // Display Mode ([Video] StartFullscreen / StartMaximized): "fullscreen", "maximized" or "window", and a pick written.
     void writeDisplayMode(IniFile &ini, const std::string &mode);
     // A pick written as the launcher and the game write it: Camera & FOV and Display Mode their several keys, the
-    // controller's Control Style and Switching [Game] ControlStyle / HoldMode, a planned choice nothing; else its key.
+    // controller's Control Style and Switching [Game] ControlStyle / HoldMode / PadStrafingTiger, a planned choice
+    // nothing; else its key.
     void write(IniFile &ini, const Setting &setting, const std::string &value);
 }

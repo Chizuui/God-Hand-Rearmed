@@ -118,7 +118,7 @@ namespace kamite::test_mode
                                                  "KAMITE_TENSION_PLACABLE", "KAMITE_OFF_THE_CUFF",
                                                  "KAMITE_BALL_BUSTER_WOMEN", "KAMITE_ROULETTE_CYCLE",
                                                  "KAMITE_BUCK_BREAKER", "KAMITE_CASE_DEVICE", "KAMITE_HOLD_MODE",
-                                                 "KAMITE_MASH_ASSIST"};
+                                                 "KAMITE_MASH_ASSIST", "KAMITE_STRAFING_TIGER"};
         // The game's own value of the gameplay settings above when nothing sets them (GHR.ini's defaults). A case
         // without one (the recorder's GHR.ini had no such line, or the option is newer than the case) ran with this
         // value, so its replay does too instead of taking the replaying machine's (Nov 6: T1's Elvis case replayed
@@ -142,7 +142,9 @@ namespace kamite::test_mode
             // Mash Assistic (Nov 22): cases before it ran without.
             {"KAMITE_MASH_ASSIST", "0"},
             // Gene's costume from the launcher (K, Nov 29): cases before it ran with the save's own.
-            {"KAMITE_COSTUME", "save"}};
+            {"KAMITE_COSTUME", "save"},
+            // Strafing Tiger as a control style (K, Nov 29): cases before it ran without (its prototype was F2's).
+            {"KAMITE_STRAFING_TIGER", "0"}};
         const char *caseDefault(const std::string &name)
         {
             for (const CaseDefault &d : kCaseDefaults)
@@ -1480,6 +1482,8 @@ namespace kamite::test_mode
                     value = modern::caseStyle().autoOn ? "1" : "0";
                 else if (std::strcmp(name, "KAMITE_HOLD_MODE") == 0)
                     value = modern::caseStyle().holdCam ? "cam" : "brawl";
+                else if (std::strcmp(name, "KAMITE_STRAFING_TIGER") == 0) // the style in effect, as the ones above
+                    value = modern::caseStyle().tiger ? "1" : "0";
                 if (value)
                     rec.settings += std::string("env.") + name + "=" + value + "\n";
             }
@@ -1803,7 +1807,8 @@ namespace kamite::test_mode
         }
         // One control style for both devices (the recorder's in effect): the replay has no device switches.
         for (const auto &[from, to] : {std::pair<const char *, const char *>{"KAMITE_CONTROL_STYLE", "KAMITE_KBM_CONTROL_STYLE"},
-                                       std::pair<const char *, const char *>{"KAMITE_MODERN_AUTO", "KAMITE_KBM_MODERN_AUTO"}})
+                                       std::pair<const char *, const char *>{"KAMITE_MODERN_AUTO", "KAMITE_KBM_MODERN_AUTO"},
+                                       std::pair<const char *, const char *>{"KAMITE_STRAFING_TIGER", "KAMITE_PAD_STRAFING_TIGER"}})
             if (const char *value = std::getenv(from))
             {
                 const std::string copy = value;

@@ -46,6 +46,7 @@ namespace kamite::presets
             {"ModernAuto", {"1", "1", "1", "1"}},     // Toggle's Auto: no preset uses Toggle, so never counted
             {"ModernAutoHold", {"1", "1", "1", "1"}}, // the same [Game] ModernAuto key under Hold
             {"HoldMode", {"brawl", "brawl", "brawl", "brawl"}}, // Hold with Auto = Hold to Brawl (K, Nov 20)
+            {"PadStrafingTiger", {"0", "0", "0", "0"}}, // no preset plays Strafing Tiger (the controller's: its data row)
             {"KbmControlStyle", {"classic", "classic", "modern", "modern"}}, // Remastered Classic Brawler (K, Nov 28)
             {"KbmModernAuto", {"0", "0", "0", "0"}},
             {"AspectRatio", {"4:3", "auto", "auto", "auto"}},
@@ -101,7 +102,7 @@ namespace kamite::presets
             if (!parent)
                 return true;
             const char *value = parent->value[preset];
-            return s.parentValue ? same(value, s.parentValue) : std::strcmp(value, "0") != 0;
+            return s.parentValue ? settings::parentValueIs(value, s.parentValue) : std::strcmp(value, "0") != 0;
         }
 
         // A stored value against the preset's: numbers (Money, Cash) as numbers, words as words.

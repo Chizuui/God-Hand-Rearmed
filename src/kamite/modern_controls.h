@@ -58,6 +58,9 @@ namespace kamite::modern
     // The keyboard & mouse's own Control Style and Auto ([Game] KbmControlStyle / KbmModernAuto; K, Nov 16). enabled()
     // and autoEnabled() answer for the device used last.
     void setKbmModern(bool on);
+    // Strafing Tiger on top of Modern, per device ([Game] PadStrafingTiger; KbmControlStyle=tiger). Any thread.
+    void setPadTiger(bool on);
+    void setKbmTiger(bool on);
     void setKbmAuto(bool on);
     // What a test case records as KAMITE_CONTROL_STYLE / KAMITE_MODERN_AUTO: the style in effect when it starts.
     struct CaseStyle
@@ -66,6 +69,7 @@ namespace kamite::modern
         bool autoOn = false;
         bool hold = false; // the controller's Modern: Hold (recorded as KAMITE_CONTROL_STYLE=hold)
         bool holdCam = false; // ... Hold to Cam (KAMITE_HOLD_MODE=cam)
+        bool tiger = false;   // Strafing Tiger on top (KAMITE_STRAFING_TIGER=1)
     };
     CaseStyle caseStyle();
     // A hit between Gene and an enemy landed (either way; game thread, the damage steps): with Auto, brawl mode.

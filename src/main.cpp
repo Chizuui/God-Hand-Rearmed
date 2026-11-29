@@ -465,6 +465,7 @@ namespace
         {"game", "buttonprompts", "KAMITE_BUTTON_PROMPTS"},
         {"game", "modernauto", "KAMITE_MODERN_AUTO"},
         {"game", "holdmode", "KAMITE_HOLD_MODE"},
+        {"game", "padstrafingtiger", "KAMITE_PAD_STRAFING_TIGER"},
         {"game", "leftstickdeadzone", "PS2X_LEFT_STICK_DEADZONE"},
         {"game", "rightstickdeadzone", "PS2X_RIGHT_STICK_DEADZONE"},
         {"game", "swapsticks", "PS2X_SWAP_STICKS"},

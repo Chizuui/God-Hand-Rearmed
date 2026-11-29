@@ -80,13 +80,15 @@ namespace kamite::settings
                                              {"modern", "Modern: Toggle", "MODERN: TOGGLE"},
                                              {"hold", "Modern: Hold", "MODERN: HOLD"}};
         // The control styles (K, Nov 25-26; later.md "Control styles redesign"): per device Classic Brawler / Modern
-        // Rambler / Strafing Tiger (planned). The controller's Rambler = ControlStyle modern or hold (Switching).
+        // Rambler / Strafing Tiger (K, Nov 29: in). The controller's Rambler = ControlStyle modern or hold (Switching);
+        // its Tiger the same plus [Game] PadStrafingTiger=1 (Tiger shares Rambler's rows and values: later.md round 2).
+        // Keyboard & mouse: KbmControlStyle=tiger (older builds read it as Modern).
         constexpr Choice kPadStyles[] = {{"classic", "Classic Brawler", "CLASSIC BRAWLER"},
                                          {"modern", "Modern Rambler", "MODERN RAMBLER"},
-                                         {"tiger", "Strafing Tiger (planned)", "STRAFING TIGER", true}};
+                                         {"tiger", "Strafing Tiger", "STRAFING TIGER"}};
         constexpr Choice kKbmControlStyles[] = {{"classic", "Classic Brawler", "CLASSIC BRAWLER"},
                                                 {"modern", "Modern Rambler", "MODERN RAMBLER"},
-                                                {"tiger", "Strafing Tiger (planned)", "STRAFING TIGER", true}};
+                                                {"tiger", "Strafing Tiger", "STRAFING TIGER"}};
         // Modern Rambler's switching (the controller): ControlStyle modern = Toggle, hold + HoldMode brawl / cam.
         constexpr Choice kSwitching[] = {{"toggle", "Toggle (R3)", "TOGGLE (R3)"},
                                          {"brawl", "Hold to Brawl (L1)", "HOLD TO BRAWL (L1)"},
@@ -205,8 +207,8 @@ namespace kamite::settings
         // hidden (K, Nov 26). The controller's Control Style and Switching read and write [Game] ControlStyle /
         // HoldMode (the hidden data rows after them; settings::value / write).
         live(onDevice(withId(gameList(choice(Tab::Controls, "Control Style", "Control Style: Pad",
-                                             "Classic Brawler: PS2's OG fixed facing brawling.\n"
-                                             "Modern Rambler: freecam, brawl mode on a button.",
+                                             "Classic Brawler: PS2's OG brawling. Modern Rambler: freecam.\n"
+                                             "Strafing Tiger: freecam, Gene faces it and strafes.",
                                              "", "", "classic", kPadStyles)),
                              "PadStyle"),
                       kPad, "Control Style")),
@@ -215,7 +217,7 @@ namespace kamite::settings
                                                  "Hold to Brawl / Hold to Cam: hold L1 for that one.",
                                                  "", "", "toggle", kSwitching)),
                                  "Switching"),
-                          "PadStyle", "modern"),
+                          "PadStyle", "modern|tiger"),
                       kPad)),
         live(onDevice(sub(toggle(Tab::Controls, "Control Style", "Auto Brawl",
                                  "Brawling starts when dealing or taking damage.\nPress the stick (rebindable) to go back to freecam.",
@@ -235,22 +237,24 @@ namespace kamite::settings
                                       "Trackpad or mouse turns the freecam & RS dodges.\n"
                                       "For Steam pads, Steam Deck & PlayStation touchpads.",
                                       "Game", "TrackpadTango", false),
-                               "PadStyle", "modern"),
+                               "PadStyle", "modern|tiger"),
                            "F2 > Controls sets the touchpad speed."),
                       kPad)),
         live(onDevice(gameList(choice(Tab::Controls, "Control Style", "Control Style: KBM",
-                                      "Keyboard & mouse.\nClassic Brawler: PS2's OG brawling. Modern Rambler: mouse freecam.",
+                                      "Keyboard & mouse. Classic Brawler: PS2's OG brawling.\n"
+                                      "Modern Rambler: mouse freecam. Strafing Tiger: Gene strafes in it.",
                                       "Game", "KbmControlStyle", "modern", kKbmControlStyles)),
                       kKeyboard, "Control Style")),
         live(onDevice(sub(toggle(Tab::Controls, "Control Style", "Auto Brawl",
                                  "Brawling starts when dealing or taking damage.\nMiddle-click (rebindable) to go back to freecam.",
                                  "Game", "KbmModernAuto", false),
-                          "KbmControlStyle", "modern"),
+                          "KbmControlStyle", "modern|tiger"),
                       kKeyboard)),
         // The data rows (drawn nowhere): applied, restored and counted by the presets by these ids.
         live(hidden(choice(Tab::Controls, "Control Style", "Control Style (data)", "", "Game", "ControlStyle", "classic",
                            kControlStyles))),
         live(hidden(choice(Tab::Controls, "Control Style", "Hold Mode (data)", "", "Game", "HoldMode", "brawl", kHoldModes))),
+        live(hidden(toggle(Tab::Controls, "Control Style", "Strafing Tiger (data)", "", "Game", "PadStrafingTiger", false))),
         // Camera first (K, Nov 13: the camera's behaviour sits with the controls).
         live(note(choice(Tab::Controls, "Camera", "Camera & FOV",
                          "How far you see to the side.\nWorks with Aspect Ratio; enemies adapt.",
@@ -516,7 +520,12 @@ namespace kamite::settings
             const Setting *style = find("ControlStyle"), *mode = find("HoldMode");
             const std::string s = style ? value(ini, *style) : std::string("classic");
             if (std::strcmp(setting.id, "PadStyle") == 0)
-                return same(s, "modern") || same(s, "hold") ? "modern" : "classic";
+            {
+                if (!same(s, "modern") && !same(s, "hold"))
+                    return "classic";
+                const Setting *tiger = find("PadStrafingTiger");
+                return tiger && on(ini, *tiger) ? "tiger" : "modern";
+            }
             if (!same(s, "hold"))
                 return "toggle";
             return mode && same(value(ini, *mode), "cam") ? "cam" : "brawl";
@@ -564,7 +573,7 @@ namespace kamite::settings
     {
         const Setting *pad = find("ControlStyle"), *kbm = find("KbmControlStyle");
         const bool padModern = pad && !same(value(ini, *pad), "classic");
-        const bool kbmModern = kbm && same(value(ini, *kbm), "modern");
+        const bool kbmModern = kbm && (same(value(ini, *kbm), "modern") || same(value(ini, *kbm), "tiger"));
         return device == kPad ? padModern : device == kKeyboard ? kbmModern : padModern || kbmModern;
     }
 
@@ -582,8 +591,22 @@ namespace kamite::settings
         if (!parentAllows(ini, *parent))
             return false; // a hidden row hides its own (K, Nov 26: Auto Brawl under a Switching that Classic hides)
         if (setting.parentValue)
-            return same(value(ini, *parent), setting.parentValue);
+            return parentValueIs(value(ini, *parent), setting.parentValue);
         return on(ini, *parent);
+    }
+
+    bool parentValueIs(const std::string &value, const char *parentValue)
+    {
+        for (const char *at = parentValue;;)
+        {
+            const char *bar = std::strchr(at, '|');
+            const size_t n = bar ? static_cast<size_t>(bar - at) : std::strlen(at);
+            if (n == value.size() && same(value, std::string(at, n).c_str()))
+                return true;
+            if (!bar)
+                return false;
+            at = bar + 1;
+        }
     }
 
     void write(IniFile &ini, const Setting &setting, const std::string &value)
@@ -597,8 +620,8 @@ namespace kamite::settings
             return writeDisplayMode(ini, value);
         if (std::strcmp(setting.id, "PadStyle") == 0)
         {
-            // Modern Rambler keeps the switching it had; from Classic it starts on Hold to Brawl (the controller's
-            // default Modern; K, Nov 19).
+            // Modern Rambler and Strafing Tiger keep the switching they had; from Classic they start on Hold to Brawl
+            // (the controller's default Modern; K, Nov 19).
             const Setting *style = find("ControlStyle");
             const std::string now = style ? settings::value(ini, *style) : std::string("classic");
             if (same(value, "classic"))
@@ -608,6 +631,7 @@ namespace kamite::settings
                 ini.set("Game", "ControlStyle", "hold");
                 ini.set("Game", "HoldMode", "brawl");
             }
+            ini.setBool("Game", "PadStrafingTiger", same(value, "tiger"));
             return;
         }
         if (std::strcmp(setting.id, "Switching") == 0)

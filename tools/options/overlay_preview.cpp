@@ -129,7 +129,8 @@ int main(int argc, char **argv)
     const int page = argc > 13 ? atoi(argv[13]) : -1; // a tab: 0 controls .. 5 sound
     if (page >= 0 && page < kCategories)
     {
-        kamite::options_pages::buildPage(data, kamite::settings::kTabs[page], ini, v.aspect);
+        kamite::options_pages::buildPage(data, kamite::settings::kTabs[page], ini, v.aspect,
+                                         std::getenv("KAMITE_PREVIEW_KBM") != nullptr); // the keyboard & mouse's rows
         v.page = &data.page;
         v.cursor = page; // the list's cursor on that category
     }

@@ -112,6 +112,11 @@ namespace kamite::modern
         std::atomic<bool> g_holdCam{false};     // ... Hold to Cam (else Hold to Brawl)
         std::atomic<bool> g_auto{true};
         std::atomic<bool> g_kbmModern{true};
+        // Strafing Tiger, per device (K, Nov 29: a control style; Rambler's rows and values with it): on top of Modern
+        // ([Game] PadStrafingTiger with ControlStyle modern / hold; KbmControlStyle=tiger). KAMITE_STRAFING_TIGER=1
+        // (a case's, or a test's) turns it on for both.
+        std::atomic<bool> g_padTiger{false};
+        std::atomic<bool> g_kbmTiger{false};
         std::atomic<bool> g_kbmAuto{false};
         std::atomic<float> g_yawSpeed{200.0f};  // degrees a second at full stick
         std::atomic<float> g_pitchSpeed{80.0f};
@@ -172,6 +177,14 @@ namespace kamite::modern
             return ps2_host_input::prompts::lastDevice() == ps2_host_input::prompts::Device::Keys ? 1 : 0;
         }
         bool modernNow() { return (device() ? g_kbmModern : g_modern).load(std::memory_order_relaxed); }
+        // Strafing Tiger is the style in effect (the device used last).
+        bool tigerNow() { return modernNow() && (device() ? g_kbmTiger : g_padTiger).load(std::memory_order_relaxed); }
+        // Either device's style is Strafing Tiger (F2's tuning shows).
+        bool tigerChosen()
+        {
+            return (g_modern.load(std::memory_order_relaxed) && g_padTiger.load(std::memory_order_relaxed)) ||
+                   (g_kbmModern.load(std::memory_order_relaxed) && g_kbmTiger.load(std::memory_order_relaxed));
+        }
         // Trackpad Tango in effect: the controller in use under Modern with the option on.
         bool tangoNow() { return device() == 0 && g_modern.load(std::memory_order_relaxed) && g_tango.load(std::memory_order_relaxed); }
         // Modern: Hold is in effect (the controller's style; the keyboard has no Hold).
@@ -226,11 +239,19 @@ namespace kamite::modern
                 return;
             const bool first = last < 0;
             last = d;
-            if (first || d != 1 || g_kbmModern.load(std::memory_order_relaxed) == g_modern.load(std::memory_order_relaxed))
+            const bool kbmTiger = g_kbmModern.load(std::memory_order_relaxed) && g_kbmTiger.load(std::memory_order_relaxed);
+            const bool padTiger = g_modern.load(std::memory_order_relaxed) && g_padTiger.load(std::memory_order_relaxed);
+            if (first || d != 1 ||
+                (g_kbmModern.load(std::memory_order_relaxed) == g_modern.load(std::memory_order_relaxed) && kbmTiger == padTiger))
                 return;
             if (!g_kbmModern.load(std::memory_order_relaxed))
             {
                 ps2x::menu::notify("KBM: Classic Controls", 3.0f);
+                return;
+            }
+            if (kbmTiger)
+            {
+                ps2x::menu::notify("KBM: Strafing Tiger", 3.0f);
                 return;
             }
             // The key or button brawl mode is on (R3's first keyboard / mouse binding).
@@ -303,6 +324,7 @@ namespace kamite::modern
             strafing_tiger::clearSlide(); // set again below only while Strafing Tiger moves him in the free camera
             menu_buttons::noteRightStick(state.connected ? state.rightX : 0x80u); // the Techniques screen's Gene turn
             noteDevice();
+            strafing_tiger::setting().store(tigerNow(), std::memory_order_relaxed); // the style of the device in use
             if (!modernNow())
                 return;
             // The keyboard's Dodge Modifier: the right stick is a dodge for the game, never the camera's.
@@ -636,7 +658,8 @@ namespace kamite::modern
             ini.set("Game", "ControlStyle", !g_modern.load() ? "classic" : g_hold.load() ? "hold" : "modern");
             ini.set("Game", "HoldMode", g_holdCam.load() ? "cam" : "brawl");
             ini.setBool("Game", "ModernAuto", g_auto.load());
-            ini.set("Game", "KbmControlStyle", g_kbmModern.load() ? "modern" : "classic");
+            ini.setBool("Game", "PadStrafingTiger", g_padTiger.load());
+            ini.set("Game", "KbmControlStyle", !g_kbmModern.load() ? "classic" : g_kbmTiger.load() ? "tiger" : "modern");
             ini.setBool("Game", "KbmModernAuto", g_kbmAuto.load());
             ini.set("Game", "CameraSpeed", number(g_yawSpeed.load()));
             ini.set("Game", "CameraPitchSpeed", number(g_pitchSpeed.load()));
@@ -674,25 +697,27 @@ namespace kamite::modern
                 return;
             }
             // The launcher's / Options' layout (K, Nov 26: Classic Brawler / Modern Rambler + Switching, Auto Brawl,
-            // Trackpad Tango; the mouse always turns Rambler's free camera).
+            // Trackpad Tango; the mouse always turns Rambler's free camera; Strafing Tiger with Rambler's rows, Nov 29).
             ui->separator_text("Control style");
-            static const char *const kStyles[] = {"Classic Brawler: as on the PS2", "Modern Rambler: free camera"};
+            static const char *const kStyles[] = {"Classic Brawler: as on the PS2", "Modern Rambler: free camera",
+                                                  "Strafing Tiger: free camera, Gene faces it and strafes"};
             static const char *const kSwitchings[] = {"Toggle (R3): the right stick press switches",
                                                       "Hold to Brawl (L1): brawl mode while L1 is held",
                                                       "Hold to Cam (L1): the free camera while L1 is held"};
-            int style = g_modern.load() ? 1 : 0;
+            int style = !g_modern.load() ? 0 : g_padTiger.load() ? 2 : 1;
             ui->text("Controller");
             ui->set_next_width(340.0f);
-            if (ui->combo("##style", &style, kStyles, 2))
+            if (ui->combo("##style", &style, kStyles, 3))
             {
-                if (style == 1 && !g_modern.load())
+                if (style >= 1 && !g_modern.load())
                 {
-                    g_hold = true; // Rambler starts on Hold to Brawl, the controller's default Modern (K, Nov 19)
+                    g_hold = true; // Rambler / Tiger start on Hold to Brawl, the controller's default Modern (K, Nov 19)
                     g_holdCam = false;
                 }
-                g_modern = style == 1;
+                g_modern = style >= 1;
+                g_padTiger = style == 2;
             }
-            if (style == 1)
+            if (style >= 1)
             {
                 int switching = !g_hold.load() ? 0 : g_holdCam.load() ? 2 : 1;
                 ui->set_next_width(340.0f);
@@ -709,17 +734,18 @@ namespace kamite::modern
                 if (g_tango.load())
                     slider(ui, "Touchpad speed##touchsens", g_touchSensitivity, 30.0f, 720.0f, "%.0f deg per width");
             }
-            int kbmStyle = g_kbmModern.load() ? 1 : 0;
+            int kbmStyle = !g_kbmModern.load() ? 0 : g_kbmTiger.load() ? 2 : 1;
             ui->text("Keyboard & mouse");
             ui->set_next_width(340.0f);
-            if (ui->combo("##kbmstyle", &kbmStyle, kStyles, 2))
-                g_kbmModern = kbmStyle == 1;
-            if (kbmStyle == 1)
+            if (ui->combo("##kbmstyle", &kbmStyle, kStyles, 3))
+            {
+                g_kbmModern = kbmStyle >= 1;
+                g_kbmTiger = kbmStyle == 2;
+            }
+            if (kbmStyle >= 1)
                 checkbox(ui, "Auto Brawl: fighting starts brawl mode (the middle click switches back)##kbmauto", g_kbmAuto);
-            ui->text_disabled("The style in effect is the device used last. Strafing Tiger: planned (the prototype below).");
-            checkbox(ui, "Strafing Tiger (prototype): in Modern's free camera Gene faces the camera and the left stick "
-                         "strafes##tiger", strafing_tiger::setting());
-            if (strafing_tiger::enabled())
+            ui->text_disabled("The style in effect is the device used last.");
+            if (tigerChosen())
             {
                 // Stage 1 (K, Nov 27): the run's side-step at full deflection, legs and speed first (the arms held).
                 ui->separator_text("Running strafe: his run turned, then the side-step");
@@ -1107,6 +1133,8 @@ namespace kamite::modern
     bool holdCamEnabled() { return modernNow() && holdCamNow(); }
     void setAuto(bool on) { g_auto = on; }
     void setKbmModern(bool on) { g_kbmModern = on; }
+    void setPadTiger(bool on) { g_padTiger = on; }
+    void setKbmTiger(bool on) { g_kbmTiger = on; }
     void setKbmAuto(bool on) { g_kbmAuto = on; }
     void setMouseCamera(bool on) { g_mouseCamera = on; }
     void setTrackpadTango(bool on) { g_tango = on; }
@@ -1116,7 +1144,7 @@ namespace kamite::modern
 
     CaseStyle caseStyle()
     {
-        return CaseStyle{modernNow(), autoNow(), holdNow(), holdCamNow()};
+        return CaseStyle{modernNow(), autoNow(), holdNow(), holdCamNow(), tigerNow()};
     }
 
     void noteContact()
@@ -1143,6 +1171,9 @@ namespace kamite::modern
         g_holdCam = envIs("KAMITE_HOLD_MODE", "cam");
         g_auto = envBool("KAMITE_MODERN_AUTO", true);
         g_kbmModern = !envIs("KAMITE_KBM_CONTROL_STYLE", "classic"); // keyboard & mouse: Modern unless set (K, Nov 16)
+        const bool tigerBoth = envIs("KAMITE_STRAFING_TIGER", "1");
+        g_padTiger = envBool("KAMITE_PAD_STRAFING_TIGER", false) || tigerBoth;
+        g_kbmTiger = envIs("KAMITE_KBM_CONTROL_STYLE", "tiger") || tigerBoth;
         g_kbmAuto = envBool("KAMITE_KBM_MODERN_AUTO", false);
         g_yawSpeed = envFloat("KAMITE_CAMERA_SPEED", 200.0f, 40.0f, 400.0f);
         g_pitchSpeed = envFloat("KAMITE_CAMERA_PITCH_SPEED", 80.0f, 20.0f, 250.0f);
@@ -1158,7 +1189,9 @@ namespace kamite::modern
                                                                                          : (g_auto.load() ? "modern, auto" : "modern"))
                                                                        : "classic")
                                                     << "; keyboard & mouse "
-                                                    << (g_kbmModern.load() ? (g_kbmAuto.load() ? "modern, auto" : "modern") : "classic"));
+                                                    << (g_kbmModern.load() ? (g_kbmAuto.load() ? "modern, auto" : "modern") : "classic")
+                                                    << "; Strafing Tiger: controller " << (g_modern.load() && g_padTiger.load() ? "on" : "off")
+                                                    << ", keyboard & mouse " << (g_kbmModern.load() && g_kbmTiger.load() ? "on" : "off"));
 #if defined(KAMITE_HAS_GS_MENU)
         static bool s_panel = false;
         if (!s_panel)
