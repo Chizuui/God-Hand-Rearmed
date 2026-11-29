@@ -47,10 +47,17 @@ namespace kamite::strafing_tiger
         std::atomic<int> sprintTurn{1};    // sprinting: his run turned toward the stick up to `turn` too (K, Nov 27)
         std::atomic<float> walkPace{1.3f}; // walking: 7's step pace at 3 / 9 x this (K, Nov 27: quicker, shorter steps;
                                            // 1.3: x0.98 its own stride)
+        // Running past 3 / 9 (K, Nov 29: the side-run gave way to the slower back diagonals right after 3 / 9): the side
+        // step turned on toward the back up to this (deg, as his run's turn ahead), his back-pedal after it (the split
+        // 22.5 past its end, at most 160; 0 = before: the split at 112.5).
+        std::atomic<float> backTurn{45.0f};
+        // The back attacks (K, Nov 29): an attack button going down with the stick more than this from ahead (deg) is a
+        // back attack, less is not, whatever the game's own state (it sees the stick that way for 150 ms).
+        std::atomic<float> backAttack{112.5f};
         void reset()
         {
             legs = 0, speed = 0.48f, pace = 0.88f, bounce = 1.0f, hips = 0.0f, arms = 1.0f, torso = 1.0f, turn = 45.0f, flip = 1;
-            walkPace = 1.3f, sprintTurn = 1;
+            walkPace = 1.3f, sprintTurn = 1, backTurn = 45.0f, backAttack = 112.5f;
         }
     };
     RunStrafe &runStrafe();

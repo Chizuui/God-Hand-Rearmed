@@ -419,6 +419,13 @@ namespace kamite::modern
             static int64_t s_tigerMs = -100000;
             static float s_tigerRelative = 0.0f, s_tigerMag = 0.0f;
             static uint8_t s_tigerY = 0x80u;
+            // Strafing Tiger's back attacks (below): the attack buttons going down this sample (tracked on every one,
+            // the stick in its dead zone too, so a press then isn't taken for a new one later).
+            constexpr uint16_t kAttacks = ps2x::iop::PadButton::Square | ps2x::iop::PadButton::Triangle |
+                                          ps2x::iop::PadButton::Circle | ps2x::iop::PadButton::Cross;
+            static uint16_t s_attackWas = 0u;
+            const uint16_t attackDown = static_cast<uint16_t>(state.buttons & ~s_attackWas & kAttacks);
+            s_attackWas = state.buttons;
             if (magnitude < kStickDeadzone)
             {
                 if (strafing_tiger::enabled() && nowMs() - s_tigerMs < kTigerBridgeMs)
@@ -452,6 +459,8 @@ namespace kamite::modern
                 g_moving = true;
                 const bool sprinting = g_sprinting.load(std::memory_order_relaxed);
                 const float stick = std::atan2(lx, -ly);
+                const float offset = (bridging && !sprinting ? s_tigerMag : magnitude) * 127.0f;
+                strafing_tiger::setRunStick(offset >= 100.0f); // before the split: running, it is past the side-run's turn on
                 const bool back = strafing_tiger::backPedal(stick, sprinting);
                 // Sprinting (K, Nov 27): his run turned toward the stick up to the F2 angle (45 deg) as in his run, the
                 // stick past it turning him.
@@ -469,12 +478,27 @@ namespace kamite::modern
                 const float off = std::fabs(relative) - std::fmax(30.0f * (3.14159265f / 180.0f), most);
                 const float turn = std::fmin(std::fmax(off * 0.4f / (2.88f * (3.14159265f / 180.0f)), 0.0f), 1.0f);
                 g_sprintTurn.store(sprinting ? (relative > 0.0f ? -turn : turn) : 0.0f, std::memory_order_relaxed);
-                const float offset = (bridging && !sprinting ? s_tigerMag : magnitude) * 127.0f;
-                strafing_tiger::setRunStick(offset >= 100.0f);
+                // The back attacks (K, Nov 29: a slider): the game picks one when the stick it sees points more than 135
+                // deg from up as an attack button's window opens (chooser 0x123DD8..: +0x608 > 2.356, +0x622 / +0x623;
+                // round 6's feed, Nov 27). Its back-pedal gives that, so the split decided them; with the side-run turned
+                // on past 3 / 9 the run's split moved back. Now for 150 ms after Square / Triangle / Circle / Cross goes
+                // down (not sprinting) the game sees the stick back if it is more than the F2 angle from ahead, else
+                // ahead, whatever its back-pedal.
+                static int64_t s_attackUntilMs = -100000;
+                static bool s_attackBack = false;
+                if (attackDown && !sprinting)
+                {
+                    const float from = std::fmin(std::fmax(rs.backAttack.load(std::memory_order_relaxed), 0.0f), 180.0f) * (3.14159265f / 180.0f);
+                    s_attackUntilMs = nowMs() + 150, s_attackBack = std::fabs(stick) > from;
+                }
+                const bool seenBack = !sprinting && nowMs() < s_attackUntilMs ? s_attackBack : back;
+                const auto stickY = [&](bool down) {
+                    return static_cast<uint8_t>(std::lround(std::fmin(std::fmax(down ? 128.0f + offset : 128.0f - offset, 0.0f), 255.0f)));
+                };
                 state.leftX = 0x80u;
-                state.leftY = static_cast<uint8_t>(std::lround(std::fmin(std::fmax(back ? 128.0f + offset : 128.0f - offset, 0.0f), 255.0f)));
+                state.leftY = stickY(seenBack);
                 if (!sprinting && !back && !bridging && std::fabs(relative) > kTigerBridgeFrom)
-                    s_tigerMs = nowMs(), s_tigerRelative = relative, s_tigerY = state.leftY, s_tigerMag = magnitude;
+                    s_tigerMs = nowMs(), s_tigerRelative = relative, s_tigerY = stickY(false), s_tigerMag = magnitude; // the move's, not a feed's
                 return;
             }
             g_moveYaw = desired;
@@ -719,6 +743,9 @@ namespace kamite::modern
                 }
                 slider(ui, "Walking: step pace at 3 / 9 (higher = shorter steps)##tigerwalkpace", rs.walkPace, 0.8f, 1.8f, "%.2f");
                 slider(ui, "His run turned toward the stick up to##tigerturn", rs.turn, 0.0f, 60.0f, "%.0f deg");
+                slider(ui, "Running past 3 / 9: the side-run turned on toward the back up to##tigerbackturn", rs.backTurn, 0.0f, 60.0f, "%.0f deg");
+                ui->text_disabled("His back-pedal from 22.5 deg past that (at most 160); 0 = as before (112.5).");
+                slider(ui, "Back attacks: the stick more than this from ahead##tigerbackattack", rs.backAttack, 90.0f, 180.0f, "%.1f deg");
                 {
                     int sprintTurn = rs.sprintTurn.load(std::memory_order_relaxed) != 0 ? 1 : 0; // the F2 UI's checkbox takes an int
                     if (ui->checkbox("Sprinting too (the stick past it turns him)##tigersprintturn", &sprintTurn))
@@ -736,13 +763,13 @@ namespace kamite::modern
                     std::snprintf(line, sizeof line, "Run once to see the legs' pace and step length.");
                 ui->text(line);
                 // Two snapshots to flip between, and the values written to the log (K pastes them; they become the defaults).
-                struct Snap { int legs; float speed, pace, bounce, hips, arms, torso, turn; int flip; float walkPace; bool set; };
+                struct Snap { int legs; float speed, pace, bounce, hips, arms, torso, turn; int flip; float walkPace, backTurn, backAttack; bool set; };
                 static Snap s_snap[2] = {};
                 for (int k = 0; k < 2; ++k)
                 {
                     ui->push_id(k);
                     if (ui->small_button(k ? "Store B" : "Store A"))
-                        s_snap[k] = {rs.legs.load(), rs.speed.load(), rs.pace.load(), rs.bounce.load(), rs.hips.load(), rs.arms.load(), rs.torso.load(), rs.turn.load(), rs.flip.load(), rs.walkPace.load(), true};
+                        s_snap[k] = {rs.legs.load(), rs.speed.load(), rs.pace.load(), rs.bounce.load(), rs.hips.load(), rs.arms.load(), rs.torso.load(), rs.turn.load(), rs.flip.load(), rs.walkPace.load(), rs.backTurn.load(), rs.backAttack.load(), true};
                     ui->same_line();
                     ui->begin_disabled(!s_snap[k].set);
                     if (ui->small_button(k ? "Load B" : "Load A"))
@@ -750,6 +777,7 @@ namespace kamite::modern
                         const Snap &q = s_snap[k];
                         rs.legs = q.legs, rs.speed = q.speed, rs.pace = q.pace, rs.bounce = q.bounce, rs.hips = q.hips;
                         rs.arms = q.arms, rs.torso = q.torso, rs.turn = q.turn, rs.flip = q.flip, rs.walkPace = q.walkPace;
+                        rs.backTurn = q.backTurn, rs.backAttack = q.backAttack;
                     }
                     ui->end_disabled();
                     ui->pop_id();
@@ -760,7 +788,8 @@ namespace kamite::modern
                     KM_INFO(Game, "Strafing Tiger run: side " << (rs.legs.load() == 0 ? (rs.flip.load() ? "side-run flipped" : "side-run") : "side-steps") << ", speed "
                                   << rs.speed.load() << ", pace " << rs.pace.load() << ", bounce " << rs.bounce.load() << ", hips "
                                   << rs.hips.load() << " cm, arms " << rs.arms.load() << ", torso "
-                                  << rs.torso.load() << ", walk pace " << rs.walkPace.load() << ", turned run up to " << rs.turn.load() << " deg" << (rs.sprintTurn.load() ? " (sprinting too)" : "") << " (legs x" << pace << " own pace, steps x" << steps << ")");
+                                  << rs.torso.load() << ", walk pace " << rs.walkPace.load() << ", turned run up to " << rs.turn.load() << " deg" << (rs.sprintTurn.load() ? " (sprinting too)" : "")
+                                  << ", past 3 / 9 turned on up to " << rs.backTurn.load() << " deg, back attacks past " << rs.backAttack.load() << " deg" << " (legs x" << pace << " own pace, steps x" << steps << ")");
                 if (ui->small_button("Reset to defaults##tigerreset"))
                     strafing_tiger::resetTuning();
                 ui->text_disabled("Not saved: Write puts them in the log for the defaults; Reset puts back every Tiger value above.");

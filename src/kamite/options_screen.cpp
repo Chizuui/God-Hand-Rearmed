@@ -1118,7 +1118,9 @@ namespace kamite::options_screen
                     break;
                 }
                 const int n = s.choiceCount, now = settings::choiceIndex(s, settings::value(g_ini, s));
-                const bool wrap = ok || n > 3; // < value > lists go round; ones shown in a row stop at their ends
+                // < value > lists go round (more than three, or gameList: Control Style, Switching, Texture Filtering; K,
+                // Nov 29: every carousel wraps); ones shown in a row stop at their ends.
+                const bool wrap = ok || n > 3 || s.gameList;
                 int next = now < 0 ? (dir < 0 ? n - 1 : 0) : now + (ok ? 1 : dir);
                 next = wrap ? (next % n + n) % n : std::clamp(next, 0, n - 1);
                 if (next == now)

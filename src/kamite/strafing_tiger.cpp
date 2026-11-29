@@ -117,6 +117,22 @@ namespace kamite::strafing_tiger
         std::atomic<float> g_angle{0.0f};
         PS2Runtime::RecompiledFunction g_inner = nullptr, g_poseInner = nullptr, g_moveInner = nullptr;
         RunStrafe g_runStrafe;
+        // The split for a tier (K, Nov 29): walking at kBackFrom (entered 10 deg past it, left 10 before); running 22.5
+        // deg past the side-run's turn on past 3 / 9 (RunStrafe::backTurn), at most 160. Its speed reaches his
+        // back-pedal's by `leave` from 12.5 deg before (at backTurn 0: 90 .. 102.5, as before).
+        struct Split
+        {
+            float from, enter, leave;
+        };
+        float backTurn() { return std::fmin(std::fmax(g_runStrafe.backTurn.load(std::memory_order_relaxed), 0.0f), 60.0f) * kHalfTurn / 180.0f; }
+        Split splitFor(bool run)
+        {
+            constexpr float kTen = 10.0f * kHalfTurn / 180.0f, kMost = 160.0f * kHalfTurn / 180.0f;
+            if (!run || backTurn() <= 0.0f)
+                return {kBackFrom, kBackEnter, kBackLeave};
+            const float from = std::fmin(kBackFrom + backTurn(), kMost);
+            return {from, from + kTen, from - kTen};
+        }
         // The run's pace (K, Nov 27): his clock's step x g_pace in moveMotion (the blend's, from the last pose; 1 = his).
         float g_pace = 1.0f, g_paceApplied = 1.0f;
         std::atomic<float> g_readPace{0.0f}, g_readSteps{0.0f}; // F2's read-out (0: not run yet)
@@ -427,6 +443,7 @@ namespace kamite::strafing_tiger
             const strafe_motions::Motion *guard[2] = {}; // 7 on his walk's grid per side: the guard's two halves
             bool sideRun = false;  // the run's side is the side-run (its own body; arms / torso toward 7's by F2)
             float phi = 0.0f;      // the run turned toward the stick (+ = his left), the chest turned back
+            float psi = 0.0f;      // running past 3 / 9: the side-step turned on toward the back (+ = his left), as phi
             // A switch across (kFlipFrom): mix the new side's share of the side pose (0 .. 1, eased), cross = 2 mix - 1
             // on the side's delta and on phi (the side before at -1).
             float mix = 1.0f, cross = 1.0f;
@@ -446,11 +463,15 @@ namespace kamite::strafing_tiger
         // 120 deg (0.93 at 3 / 9, 0.97 ahead, 0.82 straight back), down to 0.97 by 150; the run 0.83 from 125 to 150
         // (0.82 straight back), its reach the back half's longest (0.68 m; 0.60 straight back). The angle's alone, so
         // his walk / run and his back-pedal agree at the split.
+        // Running, it starts past the side-run's turn on past 3 / 9 (K, Nov 29; backTurn 15 deg or less: as before).
         float backDiagonal(float a, bool run)
         {
             const float d = a * 180.0f / kHalfTurn;
             if (run)
-                return 1.0f + 0.1f * std::fmin(smooth01((d - 105.0f) / 15.0f), std::fmin(std::fmax((160.0f - d) / 25.0f, 0.0f), 1.0f));
+            {
+                const float lo = std::fmax(105.0f, 90.0f + backTurn() * 180.0f / kHalfTurn);
+                return 1.0f + 0.1f * std::fmin(smooth01((d - lo) / 15.0f), std::fmin(std::fmax((160.0f - d) / 25.0f, 0.0f), 1.0f));
+            }
             return 1.0f + 0.28f * std::fmin(smooth01((d - 90.0f) / 13.0f), std::fmin(std::fmax((150.0f - d) / 30.0f, 0.0f), 1.0f));
         }
 
@@ -582,7 +603,10 @@ namespace kamite::strafing_tiger
                 b.phi = std::fmin(a, turnMax) * (left ? 1.0f : -1.0f);
                 b.ws = std::fmin(std::fmax((a - turnMax) / (kQuarterTurn - turnMax), 0.0f), 1.0f);
             }
-            b.u = b.front ? 0.0f : std::fmin(std::fmax((a - kBackFrom) / (kHalfTurn - kBackFrom), 0.0f), 1.0f);
+            const Split split = splitFor(b.front ? b.run : g_runStick.load(std::memory_order_relaxed));
+            if (b.front && b.run) // past 3 / 9 the side-step turned on toward the back (K, Nov 29)
+                b.psi = std::fmin(std::fmax(a - kQuarterTurn, 0.0f), backTurn()) * (left ? 1.0f : -1.0f);
+            b.u = b.front ? 0.0f : std::fmin(std::fmax((a - split.from) / (kHalfTurn - split.from), 0.0f), 1.0f);
             b.presence = g_presence;
             b.spin = smooth01((std::fabs(g_spinTurn) - kSpinFrom) / (kSpinFull - kSpinFrom));
             {
@@ -613,7 +637,7 @@ namespace kamite::strafing_tiger
                 const float own = stepsPerClock(*b.loop, *b.sideMotion) * step, to = g_frontRate[g_runStick.load(std::memory_order_relaxed) ? 1 : 0];
                 if (g_moveInner && own > 1e-6f && to > 1e-6f)
                 {
-                    const float w = std::fmin(std::fmax((kHalfTurn - a) / (kHalfTurn - kBackFrom), 0.0f), 1.0f);
+                    const float w = std::fmin(std::fmax((kHalfTurn - a) / (kHalfTurn - split.from), 0.0f), 1.0f);
                     b.pace = 1.0f + (std::fmin(std::fmax(to / own, 0.5f), 3.0f) - 1.0f) * w;
                 }
                 b.pace *= shorter;
@@ -632,10 +656,12 @@ namespace kamite::strafing_tiger
                     if (g_moveInner)
                         b.pace = 1.0f + (std::fmin(std::fmax(rs.pace.load(std::memory_order_relaxed), 0.2f), 1.5f) - 1.0f) * b.ws;
                 }
-                // past 90 deg down to his back-pedal's own speed by the split's near edge, so it takes over at it
+                // past 90 deg (running: past the side-step's turn on) down to his back-pedal's own speed by the split's
+                // near edge over 12.5 deg, so it takes over at it
                 const float back = step > 0.01f ? kBackPedalSpeed * kBackPedalStep / (b.hisSpeed * step) : r90;
+                const float rampFrom = split.leave == kBackLeave ? kQuarterTurn : split.leave - (kBackLeave - kQuarterTurn);
                 const float r = a <= kQuarterTurn ? 1.0f + (r90 - 1.0f) * b.ws // his own speed while only turned
-                                                  : r90 + (back - r90) * std::fmin((a - kQuarterTurn) / (kBackLeave - kQuarterTurn), 1.0f);
+                                                  : r90 + (back - r90) * std::fmin(std::fmax((a - rampFrom) / (split.leave - rampFrom), 0.0f), 1.0f);
                 g_frontRate[b.run ? 1 : 0] = stepsPerClock(*b.loop, *b.sideMotion) * step * b.pace;
                 b.pace *= shorter;
                 m = r * b.hisSpeed / b.pace; // the motions' speed at his clock (it steps x pace)
@@ -653,6 +679,14 @@ namespace kamite::strafing_tiger
             const float along = b.front ? vz / std::cos(turn) : -vz;
             b.his = along / b.hisSpeed;
             b.sd = (vx - (b.front ? along * std::sin(turn) : 0.0f)) / b.sideSpeed;
+            if (b.front && std::fabs(b.psi) > 1e-6f)
+            {
+                // the side's axis turned on by psi toward the back, (cos psi, -sin psi): V = h (sin t, cos t) + s (cos
+                // psi, -sin psi) (|t - psi| <= 60 deg, so cos(t - psi) >= 0.5)
+                const float p = std::fabs(b.psi), d = std::cos(turn - p);
+                b.his = (vx * std::sin(p) + vz * std::cos(p)) / d / b.hisSpeed;
+                b.sd = (std::cos(turn) * vx - std::sin(turn) * vz) / d / b.sideSpeed;
+            }
             b.grid = static_cast<float>(b.sideMotion->span);
             b.stride = static_cast<float>(b.loop->frames - 1u) / b.grid;
             return true;
@@ -927,6 +961,32 @@ namespace kamite::strafing_tiger
                 const float drop = 0.01f * g_runStrafe.hips.load(std::memory_order_relaxed);
                 side.tr[0][1] = ms[0][1] - drop + g_runStrafe.bounce.load(std::memory_order_relaxed) * (side.tr[0][1] - ms[0][1]);
             }
+            // Running past 3 / 9 (K, Nov 29): the side-step turned on toward the back as his run is ahead (hips, legs,
+            // foot targets and the feet's turn by psi about y; spine and chest each half back), its stance too.
+            const float psi = b.front ? b.psi * b.cross : 0.0f;
+            const mot_sample::Quat psiTurn{std::cos(0.5f * psi), 0.0f, std::sin(0.5f * psi), 0.0f};
+            if (std::fabs(psi) > 1e-6f)
+            {
+                const float c = std::cos(psi), sn = std::sin(psi);
+                const mot_sample::Quat back{std::cos(0.25f * psi), 0.0f, -std::sin(0.25f * psi), 0.0f};
+                auto inv = [](const mot_sample::Quat &q) { return mot_sample::Quat{q.w, -q.x, -q.y, -q.z}; };
+                if ((sideMask & 7u) == 7u)
+                {
+                    const mot_sample::Quat w0 = mot_sample::mul(psiTurn, side.rot[0]);
+                    const mot_sample::Quat w1 = mot_sample::mul(back, mot_sample::mul(w0, side.rot[1]));
+                    const mot_sample::Quat w2 = mot_sample::mul(back, mot_sample::mul(w1, side.rot[2]));
+                    side.rot[0] = w0, side.rot[1] = mot_sample::mul(inv(w0), w1), side.rot[2] = mot_sample::mul(inv(w1), w2);
+                }
+                for (int i : {20, 24})
+                    if ((sideMask >> i) & 1u)
+                        side.rot[i] = mot_sample::mul(psiTurn, side.rot[i]);
+                for (int j = 0; j < strafe_motions::kTranslated; ++j)
+                {
+                    const float x = side.tr[j][0], z = side.tr[j][2], mx = ms[j][0], mz = ms[j][2];
+                    side.tr[j][0] = x * c + z * sn, side.tr[j][2] = -x * sn + z * c;
+                    ms[j][0] = mx * c + mz * sn, ms[j][2] = -mx * sn + mz * c;
+                }
+            }
             // Quicker, shorter steps (b.shorter): the hips' and legs' turns toward their means by its inverse too, as the
             // foot targets' swings (K, Nov 28; the feet rolled as far on the quicker clock: the harness's part turns ~2x).
             // The means: his loop's (its curves; the hips' and feet's turned by phi as above) and the side's (7's, or the
@@ -967,7 +1027,11 @@ namespace kamite::strafing_tiger
                     const mot_sample::Quat mh = i == 0 || i == 20 || i == 24 ? mot_sample::mul(phiTurn, b.fwd->legMean[i]) : b.fwd->legMean[i];
                     mot_sample::Quat ms7 = mh;
                     if (hasSide)
+                    {
                         ms7 = crossing ? mot_sample::slerp(sideMean(1 - own, i), sideMean(own, i), b.mix) : sideMean(own, i);
+                        if (std::fabs(psi) > 1e-6f && (i == 0 || i == 20 || i == 24))
+                            ms7 = mot_sample::mul(psiTurn, ms7); // as the side's pose above
+                    }
                     const mot_sample::Quat mean = b.front ? mot_sample::slerp(mh, ms7, b.ws) : mot_sample::slerp(ms7, mh, b.u);
                     q = mot_sample::slerp(mean, q, 1.0f / b.shorter);
                 }
@@ -1203,6 +1267,11 @@ namespace kamite::strafing_tiger
             const float phi = b.phi * b.cross * b.presence, c = std::cos(phi), sn = std::sin(phi);
             const float xr = x * c + z * sn, zr = -x * sn + z * c; // his step turned toward the stick
             float nx = b.his * xr + b.sd * side, nz = b.his * zr;
+            if (b.front && std::fabs(b.psi) > 1e-6f) // running past 3 / 9: the side's step turned on toward the back
+            {
+                const float psi = b.psi * b.cross;
+                nx = b.his * xr + b.sd * side * std::cos(psi), nz = b.his * zr - b.sd * side * std::sin(psi);
+            }
             wrF(rdram, obj + kDelta, x + (nx - x) * b.presence);
             wrF(rdram, obj + kDelta + 8u, z + (nz - z) * b.presence);
             g_inner(rdram, ctx, runtime);
@@ -1287,7 +1356,8 @@ namespace kamite::strafing_tiger
     {
         if (sprinting)
             return g_padBack = g_padWant = g_padHave = false;
-        g_padWant = std::fabs(stick) > (g_padWant ? kBackLeave : kBackEnter);
+        const Split split = splitFor(g_runStick.load(std::memory_order_relaxed)); // running: past the side-run's turn on
+        g_padWant = std::fabs(stick) > (g_padWant ? split.leave : split.enter);
         const float signedDrawn = g_drawnStick.load(std::memory_order_relaxed), drawn = std::fabs(signedDrawn);
         const bool stale = nowMs() - g_drawnMs.load(std::memory_order_relaxed) >= kStillMs;
         // a jump the blend snaps to (one across while walking / running crosses over instead: judged on the drawn)
@@ -1296,9 +1366,9 @@ namespace kamite::strafing_tiger
         if (jump || stale)
             g_padBack = g_padWant;
         else if (g_padBack) // the drawn angle past the stick's own edges too (a spin outrunning kTurnRate)
-            g_padBack = !((!g_padWant && drawn < kBackFrom) || drawn < kBackLeave);
+            g_padBack = !((!g_padWant && drawn < split.from) || drawn < split.leave);
         else
-            g_padBack = (g_padWant && drawn > kBackFrom) || drawn > kBackEnter;
+            g_padBack = (g_padWant && drawn > split.from) || drawn > split.enter;
         return g_padBack;
     }
     void clearSlide() { g_slide.store(false, std::memory_order_relaxed); }
