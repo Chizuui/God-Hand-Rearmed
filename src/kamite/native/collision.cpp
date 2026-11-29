@@ -15,10 +15,7 @@
 #include "kamite/native/collision_core.h"
 #include "kamite/native/ee_ctx.h"
 
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -507,34 +504,8 @@ namespace kamite::native::collision
         // A 0x180 frame, then func_0012ED60 (its 0xE0 and its callees' 0x2F0); the thunk and capVu0Length less. Not stepped
         // one query; stepped capVu0Length, the thunk and a query per segment (chkLineTest), all on one GridMem.
         constexpr uint32_t kChkLine = 0x131E10u, kChkLineWindow = 0x180u + kQueryWindow;
-        // C4 diagnostic (Nov 28): live ChkLine calls and the ones declined for an EE event, written beside the replay
-        // (on each event decline and every 16,384th call). Dev builds during a replay only.
-        void chkLineCount(bool event)
-        {
-#if !defined(KAMITE_RELEASE)
-            static uint64_t calls = 0, events = 0;
-            ++calls;
-            events += event ? 1u : 0u;
-            if (!event && (calls & 16383u) != 0u)
-                return;
-            const char *replay = std::getenv("KAMITE_REPLAY_CASE");
-            if (!replay || !*replay)
-                return;
-            const char *fps = std::getenv("KAMITE_REPLAY_FPS60");
-            const std::string path = std::string(replay) + (fps && *fps == '1' ? ".60" : ".30") + ".chkline.txt";
-            if (std::FILE *f = std::fopen(path.c_str(), "wb"))
-            {
-                std::fprintf(f, "ChkLine live calls %llu, declined for an EE event %llu\n",
-                             static_cast<unsigned long long>(calls), static_cast<unsigned long long>(events));
-                std::fclose(f);
-            }
-#else
-            (void)event;
-#endif
-        }
-
-        // C4 diagnostic (Nov 28): ChkLine's frame as the original leaves it (dead stack: kRenderPath compares none of it;
-        // limit_break_test_room_loads 30 moved with ChkLine live, ram.bin =). f = F = entry sp - 0x180, in the window.
+        // ChkLine's frame as the original leaves it (dead stack, which kRenderPath compares none of; Nov 29: without it
+        // limit_break_test_room_loads 30's chains moved with ChkLine live, ram.bin =: a later read of it). f = F = entry sp - 0x180, in the window.
         // The prologue: fp / s7..s0 sq at +0xC0..+0x140, ra sd at +0xB0, f20..f24 swc1 at +0x150..+0x170 (8 apart), a2 /
         // a3 / t0 / t1 / t2 sw at +0x90..+0xA0; then ChkFrame's (collision_core.h).
         void chkLineWriteFrame(uint8_t *f, const R5900Context *ctx, const ChkFrame &fr)
@@ -587,18 +558,7 @@ namespace kamite::native::collision
             if (!m.ok)
                 return false;
             if constexpr (std::is_same_v<Env, RealEnv>)
-            {
-                // C4 diagnostic (Nov 28): an EE event the original would take part-way through: decline (m.ok false
-                // puts the writes back), the original runs. Counted beside the replay: <case>.<rate>.chkline.txt.
-                const bool event = !env.commitOk();
-                chkLineCount(event);
-                if (event)
-                {
-                    m.ok = false;
-                    return false;
-                }
                 chkLineWriteFrame(env.ram + low + (kChkLineWindow - 0x180u), ctx, frame);
-            }
             e::setS32(ctx, e::v0, r);
             returnFrom(ctx);
             return true;

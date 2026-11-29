@@ -231,25 +231,10 @@ bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
     g_charged += cycles == 32u ? 32u : cycles;
     return ++g_checkpointCalls == g_dueAt;
 }
-// RealEnv::commitOk (the C4 diagnostic, ChkLine): the harness sees no EE events, except KM_EVENT_EVERY=n: every n-th
-// check says one is due, so the native declines after a whole run (its writes put back: "a declined call changed
-// nothing" checks it); g_eventFired lets the recorded run's decision differ then.
+// KM_CHK_FRAME: ChkLine's frame against the original's (checkNative)
 namespace
 {
-    bool g_eventFired = false;
-    long g_eventDeclines = 0;
     long g_frameChecked = 0, g_frameThunk[2] = {};
-}
-bool PS2Runtime::eeEventWithin(uint64_t) const noexcept
-{
-    static const long every = [] {
-        const char *v = std::getenv("KM_EVENT_EVERY");
-        return v && *v ? std::atol(v) : 0L;
-    }();
-    static long n = 0;
-    if (every > 0 && ++n % every == 0)
-        return g_eventFired = true;
-    return false;
 }
 __m128i PS2Runtime::Load128(uint8_t *, R5900Context *ctx, uint32_t a)
 {
@@ -5922,12 +5907,11 @@ namespace
             }
             const Outcome original = runFrom(call, [&](R5900Context *ctx) { recompiled(g_ramA, ctx, g_rt); });
             bool accepted = false;
-            g_eventFired = false;
             const Outcome native = runFrom(call, [&](R5900Context *ctx) {
                 kamite::native::RealEnv env{g_ramB, g_rt};
                 accepted = kamite::native::runNative(fn, fn.runReal, env, ctx);
             });
-            // KM_CHK_FRAME (C4 diagnostic, Nov 28): an accepted ChkLine leaves its frame [sp - 0x180, sp) as the original
+            // KM_CHK_FRAME (C4, Nov 29): an accepted ChkLine leaves its frame [sp - 0x180, sp) as the original
             // did; F - 0x10 (the thunk's ra) only counted apart (the recompiled 0x12ED60's frame reaches it here, not live,
             // where C3's 0x12ED60 is native and writes no frame)
             if (accepted && fn.address == 0x131E10u && std::getenv("KM_CHK_FRAME") &&
@@ -5994,10 +5978,8 @@ namespace
             if (!fn.footprint)
             {
                 // the recording run agrees with the real run: same decision, context, and bytes where it recorded
-                if (recordedRan != accepted && !(g_eventFired && recordedRan))
+                if (recordedRan != accepted)
                     fail("the recorded run decided otherwise than the real run");
-                else if (g_eventFired && !accepted)
-                    ++g_eventDeclines;
                 else if (accepted)
                 {
                     if (std::memcmp(&recorded.ctx, &native.ctx, sizeof(R5900Context)) != 0)
@@ -6077,11 +6059,6 @@ namespace
             if (std::getenv("KM_CHK_FRAME"))
                 std::printf("%-20s   frames compared (KM_CHK_FRAME) %ld; F - 0x10 same %ld, differs %ld\n", "", g_frameChecked,
                             g_frameThunk[0], g_frameThunk[1]);
-            if (std::getenv("KM_EVENT_EVERY"))
-            {
-                std::printf("%-20s   declined for an EE event (KM_EVENT_EVERY) %ld\n", "", g_eventDeclines);
-                g_eventDeclines = 0;
-            }
             if (interrupted == ran)
                 fail("every call interrupted: nothing compared");
         }

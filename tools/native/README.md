@@ -364,3 +364,7 @@ checkpoint due (the original stops there); a stepped start / end in the window g
 prologue's saves would be the original's input). `<vectors>.chk` (whole calls in setupSolids' standard layout: the
 room's image, the scroll's 0x1A0 bytes, the corner tables; the native's own decision in w[1]) runs in libvu0_check
 through chkLineTest.
+`KM_CHK_FRAME=1` (Nov 29): live ChkLine writes its dead frame as the original (chkLineWriteFrame: without it room
+loads 30's chains moved, a later read of that stack); the harness compares [sp - 0x180, sp) byte for byte on every
+accepted, uninterrupted call (100k: 65,223, 0 differ). F - 0x10 (the thunk's saved ra) only by the asm: here the
+recompiled 0x12ED60's sq s0 lands on it, live C3's native writes no frame.

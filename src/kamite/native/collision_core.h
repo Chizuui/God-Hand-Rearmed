@@ -1103,7 +1103,7 @@ namespace kamite::native::collision
         const float k = x.mul(len, f);
         return x.xyz(blend<7>(start, add(start, blend<7>(dir, mul(dir, splat(k))))));
     }
-    // What the original leaves in its frame F = sp - 0x180 (dead once it returns; C4 diagnostic, Nov 28: the native
+    // What the original leaves in its frame F = sp - 0x180 (dead once it returns; Nov 29: the native
     // writes it as the original does, chkLineNative): not stepped, +0 the capacity, +8..+0x20 the caller's words, +0x28
     // 0 (args). Stepped: +0x30 / +0x40 vf0 (the clear), +0x60 d (end - start, w end's), +0x50 / +0x70 dir, F - 0x10
     // the thunk's saved ra (prefix); then per segment (the last stays): +0x30 / +0x40 S / E.xyz (w the clear's 1.0),
