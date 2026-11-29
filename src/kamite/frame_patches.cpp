@@ -540,6 +540,7 @@ namespace kamite
         struct EnemyStep
         {
             uint32_t state = 0, counter = 0, motion = 0;
+            uint32_t after = 0; // the +0x2F4 word as the handler left it (handlerEnd; the entry's until then)
         };
         std::unordered_map<uint32_t, EnemyStep> g_enemyStep;
         // A guest function run to its end on a copy of the registers (game_options.cpp callGuest).
@@ -615,6 +616,7 @@ namespace kamite
         };
         std::unordered_map<uint32_t, HandlerMoves> g_handlerMoves;
         uint32_t g_handlerStack[8] = {};
+        uint32_t g_dispatchStack[8] = {}; // the object of every dispatch, ticks and second halves alike
         int g_handlerDepth = 0;
         bool g_holdCalling = false;
         HandlerMoves *tickMoves(uint8_t *rdram, uint32_t obj)
@@ -695,6 +697,12 @@ namespace kamite
             if (g_handlerDepth <= 0)
                 return;
             const uint32_t obj = g_handlerStack[--g_handlerDepth];
+            if (const uint32_t any = g_dispatchStack[g_handlerDepth]; any != 0u)
+            {
+                auto st = g_enemyStep.find(any);
+                if (st != g_enemyStep.end() && st->second.counter == gameFrames(rdram))
+                    std::memcpy(&st->second.after, &ram8(rdram, any + 0x2F4u), sizeof(st->second.after));
+            }
             if (obj != 0u)
             {
                 auto mv = g_handlerMoves.find(obj);
@@ -745,25 +753,22 @@ namespace kamite
             const uint32_t counter = gameFrames(rdram);
             EnemyStep &last = g_enemyStep[obj];
             bool changed = last.counter + 1u == counter && last.state != state;
-            // A hit that landed in this update (mode 1 / 2 at step 0 with its damage take, +0x698): at 30 the
-            // reaction's step 0 runs in the hit's own frame and reads the blow's direction from the take, which the
-            // enemy's update frees at its end (func_00208858). Held to the tick, step 0 ran without it (Nov 1, K's
-            // demon counters: launched sideways). Not held: the reaction starts in the frame of the hit, as at 30.
-            // Any mode (Nov 3, T1's "Azel sweep broken"): a blow on a guard starts a mode 0 reaction (Azel's phase 112
-            // func_0023E6B0, step 0 at 0x23ED24: the attacker's position into +0x5D0 and +0x5F0 = 10 frames of turning
-            // toward it before the counter). Held, step 0 found no take: no turn, the sweep came out facing the old way.
-            if (!CarryPress && changed)
-            {
-                const uint8_t step = ram8(rdram, obj + 0x2F6u);
-                uint32_t take = 0;
-                std::memcpy(&take, &ram8(rdram, obj + 0x698u), sizeof(take));
-                if (step == 0u && take != 0u)
-                    changed = false;
-            }
-            last = EnemyStep{state, counter, motion};
+            // Only a change the enemy's own handler made is held: at 30 it takes effect the next frame. A change made
+            // outside it since (a hit: the damage pass and the update set mode 1 / 2 or a guard's mode 0 reaction
+            // before the dispatch) takes effect in the same frame at 30, so it runs now: the reaction's step 0 reads
+            // the blow in the hit's own frame (Nov 1, K's demon counters: held, they launched sideways; Nov 3, T1's
+            // "Azel sweep broken": Azel's phase 112 step 0 turns toward the attacker, held it found no blow). Until
+            // Nov 29 that test was "step 0 with a take, +0x698", but +0x698 is the enemy's take unit for its whole life
+            // (func_1FE218 at its set-up, released only by func_00208858 on removal; ELVIS_1MINUTE_30FPS: 0x578140 in
+            // every snapshot), so no change into a step 0 was ever held: every new phase of every enemy began a vblank
+            // early after a first half (Elvis 0.1 s ahead of the 30 FPS run after 9 s).
+            if (!CarryPress && changed && state != last.after)
+                changed = false;
+            last = EnemyStep{state, counter, motion, state};
             // The handler about to run (handlerEnd pops it); on a tick its motion calls are recorded for the hold.
             if (g_handlerDepth >= 8)
                 g_handlerDepth = 0;
+            g_dispatchStack[g_handlerDepth] = obj;
             g_handlerStack[g_handlerDepth++] = thinkSkipped(rdram) ? 0u : obj;
             if (CarryPress && !thinkSkipped(rdram))
             {

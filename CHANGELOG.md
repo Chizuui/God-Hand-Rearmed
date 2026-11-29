@@ -10,6 +10,7 @@ Newest first, one line per change; the code comments say how.
 - Launcher, Mods: a Costume row for Gene: Original (as the save has it), Karate, Carnival or Devilhand (he wears it in game; the save keeps its own).
 - Launcher, Mods: Get Uncensor Patch goes away once clicked.
 - 60 FPS: enemies knocked back slide along the floor at the 30 FPS speed and distance (they slid twice as fast); same for two other enemy slides.
+- 60 FPS: enemies start each new move on the 30 FPS beat again (they began every move a sixtieth of a second early and ran slowly ahead in a fight).
 
 ## November 28, 2026
 
