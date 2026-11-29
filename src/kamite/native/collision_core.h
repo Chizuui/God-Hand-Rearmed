@@ -1103,13 +1103,26 @@ namespace kamite::native::collision
         const float k = x.mul(len, f);
         return x.xyz(blend<7>(start, add(start, blend<7>(dir, mul(dir, splat(k))))));
     }
+    // What the original leaves in its frame F = sp - 0x180 (dead once it returns; C4 diagnostic, Nov 28: the native
+    // writes it as the original does, chkLineNative): not stepped, +0 the capacity, +8..+0x20 the caller's words, +0x28
+    // 0 (args). Stepped: +0x30 / +0x40 vf0 (the clear), +0x60 d (end - start, w end's), +0x50 / +0x70 dir, F - 0x10
+    // the thunk's saved ra (prefix); then per segment (the last stays): +0x30 / +0x40 S / E.xyz (w the clear's 1.0),
+    // +0x60 / +0x80 E with start's w, +0x70 dir.xyz * (len * f20) with dir's w, +0..+0x28 as not stepped (+0x28 the
+    // stepped byte as a word). The prologue's saves come from the context (chkLineNative).
+    struct ChkFrame
+    {
+        bool args = false, prefix = false, segment = false;
+        uint32_t stack[6] = {};
+        Vec4 d{}, dir{}, s{}, e{}, scaled{};
+    };
     // a0 / a1: start / end (the argument registers, 64 bits: not stepped they reach 0x12ED60's beq guards as they are);
     // outPoint, outNormal, mask, exclude, hits, capacity (t3's low word); sp: the entry sp (the caller's words +0 outCount,
     // +8 / +0x10 / +0x18 the solids' outputs, byte +0x20 stepped). ChkLine's own frame (0x180 below sp) holds 0x12ED60's
     // arguments: they go to queryBody as values. v0.
     template <class M>
     inline uint32_t chkLineTest(M &m, Vec4 vf0, uint16_t status, uint64_t a0, uint64_t a1, uint32_t outPoint,
-                                uint32_t outNormal, uint32_t mask, uint32_t exclude, uint32_t hits, uint32_t capacity, uint32_t sp)
+                                uint32_t outNormal, uint32_t mask, uint32_t exclude, uint32_t hits, uint32_t capacity, uint32_t sp,
+                                ChkFrame *frame = nullptr)
     {
         const uint32_t stepped = m.lbu(sp + 0x20u);
         QueryArgs q;
@@ -1128,6 +1141,12 @@ namespace kamite::native::collision
             q.stack[5] = 0u;
             if (!m.ok)
                 return 0u;
+            if (frame)
+            {
+                frame->args = true;
+                for (uint32_t k = 0; k < 6u; ++k)
+                    frame->stack[k] = q.stack[k];
+            }
             m.call();
             return queryBody(m, vf0, status, kChkLineScroll, a0, a1, outPoint, outNormal, mask, exclude, hits, q);
         }
@@ -1157,6 +1176,8 @@ namespace kamite::native::collision
                 m.ok = false;
                 return 0u;
             }
+            if (frame)
+                frame->prefix = true, frame->d = d, frame->dir = dir;
         }
         // 3. the schedule
         if (equal(len, 0.0f))
@@ -1193,6 +1214,15 @@ namespace kamite::native::collision
             }
             q.start[0] = laneBits<0>(sPoint), q.start[1] = laneBits<1>(sPoint), q.start[2] = laneBits<2>(sPoint);
             q.end[0] = laneBits<0>(ePoint), q.end[1] = laneBits<1>(ePoint), q.end[2] = laneBits<2>(ePoint);
+            if (frame)
+            {
+                Exact xs; // the same product chkLinePoint's E took (its own x already passed)
+                frame->args = frame->segment = true;
+                for (uint32_t k = 0; k < 6u; ++k)
+                    frame->stack[k] = q.stack[k];
+                frame->s = sPoint, frame->e = ePoint;
+                frame->scaled = blend<7>(dir, mul(dir, splat(xs.mul(len, f20))));
+            }
             m.call();
             const uint32_t r = queryBody(m, vf0, status, kChkLineScroll, frameS, frameE, outPoint, outNormal, mask, exclude,
                                          hits, q);

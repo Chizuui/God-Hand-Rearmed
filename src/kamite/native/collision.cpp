@@ -533,6 +533,46 @@ namespace kamite::native::collision
 #endif
         }
 
+        // C4 diagnostic (Nov 28): ChkLine's frame as the original leaves it (dead stack: kRenderPath compares none of it;
+        // limit_break_test_room_loads 30 moved with ChkLine live, ram.bin =). f = F = entry sp - 0x180, in the window.
+        // The prologue: fp / s7..s0 sq at +0xC0..+0x140, ra sd at +0xB0, f20..f24 swc1 at +0x150..+0x170 (8 apart), a2 /
+        // a3 / t0 / t1 / t2 sw at +0x90..+0xA0; then ChkFrame's (collision_core.h).
+        void chkLineWriteFrame(uint8_t *f, const R5900Context *ctx, const ChkFrame &fr)
+        {
+            auto word = [&](uint32_t off, uint32_t v) { std::memcpy(f + off, &v, 4); };
+            auto quad = [&](uint32_t off, Vec4 v) {
+                uint32_t w[4];
+                store(w, v);
+                std::memcpy(f + off, w, 16);
+            };
+            const int saved[9] = {30, 23, 22, 21, 20, 19, 18, 17, 16}; // fp, s7..s0 at +0xC0, +0xD0, .. +0x140
+            for (int k = 0; k < 9; ++k)
+                std::memcpy(f + 0xC0u + 0x10u * k, &ctx->r[saved[k]], 16);
+            std::memcpy(f + 0xB0u, &ctx->r[31], 8);
+            for (int k = 0; k < 5; ++k)
+                std::memcpy(f + 0x150u + 8u * k, &ctx->f[20 + k], 4);
+            for (int k = 0; k < 5; ++k)
+                word(0x90u + 4u * k, e::u32(ctx, 6 + k)); // a2, a3, t0, t1, t2
+            if (fr.prefix)
+            {
+                const Vec4 vf0 = motion::vf0Constant();
+                quad(0x30u, vf0), quad(0x40u, vf0), quad(0x60u, fr.d), quad(0x50u, fr.dir), quad(0x70u, fr.dir);
+                const uint64_t ra = 0x131F00u; // the thunk 0x101E28's sd ra, 0($sp) at F - 0x10
+                std::memcpy(f - 0x10, &ra, 8);
+            }
+            if (fr.segment)
+            {
+                uint32_t sw[4], ew[4];
+                store(sw, fr.s);
+                store(ew, fr.e);
+                std::memcpy(f + 0x30u, sw, 12), std::memcpy(f + 0x40u, ew, 12);
+                quad(0x60u, fr.e), quad(0x80u, fr.e), quad(0x70u, fr.scaled);
+            }
+            if (fr.args)
+                for (uint32_t k = 0; k < 6u; ++k)
+                    word(8u * k, fr.stack[k]);
+        }
+
         template <class Env>
         bool chkLineNative(Env &env, R5900Context *ctx)
         {
@@ -540,9 +580,10 @@ namespace kamite::native::collision
             if (!env.atEnd || !e::vf0Constant(ctx) || !frameWindow(ctx, kChkLineWindow, low))
                 return false;
             GridMem<Env> m(env, low, kChkLineWindow);
+            ChkFrame frame;
             const uint32_t r = chkLineTest(m, e::vf(ctx, 0), ctx->vu0_status, e::u64(ctx, e::a0), e::u64(ctx, e::a1),
                                            e::u32(ctx, e::a2), e::u32(ctx, e::a3), e::u32(ctx, e::t0), e::u32(ctx, e::t1),
-                                           e::u32(ctx, e::t2), e::u32(ctx, e::t3), e::u32(ctx, e::sp));
+                                           e::u32(ctx, e::t2), e::u32(ctx, e::t3), e::u32(ctx, e::sp), &frame);
             if (!m.ok)
                 return false;
             if constexpr (std::is_same_v<Env, RealEnv>)
@@ -556,6 +597,7 @@ namespace kamite::native::collision
                     m.ok = false;
                     return false;
                 }
+                chkLineWriteFrame(env.ram + low + (kChkLineWindow - 0x180u), ctx, frame);
             }
             e::setS32(ctx, e::v0, r);
             returnFrom(ctx);

@@ -238,6 +238,7 @@ namespace
 {
     bool g_eventFired = false;
     long g_eventDeclines = 0;
+    long g_frameChecked = 0, g_frameThunk[2] = {};
 }
 bool PS2Runtime::eeEventWithin(uint64_t) const noexcept
 {
@@ -5926,6 +5927,37 @@ namespace
                 kamite::native::RealEnv env{g_ramB, g_rt};
                 accepted = kamite::native::runNative(fn, fn.runReal, env, ctx);
             });
+            // KM_CHK_FRAME (C4 diagnostic, Nov 28): an accepted ChkLine leaves its frame [sp - 0x180, sp) as the original
+            // did; F - 0x10 (the thunk's ra) only counted apart (the recompiled 0x12ED60's frame reaches it here, not live,
+            // where C3's 0x12ED60 is native and writes no frame)
+            if (accepted && fn.address == 0x131E10u && std::getenv("KM_CHK_FRAME") &&
+                !(call.dueAt != 0 && original.checkpointCalls == call.dueAt)) // an interrupted original: its frame part-way
+            {
+                uint32_t sp;
+                std::memcpy(&sp, &call.ctx.r[29], 4);
+                const uint32_t f = (sp & PS2_RAM_MASK) - 0x180u;
+                int bad = 0;
+                for (uint32_t o = 0; o < 0x180u; ++o)
+                    if (g_ramA[f + o] != g_ramB[f + o] && bad++ < 4)
+                        std::printf("    ChkLine frame +0x%X: recompiled %02X native %02X\n", o, g_ramA[f + o], g_ramB[f + o]);
+                if (bad)
+                {
+                    uint32_t wa[12], wb[12], v0a, v0b;
+                    std::memcpy(wa, g_ramA + f, 48), std::memcpy(wb, g_ramB + f, 48);
+                    std::memcpy(&v0a, &original.ctx.r[2], 4), std::memcpy(&v0b, &native.ctx.r[2], 4);
+                    std::printf("    stepped %u v0 %u/%u t3 %08X; +0..+0x2C recompiled", g_ramA[(sp & PS2_RAM_MASK) + 0x20u],
+                                v0a, v0b, static_cast<uint32_t>(_mm_cvtsi128_si32(call.ctx.r[11])));
+                    for (int k = 0; k < 12; ++k)
+                        std::printf(" %08X", wa[k]);
+                    std::printf("\n      native                                ");
+                    for (int k = 0; k < 12; ++k)
+                        std::printf(" %08X", wb[k]);
+                    std::printf("\n");
+                    fail("ChkLine's frame differs from the original's");
+                }
+                g_frameThunk[std::memcmp(g_ramA + f - 0x10u, g_ramB + f - 0x10u, 8) == 0 ? 0 : 1]++;
+                ++g_frameChecked;
+            }
             // footprint: everything the original changed is declared (a recorded one: every range it recorded)
             kamite::native::Footprint fp;
             std::vector<kamite::native::Footprint::Range> ranges;
@@ -6042,6 +6074,9 @@ namespace
         if (fn.flags & NativeFunction::kChargeAtEnd)
         {
             std::printf("%-20s   interrupted (the original stopped at its own checkpoint) %d\n", "", interrupted);
+            if (std::getenv("KM_CHK_FRAME"))
+                std::printf("%-20s   frames compared (KM_CHK_FRAME) %ld; F - 0x10 same %ld, differs %ld\n", "", g_frameChecked,
+                            g_frameThunk[0], g_frameThunk[1]);
             if (std::getenv("KM_EVENT_EVERY"))
             {
                 std::printf("%-20s   declined for an EE event (KM_EVENT_EVERY) %ld\n", "", g_eventDeclines);
