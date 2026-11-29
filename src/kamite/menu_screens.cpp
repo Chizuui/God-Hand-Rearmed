@@ -9,6 +9,7 @@
 #include "kamite/menu_mouse.h"
 #include "kamite/options_overlay.h"
 #include "kamite/options_screen.h"
+#include "kamite/test_mode.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
@@ -785,6 +786,11 @@ namespace kamite::menu_screens
         void techHintsSend(uint8_t *rdram)
         {
             TechHints &t = g_tech;
+            if (test_mode::recording() || test_mode::replayFrame() != test_mode::kReplayIdle)
+            {
+                t.sent = false; // a case records or replays: the game's own hints, no guest writes (menu_mouse.h)
+                return;
+            }
             for (int i = 0; i < t.count; ++i)
                 t.hints[i].lit = i == t.lit;
             std::vector<std::pair<int, int>> where;
