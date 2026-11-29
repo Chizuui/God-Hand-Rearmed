@@ -1188,6 +1188,15 @@ namespace kamite::menu_screens
             const uint32_t layout = self + kTitleLayout;
             const uint8_t step = *at(self + 2u);
             const int cursor = static_cast<int32_t>(rd32(self + (difficulty ? 0x1Cu : 0x14u)));
+            // Neither selecting nor sliding: hands off the mouse (K, Nov 29: the load screen opened from the title took
+            // no mouse; this function still runs under it, and its watch / hover replaced the load screen's each frame).
+            if (step < 1u || step > 3u)
+            {
+                g_titleWheel = 0;
+                if (g_titleLight.layout == layout)
+                    g_titleLight = {};
+                return;
+            }
             uint32_t entries[3][3] = {};
             uint32_t watched[9];
             int w = 0;
@@ -1280,8 +1289,10 @@ namespace kamite::menu_screens
             const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
             if (!g_ram || !valid(self, 0x100u))
                 return;
+            if (*at(self + 2u) != 1u)
+                return; // not waiting for Start: hands off the mouse (another screen may have it)
             const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
-            menu_mouse::hover(rdram, &everywhere, *at(self + 2u) == 1u ? 1 : 0);
+            menu_mouse::hover(rdram, &everywhere, 1);
         }
 
         // The memory card screens (McPort.rel, linked at 0x7C0080: hooks in recomp/modules/mcport.toml, flag menu_mouse;
@@ -1352,6 +1363,8 @@ namespace kamite::menu_screens
                     values[n] = a == 0 ? -1 : 1;
                     clicks[n++] = true;
                 }
+            if (!active)
+                return; // the card being read / a question up: hands off the mouse
             const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, clicks);
             if (h.item < 0)
                 return;
@@ -1538,6 +1551,13 @@ namespace kamite::menu_screens
                     values[n++] = i;
                 }
             const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+            // No option drawn (K, Nov 29, log + F6: "You have marvelous taste." stays in the column state 5, no 0xA8
+            // option and no marker drawn, and OK moves it on): the whole screen is the one item, a click OK.
+            if (n == 0 && !off)
+            {
+                menu_mouse::hover(rdram, &everywhere, 1);
+                return;
+            }
             const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, nullptr, n > 0 ? &everywhere : nullptr);
             if (!h.active)
                 g_dlgWheel = 0;
@@ -1646,6 +1666,15 @@ namespace kamite::menu_screens
             if (!g_ram || !valid(self, kBjBet + 4u))
                 return;
             const int state = static_cast<int32_t>(rd32(self + kBjState));
+            // The results (14 Win, 15 Lose, 16 Push, 17 Blackjack, 18 Five Card: OK or cancel on the trigger word skip
+            // them, e.g. 0x1D3674; K, Nov 29): a click anywhere is OK.
+            if (state >= 14 && state <= 18)
+            {
+                g_bjTarget = -1, g_bjOkThere = false;
+                const menu_mouse::Rect everywhere{-1e6f, -1e6f, 1e6f, 1e6f};
+                menu_mouse::hover(rdram, &everywhere, 1);
+                return;
+            }
             const bool betting = state >= 1 && state <= 4, playing = state >= 6 && state <= 8;
             if ((!betting && !playing) || (rd32(self + kBjFlags) & 2u) != 0u)
             {

@@ -3040,8 +3040,10 @@ namespace kamite::options_screen
         constexpr uint32_t kPauseLabels = 0x80u, kPauseMarker = 0x94u;
 
         // The status panel's L1 / R1 (K, Nov 29: clickable): painted on the menu's backdrop beside the dial, not entries
-        // of their own. The pause root's layout (idsubscrmenu_us.idd, its first IDP) is one of the cIDBases at +0x100 /
-        // +0x180 / +0x230 (func_001661A0 moves the three): the one holding the labels (+0x80). Its dial lamps (record 25,
+        // of their own. The pause root's layout (idsubscrmenu_us.idd, its first IDP) is the screen's own cIDBase (self:
+        // entries *(+4), count +0xC = 36, record order; K's quick.previous.state of Nov 24: labels = entries 14-18, the
+        // dial entry 25 id 0x15 at (456, 323)); the cIDBases at +0x100 / +0x180 / +0x230 (18 / 19 / 9 entries, moved by
+        // func_001661A0) are other parts. The one holding the labels (+0x80) is searched, self's first. Its dial lamps (record 25,
         // id 0x15, 41 x 42 at (456, 323)) sit between the badges; the backdrop (record 20, 512 x 450 at (255, 224), uv
         // 0..512 x 0.5..450.6 of the 512 x 512 sheet) puts the sheet's pixel (u, v) at (u - 1, v - 1.5), so the badges
         // (sheet pixels L1 x 409..431, R1 480..502, y 314..334; glyphs 413..426 / 485..497 x 319..330) are at the dial's
@@ -3057,7 +3059,7 @@ namespace kamite::options_screen
         // The dial's entry, from the cIDBase holding the labels (0: not found).
         uint32_t pauseDial(uint32_t self, uint32_t label0)
         {
-            for (const uint32_t base : {0x100u, 0x180u, 0x230u})
+            for (const uint32_t base : {0x0u, 0x100u, 0x180u, 0x230u})
             {
                 const uint32_t entries = rd32(self + base + 4u) & PS2_RAM_MASK;
                 const int32_t count = static_cast<int32_t>(rd32(self + base + 0xCu));
@@ -3077,7 +3079,7 @@ namespace kamite::options_screen
                 return 0u;
             }
             if (!g_pauseDialWarned)
-                KM_WARN(Input, "pause mouse: the labels' layout is none of +0x100 / +0x180 / +0x230: L1 / R1 not clickable");
+                KM_WARN(Input, "pause mouse: the labels' layout is none of self / +0x100 / +0x180 / +0x230: L1 / R1 not clickable");
             g_pauseDialWarned = true;
             return 0u;
         }
@@ -3176,6 +3178,11 @@ namespace kamite::options_screen
                 const uint32_t bx = rd32(dial + 0x50u), by = rd32(dial + 0x54u); // IDBaseEnt kDrawX / kDrawY
                 std::memcpy(&dx, &bx, sizeof(dx));
                 std::memcpy(&dy, &by, sizeof(dy));
+                if (!g_pauseDialWarned && std::isfinite(dx) && std::isfinite(dy))
+                {
+                    KM_INFO(Input, "pause mouse: L1 / R1 beside the dial at (" << dx << ", " << dy << ")");
+                    g_pauseDialWarned = true; // once a run
+                }
                 if (std::isfinite(dx) && std::isfinite(dy))
                     for (int side = 0; side < 2; ++side)
                     {

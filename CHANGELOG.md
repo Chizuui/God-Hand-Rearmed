@@ -4,6 +4,8 @@ Newest first, one line per change; the code comments say how.
 
 ## November 29, 2026
 
+- Mouse on the load screen opened from the title (the title's menu, still running under it, took the mouse back every frame).
+- Mouse: a click moves on the costume seller's "You have marvelous taste." and Blackjack's results (Win, Lose, Push, Blackjack, Five Card); the pause menu's L1 / R1 badges can be clicked.
 - Mouse at the Blackjack table: the buttons take the pointer where they are drawn in widescreen (they took it where the 4:3 layout puts them).
 - Mouse: the pause menu's L1 / R1 badges found by the dial between them; a click anywhere moves a dialog box on whatever waits for it (no other menu up).
 - Techniques screen: the game's own hints no longer show for a moment on entering; Style's None and letters can be clicked (as 0-4 on the keyboard) and light up when pointed at.
