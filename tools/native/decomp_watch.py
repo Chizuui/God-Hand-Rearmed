@@ -8,18 +8,24 @@ offers the port:
 
   1. natives written from asm whose function is now matched C (rewrite from the C; the harness proves it equal),
   2. natives written from the decomp whose C changed since (a rename or a fix to read; the native stays bit-exact
-     either way: the C matches the same machine code),
+     either way: the C matches the same machine code), and those whose function the decomp no longer counts as
+     matched (DROPPED: back to INCLUDE_ASM; the native stays as checked, only its sources.csv line is out of date),
   3. functions newly matched in the rung-4 subsystems (motion, collision, cloth, effects; tools/perf/subsystems.py
      classifies them) against the baseline in tools/native/decomp_rung4.txt,
   4. the manifest's own health: natives registered in src/kamite/native without a sources.csv line, or lines whose
      native is gone.
 
-A function counts as matched when the decomp has a C definition for it (the decomp carves functions out of the
-monolithic disassembly only once they match; the few INCLUDE_ASM("nonmatching", ...) lines count as asm).
+A function counts as matched as the decomp counts it (progress/report.json matched_functions): a compile_config.json
+carved_funcs entry whose tu is under src/ (.c, .cc or a matching .s) and whose name no INCLUDE_ASM("...", name) line
+under src/ names. Matched is keyed by address (carved_funcs vaddr), so a rename upstream doesn't unmatch a native.
+The C itself (for the CHANGED hash and --show) comes from a scan of the definitions in src/ (.c / .cpp / .cc): the one
+in the function's own tu first, else one of that name elsewhere; a function the scan can't find (a .s tu, a
+definition the scan doesn't parse) is hashed as its whole tu file instead, and the output says so ("tu file").
 
-Usage (the weekly upstream watch, claude/upstream-watch.md):
+Usage (the weekly upstream watch, claude/upstream-watch.md; a decomp checkout is input data: its own empty directory,
+nothing run inside it, python3 -I):
     git clone --depth 1 --filter=blob:none --sparse https://github.com/LucasPicoli/god-hand-decomp /tmp/decomp
-    git -C /tmp/decomp sparse-checkout set config include src
+    git -C /tmp/decomp sparse-checkout set config include src progress   # cone mode keeps the root's compile_config.json
     python3 tools/native/decomp_watch.py /tmp/decomp                  # the report
     python3 tools/native/decomp_watch.py /tmp/decomp --update         # also move the rung-4 baseline to this commit
     python3 tools/native/decomp_watch.py /tmp/decomp --show 0x151398  # one function: its file, hash and C
@@ -32,6 +38,7 @@ Exit status: 0 = nothing to act on, 1 = something listed, 2 = usage / input erro
 import argparse
 import csv
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -75,8 +82,11 @@ def decomp_name(symbols, address):
 
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+# A definition: an optional __attribute__((...)) prefix (the decomp's section-placed trampolines), the return type,
+# the name, the parameters, the body's brace.
 _DEF = re.compile(
-    r"^(?![ \t#])(?:[A-Za-z_][\w \t\*]*?[\s\*])?([A-Za-z_]\w*)[ \t]*\(((?:[^;{}()]|\([^()]*\))*)\)[ \t\r\n]*\{",
+    r"^(?![ \t#])(?:__attribute__[ \t]*\(\((?:[^()\n]|\([^()\n]*\))*\)\)[ \t]*)?"
+    r"(?:[A-Za-z_][\w \t\*]*?[\s\*])?([A-Za-z_]\w*)[ \t]*\(((?:[^;{}()]|\([^()]*\))*)\)[ \t\r\n]*\{",
     re.M)
 _ASM = re.compile(r'^\s*INCLUDE_ASM\(\s*"[^"]*"\s*,\s*([A-Za-z_]\w*)\s*\)', re.M)
 _NOT_FUNCTIONS = {"if", "while", "for", "switch", "return", "sizeof", "do", "else"}
@@ -107,29 +117,62 @@ def _body_end(text, brace):
 
 
 def index_definitions(decomp):
-    """name -> (relative file, the definition's text without comments); plus the names still INCLUDE_ASM'd."""
+    """{(relative file, name): the definition's text without comments} for every .c / .cpp / .cc under src/ (the first
+    of a name in a file); plus every name an INCLUDE_ASM("...", name) line under src/ (any file) names."""
     defs, asm = {}, set()
     src = os.path.join(decomp, "src")
-    for base, _, files in os.walk(src):
+    for base, dirs, files in os.walk(src):
+        dirs.sort()
         for name in sorted(files):
-            if not name.endswith((".c", ".cpp")):
-                continue
             path = os.path.join(base, name)
-            rel = os.path.relpath(path, decomp).replace(os.sep, "/")
             with open(path, encoding="utf-8", errors="replace") as f:
-                raw = f.read()
-            text = _blank_comments(raw)
+                text = _blank_comments(f.read())
             for m in _ASM.finditer(text):
                 asm.add(m.group(1))
+            if not name.endswith((".c", ".cpp", ".cc")):
+                continue
+            rel = os.path.relpath(path, decomp).replace(os.sep, "/")
             for m in _DEF.finditer(text):
                 fn = m.group(1)
                 if fn in _NOT_FUNCTIONS:
                     continue
                 end = _body_end(text, m.end() - 1)
-                defs.setdefault(fn, (rel, text[m.start():end]))
-    for fn in asm:
-        defs.pop(fn, None)
+                defs.setdefault((rel, fn), text[m.start():end])
     return defs, asm
+
+
+def load_matched(decomp, asm):
+    """address -> (decomp name, tu) of every function the decomp counts as matched: compile_config.json carved_funcs
+    entries with a tu under src/ whose name no INCLUDE_ASM line names (= progress/report.json matched_functions)."""
+    with open(os.path.join(decomp, "compile_config.json"), encoding="utf-8") as f:
+        carved = json.load(f)["carved_funcs"]
+    matched = {}
+    for entry in carved:
+        name, tu = entry.get("name"), entry.get("tu", "")
+        if name and tu.startswith("src/") and name not in asm:
+            matched[int(entry["vaddr"], 16)] = (name, tu)
+    return matched
+
+
+def report_matched(decomp):
+    """progress/report.json measures.matched_functions, or None when the checkout has no progress/."""
+    try:
+        with open(os.path.join(decomp, "progress", "report.json"), encoding="utf-8") as f:
+            return json.load(f)["measures"]["matched_functions"]
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def matched_text(decomp, defs, name, tu):
+    """(text, how) for a matched function: its definition in its tu, else one of that name elsewhere under src/
+    ("in <file>"), else its whole tu file ("tu file": the scan can't find it)."""
+    if (tu, name) in defs:
+        return defs[(tu, name)], ""
+    for (rel, fn), text in defs.items():
+        if fn == name:
+            return text, f"in {rel}"
+    with open(os.path.join(decomp, tu), encoding="utf-8", errors="replace") as f:
+        return f.read(), "tu file"
 
 
 def definition_hash(text):
@@ -215,29 +258,43 @@ def main(argv):
     ap.add_argument("--note", default="", help="the note column for --record")
     args = ap.parse_args(argv[1:])
 
-    if not os.path.isdir(os.path.join(args.decomp, "src")):
-        print(f"decomp_watch: {args.decomp} has no src/ (sparse-checkout set config include src)", file=sys.stderr)
+    if not os.path.isdir(os.path.join(args.decomp, "src")) or \
+            not os.path.isfile(os.path.join(args.decomp, "compile_config.json")):
+        print(f"decomp_watch: {args.decomp} has no src/ or compile_config.json (sparse-checkout set config include "
+              f"src progress)", file=sys.stderr)
         return 2
     commit = decomp_commit(args.decomp)
     symbols = load_symbols(args.decomp)
     defs, asm = index_definitions(args.decomp)
+    matched = load_matched(args.decomp, asm)
 
     if args.show or args.record:
         address = int(args.show or args.record, 16)
-        name = decomp_name(symbols, address)
-        if name not in defs:
-            print(f"0x{address:08X} {name}: no matched C at {commit}", file=sys.stderr)
+        if address not in matched:
+            print(f"0x{address:08X} {decomp_name(symbols, address)}: not matched at {commit}", file=sys.stderr)
             return 2
-        rel, text = defs[name]
+        name, tu = matched[address]
+        text, how = matched_text(args.decomp, defs, name, tu)
         if args.show:
-            print(f"0x{address:08X} {name} {rel} {commit} {definition_hash(text)}\n{text}")
+            print(f"0x{address:08X} {name} {tu} {commit} {definition_hash(text)}{f' ({how})' if how else ''}\n{text}")
         else:
+            if how:
+                print(f"note: the hash is of {how} (the definition scan didn't find {name} in {tu})", file=sys.stderr)
             ours = recompiled_names().get(address, name)
-            print(f"{ours},0x{address:08X},decomp,{name},{rel},{commit},{definition_hash(text)},{args.note}")
+            print(f"{ours},0x{address:08X},decomp,{name},{tu},{commit},{definition_hash(text)},{args.note}")
         return 0
 
     listed = 0
-    print(f"decomp {commit}: {len(defs)} functions with matched C ({len(asm)} INCLUDE_ASM), {len(symbols)} named")
+    report = report_matched(args.decomp)
+    by_ext = {}
+    for _, tu in matched.values():
+        ext = os.path.splitext(tu)[1]
+        by_ext[ext] = by_ext.get(ext, 0) + 1
+    print(f"decomp {commit}: {len(matched)} functions matched ("
+          + ", ".join(f"{n} {e}" for e, n in sorted(by_ext.items(), key=lambda kv: -kv[1]))
+          + f"; {len(asm)} INCLUDE_ASM), {len(symbols)} named; progress/report.json "
+          + (f"matched_functions {report}" + ("" if report == len(matched) else "  <-- DIFFERS")
+             if report is not None else "not in this checkout"))
 
     # 4. The manifest's health first: a native without a source line can't be watched.
     sources = load_sources()
@@ -252,30 +309,37 @@ def main(argv):
     listed += len(missing) + len(gone)
 
     # 1 + 2. Natives against the decomp.
-    rewrite, changed = [], []
+    rewrite, changed, dropped = [], [], []
     for row in sources:
         address, source = row["address"], row["source"]
-        name = decomp_name(symbols, address)
-        have = name in defs
         if source == "asm":
-            if have:
-                rewrite.append((row, name, defs[name][0]))
+            if address in matched:
+                rewrite.append((row,) + matched[address])
         elif source == "decomp":
-            if not have:
-                changed.append((row, name, "no matched C any more (renamed? check symbol_addrs.txt)"))
+            if address not in matched:
+                name = decomp_name(symbols, address)
+                why = "INCLUDE_ASM'd" if name in asm else "no carved_funcs entry with a tu under src/"
+                dropped.append((row, name, why))
             else:
-                h = definition_hash(defs[name][1])
+                name, tu = matched[address]
+                text, how = matched_text(args.decomp, defs, name, tu)
+                h = definition_hash(text)
                 if h != row["decomp_hash"]:
                     was = f" (was {row['decomp_name']})" if row["decomp_name"] != name else ""
-                    changed.append((row, name, f"{defs[name][0]}{was}: C changed since {row['decomp_commit']} "
+                    hashed = f", hashed as its {how}" if how == "tu file" else (f", {how}" if how else "")
+                    changed.append((row, name, f"{tu}{was}{hashed}: C changed since {row['decomp_commit']} "
                                                f"({row['decomp_hash']} -> {h})"))
     print(f"natives: {len(sources)} ({sum(r['source'] == 'decomp' for r in sources)} from the decomp's C, "
           f"{sum(r['source'] == 'asm' for r in sources)} from asm)")
-    for row, name, rel in rewrite:
-        print(f"  REWRITE   {row['name']} 0x{row['address']:08X}: written from asm, now matched C as {name} in {rel}")
+    for row, name, tu in rewrite:
+        print(f"  REWRITE   {row['name']} 0x{row['address']:08X}: written from asm, now matched as {name} in {tu}")
     for row, name, why in changed:
         print(f"  CHANGED   {row['name']} 0x{row['address']:08X}: {why}")
-    listed += len(changed)
+    for row, name, why in dropped:
+        print(f"  DROPPED   {row['name']} 0x{row['address']:08X}: written from the decomp's C ({row['decomp_file']}, "
+              f"{row['decomp_commit']}); not matched at {commit} ({name} {why}). The native is unchanged; its "
+              f"sources.csv line says decomp")
+    listed += len(changed) + len(dropped)
     # Asm natives with matched C are a standing list until each is rewritten: print them, but only new ones count.
     base_commit, baseline = load_baseline()
 
@@ -289,7 +353,7 @@ def main(argv):
         if subsystem not in RUNG4:
             continue
         total[subsystem] += 1
-        if name in defs:
+        if address in matched:
             matched_count[subsystem] += 1
         else:
             unmatched[address] = (name, subsystem)
@@ -300,8 +364,7 @@ def main(argv):
         newly = sorted(a for a in baseline if a not in unmatched)
         for address in newly:
             name, subsystem = baseline[address]
-            now = decomp_name(symbols, address)
-            where = defs[now][0] if now in defs else "?"
+            now, where = matched.get(address, (decomp_name(symbols, address), "?"))
             print(f"  RUNG4     0x{address:08X} {now} ({subsystem}): matched since {base_commit}, {where}")
         listed += len(newly)
     if args.update:
