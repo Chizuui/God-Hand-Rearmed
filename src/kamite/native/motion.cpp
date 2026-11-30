@@ -889,7 +889,7 @@ namespace kamite::native::motion
             const uint32_t block = e::u32(ctx, e::a1), record = e::u32(ctx, e::a2);
             return runDecoder(env, ctx, kReadHeaderFrame, [&](auto &d) { d.header(block, record); });
         }
-        // ---- func_00159DA0 (a0 = the cursor; asm) ---------------------------------------------------------------------
+        // ---- QuantBox_decodeBounds 0x159DA0 (a0 = the cursor; src/cod/00159da0.c) ---------------------------------------
         template <class Env>
         bool decodeKeysNative(Env &env, R5900Context *ctx)
         {
@@ -1025,7 +1025,8 @@ namespace kamite::native::motion
             std::memcpy(p, w, 16);
             return true;
         }
-        // ---- MtxGetScaleVec 0x148160 (a0 = out, a1 = a matrix; asm): out = the rows' lengths, 1.0; a 0x10 frame -------------
+        // ---- MtxGetScaleVec 0x148160 (a0 = out, a1 = a matrix; src/cod/00148160.c): out = the rows' lengths, 1.0; a 0x10
+        // frame ---------------------------------------------------------------------------------------------------------
         constexpr uint32_t kScaleVecFrame = 0x10u;
         template <class Env>
         bool scaleVecNative(Env &env, R5900Context *ctx)
@@ -1774,7 +1775,8 @@ namespace kamite::native::motion
             return true;
         }
 
-        // ---- func_0015ABA0 (a0 = q, a1 = a, a2 = b; asm): q = the rotation with z row b and x / y rows from b x a ---------
+        // ---- func_0015ABA0 (a0 = q, a1 = a, a2 = b; src/cod/0015a9a0.cc): q = the rotation with z row b, y = unit(b x a),
+        // x = unit(y x b) ---------------------------------------------------------------------------------------------------
         // A 0xD0 frame (s0 / s1, ra, f20 / f21 saved before b is copied in by quadword; the vectors and the matrix in it),
         // the thunk 0x101E28's 0x10 and 0x15A190's 0x80 below it. a (lwc1: word-aligned), b (lqc2: & ~0xF) and q (0x15A190's
         // stores, last) clear of the window. calls: the thunk and its capVu0Length twice, UnitMatrix, 0x15A190.

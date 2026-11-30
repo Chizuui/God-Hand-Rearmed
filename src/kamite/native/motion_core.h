@@ -1023,7 +1023,8 @@ namespace kamite::native::motion
         // cvt.s.w of a byte / halfword, mul.s, add.s
         float value(uint32_t q, float scale, float base) { return x.add(x.mul(static_cast<float>(q), scale), base); }
 
-        // ---- func_00159DA0 (a0 = the cursor; asm): the bracketing keys' values and tangents ----------------------------
+        // ---- QuantBox_decodeBounds 0x159DA0 (a0 = the cursor; src/cod/00159da0.c): the bracketing keys' values and
+        // tangents (the decomp's lo[0] / lo[1] / hi[0] / hi[1] = +0x10 / +0x14 / +0x18 / +0x1C) ------------------------------
         // kind 1: pos / dpos by 0x156508 (twice), the tangents' four by 0x156550 (on the stack, the table at 0x41EDF0);
         // +0x14 = cur's value, +0x1C = cur's out tangent, +0x10 = the key before's value, +0x18 its in tangent. 3: the
         // same from src's floats and the keys' shorts. 5: the keys' floats copied. Else nothing.

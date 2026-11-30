@@ -688,7 +688,8 @@ namespace kamite::native::libvu0
 
         // ---- the one-call wrappers: addiu sp, -16; sd ra; jal <leaf> (nop); ld ra; jr ra (addiu sp, 16) -----------
         // MtxCopy 0x147528 -> CopyMatrix, MtxMultiply 0x147548 -> MulMatrix (with its checkpoints), the game's thunk
-        // 0x101E28 -> capVu0Length. The leaf runs inline after the guest call's 8 cycles.
+        // 0x101E28 -> capVu0Length (Tramp_001F7DF8_00101E28, src/cod/000000.c). The leaf runs inline after the guest
+        // call's 8 cycles.
         constexpr uint32_t kMtxCopy = 0x147528u, kMtxMultiply = 0x147548u, kLengthThunk = 0x101E28u;
         // The frame [sp - 16, sp): plain and clear of the leaf's data (offsets).
         bool wrapperFrame(const R5900Context *ctx, uint32_t &frame)

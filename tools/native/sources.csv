@@ -3,7 +3,7 @@
 # or asm (from the disassembly: the decomp had no C, or the native predates the decomp feed). decomp_watch.py lists
 # asm natives whose function is now matched C and decomp natives whose C changed.
 name,address,source,decomp_name,decomp_file,decomp_commit,decomp_hash,note
-Tramp_001F7DF8_00101E28,0x00101E28,asm,,,,,
+Tramp_001F7DF8_00101E28,0x00101E28,decomp,Tramp_001F7DF8_00101E28,src/cod/000000.c,f557a59,479e9dedb4f5,
 MtxCopy,0x00147528,decomp,MtxCopy,src/cod/001b5160.c,4607c68,6bb432246475,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
 MtxMultiply,0x00147548,decomp,MtxMultiply,src/cod/001b5160.c,4607c68,2b489fba4ea8,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
 func_00148BD8,0x00148BD8,decomp,func_00148BD8,src/cod/00148bd8.c,75cb123,ababfb683163,batch 3 readable; 0x151398 inline (hits; a miss: insert + builder on a Txn) + 0x151368 inline; kRenderPath|kChargeAtEnd
@@ -88,19 +88,19 @@ cModel_calcWorldParts,0x0014A038,decomp,cModel_calcWorldParts,src/cod/0014a038.c
 func_00156508,0x00156508,asm,,,,,rung 4 M3 batch 1: a 16-bit PlatinumGames float to f32 bits (integer ops); returns f0; kRenderPath|kChargeAtEnd
 func_00156550,0x00156550,asm,,,,,rung 4 M3 batch 1: four of them by the 0x41EDF0 table's lanes (MMI); kRenderPath|kChargeAtEnd
 func_00158CD0,0x00158CD0,asm,,,,,rung 4 M3 batch 1: the pose's kind-1 (Hermite) track: both key loops and the Hermite in the asm's order; 0x156508 / 0x156550 inline; returns f0; kRenderPath|kChargeAtEnd
-QuantBox_decodeBounds,0x00159DA0,asm,,,,,rung 4 M3 batch 2: a cursor's bracketing keys' values / tangents (kinds 1 / 3 / 5); 0x156508 / 0x156550 inline; motion_core RecDecoder::keys; kRenderPath|kChargeAtEnd
-RecDecode_readHeader,0x001599B0,decomp,RecDecode_readHeader,src/cod/001599b0.c,eed8dc0,5a3b7199e429,rung 4 M3 batch 2: a cursor from a record; 0x159DA0 inline; motion_core RecDecoder::header; kRenderPath|kChargeAtEnd
+QuantBox_decodeBounds,0x00159DA0,decomp,QuantBox_decodeBounds,src/cod/00159da0.c,f557a59,37d68198af2e,rung 4 M3 batch 2: a cursor's bracketing keys' values / tangents (kinds 1 / 3 / 5); 0x156508 / 0x156550 inline; motion_core RecDecoder::keys; kRenderPath|kChargeAtEnd
+RecDecode_readHeader,0x001599B0,decomp,RecDecode_readHeader,src/cod/001599b0.c,f557a59,8f4909c9bab9,rung 4 M3 batch 2: a cursor from a record; 0x159DA0 inline; motion_core RecDecoder::header; kRenderPath|kChargeAtEnd
 func_00159AD0,0x00159AD0,asm,,,,,rung 4 M3 batch 2: the root channels' value at t: reset / key walk / Hermite in the asm's order; readHeader / 0x159DA0 inline; returns f0; kRenderPath|kChargeAtEnd
 func_00158FC8,0x00158FC8,asm,,,,,rung 4 M4: the pose's kind-3 track (u16 keys, two key loops, the Hermite in the asm's order); a leaf; returns f0; kRenderPath|kChargeAtEnd
 func_00158328,0x00158328,asm,,,,,rung 4 M4: the pose fused: root and part channels in the asm's order on a JournalEnv; the decode / Hermite / kind 3 / kinds 0 2 6 / Adjust_theta_vec inline; under its three wrappers (native.cpp kUnderHooks); kRenderPath|kChargeAtEnd
 capVu0Atan2,0x001F8180,asm,,,,,rung 4 M5 batch 1: motion_core atan2Body (the slerp's) as a native of its own; returns f0; kRenderPath|kChargeAtEnd
 capVu0Acos,0x001F8140,decomp,capVu0Acos,src/cod/001f8140.c,eed8dc0,db4d1d2aae47,rung 4 M5 batch 1: atan2(sqrt.s(1 - x x), x); returns f0; kRenderPath|kChargeAtEnd
 func_003A1B78,0x003A1B78,decomp,func_003A1B78,src/cod/003a1b78.c,eed8dc0,b8652d143ef2,rung 4 M5 batch 1: the asinf wrapper with __ieee754_asinf (src/cod/003a2558.c) and __ieee754_sqrtf (src/cod/003a3b48.c) inline; the DOMAIN path declines; returns f0; kRenderPath|kChargeAtEnd
-MtxGetScaleVec,0x00148160,asm,,,,,rung 4 M5 batch 1: the rows' lengths, 0x150710 inline; kRenderPath|kChargeAtEnd
+MtxGetScaleVec,0x00148160,decomp,MtxGetScaleVec,src/cod/00148160.c,f557a59,4f4dfadd0ddd,rung 4 M5 batch 1: the rows' lengths, 0x150710 inline; kRenderPath|kChargeAtEnd
 func_00147C88,0x00147C88,asm,,,,,rung 4 M5 batch 1: a matrix to Euler angles by rotation order (six cases) with MtxGetScaleVec / capVu0Atan2 / the asinf wrapper inline; kRenderPath|kChargeAtEnd
 capVu0ApplyMatrixXYZ,0x001F8350,decomp,capVu0ApplyMatrixXYZ,src/cod/001f8350.c,a6c87fd,5472aace5120,rung 4 M5 batch 2: motion_core applyXyz (vmulax / vmadday / vmaddz of rows 0-2); kRenderPath|kChargeAtEnd
 Quat_rotatePoint,0x0015ADA0,decomp,Quat_rotatePoint,src/cod/0015ada0.c,a6c87fd,c22fb6604c99,rung 4 M5 batch 2: q (p 0) conj(q) in the asm's FPU order; returns v0 = out; kRenderPath|kChargeAtEnd
-func_0015ABA0,0x0015ABA0,asm,,,,,rung 4 M5 batch 2: the basis with z row b and x / y from b x a (two capVu0Length normalizes) into 0x15A190's quaternion; kRenderPath|kChargeAtEnd
+func_0015ABA0,0x0015ABA0,decomp,func_0015ABA0,src/cod/0015a9a0.cc,f557a59,de32acbe074f,rung 4 M5 batch 2: the basis with z row b and x / y from b x a (two capVu0Length normalizes) into 0x15A190's quaternion; kRenderPath|kChargeAtEnd
 cModel_aimIkPart,0x00153808,decomp,cModel_aimIkPart,src/cod/00153808.c,a6c87fd,e71bb9a1a395,rung 4 M5 batch 2: MulMatrix x2 / InversMatrix / ApplyMatrixXYZ / func_001501D0 inline on a JournalEnv; kRenderPath|kChargeAtEnd
 func_00153158,0x00153158,asm,,,,,rung 4 M5 batch 3: IK's two-bone solve fused (law of cosines + capVu0Acos x2; the axis by Quat_rotatePoint / ApplyMatrixXYZ / capVu0Length; 0x15ABA0; two quaternion products + SetRotationAxis; MtxInitRotQuaternion x2; sceVu0ApplyMatrix); kRenderPath|kChargeAtEnd
 sceVu0InnerProduct,0x0030A348,decomp,sceVu0InnerProduct,src/cod/0030a348.c,9979f74,f98988c91958,rung 4 collision C1: vmul.xyz / vaddy.x / vaddz.x into f0 and v0; libvu0's whole-context bar (a caller reads f6 after it)
