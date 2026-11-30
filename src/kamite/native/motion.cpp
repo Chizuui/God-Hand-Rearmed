@@ -2517,7 +2517,7 @@ namespace kamite::native::motion
             fn.maxRanges = 4096u + 16u;
             registerFunction(fn);
         };
-        addDecode("func_00159DA0", kDecodeKeys, &decodeKeysNative<RealEnv>, &decodeKeysNative<ShadowEnv>, true, 0u);
+        addDecode("QuantBox_decodeBounds", kDecodeKeys, &decodeKeysNative<RealEnv>, &decodeKeysNative<ShadowEnv>, true, 0u);
         addDecode("RecDecode_readHeader", kReadHeader, &readHeaderNative<RealEnv>, &readHeaderNative<ShadowEnv>, true, 0u);
         addDecode("func_00159AD0", kDecode, &decodeNative<RealEnv>, &decodeNative<ShadowEnv>, true,
                   NativeFunction::kReturnsF0);

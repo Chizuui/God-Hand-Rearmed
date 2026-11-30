@@ -162,7 +162,7 @@ KM_RECOMPILED(func_00158CD0_0x158cd0)
 // M3 (batch 2): the root channels' decode
 KM_RECOMPILED(func_00159AD0_0x159ad0)
 KM_RECOMPILED(RecDecode_readHeader_0x1599b0)
-KM_RECOMPILED(func_00159DA0_0x159da0)
+KM_RECOMPILED(QuantBox_decodeBounds_0x159da0)
 // M4: the pose and its interpolators (kind 3 native; kinds 0 / 2 / 5 / 6 callees only)
 KM_RECOMPILED(func_00158328_0x158328)
 KM_RECOMPILED(func_00158FC8_0x158fc8)
@@ -8065,7 +8065,7 @@ int main(int argc, char **argv)
         {0x149EB8u, &cModel_calcParts_0x149eb8}, {0x14A038u, &cModel_calcWorldParts_0x14a038},
         {0x156508u, &func_00156508_0x156508},    {0x156550u, &func_00156550_0x156550},
         {0x158CD0u, &func_00158CD0_0x158cd0},    {0x159AD0u, &func_00159AD0_0x159ad0},
-        {0x1599B0u, &RecDecode_readHeader_0x1599b0}, {0x159DA0u, &func_00159DA0_0x159da0},
+        {0x1599B0u, &RecDecode_readHeader_0x1599b0}, {0x159DA0u, &QuantBox_decodeBounds_0x159da0},
         {0x158FC8u, &func_00158FC8_0x158fc8},    {0x158328u, &func_00158328_0x158328},
         {0x1F8180u, &capVu0Atan2_0x1f8180},      {0x1F8140u, &capVu0Acos_0x1f8140},
         {0x3A1B78u, &func_003A1B78_0x3a1b78},    {0x148160u, &MtxGetScaleVec_0x148160},

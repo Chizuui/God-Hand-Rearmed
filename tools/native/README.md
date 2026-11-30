@@ -41,7 +41,7 @@ with kamite/git_commit.h):
        func_0015A6A0_0x15a6a0 func_0015A190_0x15a190 capVu0LengthSq_0x1f7e28 sceVu0ScaleVectorXYZ_0x30aba0
        capVu0Atan2_0x1f8180 cModel_calcParts_0x149eb8 cModel_calcWorldParts_0x14a038
        func_00156508_0x156508 func_00156550_0x156550 func_00158CD0_0x158cd0 func_00159AD0_0x159ad0
-       RecDecode_readHeader_0x1599b0 func_00159DA0_0x159da0 func_00158328_0x158328 func_00158FC8_0x158fc8
+       RecDecode_readHeader_0x1599b0 QuantBox_decodeBounds_0x159da0 func_00158328_0x158328 func_00158FC8_0x158fc8
        GetField_2_158CC8_0x158cc8 func_00158FB8_0x158fb8 func_00159300_0x159300 func_00159490_0x159490
        capVu0Acos_0x1f8140 func_003A1B78_0x3a1b78 ps2___ieee754_asinf_0x3a2558 ps2___ieee754_sqrtf_0x3a3b48
        isnanf_0x3a4e00 MtxGetScaleVec_0x148160 func_00147C88_0x147c88 fptodp_0x31edd0 dptofp_0x31eae0 matherr_0x3a4ac8
@@ -95,11 +95,14 @@ function's C) or `asm` (the disassembly). Natives written from now on come from 
 the line with `decomp_watch.py <decomp> --record 0x<address>`. The weekly upstream watch runs
 
     git clone --depth 1 --filter=blob:none --sparse https://github.com/LucasPicoli/god-hand-decomp /tmp/decomp
-    git -C /tmp/decomp sparse-checkout set config include src
-    python3 tools/native/decomp_watch.py /tmp/decomp [--update]
+    git -C /tmp/decomp sparse-checkout set config include src progress
+    python3 -I tools/native/decomp_watch.py /tmp/decomp [--update]
 
-which lists asm natives whose function is now matched C (REWRITE: from the C, the harness proves it equal), decomp
-natives whose C changed since their commit (CHANGED), functions matched since `decomp_rung4.txt`'s commit in the rung-4
+(the checkout is input data: its own empty directory, nothing run inside it). "Matched" is the decomp's own count
+(compile_config.json carved_funcs less INCLUDE_ASM, = progress/report.json matched_functions; the first line shows
+both). It lists asm natives whose function is now matched (REWRITE: from the C, the harness proves it equal), decomp
+natives whose C changed since their commit (CHANGED) or whose function the decomp no longer counts as matched
+(DROPPED: the native is unchanged, its line is out of date), functions matched since `decomp_rung4.txt`'s commit in the rung-4
 subsystems (RUNG4: motion, collision, cloth, effects, as tools/perf/subsystems.py classifies them; `--update` moves the
 baseline), and natives missing from `sources.csv` (MANIFEST). `--show 0x<address>` prints one function's C.
 
