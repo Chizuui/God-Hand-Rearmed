@@ -52,7 +52,9 @@ with kamite/git_commit.h):
        func_00133948_0x133948 func_00133408_0x133408 func_00135EC8_0x135ec8 func_001361A0_0x1361a0
        HitProbe_probeHitPoint_0x1365b8 func_0012F288_0x12f288 func_0012F4C8_0x12f4c8 func_0012F600_0x12f600
        func_0012F750_0x12f750 func_00136030_0x136030 func_00136458_0x136458 func_00130700_0x130700
-       func_0012ED60_0x12ed60 ChkLine_0x131e10 IK_InverseKinematics_0x152a20 func_001329C0_0x1329c0"
+       func_0012ED60_0x12ed60 ChkLine_0x131e10 IK_InverseKinematics_0x152a20 func_001329C0_0x1329c0
+       func_00135348_0x135348 SphereTriangle_0x135b18 SphereSquare_0x135d50 capVu0LengthSq_0x1f7e28
+       sceVu0SubVector_0x30a4b8 sceVu0DivVector_0x30a468"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
@@ -420,3 +422,23 @@ one line per setup (the move, the plant, the range, the ground length, the check
 which. The C5 full run found an older setup: setupGrid's func_0012F600 misaligned-cell pick left the words after the
 moved cell unset, so the original read past kRegions (invisibility: "the shadow harness changed the call's outcome");
 fixed (the cell's words follow it; its 100k numbers unchanged).
+
+## C5 W1: the sphere leaves and the VU leaves (rung 4, Nov 30)
+
+The first round of ChkCollScrWall's tree (claude/rung4-collision-map.md "C5", "C5: grilled"). collision_core.h's
+closestBody (func_00135348: the closest point of a triangle to a point, by regions; InnerProduct / OuterProduct inline
+with their natives' checks), sphereTriangleBody (SphereTriangle: the centroid bound, then 0x135348 inline) and
+sphereSquareBody (SphereSquare: 0x135348 twice inline, the nearer point), each a native of its own (collision.cpp's
+sphereNative) on one GridMem with window 0: every frame byte, the callees' included, written in the asm's order (the
+saved registers whole, as their 64-bit moves leave them); the epilogues reload the saved registers from the frames (an
+out in a frame changes them, as in the original; a reloaded ra that is not the entry's declines; a vertex's region
+reloads s0 in its branch's delay slot, before out). libvu0.cpp: capVu0LengthSq, sceVu0SubVector and sceVu0DivVector, the
+whole context (DivVector: an ordinary divisor in [2^-63, 2^64), else a decline). shadow_test's setupSphere: a collQuad
+polygon (three of its vertices or the four), a centre in every region of the test, on a vertex / an edge / the plane or
+off it, far; radii as the sites pass, 0, negative, wild; out 0, the native's own slot, aliasing an input, in the frames'
+window; inputs in the window, misaligned, word- but not quadword-aligned, repeated / collinear vertices, vf6.w exponent
+255, a pointer register not sign-extended. setupVuLeaves: DivVector's divisor (lengths, 0, denormal, either side of
+2^-63 / 2^64, wild) and the ledger for the three. Every accepted, uninterrupted sphere call checks its whole window [sp
+- window, sp) (0x1A0 / 0x230 / 0x240) byte for byte against the recompiled function and all of the test RAM against the
+recompiled function with its callees' checked natives. `<vectors>.sph` (the sphere leaves in setupSphere's standard
+layout) and `<vectors>.vul` (the VU leaves) run in libvu0_check.

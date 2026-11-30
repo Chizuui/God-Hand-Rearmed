@@ -1231,10 +1231,163 @@ int main(int argc, char **argv)
     }
     bad += flrBad;
     std::printf("collision C5: the floor %d vectors (%d stepped, %d declined), %d differ\n", flrCount, flrLoops, flrDeclined, flrBad);
+
+    // C5 W1 (<vectors>.sph: the sphere leaves; shadow_test's writer has the layout): their bodies on SphMem (the operands'
+    // 0x400 bytes and the frames' window; misaligned or elsewhere: a decline) against the recompiled function's operands,
+    // window, v0, saved registers' reloads and cycles.
+    struct SphMem
+    {
+        std::vector<uint8_t> &ops, &win;
+        uint32_t opsAt, winAt;
+        bool ok = true;
+        uint32_t calls = 0;
+        uint8_t *where(uint32_t a, uint32_t n)
+        {
+            const uint32_t o = a & 0x1FFFFFFu;
+            if (!ok || (a & (n - 1u)) != 0u)
+                return ok = false, nullptr;
+            if (o - opsAt < ops.size() && o - opsAt + n <= ops.size())
+                return ops.data() + (o - opsAt);
+            if (o - winAt < win.size() && o - winAt + n <= win.size())
+                return win.data() + (o - winAt);
+            return ok = false, nullptr;
+        }
+        uint32_t lw(uint32_t a)
+        {
+            uint32_t v = 0;
+            if (uint8_t *p = where(a, 4u))
+                std::memcpy(&v, p, 4);
+            return v;
+        }
+        Vec4 lq(uint32_t a)
+        {
+            const uint8_t *p = where(a & ~0xFu, 16u);
+            return p ? load(p) : splat(0.0f);
+        }
+        void sw(uint32_t a, uint32_t v)
+        {
+            if (uint8_t *p = where(a, 4u))
+                std::memcpy(p, &v, 4);
+        }
+        void sq(uint32_t a, Vec4 v)
+        {
+            if (uint8_t *p = where(a & ~0xFu, 16u))
+                store(p, v);
+        }
+        void sd(uint32_t a, uint64_t v)
+        {
+            if (uint8_t *p = where(a, 8u))
+                std::memcpy(p, &v, 8);
+        }
+        void sqBytes(uint32_t a, const void *v16)
+        {
+            if (uint8_t *p = where(a, 16u))
+                std::memcpy(p, v16, 16);
+        }
+        void call() { ++calls; }
+    };
+    int sphCount[3] = {}, sphBad = 0, sphDeclined = 0;
+    if (std::FILE *o = std::fopen((std::string(argv[1]) + ".sph").c_str(), "rb"))
+    {
+        uint32_t w[96];
+        while (std::fread(w, 4, 96, o) == 96)
+        {
+            const int which = static_cast<int>(w[0]);
+            const uint32_t window = which == 0 ? 0x1A0u : which == 1 ? 0x230u : 0x240u;
+            const uint32_t frame = which == 0 ? 0x1A0u : which == 1 ? 0x90u : 0xA0u;
+            std::vector<uint8_t> ops(0x400u), opsAfter(0x400u), win(window), winAfter(window);
+            if (std::fread(ops.data(), 1, 0x400u, o) != 0x400u || std::fread(opsAfter.data(), 1, 0x400u, o) != 0x400u ||
+                std::fread(win.data(), 1, window, o) != window || std::fread(winAfter.data(), 1, window, o) != window)
+                break;
+            const uint32_t sp = w[25];
+            SphMem m{ops, win, w[26] & 0x1FFFFFFu, (sp & 0x1FFFFFFu) - window};
+            motion::Exact x;
+            collision::SphereVu vu{bitsOf(0u, 0u, 0u, 0x3F800000u), w[15]};
+            collision::SphereRegs r;
+            for (int k = 0; k < 8; ++k)
+                std::memcpy(r.s[k], &w[32 + 4 * k], 16);
+            std::memcpy(r.fp, &w[64], 16);
+            std::memcpy(&r.ra, &w[16], 8);
+            std::memcpy(r.f, &w[18], 28);
+            uint64_t a64[6];
+            std::memcpy(a64, &w[2], 48);
+            const float f12 = bitsFloat(w[14]);
+            const uint32_t F = sp - frame;
+            uint32_t v0 = 0;
+            if (which == 0)
+                collision::closestBody(m, x, vu, r, F, a64[0], a64[1], a64[2], a64[3], a64[4]);
+            else if (which == 1)
+                v0 = collision::sphereTriangleBody(m, x, vu, r, F, a64, a64[4], f12);
+            else
+                v0 = collision::sphereSquareBody(m, x, vu, r, F, a64, a64[4], a64[5], f12);
+            uint64_t ra;
+            std::memcpy(&ra, &w[16], 8);
+            const bool took = m.ok && x.ok && r.ra == ra;
+            if (took != (w[1] == 1u) && ++sphBad <= 5)
+                std::printf("sph vector: the check %s, the native %s\n", took ? "ran" : "declined", w[1] ? "ran" : "declined");
+            if (!took)
+            {
+                ++sphDeclined;
+                continue;
+            }
+            ++sphCount[which];
+            const uint32_t cycles = 8u * m.calls;
+            if ((ops != opsAfter || win != winAfter || (which != 0 && v0 != w[27]) || cycles != w[28]) && ++sphBad <= 5)
+                std::printf("sph vector %d differs: operands %s, window %s, v0 %u / %u, cycles %u / %u\n", which,
+                            ops == opsAfter ? "same" : "differ", win == winAfter ? "same" : "differs", v0, w[27], cycles, w[28]);
+        }
+        std::fclose(o);
+    }
+    bad += sphBad;
+    std::printf("collision C5 W1: the sphere leaves %d / %d / %d vectors (0x135348 / SphereTriangle / SphereSquare; %d declined), "
+                "%d differ\n", sphCount[0], sphCount[1], sphCount[2], sphDeclined, sphBad);
+
+    // C5 W1 (<vectors>.vul): capVu0LengthSq, sceVu0SubVector, sceVu0DivVector as their natives compute them
+    int vulCount = 0, vulBad = 0, vulDeclined = 0;
+    if (std::FILE *o = std::fopen((std::string(argv[1]) + ".vul").c_str(), "rb"))
+    {
+        uint32_t w[24];
+        while (std::fread(w, 4, 24, o) == 24)
+        {
+            const Vec4 a = bitsOf(w[2], w[3], w[4], w[5]), b = bitsOf(w[6], w[7], w[8], w[9]);
+            uint16_t status = static_cast<uint16_t>(w[11]);
+            Vec4 r = splat(0.0f);
+            float q = 0.0f;
+            bool took = true;
+            if (w[0] == 0u)
+                took = libvu0::finiteXyz(a), r = libvu0::squaresSummed(a, a);
+            else if (w[0] == 1u)
+                took = libvu0::finiteInputs(a) && libvu0::finiteInputs(b), r = sub(a, b);
+            else
+            {
+                const uint32_t ex = (w[10] >> 23) & 0xFFu;
+                took = ex >= 64u && ex <= 190u && libvu0::finiteInputs(a);
+                q = libvu0::vuDiv(status, motion::one(), bitsFloat(w[10]));
+                r = mul(a, splat(q));
+            }
+            if (took != (w[1] == 1u) && ++vulBad <= 5)
+                std::printf("vul vector %u: the check %s, the native %s\n", w[0], took ? "ran" : "declined", w[1] ? "ran" : "declined");
+            if (!took)
+            {
+                ++vulDeclined;
+                continue;
+            }
+            ++vulCount;
+            uint32_t got[4];
+            store(got, r);
+            const bool same = std::memcmp(got, &w[12], 16) == 0 && (w[0] != 2u || (floatBits(q) == w[16] && status == w[17]));
+            if (!same && ++vulBad <= 5)
+                std::printf("vul vector %u differs: %08X %08X %08X %08X / %08X %08X %08X %08X\n", w[0], got[0], got[1], got[2],
+                            got[3], w[12], w[13], w[14], w[15]);
+        }
+        std::fclose(o);
+    }
+    bad += vulBad;
+    std::printf("collision C5 W1: the VU leaves %d vectors (%d declined), %d differ\n", vulCount, vulDeclined, vulBad);
     std::printf("%s: %d vectors, %d differ; RotMatrix %d vectors, %d differ; batch 1 maths %d vectors, %d differ; batch 2 "
                 "maths %d vectors, %d differ; motion %d vectors, %d differ; blend %d vectors, %d differ; twist %d vectors, "
                 "%d differ; track %d vectors, %d differ; decode %d vectors (%d declined), %d differ\n", path, count,
-                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad - ikgBad - flrBad, rotCount, rotBad,
+                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad - ikgBad - flrBad - sphBad - vulBad, rotCount, rotBad,
                 opsCount, opsBad, b2Count, b2Bad, motionCount, motionBad, blendCount, blendBad, twistCount, twistBad,
                 trackCount, trackBad, decodeCount, decodeDeclined, decodeBad);
     return bad ? 1 : 0;

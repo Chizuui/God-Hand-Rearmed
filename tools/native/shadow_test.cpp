@@ -219,6 +219,12 @@ KM_RECOMPILED(func_0012ED60_0x12ed60)
 KM_RECOMPILED(ChkLine_0x131e10)
 KM_RECOMPILED(IK_InverseKinematics_0x152a20)
 KM_RECOMPILED(func_001329C0_0x1329c0)
+KM_RECOMPILED(func_00135348_0x135348)
+KM_RECOMPILED(SphereTriangle_0x135b18)
+KM_RECOMPILED(SphereSquare_0x135d50)
+KM_RECOMPILED(capVu0LengthSq_0x1f7e28)
+KM_RECOMPILED(sceVu0SubVector_0x30a4b8)
+KM_RECOMPILED(sceVu0DivVector_0x30a468)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -241,6 +247,7 @@ namespace
     long g_frameChecked = 0, g_frameThunk[2] = {};
     long g_ikFramesChecked = 0; // IK fused: frames (and all of RAM) compared
     long g_floorFramesChecked = 0; // C5's floor: frames (and all of RAM) compared
+    long g_sphereFramesChecked[3] = {}; // C5 W1: 0x135348, SphereTriangle, SphereSquare (the whole window, all of RAM)
 }
 __m128i PS2Runtime::Load128(uint8_t *, R5900Context *ctx, uint32_t a)
 {
@@ -6515,6 +6522,258 @@ namespace
                 g_collPlants |= kPlantWild;
         }
     }
+    // ---- C5 W1 (Nov 30, the wall chat): the sphere leaves 0x135348 / SphereTriangle / SphereSquare -------------------
+    // A polygon from collQuad (SphereTriangle: three of its vertices; SphereSquare: the four; 0x135348: three, as either
+    // caller passes them), a centre around it: in every region of the closest-point test (a vertex's, an edge's, the
+    // face), on a vertex or an edge, on the plane or off it along the normal, far off (SphereTriangle's early 0); a radius
+    // as the sites pass (0.3 / 0.4 / 1.75 / 2.2, the enemy's), 0, negative, wild; out 0, the native's own frame slot,
+    // aliasing an input, in the frames' window; inputs in the window (replicated: no decline of their own), misaligned
+    // (lwc1: declined), repeated / collinear vertices (0 / 0: declined), coordinates past 2^62 apart, vf6.w exponent 255
+    // (OuterProduct's own check).
+    enum SpherePlant : uint32_t
+    {
+        kSphPlantAlign = 1u << 14, // a pointer lwc1 reads or swc1 writes not word-aligned
+        kSphPlantVf6 = 1u << 15,   // vf6.w exponent 255 (OuterProduct's w = vf6.w - vf6.w)
+        kSphPlantFlat = 1u << 16,  // a triangle with two vertices equal or the three on a line (a divide by 0)
+        kSphPlantShift = 1u << 17, // a pointer word- but not quadword-aligned: lwc1 reads past x / y / z (a w lane: collW's)
+    };
+    constexpr uint32_t kClosestAt = 0x135348u, kSphTriAt = 0x135B18u, kSphSqAt = 0x135D50u;
+    bool isSphere(uint32_t a) { return a == kClosestAt || a == kSphTriAt || a == kSphSqAt; }
+    uint32_t sphereWindow(uint32_t a) { return a == kClosestAt ? 0x1A0u : a == kSphTriAt ? 0x230u : 0x240u; }
+    uint32_t sphereFrame(uint32_t a) { return a == kClosestAt ? 0x1A0u : a == kSphTriAt ? 0x90u : 0xA0u; }
+    void setupSphere(const NativeFunction &fn, Call &call, bool wild, uint32_t base, uint32_t seg, bool standard = false)
+    {
+        if (!isSphere(fn.address))
+            return;
+        R5900Context &ctx = call.ctx;
+        uint32_t w3;
+        std::memcpy(&w3, reinterpret_cast<const uint8_t *>(&ctx.vu0_vf[0]) + 12, 4);
+        g_collPlants = w3 != 0x3F800000u ? static_cast<uint32_t>(kPlantVf0) : 0u;
+        if (g_rng() % 4u) // guest calls are checkpoints: most runs to the end
+            call.dueAt = 0;
+        // the frames: sp 16-aligned in plain RAM, the window's bytes random (the ones no frame writes stay as they were)
+        const uint32_t window = sphereWindow(fn.address), frame = sphereFrame(fn.address);
+        const uint32_t sp = 0xF0000u + 0x400u * static_cast<uint32_t>(g_rng() % 8u);
+        randomBytes(sp - window, window);
+        setGpr(ctx, 29, sp | ((g_rng() % 4u == 0u) ? 0x80000000u : 0u));
+        const uint32_t F = sp - frame;
+        // the polygon at base + 0x40 (four quadwords), the centre at base + 0x100, out at base + 0x180
+        float n[3], v[4][3];
+        const uint32_t qa = base + 0x40u, co = base + 0x100u, oo = base + 0x180u;
+        collQuad(qa, n, v, wild);
+        if (g_collPlants & kPlantDegenerate)
+            g_collPlants |= kSphPlantFlat;
+        uint32_t vk[4] = {qa, qa + 0x10u, qa + 0x20u, qa + 0x30u};
+        // 0x135348 / SphereTriangle: three of the four (v0 v1 v2: SphereTriangle's and SphereSquare's first; v1 v2 v3 its
+        // second); a flat triangle now and then
+        int tri[3] = {0, 1, 2};
+        if (fn.address == kClosestAt && g_rng() % 2u)
+            tri[0] = 1, tri[1] = 2, tri[2] = 3;
+        if (!standard && g_rng() % 24u == 0u)
+        {
+            const uint32_t pick = static_cast<uint32_t>(g_rng() % 3u);
+            if (pick == 0) // two the same vertex
+                vk[tri[1]] = vk[tri[0]];
+            else if (pick == 1) // a vertex on the line of the other two
+            {
+                float m[3];
+                for (int i = 0; i < 3; ++i)
+                    m[i] = v[tri[0]][i] + 0.5f * (v[tri[1]][i] - v[tri[0]][i]);
+                setVec(vk[tri[2]], m, collW());
+                for (int i = 0; i < 3; ++i)
+                    v[tri[2]][i] = m[i];
+            }
+            else // all three at one point
+                vk[tri[1]] = vk[tri[2]] = vk[tri[0]];
+            g_collPlants |= kSphPlantFlat;
+        }
+        // the centre: a point of the triangle's plane by (s, t) over its edges (-1 .. 2: every region), a vertex, an
+        // edge's point, the face's centre; then along the normal (0, close, about a radius, far)
+        float c[3];
+        {
+            const float *A = v[tri[0]], *B = v[tri[1]], *C = v[tri[2]];
+            const uint32_t pick = static_cast<uint32_t>(g_rng() % 16u);
+            float s1 = static_cast<float>(static_cast<int>(g_rng() % 3001u) - 1000) / 1000.0f;
+            float t1 = static_cast<float>(static_cast<int>(g_rng() % 3001u) - 1000) / 1000.0f;
+            const float u = static_cast<float>(g_rng() % 1001u) / 1000.0f;
+            if (pick == 0)
+                s1 = t1 = 0.0f; // a
+            else if (pick == 1)
+                s1 = 1.0f, t1 = 0.0f; // b
+            else if (pick == 2)
+                s1 = 0.0f, t1 = 1.0f; // c
+            else if (pick == 3)
+                s1 = u, t1 = 0.0f; // on ab
+            else if (pick == 4)
+                s1 = u, t1 = 1.0f - u; // on bc
+            else if (pick == 5)
+                s1 = 0.0f, t1 = u; // on ca
+            else if (pick == 6)
+                s1 = t1 = 1.0f / 3.0f;
+            for (int i = 0; i < 3; ++i)
+                c[i] = A[i] + s1 * (B[i] - A[i]) + t1 * (C[i] - A[i]);
+            const uint32_t hp = static_cast<uint32_t>(g_rng() % 8u);
+            const float h = hp < 3 ? 0.0f : hp < 5 ? static_cast<float>(static_cast<int>(g_rng() % 2001u) - 1000) / 2000.0f
+                          : hp < 7 ? static_cast<float>(static_cast<int>(g_rng() % 2001u) - 1000) / 250.0f
+                                   : static_cast<float>(static_cast<int>(g_rng() % 2001u) - 1000) / 10.0f;
+            for (int i = 0; i < 3; ++i)
+                c[i] += n[i] * h;
+            if (!standard && g_rng() % 40u == 0u) // far: a difference past 2^62
+            {
+                c[g_rng() % 3u] = (g_rng() % 2u) ? 6.0e18f : -6.0e18f;
+                g_collPlants |= kPlantFar;
+            }
+        }
+        setVec(co, c, collW());
+        if (wild && g_rng() % 6u == 0u)
+            setU32(co + 4u * static_cast<uint32_t>(g_rng() % 3u), gameFloat()), g_collPlants |= kPlantWild;
+        randomBytes(oo, 16u);
+        // the radius (f12)
+        {
+            const uint32_t pick = static_cast<uint32_t>(g_rng() % 12u);
+            const float sites[5] = {0.4f, 2.2f, 0.3f, 1.75f, 0.9f};
+            float r = sites[g_rng() % 5u];
+            if (pick == 0)
+                r = 0.0f;
+            else if (pick == 1)
+                r = -r;
+            else if (pick == 2)
+                r = static_cast<float>(g_rng() % 4001u) / 1000.0f;
+            else if (pick == 3)
+                r = static_cast<float>(g_rng() % 100001u) / 1000.0f; // a big one: most centres within it
+            else if (pick == 4 && wild)
+            {
+                const uint32_t bits = gameFloat();
+                std::memcpy(&r, &bits, 4);
+                g_collPlants |= kPlantWild;
+            }
+            ctx.f[12] = r;
+        }
+        // vf6.w (OuterProduct stores vf6.w - vf6.w): exponent 255 now and then (randomContext's: 1 in 256)
+        {
+            uint32_t w6;
+            std::memcpy(&w6, reinterpret_cast<const uint8_t *>(&ctx.vu0_vf[6]) + 12, 4);
+            if (!standard && g_rng() % 32u == 0u)
+                w6 = 0x7F800000u | (w6 & 0x807FFFFFu);
+            else if (standard)
+                w6 = 0x3F800000u;
+            std::memcpy(reinterpret_cast<uint8_t *>(&ctx.vu0_vf[6]) + 12, &w6, 4);
+            if ((w6 & 0x7F800000u) == 0x7F800000u)
+                g_collPlants |= kSphPlantVf6;
+        }
+        // the pointers: the centre, the vertices, out
+        uint32_t cp = co, out = oo;
+        uint32_t vp[4] = {vk[0], vk[1], vk[2], vk[3]};
+        const uint32_t pick = standard ? 15u : static_cast<uint32_t>(g_rng() % 16u);
+        if (pick == 0) // out 0 (SphereTriangle / SphereSquare: no store)
+            out = fn.address == kClosestAt ? oo : 0u;
+        else if (pick == 1) // out = the native's own slot for the point (no store)
+            out = fn.address == kClosestAt ? F + 0x50u : fn.address == kSphTriAt ? F : F + 0x20u;
+        else if (pick == 2) // out = the centre (written after it is read)
+            out = cp;
+        else if (pick == 3) // out = a vertex
+            out = vp[g_rng() % 3u];
+        else if (pick == 4) // out in the frames' window (a slot the frames write)
+            out = sp - 0x10u * (1u + static_cast<uint32_t>(g_rng() % (window / 0x10u))) + 4u * static_cast<uint32_t>(g_rng() % 2u),
+            g_collPlants |= kPlantFrame;
+        else if (pick == 5) // an input in the frames' window
+        {
+            const uint32_t slot = sp - 0x10u * (1u + static_cast<uint32_t>(g_rng() % (window / 0x10u)));
+            if (g_rng() % 2u)
+                cp = slot;
+            else
+                vp[g_rng() % 4u] = slot;
+            g_collPlants |= kPlantFrame;
+        }
+        else if (pick == 6) // misaligned: lwc1 / swc1 decline (lqc2 masks)
+        {
+            const uint32_t k = static_cast<uint32_t>(g_rng() % 3u);
+            (k == 0 ? out : k == 1 ? cp : vp[g_rng() % 4u]) += 2u;
+            g_collPlants |= kSphPlantAlign;
+        }
+        else if (pick == 7) // word-aligned but not quadword: lqc2 reads the quadword, lwc1 the word
+        {
+            const uint32_t k = static_cast<uint32_t>(g_rng() % 2u);
+            (k == 0 ? cp : vp[g_rng() % 4u]) += 4u * (1u + static_cast<uint32_t>(g_rng() % 3u));
+            g_collPlants |= kSphPlantShift;
+        }
+        if (fn.address == kClosestAt)
+        {
+            setGpr(ctx, 4, out | seg), setGpr(ctx, 5, cp | seg);
+            setGpr(ctx, 6, vp[tri[0]] | seg), setGpr(ctx, 7, vp[tri[1]] | seg), setGpr(ctx, 8, vp[tri[2]] | seg);
+            if (pick == 8) // out the same register value as a (the vertex-region copy skipped)
+                std::memcpy(&ctx.r[4], &ctx.r[6], 8);
+        }
+        else if (fn.address == kSphTriAt)
+        {
+            setGpr(ctx, 4, cp | seg), setGpr(ctx, 5, vp[0] | seg), setGpr(ctx, 6, vp[1] | seg), setGpr(ctx, 7, vp[2] | seg);
+            setGpr(ctx, 8, out == 0u ? 0u : out | seg);
+        }
+        else
+        {
+            setGpr(ctx, 4, cp | seg), setGpr(ctx, 5, vp[0] | seg), setGpr(ctx, 6, vp[1] | seg), setGpr(ctx, 7, vp[2] | seg);
+            setGpr(ctx, 8, vp[3] | seg), setGpr(ctx, 9, out == 0u ? 0u : out | seg);
+        }
+        if (pick == 9 && !standard) // a pointer register with upper bits that are not a sign extension (beq compares 64)
+        {
+            const int reg = fn.address == kClosestAt ? 4 : fn.address == kSphTriAt ? 8 : 9;
+            uint64_t r;
+            std::memcpy(&r, &ctx.r[reg], 8);
+            r ^= 0xFFFFFFFF00000000ull;
+            std::memcpy(&ctx.r[reg], &r, 8);
+        }
+        setGpr(ctx, 31, 0x00123450u);
+    }
+    // C5 W1: the VU leaves (capVu0LengthSq, sceVu0SubVector, sceVu0DivVector): setupCall's operands at base (wild words
+    // there with `wild`); DivVector's divisor f12 as the game passes lengths, or 0, a denormal, tiny, huge, exponent 255.
+    void setupVuLeaves(const NativeFunction &fn, Call &call, bool wild, uint32_t base, uint32_t seg)
+    {
+        (void)base, (void)seg;
+        if (fn.address != 0x30A468u && fn.address != 0x30A4B8u && fn.address != 0x1F7E28u)
+            return;
+        // the ledger: wild words; an operand in setupBatch1's frame (its random bytes); vf0's w (DivVector divides it)
+        g_collPlants = wild ? static_cast<uint32_t>(kPlantWild) : 0u;
+        {
+            uint32_t sp, w3;
+            std::memcpy(&sp, &call.ctx.r[29], 4);
+            sp &= 0x1FFFFFFu;
+            for (int reg = 4; reg <= 6; ++reg)
+            {
+                uint32_t r;
+                std::memcpy(&r, &call.ctx.r[reg], 4);
+                r &= 0x1FFFFFFu;
+                if (r < sp && r + 0x100u >= sp)
+                    g_collPlants |= kPlantFrame;
+            }
+            std::memcpy(&w3, reinterpret_cast<const uint8_t *>(&call.ctx.vu0_vf[0]) + 12, 4);
+            if (w3 != 0x3F800000u)
+                g_collPlants |= kPlantVf0;
+        }
+        if (fn.address != 0x30A468u)
+            return;
+        const uint32_t pick = static_cast<uint32_t>(g_rng() % 16u);
+        float d = static_cast<float>(1u + g_rng() % 100000u) / 1000.0f; // a length
+        if (pick == 0)
+            d = 0.0f;
+        else if (pick == 1)
+            d = -d;
+        else if (pick == 2)
+        {
+            const uint32_t bits = static_cast<uint32_t>(g_rng()) & 0x807FFFFFu; // a denormal (or 0)
+            std::memcpy(&d, &bits, 4);
+        }
+        else if (pick == 3) // either side of 2^-63 / 2^64
+            d = (g_rng() % 2u) ? std::ldexp(1.0f, -63 - static_cast<int>(g_rng() % 2u)) : std::ldexp(1.0f, 63 + static_cast<int>(g_rng() % 2u));
+        else if (pick == 4 && wild)
+        {
+            const uint32_t bits = gameFloat();
+            std::memcpy(&d, &bits, 4);
+        }
+        if (pick == 0 || pick == 2 || pick == 3 || (pick == 4 && wild))
+            g_collPlants |= kPlantDivide;
+        call.ctx.f[12] = d;
+    }
+
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
         randomContext(call.ctx);
@@ -6555,6 +6814,8 @@ namespace
         setupSolids(fn, call, wild, base, seg);
         setupIkFull(fn, call, wild, seg, false);
         setupFloor(fn, call, wild, base, seg);
+        setupSphere(fn, call, wild, base, seg);
+        setupVuLeaves(fn, call, wild, base, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -6766,7 +7027,10 @@ namespace
             // other callee's frame)
             // C5 (Nov 30): the floor func_001329C0 the same way (its own frame 0x170; below it the thunk's ra and ChkLine's
             // frame as their natives write them in play)
-            const uint32_t frameSize = fn.address == kIkAt ? 0x1B0u : fn.address == kFloorAt ? 0x170u : 0u;
+            // C5 W1 (Nov 30): the sphere leaves the same way, over their whole window (their frames and 0x135348's below)
+            const int sphere = fn.address == 0x135348u ? 0 : fn.address == 0x135B18u ? 1 : fn.address == 0x135D50u ? 2 : -1;
+            const uint32_t frameSize = fn.address == kIkAt ? 0x1B0u : fn.address == kFloorAt ? 0x170u
+                                       : sphere >= 0 ? (sphere == 0 ? 0x1A0u : sphere == 1 ? 0x230u : 0x240u) : 0u;
             if (accepted && frameSize && !(call.dueAt != 0 && original.checkpointCalls == call.dueAt))
             {
                 uint32_t sp;
@@ -6778,6 +7042,7 @@ namespace
                         std::printf("    %s frame +0x%X: recompiled %02X native %02X\n", fn.name, o, g_ramA[f + o], g_ramB[f + o]);
                 if (bad)
                     fail(fn.address == kIkAt ? "IK_InverseKinematics' frame differs from the original's"
+                         : sphere >= 0       ? "a sphere leaf's frames differ from the original's"
                                              : "func_001329C0's frame differs from the original's");
                 restoreRam(g_ramD, before);
                 Call plain = call;
@@ -6798,8 +7063,9 @@ namespace
                     }
                 if (badD)
                     fail(fn.address == kIkAt ? "IK_InverseKinematics' RAM differs from the recompiled one's with native callees"
+                         : sphere >= 0       ? "a sphere leaf's RAM differs from the recompiled one's with native callees"
                                              : "func_001329C0's RAM differs from the recompiled one's with native callees");
-                ++(fn.address == kIkAt ? g_ikFramesChecked : g_floorFramesChecked);
+                ++(fn.address == kIkAt ? g_ikFramesChecked : sphere >= 0 ? g_sphereFramesChecked[sphere] : g_floorFramesChecked);
             }
             // footprint: everything the original changed is declared (a recorded one: every range it recorded)
             kamite::native::Footprint fp;
@@ -6921,6 +7187,10 @@ namespace
             if (fn.address == 0x1329C0u)
                 std::printf("%-20s   frames compared (own vs the recompiled, all RAM vs the recompiled with native callees) %ld\n",
                             "", g_floorFramesChecked);
+            for (int k = 0; k < 3; ++k)
+                if (fn.address == (k == 0 ? 0x135348u : k == 1 ? 0x135B18u : 0x135D50u))
+                    std::printf("%-20s   windows compared (its frames vs the recompiled, all RAM vs the recompiled with native "
+                                "callees) %ld\n", "", g_sphereFramesChecked[k]);
             if (std::getenv("KM_CHK_FRAME"))
                 std::printf("%-20s   frames compared (KM_CHK_FRAME) %ld; F - 0x10 same %ld, differs %ld\n", "", g_frameChecked,
                             g_frameThunk[0], g_frameThunk[1]);
@@ -8237,6 +8507,117 @@ namespace
         }
         std::fclose(fflr);
         std::printf("wrote %d floor vectors (%d taken by the native) to %s\n", flrs, flrTaken, flrPath.c_str());
+
+        // C5 W1 (<path>.sph): the sphere leaves (0x135348, SphereTriangle, SphereSquare) in setupSphere's standard layout,
+        // each record 96 words: w[0] which (0 / 1 / 2), w[1] 1 when the native took the call, w[2..13] a0-a3, t0, t1 (64-bit
+        // each, two words), w[14] f12, w[15] vf6.w, w[16] / w[17] ra, w[18..24] f20..f26, w[25] sp, w[26] the operands'
+        // guest address (base), w[27] the recompiled function's v0, w[28] its cycles, w[32..67] s0..s7, fp whole; then the
+        // operands' 0x400 bytes before and after, the frames' window (sp - window .. sp) before and after.
+        const std::string sphPath = std::string(path) + ".sph";
+        std::FILE *fsph = std::fopen(sphPath.c_str(), "wb");
+        int sphs = 0, sphTaken = 0;
+        const kamite::native::NativeFunction *sphFn[3] = {};
+        for (const kamite::native::NativeFunction &f : g_natives)
+            for (int k = 0; k < 3; ++k)
+                if (f.address == (k == 0 ? kClosestAt : k == 1 ? kSphTriAt : kSphSqAt))
+                    sphFn[k] = &f;
+        const Recompiled sphRec[3] = {&func_00135348_0x135348, &SphereTriangle_0x135b18, &SphereSquare_0x135d50};
+        for (int i = 0; sphFn[0] && sphFn[1] && sphFn[2] && i < count / 2; ++i)
+        {
+            const int which = i % 3;
+            const kamite::native::NativeFunction &fn = *sphFn[which];
+            Call call;
+            R5900Context &ctx = call.ctx;
+            randomContext(ctx);
+            const uint32_t base = 0x10000u + 0x400u * static_cast<uint32_t>(g_rng() % 64u);
+            std::memset(g_ramA + base, 0, 0x400), std::memset(g_ramB + base, 0, 0x400);
+            setupSphere(fn, call, false, base, 0u, true);
+            ctx.pc = fn.address;
+            uint32_t w[96] = {};
+            w[0] = static_cast<uint32_t>(which);
+            const int regs[6] = {4, 5, 6, 7, 8, 9};
+            for (int k = 0; k < 6; ++k)
+                std::memcpy(&w[2 + 2 * k], &ctx.r[regs[k]], 8);
+            std::memcpy(&w[14], &ctx.f[12], 4);
+            std::memcpy(&w[15], reinterpret_cast<const uint8_t *>(&ctx.vu0_vf[6]) + 12, 4);
+            std::memcpy(&w[16], &ctx.r[31], 8);
+            std::memcpy(&w[18], &ctx.f[20], 28);
+            std::memcpy(&w[25], &ctx.r[29], 4);
+            w[26] = base;
+            const int saved[9] = {16, 17, 18, 19, 20, 21, 22, 23, 30};
+            for (int k = 0; k < 9; ++k)
+                std::memcpy(&w[32 + 4 * k], &ctx.r[saved[k]], 16);
+            const uint32_t window = sphereWindow(fn.address), low = (w[25] & 0x1FFFFFFu) - window;
+            std::vector<uint8_t> opsBefore(g_ramA + base, g_ramA + base + 0x400), winBefore(g_ramA + low, g_ramA + low + window);
+            {
+                R5900Context nctx = ctx;
+                kamite::native::RealEnv env{g_ramB, g_rt};
+                w[1] = kamite::native::runNative(fn, fn.runReal, env, &nctx) ? 1u : 0u;
+            }
+            g_dueAt = 0;
+            g_charged = 0;
+            sphRec[which](g_ramA, &ctx, g_rt);
+            std::memcpy(&w[27], &ctx.r[2], 4);
+            w[28] = static_cast<uint32_t>(g_charged);
+            std::fwrite(w, 4, 96, fsph);
+            std::fwrite(opsBefore.data(), 1, 0x400, fsph);
+            std::fwrite(g_ramA + base, 1, 0x400, fsph);
+            std::fwrite(winBefore.data(), 1, window, fsph);
+            std::fwrite(g_ramA + low, 1, window, fsph);
+            ++sphs, sphTaken += w[1];
+            resetRam();
+        }
+        std::fclose(fsph);
+        std::printf("wrote %d sphere vectors (%d taken by the native) to %s\n", sphs, sphTaken, sphPath.c_str());
+
+        // C5 W1 (<path>.vul): the VU leaves, each record 24 words: w[0] which (0 capVu0LengthSq, 1 sceVu0SubVector, 2
+        // sceVu0DivVector), w[1] 1 when the native took it, w[2..5] a, w[6..9] b (SubVector), w[10] f12, w[11] VU0's status
+        // before; w[12..15] the stored / summed result, w[16] Q, w[17] the status after (the recompiled function's)
+        const std::string vulPath = std::string(path) + ".vul";
+        std::FILE *fvul = std::fopen(vulPath.c_str(), "wb");
+        int vuls = 0;
+        const uint32_t vulAt[3] = {0x1F7E28u, 0x30A4B8u, 0x30A468u};
+        const Recompiled vulRec[3] = {&capVu0LengthSq_0x1f7e28, &sceVu0SubVector_0x30a4b8, &sceVu0DivVector_0x30a468};
+        const kamite::native::NativeFunction *vulFn[3] = {};
+        for (const kamite::native::NativeFunction &f : g_natives)
+            for (int k = 0; k < 3; ++k)
+                if (f.address == vulAt[k])
+                    vulFn[k] = &f;
+        for (int i = 0; vulFn[0] && vulFn[1] && vulFn[2] && i < count; ++i)
+        {
+            const int which = i % 3;
+            Call call;
+            R5900Context &ctx = call.ctx;
+            setupCall(*vulFn[which], call, false);
+            const uint32_t base = 0x10000u; // the operands at fixed places (both backings)
+            uint32_t w[24] = {};
+            w[0] = static_cast<uint32_t>(which);
+            for (uint32_t k = 0; k < 8u; ++k)
+                setU32(base + 4u * k, inputFloat(g_rng() % 8u == 0u));
+            setGpr(ctx, 4, which == 0 ? base : base + 0x40u), setGpr(ctx, 5, base), setGpr(ctx, 6, base + 0x10u);
+            std::memcpy(&w[2], g_ramA + base, 32);
+            std::memcpy(&w[10], &ctx.f[12], 4);
+            w[11] = ctx.vu0_status;
+            {
+                R5900Context nctx = ctx;
+                kamite::native::NativeFunction fn = *vulFn[which];
+                kamite::native::RealEnv env{g_ramB, g_rt};
+                w[1] = kamite::native::runNative(fn, fn.runReal, env, &nctx) ? 1u : 0u;
+            }
+            g_dueAt = 0;
+            vulRec[which](g_ramA, &ctx, g_rt);
+            if (which == 0)
+                std::memcpy(&w[12], &ctx.vu0_vf[4], 16);
+            else
+                std::memcpy(&w[12], g_ramA + base + 0x40u, 16);
+            std::memcpy(&w[16], &ctx.vu0_q, 4);
+            w[17] = ctx.vu0_status;
+            std::fwrite(w, 4, 24, fvul);
+            ++vuls;
+            resetRam();
+        }
+        std::fclose(fvul);
+        std::printf("wrote %d VU leaf vectors to %s\n", vuls, vulPath.c_str());
     }
 }
 
@@ -8451,7 +8832,10 @@ int main(int argc, char **argv)
         {0x136030u, &func_00136030_0x136030},    {0x136458u, &func_00136458_0x136458},
         {0x130700u, &func_00130700_0x130700},    {0x12ED60u, &func_0012ED60_0x12ed60},
         {0x131E10u, &ChkLine_0x131e10},
-        {0x152A20u, &IK_InverseKinematics_0x152a20}, {0x1329C0u, &func_001329C0_0x1329c0}};
+        {0x152A20u, &IK_InverseKinematics_0x152a20}, {0x1329C0u, &func_001329C0_0x1329c0},
+        {0x135348u, &func_00135348_0x135348},    {0x135B18u, &SphereTriangle_0x135b18},
+        {0x135D50u, &SphereSquare_0x135d50},     {0x1F7E28u, &capVu0LengthSq_0x1f7e28},
+        {0x30A4B8u, &sceVu0SubVector_0x30a4b8},  {0x30A468u, &sceVu0DivVector_0x30a468}};
     g_callees.push_back({0x151368u, &func_00151368_0x151368}); // callees only (no native)
     g_callees.push_back({0x309C30u, &Tim2CalcBufWidth_0x309c30});
     g_callees.push_back({0x31DE10u, &ps2___muldi3_0x31de10});
@@ -8627,7 +9011,7 @@ int main(int argc, char **argv)
                                 0x159AD0u, 0x1599B0u, 0x159DA0u, 0x158328u, 0x1F8140u, 0x147C88u, 0x148160u,
                                 0x15ABA0u, 0x153808u, 0x153158u, 0x135EC8u, 0x1361A0u, 0x1365B8u, 0x12F288u,
                                 0x12F4C8u, 0x12F750u, 0x136458u, 0x136030u, 0x130700u, 0x12ED60u, 0x131E10u,
-                                0x152A20u, 0x1329C0u})
+                                0x152A20u, 0x1329C0u, 0x135348u, 0x135B18u, 0x135D50u})
             if (fn.address == caller && !overridden(fn))
                 checkInvisible(fn, recompiledOf(fn), calls / 4);
     g_nestedCalls = false;

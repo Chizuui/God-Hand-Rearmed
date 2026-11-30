@@ -665,6 +665,72 @@ namespace kamite::native::libvu0
             return true;
         }
 
+        // ---- Rung 4 collision W1 (C5, Nov 30, the wall chat): the VU leaves of ChkCollScrWall's tree, whole context ------
+        // capVu0LengthSq 0x1F7E28 (a0 = v): vf4 = v, vmul.xyz, vaddy.x, vaddz.x; v0 = vf4 whole (qmfc2.ni), f0 its low
+        // word. v.xyz below 2^62 (w only kept).
+        constexpr uint32_t kCapVu0LengthSq = 0x1F7E28u;
+        template <class Env>
+        bool lengthSqNative(Env &env, R5900Context *ctx)
+        {
+            uint32_t in;
+            if (!plain16(e::u32(ctx, e::a0), in))
+                return false;
+            const Vec4 v = e::read128(env, in);
+            if (!finiteXyz(v))
+                return false;
+            e::setVf(ctx, 4, squaresSummed(v, v));
+            std::memcpy(&ctx->r[e::v0], &ctx->vu0_vf[4], 16); // qmfc2.ni v0, vf4
+            std::memcpy(&ctx->f[0], &ctx->r[e::v0], 4);       // mtc1 v0, f0
+            ctx->pc = e::u32(ctx, e::ra);                     // a nop delay slot
+            return true;
+        }
+        // sceVu0SubVector 0x30A4B8 (a0 = a1 - a2): vf4 = a, vf5 = b, vf6 = a - b (vsub.xyzw), sqc2 vf6. Every lane below
+        // 2^62 (all four reach the result).
+        constexpr uint32_t kSubVector = 0x30A4B8u;
+        template <class Env>
+        bool subVectorNative(Env &env, R5900Context *ctx)
+        {
+            uint32_t out, ia, ib;
+            if (!plain16(e::u32(ctx, e::a0), out) || !plain16(e::u32(ctx, e::a1), ia) || !plain16(e::u32(ctx, e::a2), ib))
+                return false;
+            const Vec4 a = e::read128(env, ia), b = e::read128(env, ib);
+            if (!finiteInputs(a) || !finiteInputs(b))
+                return false;
+            e::setVf(ctx, 4, a);
+            e::setVf(ctx, 5, b);
+            const Vec4 r = sub(a, b);
+            e::setVf(ctx, 6, r);
+            e::write128(env, out, r);
+            ctx->pc = e::u32(ctx, e::ra);
+            return true;
+        }
+        // sceVu0DivVector 0x30A468 (a0 = a1 / f12): vf4 = v; t0 = mfc1 f12, vf5 = qmtc2.ni t0; vdiv Q = vf0w / vf5x (I / D
+        // cleared); vf4 = v * Q (vmulq.xyzw), sqc2 vf4. vf0 the constant, every lane of v below 2^62, |f12| in [2^-63,
+        // 2^64) (an ordinary divisor, Q below 2^63: the host's quotient and products); else a decline (a zero divisor's D
+        // flag included).
+        constexpr uint32_t kDivVector = 0x30A468u;
+        template <class Env>
+        bool divVectorNative(Env &env, R5900Context *ctx)
+        {
+            uint32_t out, in;
+            if (!e::vf0Constant(ctx) || !plain16(e::u32(ctx, e::a0), out) || !plain16(e::u32(ctx, e::a1), in))
+                return false;
+            const uint32_t d = floatBits(ctx->f[12]), ex = (d >> 23) & 0xFFu;
+            const Vec4 v = e::read128(env, in);
+            if (ex < 64u || ex > 190u || !finiteInputs(v))
+                return false;
+            e::setVf(ctx, 4, v);
+            e::setS32(ctx, e::t0, d);
+            std::memcpy(&ctx->vu0_vf[5], &ctx->r[e::t0], 16);
+            const float q = vuDiv(ctx->vu0_status, lane<3>(e::vf(ctx, 0)), lane<0>(e::vf(ctx, 5)));
+            ctx->vu0_q = q;
+            const Vec4 r = mul(v, splat(q));
+            e::setVf(ctx, 4, r);
+            e::write128(env, out, r);
+            ctx->pc = e::u32(ctx, e::ra);
+            return true;
+        }
+
         // ---- sceVu0InnerProduct 0x30A348 (a0, a1; src/cod/0030a348.c): f0 = a.b (vmul.xyz, vaddy.x, vaddz.x) --------
         // vf4 = a, vf5 = the sum (w = b's), v0 = vf5 whole (qmfc2.ni), f0 = v0's low word; jr ra + nop. Rung 4 collision
         // (claude/rung4-collision-map.md C1): one of its 57 + 2 sites reads f6 after it, so the whole context.
@@ -1584,5 +1650,13 @@ namespace kamite::native::libvu0
         // 3151fdc shadowed it (30.33M calls compared, 0 mismatches, 0 declines).
         registerFunction(NativeFunction{"sceVu0InnerProduct", kInnerProduct, "libvu0", true, &innerProductNative<RealEnv>,
                                         &innerProductNative<ShadowEnv>, nullptr});
+        // Rung 4 collision W1 (C5, Nov 30, the wall chat): the VU leaves of ChkCollScrWall's tree, the whole context;
+        // unchecked (shadowed).
+        registerFunction(NativeFunction{"capVu0LengthSq", kCapVu0LengthSq, "libvu0", false, &lengthSqNative<RealEnv>,
+                                        &lengthSqNative<ShadowEnv>, nullptr});
+        registerFunction(NativeFunction{"sceVu0SubVector", kSubVector, "libvu0", false, &subVectorNative<RealEnv>,
+                                        &subVectorNative<ShadowEnv>, nullptr});
+        registerFunction(NativeFunction{"sceVu0DivVector", kDivVector, "libvu0", false, &divVectorNative<RealEnv>,
+                                        &divVectorNative<ShadowEnv>, nullptr});
     }
 }

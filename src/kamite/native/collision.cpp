@@ -473,6 +473,65 @@ namespace kamite::native::collision
             returnFrom(ctx);
             return true;
         }
+
+        // ---- W1 (C5, Nov 30, the wall chat): the sphere leaves (collision_core.h closestBody / sphereTriangleBody /
+        // sphereSquareBody). Every frame byte written in the asm's order through GridMem (window 0: nothing deferred);
+        // InnerProduct / OuterProduct inline with their natives' checks. Unchecked: shadowed in dev replays.
+        constexpr uint32_t kClosest = 0x135348u, kSphereTriangle = 0x135B18u, kSphereSquare = 0x135D50u;
+        SphereRegs sphereRegs(const R5900Context *ctx)
+        {
+            SphereRegs r;
+            for (int k = 0; k < 8; ++k)
+                std::memcpy(r.s[k], &ctx->r[16 + k], 16);
+            std::memcpy(r.fp, &ctx->r[30], 16);
+            r.ra = e::u64(ctx, e::ra);
+            for (int k = 0; k < 7; ++k)
+                r.f[k] = e::fBits(ctx, 20 + k);
+            return r;
+        }
+        // which: 0 func_00135348, 1 SphereTriangle, 2 SphereSquare
+        template <class Env, int which>
+        bool sphereNative(Env &env, R5900Context *ctx)
+        {
+            constexpr uint32_t frame = which == 0 ? kClosestFrame : which == 1 ? kSphereTriangleFrame : kSphereSquareFrame;
+            constexpr uint32_t window = which == 0 ? frame : frame + kClosestFrame;
+            uint32_t low;
+            if (!env.atEnd || !e::vf0Constant(ctx) || !frameWindow(ctx, window, low))
+                return false;
+            const uint32_t F = e::u32(ctx, e::sp) - frame;
+            const uint64_t a[4] = {e::u64(ctx, e::a0), e::u64(ctx, e::a1), e::u64(ctx, e::a2), e::u64(ctx, e::a3)};
+            const uint64_t t0 = e::u64(ctx, e::t0), t1 = e::u64(ctx, 9);
+            Exact x;
+            SphereVu vu{e::vf(ctx, 0), laneBits<3>(e::vf(ctx, 6))};
+            SphereRegs regs = sphereRegs(ctx);
+            uint32_t r = 0;
+            {
+                GridMem<Env> m(env, low, 0u);
+                if constexpr (which == 0)
+                    closestBody(m, x, vu, regs, F, a[0], a[1], a[2], a[3], t0);
+                else if constexpr (which == 1)
+                    r = sphereTriangleBody(m, x, vu, regs, F, a, t0, ctx->f[12]);
+                else
+                    r = sphereSquareBody(m, x, vu, regs, F, a, t0, t1, ctx->f[12]);
+                if (!x.ok)
+                    m.ok = false;
+                if (regs.ra != e::u64(ctx, e::ra)) // its saved ra overwritten (an out in its frame): a return elsewhere
+                    m.ok = false;
+                if (!m.ok)
+                    return false;
+            }
+            // the saved registers as the epilogues reload them (the entry's unless an out wrote over a save), then jr ra
+            for (int k = 0; k < 8; ++k)
+                std::memcpy(&ctx->r[16 + k], regs.s[k], 16);
+            std::memcpy(&ctx->r[30], regs.fp, 16);
+            std::memcpy(&ctx->r[e::ra], &regs.ra, 8);
+            for (int k = 0; k < 7; ++k)
+                std::memcpy(&ctx->f[20 + k], &regs.f[k], 4);
+            if constexpr (which != 0)
+                e::setS32(ctx, e::v0, r);
+            returnFrom(ctx);
+            return true;
+        }
     }
 
     void registerFunctions()
@@ -529,5 +588,12 @@ namespace kamite::native::collision
         // rest interrupted; every .ram.bin the reference's). Its footprint: ChkLine's and a query per step.
         add("func_001329C0", kFloor, &floorNative<RealEnv>, &floorNative<ShadowEnv>, true, NativeFunction::kReturnsV0,
             65536u, 1024u * 1024u);
+        // W1 (C5, Nov 30, the wall chat): the sphere leaves, each with its callees inline and every frame byte as the
+        // original writes it; unchecked (shadowed).
+        add("func_00135348", kClosest, &sphereNative<RealEnv, 0>, &sphereNative<ShadowEnv, 0>, false, 0u);
+        add("SphereTriangle", kSphereTriangle, &sphereNative<RealEnv, 1>, &sphereNative<ShadowEnv, 1>, false,
+            NativeFunction::kReturnsV0);
+        add("SphereSquare", kSphereSquare, &sphereNative<RealEnv, 2>, &sphereNative<ShadowEnv, 2>, false,
+            NativeFunction::kReturnsV0);
     }
 }
