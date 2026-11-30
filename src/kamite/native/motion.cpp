@@ -2560,9 +2560,10 @@ namespace kamite::native::motion
         addF("func_00153158", kIkSolve, &ikSolveNative<RealEnv>, &ikSolveNative<ShadowEnv>, true, 0u);
         // IK fused (Nov 29): IK_InverseKinematics with every callee inline (ChkLine's ground ray, aimIkPart, MulMatrix /
         // InversMatrix / ApplyMatrix, func_00153158, 0x147C88, cParts_calcLocal, func_001501D0), its frame and each ray's
-        // ChkLine frame written as the original leaves them; unchecked (shadowed in dev replays). Its footprint: ChkLine's.
+        // ChkLine frame written as the original leaves them; checked (K's plain Build and Replay of f6e1f9e shadowed it:
+        // 156,870 calls, 156,602 compared, 0 mismatches, 0 declines; the rest interrupted). Its footprint: ChkLine's.
         {
-            NativeFunction fn{"IK_InverseKinematics", kIk, "motion", false, &ikNative<RealEnv>, &ikNative<ShadowEnv>, nullptr};
+            NativeFunction fn{"IK_InverseKinematics", kIk, "motion", true, &ikNative<RealEnv>, &ikNative<ShadowEnv>, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u;
             fn.maxBytes = 1u << 20;

@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## November 30, 2026
+
+- Performance: IK (setting the feet on the ground: each limb's ground check, its smoothing and the bend of its bones) runs as native code, whole.
+
 ## November 29, 2026
 
 - Dog race in widescreen: the gold number sits in its box again (drawn stretched like the box and the word GOLD, which are in the screen's backdrop).
