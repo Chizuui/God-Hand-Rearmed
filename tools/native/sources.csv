@@ -32,11 +32,11 @@ sceVu0ApplyMatrix,0x0030A2B0,decomp,sceVu0ApplyMatrix,src/cod/0030a2b0.c,4607c68
 sceVu0MulMatrix,0x0030A2E0,asm,,,,,Sony libvu0 (SDK); rung 2
 sceVu0OuterProduct,0x0030A328,decomp,sceVu0OuterProduct,src/cod/0030a328.c,4607c68,9a165108bf3e,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
 sceVu0Normalize,0x0030A370,decomp,sceVu0Normalize,src/cod/0030a370.c,4607c68,15873d2006c6,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
-sceVu0TransposeMatrix,0x0030A3B0,decomp,sceVu0TransposeMatrix,src/cod/0030a3b0.c,4607c68,3e23e836e1fe,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
-sceVu0InversMatrix,0x0030A3F8,decomp,sceVu0InversMatrix,src/cod/0030a3f8.c,4607c68,6832ac1e4b17,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
+sceVu0TransposeMatrix,0x0030A3B0,asm,,,,,asm since the upstream merge (Nov 30): written from the decomp's C at 4607c68 (src/cod/0030a3b0.c; the VU0 op sequence the native already follows); the decomp INCLUDE_ASMs it since c2ad238 (its C behind NON_MATCHING); the native is proven against the machine code; exact bar kept (gameplay callers)
+sceVu0InversMatrix,0x0030A3F8,asm,,,,,asm since the upstream merge (Nov 30): written from the decomp's C at 4607c68 (src/cod/0030a3f8.c; the VU0 op sequence the native already follows); the decomp INCLUDE_ASMs it since c2ad238 (its C behind NON_MATCHING); the native is proven against the machine code; exact bar kept (gameplay callers)
 sceVu0MulVector,0x0030A4D0,decomp,sceVu0MulVector,src/cod/0030a4d0.c,4607c68,991963603ab7,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
 sceVu0ScaleVector,0x0030A4E8,decomp,sceVu0ScaleVector,src/cod/0030a4e8.c,4607c68,e63275696024,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
-sceVu0TransMatrix,0x0030A508,decomp,sceVu0TransMatrix,src/cod/0030a508.c,4607c68,825c765593f5,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
+sceVu0TransMatrix,0x0030A508,asm,,,,,asm since the upstream merge (Nov 30): written from the decomp's C at 4607c68 (src/cod/0030a508.c; the VU0 op sequence the native already follows); the decomp INCLUDE_ASMs it since c2ad238 (its C behind NON_MATCHING); the native is proven against the machine code; exact bar kept (gameplay callers)
 sceVu0CopyMatrix,0x0030A548,asm,,,,,Sony libvu0 (SDK); rung 2
 sceVu0UnitMatrix,0x0030A5A0,decomp,sceVu0UnitMatrix,src/cod/0030a5a0.c,4607c68,afd9e6d18022,record only (Nov 23): the C is the VU0 op sequence the native already follows; exact bar kept (gameplay callers)
 _sceVu0ecossin,0x0030A5D0,asm,,,,,Sony libvu0 (SDK); rung 2
