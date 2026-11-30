@@ -524,9 +524,10 @@ namespace kamite::native::collision
         // calls compared, 0 mismatches, 0 declines; every .ram.bin the reference's). Its footprint: 0x12ED60's per segment.
         add("ChkLine", kChkLine, &chkLineNative<RealEnv>, &chkLineNative<ShadowEnv>, true, NativeFunction::kReturnsV0,
             65536u, 1024u * 1024u);
-        // C5 (Nov 30, the wall chat): the floor func_001329C0 fused (ChkLine, the stepped 0x12ED60 queries inline); unchecked
-        // (shadowed). Its footprint: ChkLine's and a query per step.
-        add("func_001329C0", kFloor, &floorNative<RealEnv>, &floorNative<ShadowEnv>, false, NativeFunction::kReturnsV0,
+        // C5 (Nov 30, the wall chat): the floor func_001329C0 fused (ChkLine, the stepped 0x12ED60 queries inline); checked
+        // (K's plain Build and Replay of 71348df shadowed it: 180,011 calls, 179,989 compared, 0 mismatches, 0 declines; the
+        // rest interrupted; every .ram.bin the reference's). Its footprint: ChkLine's and a query per step.
+        add("func_001329C0", kFloor, &floorNative<RealEnv>, &floorNative<ShadowEnv>, true, NativeFunction::kReturnsV0,
             65536u, 1024u * 1024u);
     }
 }
