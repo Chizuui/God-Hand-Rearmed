@@ -1466,4 +1466,39 @@ namespace kamite::native::motion
         ikQuatMul(x, h.P, r2, qb);
         calls = 3 + sinfCalls;
     }
+    // ==== IK fused: IK_InverseKinematics 0x152A20's own maths (claude/rung4-motion-map.md "IK fused") ================
+    // The FPU ops in the asm's order, on Exact (a result past FLT_MAX declines). The constants as the asm loads them.
+    inline float ikConst(uint32_t bits) { return registerConstant(bitsFloat(bits)); }
+    // The ray's start.y = posy + (la + lb) * 0.6 (0x152C28..30); its end.y = posy - (argf * kb + ay * scale) (0x152C44..64;
+    // argf = *(a0), kb = B +0x124, ay = the foot's anchor y, scale = M +0x114).
+    inline float ikRayStart(Exact &x, float posy, float la, float lb)
+    {
+        return x.add(posy, x.mul(x.add(la, lb), ikConst(0x3F19999Au)));
+    }
+    inline float ikRayEnd(Exact &x, float posy, float argf, float kb, float ay, float scale)
+    {
+        const float f3 = x.mul(argf, kb), f1 = x.mul(ay, scale);
+        return x.sub(posy, x.add(f3, f1));
+    }
+    // The smoothed ground step (0x152D2C..0x152DD8): e = ((hy - ty) + ay * scale) - g (g = A +0x1B0), near level (|offy| <=
+    // 0.01, offy = (pos - M +0x490).y) e *= 0.28 when 0 <= e, else 0.7; the step = e clamped to [-0.3, 0.15] (c.lt.s twice,
+    // as the asm: e < -0.3 -> -0.3; that < 0.15 -> it, else 0.15). Then g' = g + step (A +0x1B0 re-read) and
+    // ikGroundTarget: ty' = ty + (g' - ay * scale) (0x152DF8..0x152E00; ay, scale, ty re-read).
+    inline float ikGroundStep(Exact &x, float hy, float ty, float ay, float scale, float g, float offy)
+    {
+        float e = x.sub(x.add(x.sub(hy, ty), x.mul(ay, scale)), g);
+        if (fpuLessEqual(absBits(offy), ikConst(0x3C23D70Au)))
+            e = x.mul(e, fpuLessEqual(bitsFloat(0u), e) ? ikConst(0x3E8F5C29u) : ikConst(0x3F333333u));
+        const float lo = ikConst(0xBE99999Au), hi = ikConst(0x3E19999Au);
+        const float c0 = fpuLess(e, lo) ? lo : e;
+        return fpuLess(c0, hi) ? c0 : hi;
+    }
+    inline float ikGroundTarget(Exact &x, float g, float ay, float scale, float ty)
+    {
+        return x.add(ty, x.sub(g, x.mul(ay, scale)));
+    }
+    // A hit (0x152E40..0x152E58): the point's y1 = ty + ay * scale; the target takes it when ty < ty + ay2 (ay2 = the
+    // anchor's y re-read, unscaled).
+    inline float ikHitPoint(Exact &x, float ty, float ay, float scale) { return x.add(ty, x.mul(ay, scale)); }
+    inline bool ikHitLift(Exact &x, float ty, float ay2) { return fpuLess(ty, x.add(ty, ay2)); }
 }

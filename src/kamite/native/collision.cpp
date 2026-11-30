@@ -13,6 +13,7 @@
 
 #include "kamite/native/native.h"
 #include "kamite/native/collision_core.h"
+#include "kamite/native/collision_mem.h"
 #include "kamite/native/ee_ctx.h"
 
 #include <cstring>
@@ -34,11 +35,6 @@ namespace kamite::native::collision
         // lqc2 / sqc2: the quadword at address & ~0xF, plain RAM
         bool plain16(uint32_t address, uint32_t &offset) { return plainRam(address & ~0xFu, 16u, offset); }
         // A function's frames: sp 16-aligned, [sp - window, sp) plain RAM (offset `low`)
-        bool frameWindow(const R5900Context *ctx, uint32_t window, uint32_t &low)
-        {
-            const uint32_t sp0 = e::u32(ctx, e::sp);
-            return (sp0 & 0xFu) == 0u && plainRam(sp0 - window, window, low);
-        }
         // An output written by swc1 x, z, y (words): 0 (none), or word-aligned plain RAM clear of the window
         bool outWords(uint32_t address, uint32_t low, uint32_t window, uint32_t &offset)
         {
@@ -205,119 +201,7 @@ namespace kamite::native::collision
         // The grid functions run collision_core.h's bodies on GridMem: every access in the asm's order through the env,
         // declining (ok false) one outside plain RAM, misaligned for its width or in the frames' window; each write keeps
         // its old bytes and a decline puts them back newest first (the original then runs on RAM as it was). Reads keep
-        // nothing. The callees run inline as their natives' bodies, with their checks.
-        struct GridJournal
-        {
-            struct Entry
-            {
-                uint32_t at;
-                uint32_t size;
-                uint32_t old; // offset into bytes
-            };
-            std::vector<Entry> entries;
-            std::vector<uint8_t> bytes;
-            bool busy = false;
-        };
-        GridJournal &gridJournal()
-        {
-            thread_local GridJournal journal;
-            return journal;
-        }
-        template <class Env>
-        struct GridMem
-        {
-            Env &env;
-            uint32_t low, size; // the frames' window (RAM offsets); size 0: a leaf, none
-            bool ok = true;
-            GridJournal *journal = nullptr;
-            GridMem(Env &e, uint32_t windowLow, uint32_t windowSize) : env(e), low(windowLow), size(windowSize)
-            {
-                GridJournal &j = gridJournal();
-                if (j.busy)
-                    ok = false;
-                else
-                {
-                    j.busy = true, journal = &j;
-                    j.entries.clear(), j.bytes.clear();
-                }
-            }
-            ~GridMem()
-            {
-                if (!journal)
-                    return;
-                if (!ok)
-                    for (size_t i = journal->entries.size(); i-- > 0u;)
-                    {
-                        const GridJournal::Entry &w = journal->entries[i];
-                        std::memcpy(env.at(w.at, w.size), journal->bytes.data() + w.old, w.size);
-                    }
-                journal->busy = false;
-            }
-            GridMem(const GridMem &) = delete;
-            GridMem &operator=(const GridMem &) = delete;
-            bool where(uint32_t address, uint32_t bytes, uint32_t &offset)
-            {
-                if (!ok)
-                    return false;
-                if ((address & (bytes - 1u)) != 0u) // misaligned for its width
-                    ok = false;
-                else if (!plainRam(address, bytes, offset)) // not plain RAM
-                    ok = false;
-                else if (size != 0u && e::overlaps(offset, bytes, low, size)) // in the frames' window
-                    ok = false;
-                return ok;
-            }
-            uint8_t *keep(uint32_t offset, uint32_t bytes)
-            {
-                uint8_t *p = env.at(offset, bytes);
-                journal->entries.push_back({offset, bytes, static_cast<uint32_t>(journal->bytes.size())});
-                journal->bytes.insert(journal->bytes.end(), p, p + bytes);
-                return p;
-            }
-            uint32_t lw(uint32_t a)
-            {
-                uint32_t o;
-                return where(a, 4u, o) ? e::read32(env, o) : 0u;
-            }
-            uint32_t lhu(uint32_t a)
-            {
-                uint32_t o;
-                uint16_t v = 0;
-                if (where(a, 2u, o))
-                    std::memcpy(&v, env.at(o, 2u), 2);
-                return v;
-            }
-            uint32_t lbu(uint32_t a)
-            {
-                uint32_t o;
-                return where(a, 1u, o) ? *env.at(o, 1u) : 0u;
-            }
-            Vec4 lq(uint32_t a)
-            {
-                uint32_t o;
-                return where(a & ~0xFu, 16u, o) ? e::read128(env, o) : splat(0.0f);
-            }
-            void sw(uint32_t a, uint32_t v)
-            {
-                uint32_t o;
-                if (where(a, 4u, o))
-                    std::memcpy(keep(o, 4u), &v, 4);
-            }
-            void sb(uint32_t a, uint32_t v)
-            {
-                uint32_t o;
-                if (where(a, 1u, o))
-                    *keep(o, 1u) = static_cast<uint8_t>(v);
-            }
-            void sq(uint32_t a, Vec4 v)
-            {
-                uint32_t o;
-                if (where(a & ~0xFu, 16u, o))
-                    store(keep(o, 16u), v);
-            }
-            void call() { env.call(); }
-            void loop() { env.checkpoint(32u); }
-        };
+        // nothing. The callees run inline as their natives' bodies, with their checks. (GridMem: collision_mem.h.)
 
         // ---- func_0012F288 (scroll a0, boxMin a1, boxMax a2; src/cod/0012f288.c): v0 = the query box covers cells ------
         // A 0x40 frame (its callees are leaves).
@@ -503,63 +387,17 @@ namespace kamite::native::collision
         // stack: outCount, the solids' outputs, byte stepped; asm): v0 -----------------------------------------------------
         // A 0x180 frame, then func_0012ED60 (its 0xE0 and its callees' 0x2F0); the thunk and capVu0Length less. Not stepped
         // one query; stepped capVu0Length, the thunk and a query per segment (chkLineTest), all on one GridMem.
-        constexpr uint32_t kChkLine = 0x131E10u, kChkLineWindow = 0x180u + kQueryWindow;
-        // ChkLine's frame as the original leaves it (dead stack, which kRenderPath compares none of; Nov 29: without it
-        // limit_break_test_room_loads 30's chains moved with ChkLine live, ram.bin =: a later read of it). f = F = entry sp - 0x180, in the window.
-        // The prologue: fp / s7..s0 sq at +0xC0..+0x140, ra sd at +0xB0, f20..f24 swc1 at +0x150..+0x170 (8 apart), a2 /
-        // a3 / t0 / t1 / t2 sw at +0x90..+0xA0; then ChkFrame's (collision_core.h).
-        void chkLineWriteFrame(uint8_t *f, const R5900Context *ctx, const ChkFrame &fr)
-        {
-            auto word = [&](uint32_t off, uint32_t v) { std::memcpy(f + off, &v, 4); };
-            auto quad = [&](uint32_t off, Vec4 v) {
-                uint32_t w[4];
-                store(w, v);
-                std::memcpy(f + off, w, 16);
-            };
-            const int saved[9] = {30, 23, 22, 21, 20, 19, 18, 17, 16}; // fp, s7..s0 at +0xC0, +0xD0, .. +0x140
-            for (int k = 0; k < 9; ++k)
-                std::memcpy(f + 0xC0u + 0x10u * k, &ctx->r[saved[k]], 16);
-            std::memcpy(f + 0xB0u, &ctx->r[31], 8);
-            for (int k = 0; k < 5; ++k)
-                std::memcpy(f + 0x150u + 8u * k, &ctx->f[20 + k], 4);
-            for (int k = 0; k < 5; ++k)
-                word(0x90u + 4u * k, e::u32(ctx, 6 + k)); // a2, a3, t0, t1, t2
-            if (fr.prefix)
-            {
-                const Vec4 vf0 = motion::vf0Constant();
-                quad(0x30u, vf0), quad(0x40u, vf0), quad(0x60u, fr.d), quad(0x50u, fr.dir), quad(0x70u, fr.dir);
-                const uint64_t ra = 0x131F00u; // the thunk 0x101E28's sd ra, 0($sp) at F - 0x10
-                std::memcpy(f - 0x10, &ra, 8);
-            }
-            if (fr.segment)
-            {
-                uint32_t sw[4], ew[4];
-                store(sw, fr.s);
-                store(ew, fr.e);
-                std::memcpy(f + 0x30u, sw, 12), std::memcpy(f + 0x40u, ew, 12);
-                quad(0x60u, fr.e), quad(0x80u, fr.e), quad(0x70u, fr.scaled);
-            }
-            if (fr.args)
-                for (uint32_t k = 0; k < 6u; ++k)
-                    word(8u * k, fr.stack[k]);
-        }
-
+        // (its frame write, chkLineWriteFrame, and chkLineRun: collision_mem.h, shared with IK fused in motion.cpp)
+        static_assert(kChkLineWindow == kChkLineFrame + kQueryWindow);
         template <class Env>
         bool chkLineNative(Env &env, R5900Context *ctx)
         {
             uint32_t low;
-            if (!env.atEnd || !e::vf0Constant(ctx) || !frameWindow(ctx, kChkLineWindow, low))
-                return false;
-            GridMem<Env> m(env, low, kChkLineWindow);
             ChkFrame frame;
-            const uint32_t r = chkLineTest(m, e::vf(ctx, 0), ctx->vu0_status, e::u64(ctx, e::a0), e::u64(ctx, e::a1),
-                                           e::u32(ctx, e::a2), e::u32(ctx, e::a3), e::u32(ctx, e::t0), e::u32(ctx, e::t1),
-                                           e::u32(ctx, e::t2), e::u32(ctx, e::t3), e::u32(ctx, e::sp), &frame);
-            if (!m.ok)
+            if (!chkLineRun(env, ctx, frame, low))
                 return false;
             if constexpr (std::is_same_v<Env, RealEnv>)
-                chkLineWriteFrame(env.ram + low + (kChkLineWindow - 0x180u), ctx, frame);
-            e::setS32(ctx, e::v0, r);
+                chkLineWriteFrame(env.ram + low + (kChkLineWindow - kChkLineFrame), ctx, frame);
             returnFrom(ctx);
             return true;
         }

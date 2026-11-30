@@ -22,6 +22,7 @@
 #include "kamite/model_detail.h"
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -31,6 +32,7 @@
 #include <random>
 #include <type_traits>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <sys/mman.h>
@@ -215,6 +217,7 @@ KM_RECOMPILED(func_00136458_0x136458)
 KM_RECOMPILED(func_00130700_0x130700)
 KM_RECOMPILED(func_0012ED60_0x12ed60)
 KM_RECOMPILED(ChkLine_0x131e10)
+KM_RECOMPILED(IK_InverseKinematics_0x152a20)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -235,6 +238,7 @@ bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
 namespace
 {
     long g_frameChecked = 0, g_frameThunk[2] = {};
+    long g_ikFramesChecked = 0; // IK fused: frames (and all of RAM) compared
 }
 __m128i PS2Runtime::Load128(uint8_t *, R5900Context *ctx, uint32_t a)
 {
@@ -266,9 +270,9 @@ uint64_t PS2Runtime::Load64(uint8_t *, R5900Context *, uint32_t a)
     std::fprintf(stderr, "unexpected Load64 (special address) %08X\n", a);
     std::abort();
 }
-void PS2Runtime::Store32(uint8_t *, R5900Context *, uint32_t, uint32_t)
+void PS2Runtime::Store32(uint8_t *, R5900Context *ctx, uint32_t a, uint32_t)
 {
-    std::fprintf(stderr, "unexpected Store32 (special address)\n");
+    std::fprintf(stderr, "unexpected Store32 (special address) %08X pc %08X\n", a, ctx ? ctx->pc : 0u);
     std::abort();
 }
 void PS2Runtime::Store8(uint8_t *, R5900Context *, uint32_t, uint8_t)
@@ -446,6 +450,7 @@ namespace
         return static_cast<uint8_t *>(p);
     }
     uint8_t *g_ramA = backing(), *g_ramB = backing(), *g_ramC = backing(); // C: recorded footprints' scratch
+    uint8_t *g_ramD = backing(); // IK fused: the recompiled function with its callees' checked natives (as in play)
     alignas(64) unsigned char g_runtimeStorage[64]; // never dereferenced by the stubs
     PS2Runtime *const g_rt = reinterpret_cast<PS2Runtime *>(g_runtimeStorage);
 
@@ -5558,7 +5563,14 @@ namespace
         else if (pick == 4u && sCount)
             sCount += 2u, g_collPlants |= kPlantPointer;
         else if (pick == 5u)
+        {
             (g_rng() % 2u ? sList : sCount) = inDeepFrame(), g_collPlants |= kPlantFrame;
+            // a count in a deeper frame is overwritten by that frame's saves (a pointer): with no capacity bound the
+            // original's list write goes there (IK chat, Nov 29: KM_ONLY=func_00130700 100k on another pool, a special
+            // address); a small capacity stops it (no draw: every other call as before)
+            if (sCap == 0xFFFFFFFFu)
+                sCap = 6u;
+        }
         if (!query)
         {
             // func_00130700(scroll, list, capacity, count): 0x12ED60's query state, the query box as 0x12F288 / 0x12F750
@@ -5705,6 +5717,503 @@ namespace
             g_collPlants |= cellsPlants(s, lo, hi, ps, pe) | cornersOnSegment(ps, pe);
     }
 
+    // ---- IK fused: IK_InverseKinematics(a0 = M + 0x448, a1 = M) -------------------------------------------------------
+    // A model and its parts (a real one from KM_IK=<file> three times in four when the pool has some: a case's model, its
+    // parts chain and the vectors its parts point at, copied out of the guest RAM by the sandbox's pool script, never
+    // committed: u32 'IKMD', u32 regions, then u32 kind (0 the model 0x4A0, 1 a part 0x230, 2 a pointer's target, 3 the
+    // room index: its case's room in KM_COLL), u32 address, u32 size, the bytes; else made up: one or two limbs among other
+    // parts), laid out at 0x20000 with their pointers moved along; the room under it for the ground ray (the model's own
+    // case's room with a real model, else gridRoom's), ChkLine's scroll at D_005CAE50; the callees' tables. The limbs'
+    // roots get 0x400000 (IK's pending bit) three times in four, M +0x258's bit 31 / 0x40000000 any way, the foot's 0x200000
+    // and the root's 0x4000 any way. Plants (g_ikPlants, the decline probe's ledger): the debug bit, a pointer or part
+    // misaligned / in the window, a chain that cycles (the walk's bound; a checkpoint due), wild words, A on C (0x153158's
+    // sqrt.s of 0), vf0 broken; pointers into IK's own frame (exact: compared, not declined).
+    enum IkPlant : uint32_t
+    {
+        kIkPlantDebug = 1u << 20, kIkPlantAlign = 1u << 21, kIkPlantWindow = 1u << 22, kIkPlantWild = 1u << 23,
+        kIkPlantCycle = 1u << 24, kIkPlantSolve = 1u << 25, kIkPlantFrame = 1u << 26, kIkPlantVf0 = 1u << 27,
+        kIkPlantJunk = 1u << 28,  // a real model's words no IK model has (exponent 255, past 2^40: an object IK never runs on)
+        kIkPlantTable = 1u << 29, // a callee's table not the ELF's (setThetaTable / setRotOrderTable / ... now and then)
+        kIkPlantAngle = 1u << 30, // a part's rot / rotAdd past 16 or exponent 255 (calcLocal's / 0x1501D0's limits)
+    };
+    uint32_t g_ikPlants = 0;
+    struct IkModel
+    {
+        std::vector<std::tuple<uint32_t, uint32_t, std::vector<uint8_t>>> blocks; // kind, address, bytes
+        uint32_t room = 0xFFFFFFFFu;
+    };
+    const std::vector<IkModel> &realIkModels()
+    {
+        static const std::vector<IkModel> models = [] {
+            std::vector<IkModel> out;
+            const char *path = std::getenv("KM_IK");
+            std::FILE *f = path ? std::fopen(path, "rb") : nullptr;
+            if (!f)
+                return out;
+            uint32_t head[2];
+            while (std::fread(head, 4, 2, f) == 2 && head[0] == 0x444D4B49u)
+            {
+                IkModel m;
+                for (uint32_t r = 0; r < head[1]; ++r)
+                {
+                    uint32_t h[3];
+                    if (std::fread(h, 4, 3, f) != 3)
+                        break;
+                    std::vector<uint8_t> b((h[2] + 3u) & ~3u);
+                    if (std::fread(b.data(), 1, b.size(), f) != b.size())
+                        break;
+                    b.resize(h[2]);
+                    if (h[0] == 3u)
+                        m.room = h[1];
+                    else
+                        m.blocks.emplace_back(h[0], h[1], std::move(b));
+                }
+                out.push_back(std::move(m));
+            }
+            std::fclose(f);
+            std::printf("KM_IK: %zu real models\n", out.size());
+            return out;
+        }();
+        return models;
+    }
+    constexpr uint32_t kIkArea = 0x20000u, kIkAreaEnd = 0x40000u, kIkAt = 0x152A20u;
+    struct IkLayout
+    {
+        uint32_t M = 0;
+        std::vector<uint32_t> parts;
+        std::vector<uint32_t> roots; // indices into parts
+        bool real = false;
+        uint32_t end = 0; // past the last block
+    };
+    IkLayout g_ik;
+    // A real model at kIkArea: its blocks one after another (their low four bits kept), the pointers into them moved; a
+    // pointer that leaves them gets the game's own default (the anchor its local's translation, the position its world's,
+    // the parent the model, the next 0).
+    bool placeRealIk(const IkModel &m)
+    {
+        IkLayout L;
+        L.real = true;
+        // the blocks' old ranges merged where they overlap (a model's parts may follow it inside its 0x4A0), each cluster
+        // laid out whole (its inner offsets kept), one after another
+        struct Range
+        {
+            uint32_t lo, hi;
+            std::vector<uint8_t> bytes;
+            uint32_t to = 0;
+        };
+        std::vector<Range> ranges;
+        for (const auto &[kind, address, bytes] : m.blocks)
+            ranges.push_back({address, address + static_cast<uint32_t>(bytes.size()), {}});
+        std::sort(ranges.begin(), ranges.end(), [](const Range &x, const Range &y) { return x.lo < y.lo; });
+        std::vector<Range> merged;
+        for (Range &r : ranges)
+            if (!merged.empty() && r.lo <= merged.back().hi)
+                merged.back().hi = std::max(merged.back().hi, r.hi);
+            else
+                merged.push_back(r);
+        for (Range &r : merged)
+            r.bytes.assign(r.hi - r.lo, 0u);
+        for (const auto &[kind, address, bytes] : m.blocks)
+            for (Range &r : merged)
+                if (address >= r.lo && address < r.hi)
+                    std::memcpy(r.bytes.data() + (address - r.lo), bytes.data(), bytes.size());
+        uint32_t at = kIkArea;
+        for (Range &r : merged)
+        {
+            at = (at + 0xFu) & ~0xFu;
+            r.to = at + (r.lo & 0xFu);
+            if (r.to + r.bytes.size() + 0x10u > kIkAreaEnd)
+                return false;
+            randomBytes(r.to & ~3u, static_cast<uint32_t>((r.bytes.size() + 7u) & ~3u));
+            setBytes(r.to, r.bytes.data(), r.bytes.size());
+            at = r.to + static_cast<uint32_t>(r.bytes.size());
+        }
+        auto move = [&](uint32_t t) -> uint32_t {
+            for (const Range &r : merged)
+                if (t >= r.lo && t < r.hi)
+                    return r.to + (t - r.lo);
+            return 0u;
+        };
+        for (const auto &[kind, address, bytes] : m.blocks)
+            if (kind == 0u)
+                L.M = move(address);
+            else if (kind == 1u)
+                L.parts.push_back(move(address));
+        auto fix = [&](uint32_t field, uint32_t fallback) {
+            const uint32_t t = rd32(field);
+            const uint32_t n = t ? move(t) : 0u;
+            setU32(field, t == 0u ? 0u : n ? n : fallback);
+        };
+        // the parts first (the model's 0x4A0 may hold the first parts: their fields are the parts'); a chain entry inside
+        // another part (a few cases' lists end in one) keeps its words: its "fields" are that part's
+        auto overlapped = [&](uint32_t p) {
+            for (uint32_t q : L.parts)
+                if (q != p && p > q && p < q + 0x230u)
+                    return true;
+            return false;
+        };
+        std::vector<uint32_t> fixedAt;
+        for (uint32_t p : L.parts)
+            if (!overlapped(p))
+            {
+                fix(p + 0x144u, 0u), fix(p + 0x148u, L.M), fix(p + 0xD0u, p + 0x30u), fix(p + 0xF0u, p + 0xB0u);
+                for (uint32_t o : {0x144u, 0x148u, 0xD0u, 0xF0u})
+                    fixedAt.push_back(p + o);
+            }
+        for (uint32_t o : {0x144u, 0xF0u})
+            if (std::find(fixedAt.begin(), fixedAt.end(), L.M + o) == fixedAt.end())
+                fix(L.M + o, o == 0xF0u ? L.M + 0xB0u : 0u);
+        L.end = at;
+        for (size_t i = 0; i < L.parts.size(); ++i)
+            if ((rd32(L.parts[i] + 0x154u) & 0x3000u) == 0x2000u && i + 3u < L.parts.size() && !overlapped(L.parts[i]) &&
+                !overlapped(L.parts[i + 1u]) && !overlapped(L.parts[i + 2u]) && !overlapped(L.parts[i + 3u]))
+                L.roots.push_back(static_cast<uint32_t>(i));
+            else if (overlapped(L.parts[i])) // never a limb root (its "flags" another part's word)
+                setU32(L.parts[i] + 0x154u, rd32(L.parts[i] + 0x154u) & ~0x400000u);
+        g_ik = L;
+        return L.M != 0u && !L.parts.empty();
+    }
+    // A made-up model: 4-14 parts, one or two limbs (root, knee, foot, toe), each part's local / world TRS, anchor its
+    // local's translation, position its world's, rot / scale / scaleCalc / rotAdd, the parent the part before (the model
+    // for the first), the bone lengths, A's quaternion, a small ground offset.
+    void makeIk(const float ground[3], bool standard)
+    {
+        IkLayout L;
+        L.M = kIkArea + 0x10u * static_cast<uint32_t>(g_rng() % 16u);
+        const uint32_t n = 4u + static_cast<uint32_t>(g_rng() % 11u);
+        randomBytes(L.M, 0x4A0u + 0x230u * n + 0x40u);
+        Mat4f w;
+        randomRigid(w);
+        for (int i = 0; i < 3; ++i) // the model a little above the ground
+            w.v[12 + i] = ground[i] + (i == 1 ? static_cast<float>(g_rng() % 300u) / 100.0f - 0.5f
+                                              : static_cast<float>(static_cast<int>(g_rng() % 201u) - 100) / 200.0f);
+        setMat4f(L.M + 0x80u, w);
+        setU32(L.M + 0xF0u, L.M + 0xB0u);
+        setFloat(L.M + 0x114u, (g_rng() % 4u) ? 1.0f : 0.5f + static_cast<float>(g_rng() % 1000u) / 1000.0f);
+        setU32(L.M + 0x250u, (g_rng() % 4u) ? 0x20u : static_cast<uint32_t>(g_rng()));
+        setFloat(L.M + 0x448u, static_cast<float>(g_rng() % 2001u) / 1000.0f - 0.5f);
+        for (uint32_t k = 0; k < 4u; ++k)
+            setFloat(L.M + 0x490u + 4u * k, k == 3u ? 1.0f : static_cast<float>(static_cast<int>(g_rng() % 2001u) - 1000) / 400.0f);
+        if (g_rng() % 3u == 0u) // level: (pos - M +0x490).y within 0.01 (the ground step's near-level scale)
+            setFloat(L.M + 0x494u, w.v[13] + static_cast<float>(static_cast<int>(g_rng() % 21u) - 10) / 1000.0f);
+        uint32_t prev = L.M;
+        const uint32_t limbs = (!standard && n >= 8u && g_rng() % 2u) ? 2u : 1u;
+        std::vector<uint32_t> rootAt;
+        for (uint32_t k = 0; k < limbs; ++k)
+            rootAt.push_back(static_cast<uint32_t>(g_rng() % (n - 3u))); // its toe r + 3 inside
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const uint32_t p = L.M + 0x4A0u + 0x230u * i;
+            L.parts.push_back(p);
+            Mat4f a, b;
+            randomTrs(a), randomRigid(b);
+            for (int j = 0; j < 3; ++j)
+                b.v[12 + j] = w.v[12 + j] + static_cast<float>(static_cast<int>(g_rng() % 201u) - 100) / 100.0f;
+            setMat4f(p, a), setMat4f(p + 0x80u, b);
+            for (uint32_t k = 0; k < 4u; ++k)
+                setFloat(p + 0xC0u + 4u * k, static_cast<float>(static_cast<int>(g_rng() % 2001u) - 1000) / 1000.0f);
+            setU32(p + 0xD0u, p + 0x30u), setU32(p + 0xF0u, p + 0xB0u);
+            setAngles(p + 0x100u);
+            for (uint32_t k = 0; k < 3u; ++k)
+            {
+                setFloat(p + 0x110u + 4u * k, (g_rng() % 4u) ? 1.0f : 0.5f + static_cast<float>(g_rng() % 1000u) / 1000.0f);
+                setFloat(p + 0x120u + 4u * k, (g_rng() % 4u) ? 1.0f : 0.5f + static_cast<float>(g_rng() % 1000u) / 1000.0f);
+                setFloat(p + 0x130u + 4u * k, (g_rng() % 2u) ? 0.0f : angle() * 0.1f);
+            }
+            setFloat(p + 0x11Cu, 1.0f), setFloat(p + 0x12Cu, 1.0f), setFloat(p + 0x13Cu, 1.0f);
+            g_ramA[p + 0x140u] = g_ramB[p + 0x140u] = (g_rng() % 8u) ? 0u : static_cast<uint8_t>(g_rng() % 7u);
+            setU32(p + 0x144u, i + 1u < n ? p + 0x230u : 0u);
+            setU32(p + 0x148u, prev);
+            setFloat(p + 0x150u, (g_rng() % 4u) ? 0.0f : angle() * 0.2f);
+            uint32_t flags = static_cast<uint32_t>(g_rng() % 8u) == 0u ? 0x800u : 0u;
+            flags |= (!standard && g_rng() % 3u == 0u) ? 0x6080u : 0x80u;
+            setU32(p + 0x154u, flags);
+            setFloat(p + 0x158u, 0.1f + static_cast<float>(g_rng() % 1000u) / 800.0f);
+            setQuat(p + 0x160u);
+            setFloat(p + 0x1B0u, static_cast<float>(static_cast<int>(g_rng() % 201u) - 100) / 500.0f);
+            prev = p;
+        }
+        L.end = L.M + 0x4A0u + 0x230u * n;
+        setU32(L.M + 0x144u, L.parts[0]);
+        for (uint32_t r : rootAt)
+        {
+            const uint32_t A = L.parts[r];
+            uint32_t flags = 0x2000u | (rd32(A + 0x154u) & 0x800u) | 0x80u;
+            if (!standard && g_rng() % 2u)
+                flags |= 0x4000u | 0x50000u;
+            if (!standard && g_rng() % 16u == 0u)
+                flags |= 0x1000u; // skipped
+            setU32(A + 0x154u, flags);
+            L.roots.push_back(r);
+            const uint32_t C = L.parts[r + 2u];
+            if (!standard && g_rng() % 4u == 0u)
+                setU32(C + 0x154u, rd32(C + 0x154u) | 0x200000u);
+            // the knee's local translation: the thigh's length along x (the game's layout), mostly
+            const uint32_t B = L.parts[r + 1u];
+            if (g_rng() % 4u)
+                setFloat(B + 0x30u, rdF(A + 0x158u)), setFloat(B + 0x34u, 0.0f), setFloat(B + 0x38u, 0.0f);
+        }
+        g_ik = L;
+    }
+
+    void setupIkFull(const NativeFunction &fn, Call &call, bool wild, uint32_t seg, bool standard)
+    {
+        if (fn.address != kIkAt)
+            return;
+        R5900Context &ctx = call.ctx;
+        g_collPlants = 0, g_ikPlants = 0;
+        if (g_rng() % 4u) // guest calls and the walk's back-edge are checkpoints: most runs to the end
+            call.dueAt = 0;
+        uint32_t w3;
+        std::memcpy(&w3, reinterpret_cast<const uint8_t *>(&ctx.vu0_vf[0]) + 12, 4);
+        if (w3 != 0x3F800000u)
+            g_ikPlants |= kIkPlantVf0;
+        const uint32_t sp = 0xF0000u + 0x100u * static_cast<uint32_t>(g_rng() % 16u);
+        randomBytes(sp - 0x800u, 0x800u); // the dead stack's old bytes (what neither writes stays)
+        setGpr(ctx, 29, sp | ((!standard && g_rng() % 4u == 0u) ? 0x80000000u : 0u));
+        const uint32_t F = sp - 0x1B0u;
+        // the callees' tables
+        setBlendTables(!standard);
+        setThetaTable();
+        setRotOrderTable();
+        setTwistTables();
+        for (uint32_t k = 0; k < 4u; ++k)
+            setU32(0x3BD8A0u + 4u * k, (k == 0u || k == 3u) ? 0x3F800000u : 0u);
+        static constexpr uint32_t kCases[6] = {0x147CF8u, 0x147DA0u, 0x147E5Cu, 0x147F14u, 0x147FB4u, 0x148070u};
+        for (uint32_t k = 0; k < 6u; ++k)
+            setU32(0x41EA20u + 4u * k, kCases[k]);
+        setU32(0x45F024u, 1u);
+        const bool debug = !standard && g_rng() % 32u == 0u;
+        setU32(0x747A2Cu, (static_cast<uint32_t>(g_rng()) & ~1u) | (debug ? 1u : 0u));
+        if (debug)
+            g_ikPlants |= kIkPlantDebug;
+        // the model (real or made up) and the room under it
+        const std::vector<IkModel> &models = realIkModels();
+        const std::vector<CollRoom> &rooms = realRooms();
+        bool real = false;
+        if (!standard && !models.empty() && g_rng() % 4u != 0u)
+        {
+            const IkModel &m = models[g_rng() % models.size()];
+            if (m.room < rooms.size() && g_rng() % 8u)
+            {
+                g_realRoom = &rooms[m.room];
+                placeRealRoom(*g_realRoom, kGridArea);
+            }
+            else
+                gridRoom(wild, standard);
+            real = placeRealIk(m);
+        }
+        else
+            gridRoom(wild, standard);
+        chkScroll();
+        g_collPlants &= kPlantDivide;
+        const uint32_t s = g_room.scroll;
+        solidTables();
+        placeSolids(s, ((g_room.ids + 2u * g_room.nIds + 0x3Fu) & ~0xFu) + 0x40u, wild, standard);
+        g_collPlants |= solidsPlants();
+        if (standard)
+        {
+            const uint32_t sps = (g_solids.end + 0x40u + 0x400u + 0x700u + 0xFu) & ~0xFu;
+            randomBytes(sps - 0x800u, 0x800u);
+            setGpr(ctx, 29, sps);
+        }
+        float ground[3];
+        if (g_room.nPoly && g_rng() % 4u)
+        {
+            float v[4][3];
+            uint32_t corners;
+            gridPolygon(static_cast<uint32_t>(g_rng() % g_room.nPoly), v, corners);
+            gridTarget(v, corners, ground);
+        }
+        else
+            roomPoint(s, ground);
+        if (!real)
+            makeIk(ground, standard);
+        IkLayout &L = g_ik;
+        const uint32_t M = L.M;
+        // the limbs' pending bits, M +0x258's choices, the foot's 0x200000
+        for (uint32_t r : L.roots)
+        {
+            const uint32_t A = L.parts[r];
+            uint32_t f = rd32(A + 0x154u);
+            f = (standard || g_rng() % 4u) ? (f | 0x400000u) : (g_rng() % 2u) ? (f & ~0x400000u) : f;
+            if (!real && !standard && g_rng() % 4u == 0u)
+                f ^= 0x4000u;
+            setU32(A + 0x154u, f);
+            const uint32_t C = L.parts[r + 2u];
+            if (!standard && g_rng() % 8u == 0u)
+                setU32(C + 0x154u, rd32(C + 0x154u) ^ 0x200000u);
+            // C's position over the ground point now and then (a hit on the room's polygon; the vectors' layout always)
+            if (standard || g_rng() % 2u)
+            {
+                const uint32_t pos = rd32(C + 0xF0u) & 0x1FFFFFFu;
+                if (pos >= kIkArea && pos + 12u <= kIkAreaEnd)
+                    for (uint32_t i = 0; i < 3u; ++i)
+                        setFloat(pos + 4u * i, ground[i] + (i == 1u ? static_cast<float>(g_rng() % 200u) / 100.0f - 0.5f : 0.0f));
+            }
+            if (!standard && g_rng() % 32u == 0u) // A on C: 0x153158's sqrt.s of 0 (declined)
+            {
+                const uint32_t pa = rd32(A + 0xF0u) & 0x1FFFFFFu, pc = rd32(C + 0xF0u) & 0x1FFFFFFu;
+                if (pa >= kIkArea && pc >= kIkArea && pa + 16u <= kIkAreaEnd && pc + 16u <= kIkAreaEnd)
+                    for (uint32_t i = 0; i < 3u; ++i)
+                        setU32(pc + 4u * i, rd32(pa + 4u * i));
+                g_ikPlants |= kIkPlantSolve;
+            }
+        }
+        {
+            const uint32_t pick = static_cast<uint32_t>(g_rng() % 8u);
+            uint32_t v = rd32(M + 0x258u);
+            v = pick < 3u ? (v & 0x3FFFFFFFu) : pick < 5u ? ((v & 0x3FFFFFFFu) | 0x40000000u) : pick == 5u ? (v | 0x80000000u) : v;
+            if (standard) // the ray always, hard or smoothed
+                v &= 0x7FFFFFFFu;
+            setU32(M + 0x258u, v);
+        }
+        // the ground step's limits (one limb, the ray off the grid: no hit, so hy = ty and e = ay * scale - g exactly with
+        // ay = 0, scale 1): e at -0.3 / 0.15 exactly and an ulp either side, +-0, a denormal; |offy| at 0.01 and an ulp
+        // either side, +-0; the anchor's y (the hit's lift: ty < ty + ay) tiny, a denormal, -0
+        if (!L.roots.empty() && g_rng() % 8u == 0u)
+        {
+            const uint32_t r = L.roots[g_rng() % L.roots.size()];
+            const uint32_t A = L.parts[r], C = L.parts[r + 2u];
+            static constexpr uint32_t kE[12] = {0xBE99999Au, 0xBE99999Bu, 0xBE999999u, 0x3E19999Au, 0x3E19999Bu, 0x3E199999u,
+                                                0x00000000u, 0x80000000u, 0x00000123u, 0x80000123u, 0x3F800000u, 0xBF800000u};
+            static constexpr uint32_t kOff[6] = {0x3C23D70Au, 0x3C23D709u, 0x3C23D70Bu, 0x00000000u, 0x80000000u, 0xBC23D70Au};
+            const uint32_t pick = static_cast<uint32_t>(g_rng() % 4u);
+            const uint32_t anchor = rd32(C + 0xD0u) & 0x1FFFFFFu;
+            if (pick < 3u && anchor >= kIkArea && anchor + 8u <= kIkAreaEnd)
+            {
+                setU32(anchor + 4u, 0u);
+                setFloat(M + 0x114u, 1.0f);
+                setU32(A + 0x1B0u, kE[g_rng() % 12u] ^ 0x80000000u); // g = -e
+                setU32(M + 0x258u, rd32(M + 0x258u) & 0x3FFFFFFFu);
+                for (uint32_t q : {rd32(C + 0xF0u), rd32(rd32(C + 0x144u) + 0xF0u)})
+                    if ((q & 0x1FFFFFFu) >= kIkArea && (q & 0x1FFFFFFu) + 12u <= kIkAreaEnd)
+                        setFloat(q & 0x1FFFFFFu, 1.0e4f), setFloat((q & 0x1FFFFFFu) + 8u, -1.0e4f); // off the grid
+                const uint32_t pos = rd32(M + 0xF0u) & 0x1FFFFFFu;
+                if (pos >= kIkArea && pos + 8u <= kIkAreaEnd && g_rng() % 2u)
+                {
+                    setU32(pos + 4u, kOff[g_rng() % 6u]);
+                    setU32(M + 0x494u, 0u);
+                }
+            }
+            else if (anchor >= kIkArea && anchor + 8u <= kIkAreaEnd)
+            {
+                static constexpr uint32_t kAy[6] = {0x00000001u, 0x80000001u, 0x0DA24260u, 0x80000000u, 0x00800000u, 0x33800000u};
+                setU32(anchor + 4u, kAy[g_rng() % 6u]);
+            }
+        }
+        uint32_t a1 = M, a0 = M + 0x448u;
+        if (!standard)
+        {
+            const uint32_t pick = static_cast<uint32_t>(g_rng() % 48u);
+            const uint32_t limb = L.roots.empty() ? 0u : L.roots[g_rng() % L.roots.size()];
+            const uint32_t A = L.parts.empty() ? M : L.parts[limb], C = L.parts.size() > limb + 2u ? L.parts[limb + 2u] : M;
+            switch (pick)
+            {
+            case 0: // the model misaligned (a copy of it 4 bytes off; declined)
+            {
+                const uint32_t copy = ((L.end + 0xFu) & ~0xFu) + 4u;
+                std::vector<uint8_t> b(g_ramA + M, g_ramA + M + 0x4A0u);
+                setBytes(copy, b.data(), b.size());
+                a1 = copy, a0 = copy + 0x448u;
+                g_ikPlants |= kIkPlantAlign;
+                break;
+            }
+            case 1: // the first part misaligned (a copy of it 8 bytes off: the original walks it as it is)
+                if (!L.parts.empty())
+                {
+                    const uint32_t copy = ((L.end + 0xFu) & ~0xFu) + 8u;
+                    std::vector<uint8_t> b(g_ramA + L.parts[0], g_ramA + L.parts[0] + 0x230u);
+                    setBytes(copy, b.data(), b.size());
+                    setU32(M + 0x144u, copy);
+                    g_ikPlants |= kIkPlantAlign;
+                }
+                break;
+            case 2: // a cycle: the last part's next an earlier one (the original walks on; a checkpoint due stops it)
+                if (L.parts.size() > 1u)
+                {
+                    setU32(L.parts.back() + 0x144u, L.parts[g_rng() % L.parts.size()]);
+                    g_ikPlants |= kIkPlantCycle;
+                    call.dueAt = 1 + static_cast<int>(g_rng() % 400u);
+                }
+                break;
+            case 3: setU32(C + 0xF0u, F + 0x80u), g_ikPlants |= kIkPlantFrame; break; // the foot's position = T's slot
+            case 4: setU32(M + 0xF0u, F + 0x70u + 0x10u * static_cast<uint32_t>(g_rng() % 4u)), g_ikPlants |= kIkPlantFrame; break;
+            case 5: setU32(C + 0xD0u, sp - 0x1B0u - 0x40u), g_ikPlants |= kIkPlantWindow; break; // an anchor in the window
+            case 6: setU32(A + 0xD0u, F + 0x90u), g_ikPlants |= kIkPlantFrame; break; // A's anchor = the +0x90 copy
+            case 7: a0 = F + 0xF4u, g_ikPlants |= kIkPlantFrame; break;       // the float pointer at its own save slot
+            case 8: setU32(M + 0xF0u, sp - 0x300u), g_ikPlants |= kIkPlantWindow; break;
+            case 9: a0 = M + 0x44Au, g_ikPlants |= kIkPlantAlign; break;      // lwc1 misaligned
+            case 10: setU32(A + 0x158u, 0x7F800000u | static_cast<uint32_t>(g_rng() % 0x800000u)), g_ikPlants |= kIkPlantWild; break;
+            case 11: setU32(M + 0x114u, gameFloat()), g_ikPlants |= kIkPlantWild; break;
+            case 12: setU32((rd32(M + 0xF0u) & 0x1FFFFFFu) + 4u, 0x7F7FFFFFu), g_ikPlants |= kIkPlantWild; break; // posy at FLT_MAX
+            case 13: setU32(A + 0x80u + 4u * static_cast<uint32_t>(g_rng() % 16u), gameFloat()), g_ikPlants |= kIkPlantWild; break;
+            case 14: setU32(M + 0x490u + 4u * static_cast<uint32_t>(g_rng() % 3u), 0x7F800001u), g_ikPlants |= kIkPlantWild; break;
+            case 16: setU32(A + 0x1B0u, gameFloat()), g_ikPlants |= kIkPlantWild; break;
+            case 17: setU32(M + 0x448u, gameFloat()), g_ikPlants |= kIkPlantWild; break;
+            case 18: setU32(C + 0xF0u, F + 0xA0u), g_ikPlants |= kIkPlantFrame; break; // C's position = the +0xA0 slot
+            default: break;
+            }
+            if (wild && g_rng() % 4u == 0u && !L.parts.empty())
+            {
+                const uint32_t p = L.parts[g_rng() % L.parts.size()];
+                uint32_t k = static_cast<uint32_t>(g_rng() % 0x6Cu) * 4u;
+                if (k == 0xD0u || k == 0xF0u || k == 0x144u || k == 0x148u || k == 0x154u) // the pointers and flags stay
+                    k = 0x158u;
+                setU32(p + k, gameFloat());
+                g_ikPlants |= kIkPlantWild;
+            }
+        }
+        // the ledger's last entries: tables, angles, a real model's junk
+        {
+            static constexpr uint32_t kRotCases[6] = {0x147788u, 0x1477B0u, 0x1477D8u, 0x147810u, 0x147848u, 0x147880u};
+            bool table = rd32(0x41EE48u) != 1u;
+            for (uint32_t i = 0; i < 12u; ++i)
+                table |= rd32(0x3BF110u + 4u * i) != kThetaTable[i];
+            for (uint32_t k = 0; k < 6u; ++k)
+                table |= rd32(0x41EA00u + 4u * k) != kRotCases[k];
+            for (uint32_t k = 0; k < 4u; ++k)
+                table |= rd32(0x3BD8B0u + 4u * k) != ((k & 1u) ? 0x3F800000u : 0u) || rd32(0x3BF140u + 4u * k) != kSinPolynomial[k];
+            if (table)
+                g_ikPlants |= kIkPlantTable;
+            auto bad = [](uint32_t bits) { return (bits & 0x7F800000u) == 0x7F800000u || (bits & 0x7FFFFFFFu) >= 0x53800000u; };
+            for (uint32_t p : L.parts)
+                for (uint32_t o : {0x100u, 0x104u, 0x108u, 0x130u, 0x134u, 0x138u})
+                    if ((rd32(p + o) & 0x7FFFFFFFu) >= 0x41800000u)
+                        g_ikPlants |= kIkPlantAngle;
+            if (!std::isfinite(ground[0] + ground[1] + ground[2]) || std::fabs(ground[0]) + std::fabs(ground[1]) + std::fabs(ground[2]) > 1.0e7f)
+                g_ikPlants |= kIkPlantWild; // a garbage room's point (misaligned tables, wild bounds)
+            if (L.real)
+            {
+                bool junk = false;
+                for (uint32_t r : L.roots) // a limb's pointers that are not pointers (an object IK never runs on)
+                    for (uint32_t i = 0; i < 4u && r + i < L.parts.size(); ++i)
+                        for (uint32_t o : {0xD0u, 0xF0u, 0x144u, 0x148u})
+                            junk |= (rd32(L.parts[r + i] + o) & 3u) != 0u;
+                for (uint32_t o : {0x114u, 0x448u, 0x490u, 0x494u, 0x498u})
+                    junk |= bad(rd32(M + o));
+                for (uint32_t o = 0x80u; o < 0xC0u; o += 4u)
+                    junk |= bad(rd32(M + o));
+                for (uint32_t r : L.roots)
+                    for (uint32_t i = 0; i < 4u && r + i < L.parts.size(); ++i)
+                    {
+                        const uint32_t p = L.parts[r + i];
+                        for (uint32_t o = 0; o < 0x1B4u; o += 4u)
+                            if ((o < 0x40u || (o >= 0x80u && o < 0xCCu) || (o >= 0x110u && o < 0x12Cu) || o == 0x150u || o == 0x158u ||
+                                 (o >= 0x160u && o < 0x170u) || o == 0x1B0u))
+                                junk |= bad(rd32(p + o));
+                    }
+                if (junk)
+                    g_ikPlants |= kIkPlantJunk;
+            }
+        }
+        // a backstop: an original that would not end (a ray of a wild or garbage length: ChkLine's stepped line stalls)
+        // stops at a checkpoint far past any whole call's (the native declines past its segment bound)
+        if (call.dueAt == 0)
+            call.dueAt = 50000;
+        setGpr(ctx, 4, a0 | seg), setGpr(ctx, 5, a1 | seg);
+    }
+
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
         randomContext(call.ctx);
@@ -5743,6 +6252,7 @@ namespace
         setupCollision(fn, call, wild, base, seg);
         setupGrid(fn, call, wild, base, seg);
         setupSolids(fn, call, wild, base, seg);
+        setupIkFull(fn, call, wild, seg, false);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -5784,6 +6294,12 @@ namespace
         size_t at = 0;
         for (const Region &r : kRegions)
             std::memcpy(out.data() + at, from + r.begin, r.size), at += r.size;
+    }
+    void restoreRam(uint8_t *to, const std::vector<uint8_t> &saved)
+    {
+        size_t at = 0;
+        for (const Region &r : kRegions)
+            std::memcpy(to + r.begin, saved.data() + at, r.size), at += r.size;
     }
     bool sameAsSaved(const std::vector<uint8_t> &saved, const uint8_t *ram)
     {
@@ -5942,6 +6458,42 @@ namespace
                 g_frameThunk[std::memcmp(g_ramA + f - 0x10u, g_ramB + f - 0x10u, 8) == 0 ? 0 : 1]++;
                 ++g_frameChecked;
             }
+            // IK fused (Nov 29): an accepted, uninterrupted IK_InverseKinematics leaves its own frame [sp - 0x1B0, sp) as the
+            // recompiled function did (RAM A), and all of RAM, every dead-stack byte included, as the recompiled function
+            // with its callees' checked natives leaves it (RAM D: as in play, ChkLine's frame written by its native, no
+            // other callee's frame)
+            if (accepted && fn.address == kIkAt && !(call.dueAt != 0 && original.checkpointCalls == call.dueAt))
+            {
+                uint32_t sp;
+                std::memcpy(&sp, &call.ctx.r[29], 4);
+                const uint32_t f = (sp & PS2_RAM_MASK) - 0x1B0u;
+                int bad = 0;
+                for (uint32_t o = 0; o < 0x1B0u; ++o)
+                    if (g_ramA[f + o] != g_ramB[f + o] && bad++ < 4)
+                        std::printf("    IK frame +0x%X: recompiled %02X native %02X\n", o, g_ramA[f + o], g_ramB[f + o]);
+                if (bad)
+                    fail("IK_InverseKinematics' frame differs from the original's");
+                restoreRam(g_ramD, before);
+                Call plain = call;
+                plain.dueAt = 0;
+                g_nativeCallees = true;
+                const Outcome live = runFrom(plain, [&](R5900Context *c) { recompiled(g_ramD, c, g_rt); });
+                g_nativeCallees = false;
+                (void)live;
+                int badD = 0;
+                size_t savedAt = 0;
+                for (const Region &region : kRegions)
+                    for (uint32_t i = 0; i < region.size; ++i, ++savedAt)
+                    {
+                        const uint32_t at = region.begin + i;
+                        if (g_ramD[at] != g_ramB[at] && badD++ < 4)
+                            std::printf("    IK RAM %06X (sp %+d): recompiled + native callees %02X native %02X\n", at,
+                                        static_cast<int>(at) - static_cast<int>(sp & PS2_RAM_MASK), g_ramD[at], g_ramB[at]);
+                    }
+                if (badD)
+                    fail("IK_InverseKinematics' RAM differs from the recompiled one's with native callees");
+                ++g_ikFramesChecked;
+            }
             // footprint: everything the original changed is declared (a recorded one: every range it recorded)
             kamite::native::Footprint fp;
             std::vector<kamite::native::Footprint::Range> ranges;
@@ -6056,6 +6608,9 @@ namespace
         if (fn.flags & NativeFunction::kChargeAtEnd)
         {
             std::printf("%-20s   interrupted (the original stopped at its own checkpoint) %d\n", "", interrupted);
+            if (fn.address == 0x152A20u)
+                std::printf("%-20s   frames compared (own vs the recompiled, all RAM vs the recompiled with native callees) %ld\n",
+                            "", g_ikFramesChecked);
             if (std::getenv("KM_CHK_FRAME"))
                 std::printf("%-20s   frames compared (KM_CHK_FRAME) %ld; F - 0x10 same %ld, differs %ld\n", "", g_frameChecked,
                             g_frameThunk[0], g_frameThunk[1]);
@@ -7246,6 +7801,72 @@ namespace
         }
         std::fclose(fchk);
         std::printf("wrote %d collision C4 vectors (%d stepped) to %s\n", chks, chkStepped, chkPath.c_str());
+
+        // IK fused (<path>.ikg, IK_InverseKinematics' own maths with its ChkLine ray): whole calls in setupIkFull's standard
+        // layout (one limb, no 0x4000 / 0x200000, the ray always: F +0xA4 / +0xB4 survive), the native's accepted ones; each
+        // record: 32 words (w[0] 1; w[1] F; w[2] the image's guest address (the room's tables), w[3] its bytes (to F +0xC0);
+        // w[4] VU0's status; w[5..18] posy, la, lb, argf, kb, the anchor's y, scale, T xyzw, A +0x1B0, offy, hard; w[19..22]
+        // the recompiled function's F +0xA4, F +0xB4, F +0x84 and A +0x1B0 after the call), the image before, the scroll's
+        // 0x1A0 bytes, the corner tables 0x41D600..6FF.
+        const std::string ikgPath = std::string(path) + ".ikg";
+        std::FILE *fikg = std::fopen(ikgPath.c_str(), "wb");
+        int ikgs = 0, ikgHits = 0;
+        const kamite::native::NativeFunction *ikFn = nullptr;
+        for (const kamite::native::NativeFunction &f : g_natives)
+            if (f.address == kIkAt)
+                ikFn = &f;
+        for (int i = 0; ikFn && i < count; ++i)
+        {
+            Call call;
+            R5900Context &ctx = call.ctx;
+            randomContext(ctx);
+            setupIkFull(*ikFn, call, false, 0u, true);
+            setGpr(ctx, 31, 0x00123450u);
+            ctx.pc = kIkAt;
+            const IkLayout &L = g_ik;
+            if (L.roots.size() != 1u)
+            {
+                resetRam();
+                continue;
+            }
+            const uint32_t A = L.parts[L.roots[0]], B = L.parts[L.roots[0] + 1u], C = L.parts[L.roots[0] + 2u], M = L.M;
+            uint32_t sp, w[32] = {};
+            std::memcpy(&sp, &ctx.r[29], 4);
+            const uint32_t F = (sp & 0x1FFFFFFu) - 0x1B0u, at = kGridArea, bytes = F + 0xC0u - at;
+            const uint32_t pos = rd32(M + 0xF0u) & 0x1FFFFFFu, an = rd32(C + 0xD0u) & 0x1FFFFFFu, src = rd32(C + 0xF0u) & 0x1FFFFFFu;
+            w[1] = F, w[2] = at, w[3] = bytes, w[4] = ctx.vu0_status;
+            w[5] = rd32(pos + 4u), w[6] = rd32(A + 0x158u), w[7] = rd32(B + 0x158u), w[8] = rd32(M + 0x448u);
+            w[9] = rd32(B + 0x124u), w[10] = rd32(an + 4u), w[11] = rd32(M + 0x114u);
+            w[12] = rd32(src), w[13] = rd32(src + 4u), w[14] = rd32(src + 8u), w[15] = 0x3F800000u, w[16] = rd32(A + 0x1B0u);
+            w[18] = (rd32(M + 0x258u) & 0x40000000u) ? 1u : 0u;
+            std::vector<uint8_t> before(g_ramA + at, g_ramA + at + bytes), scroll(g_ramA + kamite::native::collision::kChkLineScroll,
+                                                                                 g_ramA + kamite::native::collision::kChkLineScroll + 0x1A0u);
+            bool accepted;
+            {
+                R5900Context nctx = ctx;
+                kamite::native::RealEnv env{g_ramB, g_rt};
+                accepted = kamite::native::runNative(*ikFn, ikFn->runReal, env, &nctx);
+            }
+            g_dueAt = 0;
+            g_charged = 0;
+            IK_InverseKinematics_0x152a20(g_ramA, &ctx, g_rt);
+            if (!accepted)
+            {
+                resetRam();
+                continue;
+            }
+            w[0] = 1u;
+            w[17] = rd32(F + 0x74u); // offy: (pos - M +0x490).y as the original computed it (+0x70, written once)
+            w[19] = rd32(F + 0xA4u), w[20] = rd32(F + 0xB4u), w[21] = rd32(F + 0x84u), w[22] = rd32(A + 0x1B0u);
+            std::fwrite(w, 4, 32, fikg);
+            std::fwrite(before.data(), 1, bytes, fikg);
+            std::fwrite(scroll.data(), 1, 0x1A0u, fikg);
+            std::fwrite(g_ramA + 0x41D600u, 1, 0x100u, fikg);
+            ++ikgs, ikgHits += rd32(F + 0x84u) != w[13] ? 1 : 0;
+            resetRam();
+        }
+        std::fclose(fikg);
+        std::printf("wrote %d IK vectors (%d with the target moved) to %s\n", ikgs, ikgHits, ikgPath.c_str());
     }
 }
 
@@ -7459,7 +8080,8 @@ int main(int argc, char **argv)
         {0x12F600u, &func_0012F600_0x12f600},    {0x12F750u, &func_0012F750_0x12f750},
         {0x136030u, &func_00136030_0x136030},    {0x136458u, &func_00136458_0x136458},
         {0x130700u, &func_00130700_0x130700},    {0x12ED60u, &func_0012ED60_0x12ed60},
-        {0x131E10u, &ChkLine_0x131e10}};
+        {0x131E10u, &ChkLine_0x131e10},
+        {0x152A20u, &IK_InverseKinematics_0x152a20}};
     g_callees.push_back({0x151368u, &func_00151368_0x151368}); // callees only (no native)
     g_callees.push_back({0x309C30u, &Tim2CalcBufWidth_0x309c30});
     g_callees.push_back({0x31DE10u, &ps2___muldi3_0x31de10});
@@ -7468,6 +8090,15 @@ int main(int argc, char **argv)
     g_callees.push_back({0x30A870u, &sceVu0RotMatrix_0x30a870}); // MtxInitRotVec's order 5
     g_callees.push_back({0x15F2A8u, &Circle_line2_0x15f2a8}); // func_00153158's debug draws (empty stubs)
     g_callees.push_back({0x15FB98u, &drawArrow_0x15fb98});
+    // IK_InverseKinematics' debug draws (drawLocator, drawArrow3D: real drawing, out of the test's RAM): a return here (the
+    // native declines the debug bit; the original's draw is not compared)
+    auto drawReturns = [](uint8_t *, R5900Context *c, PS2Runtime *) {
+        uint32_t ra;
+        std::memcpy(&ra, &c->r[31], 4);
+        c->pc = ra;
+    };
+    g_callees.push_back({0x15F700u, drawReturns});
+    g_callees.push_back({0x15FBA0u, drawReturns});
     for (const auto &[address, f] : std::initializer_list<std::pair<uint32_t, void (*)(uint8_t *, R5900Context *, PS2Runtime *)>>{
              {0x158CC8u, &GetField_2_158CC8_0x158cc8}, {0x158FB8u, &func_00158FB8_0x158fb8},
              {0x159300u, &func_00159300_0x159300}, {0x159490u, &func_00159490_0x159490}})
@@ -7625,7 +8256,8 @@ int main(int argc, char **argv)
                                 0x150138u, 0x1501D0u, 0x156D70u, 0x15A6A0u, 0x149EB8u, 0x14A038u, 0x158CD0u,
                                 0x159AD0u, 0x1599B0u, 0x159DA0u, 0x158328u, 0x1F8140u, 0x147C88u, 0x148160u,
                                 0x15ABA0u, 0x153808u, 0x153158u, 0x135EC8u, 0x1361A0u, 0x1365B8u, 0x12F288u,
-                                0x12F4C8u, 0x12F750u, 0x136458u, 0x136030u, 0x130700u, 0x12ED60u, 0x131E10u})
+                                0x12F4C8u, 0x12F750u, 0x136458u, 0x136030u, 0x130700u, 0x12ED60u, 0x131E10u,
+                                0x152A20u})
             if (fn.address == caller && !overridden(fn))
                 checkInvisible(fn, recompiledOf(fn), calls / 4);
     g_nestedCalls = false;

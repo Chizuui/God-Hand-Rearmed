@@ -52,7 +52,7 @@ with kamite/git_commit.h):
        func_00133948_0x133948 func_00133408_0x133408 func_00135EC8_0x135ec8 func_001361A0_0x1361a0
        HitProbe_probeHitPoint_0x1365b8 func_0012F288_0x12f288 func_0012F4C8_0x12f4c8 func_0012F600_0x12f600
        func_0012F750_0x12f750 func_00136030_0x136030 func_00136458_0x136458 func_00130700_0x130700
-       func_0012ED60_0x12ed60 ChkLine_0x131e10"
+       func_0012ED60_0x12ed60 ChkLine_0x131e10 IK_InverseKinematics_0x152a20"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
@@ -368,3 +368,24 @@ through chkLineTest.
 loads 30's chains moved, a later read of that stack); the harness compares [sp - 0x180, sp) byte for byte on every
 accepted, uninterrupted call (100k: 65,223, 0 differ). F - 0x10 (the thunk's saved ra) only by the asm: here the
 recompiled 0x12ED60's sq s0 lands on it, live C3's native writes no frame.
+
+## IK fused: IK_InverseKinematics (rung 4, Nov 29)
+
+IK_InverseKinematics 0x152A20 fused (claude/rung4-motion-map.md "IK fused"): the walk over the parts, per limb the target,
+the ground ray (ChkLine inline as its native's body, chkLineRun in collision_mem.h, shared with collision.cpp), the hard or
+smoothed ground step and the hit's lift (motion_core.h ikRayStart / ikRayEnd / ikGroundStep / ikGroundTarget / ikHitPoint
+/ ikHitLift), then cModel_aimIkPart or MulMatrix + InversMatrix + MulMatrix, func_00153158, each bone's local from its
+world (InversMatrix, MulMatrix, the anchor put back, 0x147C88, cParts_calcLocal), C's aim, the toe's calcLocal and
+func_001501D0, all on one JournalEnv over the 0x550 below IK's frame. **The frame:** IK's own 0x1B0 frame is written in
+place through the journal, every store the original makes there in the asm's order (the saves, the locals, the outgoing
+words); each ray's ChkLine frame as ChkLine's native writes it (chkLineWriteFrame), after the commit. shadow_test's
+setupIkFull: a model and its parts from `KM_IK=<file>` (a sandbox pool of the cases' models, never committed: u32 'IKMD',
+u32 regions, then u32 kind (0 the model 0x4A0, 1 a part 0x230, 2 a pointer's target, 3 its case's room index in KM_COLL),
+u32 address, u32 size, the bytes) three times in four, laid out at 0x20000 with their pointers moved, over their own
+case's room; else made up (1-2 limbs among other parts). Plants in g_ikPlants (the decline probe's ledger). Every accepted,
+uninterrupted call also checks its frame: [sp - 0x1B0, sp) byte for byte against the recompiled function, and all of the
+test RAM, every dead-stack byte included, against the recompiled function run with its callees' checked natives (as in
+play). The debug draws (drawLocator, drawArrow3D: real drawing) are returns in the harness (the native declines the debug
+bit). `<vectors>.ikg` (whole calls up to the solve in the standard layout: the ray's ends, ChkLine on the room's image,
+the ground step and the lift, against the recompiled function's F +0xA4 / +0xB4 / +0x84 and A +0x1B0) runs in
+libvu0_check.

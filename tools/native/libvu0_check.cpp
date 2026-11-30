@@ -1095,10 +1095,67 @@ int main(int argc, char **argv)
     }
     bad += chkBad;
     std::printf("collision C4: ChkLine %d vectors (%d declined), %d differ\n", chkCount, chkDeclined, chkBad);
+
+    // IK fused (<vectors>.ikg, IK_InverseKinematics' own maths and its ray: whole calls up to the solve; shadow_test's
+    // writer has the layout): the ray's ends, ChkLine on the image (chkLineTest on ChkMem, as C4's), the ground step (hard
+    // or smoothed) and the hit's lift, against the recompiled function's F +0xA4 / +0xB4 / +0x84 and A +0x1B0.
+    int ikgCount = 0, ikgBad = 0, ikgHits = 0;
+    if (std::FILE *o = std::fopen((std::string(argv[1]) + ".ikg").c_str(), "rb"))
+    {
+        uint32_t w[32];
+        const Vec4 vf0 = bitsOf(0u, 0u, 0u, 0x3F800000u);
+        while (std::fread(w, 4, 32, o) == 32)
+        {
+            std::vector<uint8_t> img(w[3]), scroll(0x1A0u), tables(0x100u);
+            if (std::fread(img.data(), 1, w[3], o) != w[3] || std::fread(scroll.data(), 1, 0x1A0u, o) != 0x1A0u ||
+                std::fread(tables.data(), 1, 0x100u, o) != 0x100u)
+                break;
+            auto f = [&](int k) { return bitsFloat(w[k]); };
+            ChkMem m{SolidMem{ImageMem{img, w[2]}, tables}, scroll};
+            const uint32_t F = w[1];
+            motion::Exact x;
+            const float posy = f(5), la = f(6), lb = f(7), argf = f(8), kb = f(9), ay = f(10), scale = f(11), ty0 = f(13);
+            const float startY = motion::ikRayStart(x, posy, la, lb), endY = motion::ikRayEnd(x, posy, argf, kb, ay, scale);
+            const Vec4 t = bitsOf(w[12], w[13], w[14], w[15]);
+            m.sq(F + 0x90u, t);
+            m.sq(F + 0xA0u, bitsOf(w[12], floatBits(startY), w[14], w[15]));
+            m.sq(F + 0xB0u, bitsOf(w[12], floatBits(endY), w[14], w[15]));
+            m.sw(F + 0x20u, 1u);
+            for (uint32_t k = 0; k < 4u; ++k)
+                m.sw(F + 8u * k, 0u);
+            const uint32_t hit = collision::chkLineTest(m, vf0, static_cast<uint16_t>(w[4]), F + 0xA0u, F + 0xB0u, F + 0x90u, 0u, 2u,
+                                                        0u, 0u, 0u, F);
+            const float hy = bitsFloat(m.lw(F + 0x94u));
+            float ty = ty0, g = f(16);
+            if (w[18])
+                ty = hy, g = bitsFloat(0u);
+            else
+            {
+                const float step = motion::ikGroundStep(x, hy, ty0, ay, scale, g, f(17));
+                g = x.add(g, step);
+                ty = motion::ikGroundTarget(x, g, ay, scale, ty0);
+            }
+            if (hit)
+            {
+                const float y1 = motion::ikHitPoint(x, ty, ay, scale);
+                if (motion::ikHitLift(x, ty, ay))
+                    ty = y1;
+                ++ikgHits;
+            }
+            ++ikgCount;
+            if ((!m.ok || !x.ok || floatBits(startY) != w[19] || floatBits(endY) != w[20] || floatBits(ty) != w[21] ||
+                 floatBits(g) != w[22]) && ++ikgBad <= 5)
+                std::printf("ikg vector differs: ok %d/%d, start %08X / %08X, end %08X / %08X, ty %08X / %08X, g %08X / %08X\n",
+                            m.ok, x.ok, floatBits(startY), w[19], floatBits(endY), w[20], floatBits(ty), w[21], floatBits(g), w[22]);
+        }
+        std::fclose(o);
+    }
+    bad += ikgBad;
+    std::printf("IK fused: %d vectors (%d with a hit), %d differ\n", ikgCount, ikgHits, ikgBad);
     std::printf("%s: %d vectors, %d differ; RotMatrix %d vectors, %d differ; batch 1 maths %d vectors, %d differ; batch 2 "
                 "maths %d vectors, %d differ; motion %d vectors, %d differ; blend %d vectors, %d differ; twist %d vectors, "
                 "%d differ; track %d vectors, %d differ; decode %d vectors (%d declined), %d differ\n", path, count,
-                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad, rotCount, rotBad,
+                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad - ikgBad, rotCount, rotBad,
                 opsCount, opsBad, b2Count, b2Bad, motionCount, motionBad, blendCount, blendBad, twistCount, twistBad,
                 trackCount, trackBad, decodeCount, decodeDeclined, decodeBad);
     return bad ? 1 : 0;

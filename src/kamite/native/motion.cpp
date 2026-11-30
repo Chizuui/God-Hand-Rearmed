@@ -11,6 +11,7 @@
 
 #include "kamite/native/native.h"
 #include "kamite/native/motion_core.h"
+#include "kamite/native/collision_mem.h"
 #include "kamite/native/ee_ctx.h"
 
 namespace kamite::native::motion
@@ -1811,18 +1812,18 @@ namespace kamite::native::motion
         // func_001501D0(child, objFlags +0x250). Each step in the original's order on a JournalEnv (a step reads what the
         // earlier ones wrote); 0x1501D0 by its native on a scratch context, its frames below (the deepest, 0x1A0).
         constexpr uint32_t kAimIkFrame = 0xC0u, kAimIkWindow = kAimIkFrame + kPartWorldFrames;
-        template <class Env>
-        bool aimIkPartNative(Env &env, R5900Context *ctx)
+        // Its entry checks (IK fused runs them, then the body on its own journal)
+        bool aimIkCheck(bool atEnd, const R5900Context *ctx, uint32_t &stackLow, uint32_t &pm, uint32_t &pp)
         {
             const uint32_t sp0 = e::u32(ctx, e::sp), model = e::u32(ctx, e::a0), part = e::u32(ctx, e::a1);
-            uint32_t stackLow, pm, pp;
-            if (!env.atEnd || (sp0 & 0xFu) != 0u || ((model | part) & 0xFu) != 0u || !e::vf0Constant(ctx) ||
-                !plainRam(sp0 - kAimIkWindow, kAimIkWindow, stackLow) || !plainRam(model, 0x260u, pm) ||
-                !plainRam(part, 0x160u, pp) || addiOverflows(part, 64u) || addiOverflows(part + 0x80u, 64u))
-                return false;
-            JournalEnv<Env> j(env, stackLow, kAimIkWindow);
-            if (!j.ok)
-                return false;
+            return atEnd && (sp0 & 0xFu) == 0u && ((model | part) & 0xFu) == 0u && e::vf0Constant(ctx) &&
+                   plainRam(sp0 - kAimIkWindow, kAimIkWindow, stackLow) && plainRam(model, 0x260u, pm) &&
+                   plainRam(part, 0x160u, pp) && !addiOverflows(part, 64u) && !addiOverflows(part + 0x80u, 64u);
+        }
+        template <class J>
+        bool aimIkBody(J &j, R5900Context *ctx, uint32_t pm, uint32_t pp)
+        {
+            const uint32_t sp0 = e::u32(ctx, e::sp);
             // MulMatrix(out = part +0x80, A = model +0x80, B = part): A whole first, B row k before out row k (apart here)
             const uint32_t child = e::read32(j, pp + 0x144u);
             Mat4 world;
@@ -1878,7 +1879,16 @@ namespace kamite::native::motion
             R5900Context c = *ctx;
             innerArgs(c, sp0 - kAimIkFrame, child, e::read32(j, pm + 0x250u), e::u32(&c, e::a2), e::u32(&c, e::a3));
             j.call();
-            if (!partWorld(j, &c) || !j.ok)
+            return partWorld(j, &c) && j.ok;
+        }
+        template <class Env>
+        bool aimIkPartNative(Env &env, R5900Context *ctx)
+        {
+            uint32_t stackLow, pm, pp;
+            if (!aimIkCheck(env.atEnd, ctx, stackLow, pm, pp))
+                return false;
+            JournalEnv<Env> j(env, stackLow, kAimIkWindow);
+            if (!j.ok || !aimIkBody(j, ctx, pm, pp))
                 return false;
             j.commit();
             returnFrom(ctx);
@@ -1896,19 +1906,26 @@ namespace kamite::native::motion
         // debug bit (0x747A2C & 1: a debug byte scales the reach, the draws are stubs) declines.
         constexpr uint32_t kIkSolve = 0x153158u, kIkSolveFrame = 0x130u, kIkSolveWindow = kIkSolveFrame + kLookQuatWindow;
         constexpr uint32_t kIkDebugWord = 0x747A2Cu, kIkXAxis = 0x3BD8A0u;
-        template <class Env>
-        bool ikSolveNative(Env &env, R5900Context *ctx)
+        // Its entry checks (IK fused runs them, then the body on its own journal)
+        struct IkSolveAt
+        {
+            uint32_t stackLow, pa, pb, pc, dbg, xAxisAt, cosAt;
+        };
+        bool ikSolveCheck(bool atEnd, const R5900Context *ctx, IkSolveAt &at)
         {
             const uint32_t sp0 = e::u32(ctx, e::sp), aAt = e::u32(ctx, e::a0), bAt = e::u32(ctx, e::a1),
                            cAt = e::u32(ctx, e::a2);
-            uint32_t stackLow, pa, pb, pc, dbg, xAxisAt, cosAt;
-            if (!env.atEnd || (sp0 & 0xFu) != 0u || ((aAt | bAt) & 0xFu) != 0u || (cAt & 3u) != 0u ||
-                !e::vf0Constant(ctx) || !plainRam(sp0 - kIkSolveWindow, kIkSolveWindow, stackLow) ||
-                !plainRam(aAt, 0x170u, pa) || !plainRam(bAt, 0x15Cu, pb) || !plainRam(cAt + 0xF0u, 4u, pc) ||
-                !plainRam(kIkDebugWord, 4u, dbg) || !plainRam(kIkXAxis, 16u, xAxisAt) || !plainRam(kCosTable, 16u, cosAt))
-                return false;
-            JournalEnv<Env> j(env, stackLow, kIkSolveWindow);
-            if (!j.ok || (e::read32(j, dbg) & 1u) != 0u)
+            return atEnd && (sp0 & 0xFu) == 0u && ((aAt | bAt) & 0xFu) == 0u && (cAt & 3u) == 0u && e::vf0Constant(ctx) &&
+                   plainRam(sp0 - kIkSolveWindow, kIkSolveWindow, at.stackLow) && plainRam(aAt, 0x170u, at.pa) &&
+                   plainRam(bAt, 0x15Cu, at.pb) && plainRam(cAt + 0xF0u, 4u, at.pc) && plainRam(kIkDebugWord, 4u, at.dbg) &&
+                   plainRam(kIkXAxis, 16u, at.xAxisAt) && plainRam(kCosTable, 16u, at.cosAt);
+        }
+        template <class J>
+        bool ikSolveBody(J &j, const R5900Context *ctx, const IkSolveAt &at)
+        {
+            const uint32_t aAt = e::u32(ctx, e::a0), pa = at.pa, pb = at.pb, pc = at.pc, xAxisAt = at.xAxisAt,
+                           cosAt = at.cosAt;
+            if ((e::read32(j, at.dbg) & 1u) != 0u)
                 return false;
             // steps 1-7: every input as the original reads it (the window's own bytes decline: the original's frames)
             IkSolveIn in;
@@ -1976,7 +1993,452 @@ namespace kamite::native::motion
                 return false;
             for (int k = 0; k < calls + calls2 + 3; ++k) // + MtxInitRotQuaternion x2, sceVu0ApplyMatrix
                 j.call();
+            return true;
+        }
+        template <class Env>
+        bool ikSolveNative(Env &env, R5900Context *ctx)
+        {
+            IkSolveAt at;
+            if (!ikSolveCheck(env.atEnd, ctx, at))
+                return false;
+            JournalEnv<Env> j(env, at.stackLow, kIkSolveWindow);
+            if (!j.ok || !ikSolveBody(j, ctx, at))
+                return false;
             j.commit();
+            returnFrom(ctx);
+            return true;
+        }
+
+        // ==== IK fused: IK_InverseKinematics 0x152A20 (claude/rung4-motion-map.md "IK fused") ============================
+        // caller_scan: 32 ELF sites (0 in the DLLs), none reads a scratch register after it, no j, no code pointer; void.
+        // a0 = a float pointer (M + 0x448 at every site), a1 = M. A 0x1B0 frame F = sp - 0x1B0; the deepest callee window is
+        // ChkLine's 0x550 below F. The whole call runs on one JournalEnv over [F - 0x550, F): IK's own frame is written in
+        // place through it, every store the original makes there (the saves, the locals, the outgoing words) in the asm's
+        // order (a decline puts it back), so a callee reading the frame where the original passes it a pointer into it reads
+        // what the original's would; every callee is its native's body (the same checks, the same charges) on that journal.
+        // ChkLine's own frame (its native's chkLineWriteFrame) for each ray, in order, after the commit (RealEnv, as
+        // chkLineNative; nothing reads below F in between: every callee's window declines it). The debug bit (0x747A2C & 1,
+        // read wherever the asm reads it) declines (the draws).
+        constexpr uint32_t kIk = 0x152A20u, kIkFrame = 0x1B0u, kIkWindow = kIkFrame + collision::kChkLineWindow;
+        constexpr uint32_t kIkWalkLimit = 1024u; // parts walked; past it a decline (the game's lists: partNum, a byte)
+        constexpr uint32_t kIkPartBytes = 0x1C0u, kIkModelBytes = 0x4A0u;
+        // IK's guest accesses (frame and data alike: the frame lies above the journal's window): plain RAM, aligned for
+        // the width (lqc2 / sqc2 mask), through the journal (its window declines).
+        template <class J>
+        struct IkMem
+        {
+            J &j;
+            bool ok = true;
+            bool at(uint32_t address, uint32_t bytes, uint32_t &o)
+            {
+                if ((address & (bytes - 1u)) != 0u || !plainRam(address, bytes, o))
+                    return ok = false;
+                return true;
+            }
+            uint32_t lw(uint32_t a)
+            {
+                uint32_t o, v = 0u;
+                if (at(a, 4u, o))
+                    std::memcpy(&v, j.read(o, 4u), 4);
+                return v;
+            }
+            float lwc1(uint32_t a) { return bitsFloat(lw(a)); }
+            void sw(uint32_t a, uint32_t v)
+            {
+                uint32_t o;
+                if (at(a, 4u, o))
+                    e::write32(j, o, v);
+            }
+            void swc1(uint32_t a, float f) { sw(a, floatBits(f)); }
+            Vec4 lq(uint32_t a)
+            {
+                uint32_t o;
+                return at(a & ~0xFu, 16u, o) ? load(j.read(o, 16u)) : splat(0.0f);
+            }
+            void sq(uint32_t a, Vec4 v)
+            {
+                uint32_t o;
+                if (at(a & ~0xFu, 16u, o))
+                    e::write128(j, o, v);
+            }
+            void sqRegister(uint32_t a, const R5900Context *ctx, int reg) // sq of a whole GPR
+            {
+                uint32_t o;
+                if (at(a, 16u, o))
+                    std::memcpy(j.at(o, 16u), &ctx->r[reg], 16);
+            }
+            void sd(uint32_t a, uint64_t v)
+            {
+                uint32_t o;
+                if (at(a, 8u, o))
+                    e::write64(j, o, v);
+            }
+            void copy3(uint32_t to, uint32_t from) // lwc1 / swc1 word by word (each read before its store)
+            {
+                for (uint32_t k = 0; k < 12u; k += 4u)
+                    sw(to + k, lw(from + k));
+            }
+            Mat4 lqMat(uint32_t a, uint32_t &o) // a matrix by lqc2 (& ~0xF), its offset out
+            {
+                if (!at(a & ~0xFu, 64u, o))
+                    return Mat4{};
+                return readMat(j, o);
+            }
+        };
+        // sceVu0MulMatrix(a0 = out, a1 = A, a2 = B) inline (libvu0.cpp mulMatrixCheck / mulMatrixBody: A whole first, B
+        // row k before out row k; an out that overlaps B unequally declines there too): 1 call, 3 back-edges.
+        template <class J>
+        bool ikMulMatrix(IkMem<J> &m, uint32_t a0, uint32_t a1, uint32_t a2)
+        {
+            uint32_t out, ma, mb;
+            if (!plainRam(a0 & ~0xFu, 64u, out) || !plainRam(a1 & ~0xFu, 64u, ma) || !plainRam(a2 & ~0xFu, 64u, mb) ||
+                (out != mb && out < mb + 64u && mb < out + 64u) || addiOverflows(a0, 64u) || addiOverflows(a2, 64u))
+                return false;
+            Mat4 r;
+            if (!multiplyStep(r, readMat(m.j, ma), readMat(m.j, mb)))
+                return false;
+            m.j.call();
+            for (int k = 0; k < 3; ++k)
+                m.j.checkpoint(32u);
+            writeMat(m.j, out, r);
+            return true;
+        }
+        // sceVu0InversMatrix(a0 = out, a1 = in) inline (libvu0.cpp inversMatrix: every row's xyz below 2^62; all reads
+        // first): 1 call.
+        template <class J>
+        bool ikInversMatrix(IkMem<J> &m, uint32_t a0, uint32_t a1)
+        {
+            uint32_t out, in;
+            if (!plainRam(a0 & ~0xFu, 64u, out) || !plainRam(a1 & ~0xFu, 64u, in))
+                return false;
+            const Mat4 a = readMat(m.j, in);
+            if (!inversRigidInputs(a))
+                return false;
+            m.j.call();
+            writeMat(m.j, out, inversRigid(a));
+            return true;
+        }
+        // sceVu0ApplyMatrix(a0 = out, a1 = matrix, a2 = vector) inline (libvu0.cpp applyCheck / applyOn): 1 call.
+        template <class J>
+        bool ikApplyMatrix(IkMem<J> &m, uint32_t a0, uint32_t a1, uint32_t a2)
+        {
+            uint32_t out, ma, vb;
+            if (!plainRam(a0 & ~0xFu, 16u, out) || !plainRam(a1 & ~0xFu, 64u, ma) || !plainRam(a2 & ~0xFu, 16u, vb))
+                return false;
+            const Mat4 a = readMat(m.j, ma);
+            const Vec4 v = e::read128(m.j, vb);
+            for (int k = 0; k < 4; ++k)
+                if (!libvu0::finiteInputs(a.r[k]))
+                    return false;
+            if (!libvu0::finiteInputs(v))
+                return false;
+            m.j.call();
+            e::write128(m.j, out, libvu0::mulRow(a.r[0], a.r[1], a.r[2], a.r[3], v).r);
+            return true;
+        }
+        // One ray's ChkLine frame, written after the commit: the context at its entry (the saves come from it), its ChkFrame.
+        struct IkRay
+        {
+            R5900Context c;
+            collision::ChkFrame frame;
+            uint32_t low;
+        };
+        inline std::vector<IkRay> &ikRays()
+        {
+            thread_local std::vector<IkRay> rays;
+            return rays;
+        }
+
+        template <class Env>
+        bool ikNative(Env &env, R5900Context *ctx)
+        {
+            const uint32_t sp0 = e::u32(ctx, e::sp), argAt = e::u32(ctx, e::a0), M = e::u32(ctx, e::a1);
+            uint32_t stackLow, pm;
+            if (!env.atEnd || (sp0 & 0xFu) != 0u || (M & 0xFu) != 0u || !e::vf0Constant(ctx) ||
+                !plainRam(sp0 - kIkWindow, kIkWindow, stackLow) || !plainRam(M, kIkModelBytes, pm) ||
+                e::overlaps(pm, kIkModelBytes, stackLow, kIkWindow) || addiOverflows(M + 0x80u, 64u))
+                return false;
+            const uint32_t F = sp0 - kIkFrame;
+            JournalEnv<Env> j(env, stackLow, collision::kChkLineWindow);
+            if (!j.ok)
+                return false;
+            IkMem<JournalEnv<Env>> m{j};
+            std::vector<IkRay> &rays = ikRays();
+            rays.clear();
+            const Vec4 vf0 = e::vf(ctx, 0);
+            Exact x;
+            // prologue: sq s5, s0, s1, s2, s3, s4, s6, s7, fp; sd ra; sw a0
+            static constexpr int kSaveReg[9] = {21, 16, 17, 18, 19, 20, 22, 23, 30};
+            static constexpr uint32_t kSaveAt[9] = {0x150u, 0x1A0u, 0x190u, 0x180u, 0x170u, 0x160u, 0x140u, 0x130u, 0x120u};
+            for (int k = 0; k < 9; ++k)
+                m.sqRegister(F + kSaveAt[k], ctx, kSaveReg[k]);
+            m.sd(F + 0x110u, e::u64(ctx, e::ra));
+            m.sw(F + 0xF4u, argAt);
+            // +0x80 = (*(M +0xF0) - M +0x490).xyz (w the position's), +0x70 its copy
+            const uint32_t posAt = m.lw(M + 0xF0u);
+            m.sq(F + 0x80u, vf0);
+            const Vec4 p4 = m.lq(posAt), p5 = m.lq(M + 0x490u);
+            if (!m.ok || !libvu0::finiteXyz(p4) || !libvu0::finiteXyz(p5))
+                return false;
+            m.sq(F + 0x80u, blend<7>(p4, sub(p4, p5)));
+            m.sq(F + 0x70u, m.lq(F + 0x80u));
+            uint32_t p = m.lw(M + 0x144u);
+            // the registers a ray's ChkLine saves (its frame): s0 as IK leaves it (the entry's until a limb sets it)
+            bool s0Set = false;
+            uint32_t s0v = 0u;
+            R5900Context c = *ctx; // the callees' scratch context
+            if (p != 0u)
+            {
+                m.sw(F + 0x104u, 0xFFDF0000u);
+                m.sw(F + 0xF8u, F + 0xD0u);
+                m.sw(F + 0xFCu, F + 0xE0u);
+                const uint32_t mask = m.lw(F + 0x104u);
+                m.sw(F + 0x100u, F + 0x30u);
+                m.sw(F + 0x104u, mask | 0xFFFFu);
+                uint32_t flags = 0u;
+                uint32_t pp;
+                auto part = [&](uint32_t a) { // a part IK reads: 16-aligned, plain, clear of the frame and the window
+                    return (a & 0xFu) == 0u && plainRam(a, kIkPartBytes, pp) &&
+                           !e::overlaps(pp, kIkPartBytes, stackLow, kIkWindow);
+                };
+                if (!part(p))
+                    return false;
+                flags = m.lw(p + 0x154u);
+                for (uint32_t walked = 0;; ++walked)
+                {
+                    if (walked >= kIkWalkLimit || !m.ok || !j.ok)
+                        return false;
+                    if ((flags & 0x2000u) == 0u || (flags & 0x1000u) != 0u || (flags & 0x400000u) == 0u)
+                        p = m.lw(p + 0x144u);
+                    else
+                    {
+                        const uint32_t A = p, B = m.lw(A + 0x144u);
+                        if (!part(B))
+                            return false;
+                        m.sw(A + 0x154u, flags & 0xFFBFFFFFu);
+                        const uint32_t C = m.lw(B + 0x144u);
+                        if (!part(C))
+                            return false;
+                        // 1. the target T at +0x80
+                        m.sq(F + 0x80u, vf0);
+                        if ((m.lw(C + 0x154u) & 0x200000u) != 0u)
+                        {
+                            if (!ikApplyMatrix(m, F + 0x80u, M + 0x80u, m.lw(C + 0xD0u)))
+                                return false;
+                        }
+                        else
+                        {
+                            const uint32_t src =
+                                (m.lw(A + 0x154u) & 0x4000u) != 0u ? m.lw(m.lw(C + 0x144u) + 0xF0u) : m.lw(C + 0xF0u);
+                            if (src != F + 0x80u)
+                                m.copy3(F + 0x80u, src);
+                        }
+                        // 2. the debug bit
+                        if ((m.lw(kIkDebugWord) & 1u) != 0u)
+                            return false;
+                        // 3. the ground ray, unless (s32) M +0x258 < 0
+                        if (static_cast<int32_t>(m.lw(M + 0x258u)) >= 0)
+                        {
+                            m.sq(F + 0x90u, m.lq(F + 0x80u));
+                            m.sq(F + 0xA0u, m.lq(F + 0x80u));
+                            m.sq(F + 0xB0u, m.lq(F + 0x80u));
+                            const float posy = m.lwc1(m.lw(M + 0xF0u) + 4u);
+                            const float argf = m.lwc1(m.lw(F + 0xF4u));
+                            m.swc1(F + 0xB4u, posy);
+                            m.swc1(F + 0xA4u, posy);
+                            const float lb = m.lwc1(B + 0x158u), la = m.lwc1(A + 0x158u), scale = m.lwc1(M + 0x114u);
+                            m.swc1(F + 0xA4u, ikRayStart(x, posy, la, lb));
+                            const uint32_t anchorAt = m.lw(C + 0xD0u);
+                            const float kb = m.lwc1(B + 0x124u), ay = m.lwc1(anchorAt + 4u);
+                            const float endY = ikRayEnd(x, posy, argf, kb, ay, scale);
+                            m.sw(F + 0x20u, 1u);
+                            for (uint32_t k = 0; k < 4u; ++k)
+                                m.sw(F + 8u * k, 0u);
+                            m.swc1(F + 0xB4u, endY);
+                            if (!x.ok || !m.ok)
+                                return false;
+                            // ChkLine(F +0xA0, F +0xB0, F +0x90, 0, 2, 0, 0, 0) with sp = F; its saves are IK's registers now
+                            e::setS32(&c, e::sp, F);
+                            e::setS32(&c, e::a0, F + 0xA0u), e::setS32(&c, e::a1, F + 0xB0u), e::setS32(&c, e::a2, F + 0x90u);
+                            e::setS32(&c, e::a3, 0u), e::setS32(&c, e::t0, 2u), e::setS32(&c, e::t1, 0u);
+                            e::setS32(&c, e::t2, 0u), e::setS32(&c, e::t3, 0u);
+                            e::setS32(&c, e::ra, 0x152C70u);
+                            for (int reg : {16, 17, 18, 19, 20, 21, 22, 23, 30}) // whole entry registers: their upper halves
+                                c.r[reg] = ctx->r[reg];
+                            for (int k = 20; k < 25; ++k)
+                                c.f[k] = ctx->f[k];
+                            if (s0Set)
+                                e::setS32(&c, 16, s0v);
+                            e::setS32(&c, 17, C), e::setS32(&c, 18, A), e::setS32(&c, 19, B), e::setS32(&c, 20, F + 0x90u);
+                            e::setLow64(&c, 21, e::u64(ctx, e::a1)), e::setS32(&c, 22, 0x740000u);
+                            e::setS32(&c, 23, F + 0x80u), e::setS32(&c, 30, F + 0xA0u);
+                            j.call();
+                            IkRay ray;
+                            if (!collision::chkLineRun(j, &c, ray.frame, ray.low))
+                                return false;
+                            const uint32_t hit = e::u32(&c, e::v0);
+                            ray.c = c;
+                            rays.push_back(ray);
+                            if ((m.lw(kIkDebugWord) & 1u) != 0u)
+                                return false;
+                            // the ground: hard (0x40000000) or smoothed
+                            const uint32_t hard = m.lw(M + 0x258u) & 0x40000000u;
+                            const float hy = m.lwc1(F + 0x94u);
+                            if (hard != 0u)
+                            {
+                                m.swc1(F + 0x84u, hy);
+                                m.sw(A + 0x1B0u, 0u);
+                            }
+                            else
+                            {
+                                const uint32_t an = m.lw(C + 0xD0u);
+                                const float h2 = m.lwc1(F + 0x94u), ay2 = m.lwc1(an + 4u), ty = m.lwc1(F + 0x84u),
+                                            sc = m.lwc1(M + 0x114u), g = m.lwc1(A + 0x1B0u), offy = m.lwc1(F + 0x74u);
+                                const float step = ikGroundStep(x, h2, ty, ay2, sc, g, offy);
+                                m.sw(F + 0xF0u, 0x3E19999Au); // the delay slot's 0.15
+                                const float gNew = x.add(m.lwc1(A + 0x1B0u), step);
+                                m.swc1(A + 0x1B0u, gNew);
+                                const uint32_t an3 = m.lw(C + 0xD0u);
+                                const float sc3 = m.lwc1(M + 0x114u), ay3 = m.lwc1(an3 + 4u), ty3 = m.lwc1(F + 0x84u);
+                                m.swc1(F + 0x84u, ikGroundTarget(x, gNew, ay3, sc3, ty3));
+                            }
+                            if ((m.lw(kIkDebugWord) & 1u) != 0u) // the delay slot's read
+                                return false;
+                            if (hit != 0u)
+                            {
+                                m.sq(F + 0x90u, vf0);
+                                const float tx = m.lwc1(F + 0x80u), sc = m.lwc1(M + 0x114u);
+                                m.swc1(F + 0x90u, tx);
+                                const float tz = m.lwc1(F + 0x88u);
+                                const uint32_t an = m.lw(C + 0xD0u);
+                                const float ty = m.lwc1(F + 0x84u), ay4 = m.lwc1(an + 4u);
+                                m.swc1(F + 0x98u, tz);
+                                const float y1 = ikHitPoint(x, ty, ay4, sc);
+                                m.swc1(F + 0x94u, y1);
+                                const float ay5 = m.lwc1(m.lw(C + 0xD0u) + 4u);
+                                if (ikHitLift(x, ty, ay5))
+                                    m.swc1(F + 0x84u, y1);
+                                if ((m.lw(kIkDebugWord) & 1u) != 0u)
+                                    return false;
+                            }
+                        }
+                        else if ((m.lw(kIkDebugWord) & 1u) != 0u)
+                            return false;
+                        if (!x.ok || !m.ok || !j.ok)
+                            return false;
+                        // 4. the solve
+                        uint32_t s0 = F + 0x30u;
+                        if ((m.lw(A + 0x154u) & 0x4000u) != 0u)
+                        {
+                            innerArgs(c, F, M, C, F + 0x80u, e::u32(&c, e::a3));
+                            uint32_t aimLow, aimM, aimP;
+                            j.call();
+                            if (!aimIkCheck(true, &c, aimLow, aimM, aimP) || !aimIkBody(j, &c, aimM, aimP))
+                                return false;
+                        }
+                        else
+                        {
+                            if (!ikMulMatrix(m, C + 0x80u, M + 0x80u, C))
+                                return false;
+                            const uint32_t cp = m.lw(C + 0xF0u);
+                            if (cp != F + 0x80u)
+                                m.copy3(cp, F + 0x80u);
+                            s0 = m.lw(F + 0x100u);
+                            if (!ikInversMatrix(m, s0, m.lw(C + 0x148u) + 0x80u) ||
+                                !ikMulMatrix(m, C, m.lw(F + 0x100u), C + 0x80u))
+                                return false;
+                        }
+                        innerArgs(c, F, A, B, C, e::u32(&c, e::a3));
+                        IkSolveAt at;
+                        j.call();
+                        if (!ikSolveCheck(true, &c, at) || !ikSolveBody(j, &c, at))
+                            return false;
+                        // A: its local from its new world (the anchor's xyz kept), Euler angles, calcLocal
+                        if (!ikInversMatrix(m, s0, m.lw(A + 0x148u) + 0x80u))
+                            return false;
+                        m.sq(F + 0x90u, m.lq(m.lw(A + 0xD0u)));
+                        if (!ikMulMatrix(m, A, s0, A + 0x80u))
+                            return false;
+                        if (const uint32_t an = m.lw(A + 0xD0u); an != F + 0x90u)
+                            m.copy3(an, F + 0x90u);
+                        auto euler = [&](uint32_t part) {
+                            innerArgs(c, F, part + 0x100u, part, 0u, e::u32(&c, e::a3));
+                            j.call();
+                            return matToEulerNative(j, &c);
+                        };
+                        auto local = [&](uint32_t part) {
+                            innerArgs(c, F, part, e::u32(&c, e::a1), e::u32(&c, e::a2), e::u32(&c, e::a3));
+                            j.call();
+                            return calcLocal(j, &c);
+                        };
+                        if (!m.ok || !euler(A) || !local(A))
+                            return false;
+                        // B: the same, its anchor through +0x90 both ways
+                        if (!ikInversMatrix(m, s0, m.lw(B + 0x148u) + 0x80u))
+                            return false;
+                        if (const uint32_t an = m.lw(B + 0xD0u); an != F + 0x90u)
+                            m.copy3(F + 0x90u, an);
+                        if (!ikMulMatrix(m, B, s0, B + 0x80u))
+                            return false;
+                        if (const uint32_t an = m.lw(B + 0xD0u); an != F + 0x90u)
+                            m.copy3(an, F + 0x90u);
+                        if (!m.ok || !euler(B) || !local(B))
+                            return false;
+                        // C: aimed at B's invPos difference (A's 0x4000), or its local from its world
+                        if ((m.lw(A + 0x154u) & 0x4000u) != 0u)
+                        {
+                            m.sq(F + 0xB0u, vf0);
+                            const Vec4 v4 = m.lq(B + 0xC0u), v5 = m.lq(C + 0xC0u);
+                            if (!m.ok || !libvu0::finiteXyz(v4) || !libvu0::finiteXyz(v5))
+                                return false;
+                            m.sq(F + 0xB0u, blend<7>(v4, sub(v4, v5)));
+                            m.sq(F + 0xA0u, m.lq(F + 0xB0u));
+                            if (!ikApplyMatrix(m, F + 0xA0u, m.lw(C + 0x148u) + 0x80u, F + 0xA0u))
+                                return false;
+                            uint32_t cp = m.lw(C + 0xF0u);
+                            if (cp != F + 0xA0u)
+                            {
+                                m.copy3(cp, F + 0xA0u);
+                                cp = m.lw(C + 0xF0u);
+                            }
+                            m.sw(cp + 0xCu, kOne);
+                            if (!ikInversMatrix(m, s0, m.lw(C + 0x148u) + 0x80u) || !ikMulMatrix(m, C, s0, C + 0x80u) ||
+                                !m.ok || !euler(C) || !local(C))
+                                return false;
+                        }
+                        else if (!ikInversMatrix(m, s0, m.lw(C + 0x148u) + 0x80u) || !ikMulMatrix(m, C, s0, C + 0x80u))
+                            return false;
+                        const uint32_t cFlags = m.lw(C + 0x154u), keep = m.lw(F + 0x104u);
+                        m.sw(C + 0x154u, cFlags & keep);
+                        s0Set = true, s0v = s0;
+                        if ((m.lw(A + 0x154u) & 0x4000u) != 0u)
+                        {
+                            const uint32_t toe = m.lw(C + 0x144u);
+                            s0v = toe;
+                            if (!m.ok || !local(toe))
+                                return false;
+                            innerArgs(c, F, toe, m.lw(M + 0x250u), e::u32(&c, e::a2), e::u32(&c, e::a3));
+                            j.call();
+                            if (!m.ok || !partWorld(j, &c))
+                                return false;
+                        }
+                        p = m.lw(A + 0x144u);
+                    }
+                    if (p == 0u)
+                        break;
+                    j.checkpoint(32u); // bnel 0x153120 taken
+                    if (!part(p))
+                        return false;
+                    flags = m.lw(p + 0x154u);
+                }
+            }
+            if (!m.ok || !j.ok || !x.ok)
+                return false;
+            j.commit();
+            if constexpr (std::is_same_v<Env, RealEnv>)
+                for (const IkRay &r : rays)
+                    collision::chkLineWriteFrame(env.ram + r.low + (collision::kChkLineWindow - collision::kChkLineFrame), &r.c,
+                                                 r.frame);
             returnFrom(ctx);
             return true;
         }
@@ -2096,5 +2558,16 @@ namespace kamite::native::motion
         // sceVu0ApplyMatrix inline); checked since K's 15:32 Build and Replay of 2331a43 (261,294 of 261,312 calls compared,
         // 18 interrupted, 0 mismatches, 0 declines).
         addF("func_00153158", kIkSolve, &ikSolveNative<RealEnv>, &ikSolveNative<ShadowEnv>, true, 0u);
+        // IK fused (Nov 29): IK_InverseKinematics with every callee inline (ChkLine's ground ray, aimIkPart, MulMatrix /
+        // InversMatrix / ApplyMatrix, func_00153158, 0x147C88, cParts_calcLocal, func_001501D0), its frame and each ray's
+        // ChkLine frame written as the original leaves them; unchecked (shadowed in dev replays). Its footprint: ChkLine's.
+        {
+            NativeFunction fn{"IK_InverseKinematics", kIk, "motion", false, &ikNative<RealEnv>, &ikNative<ShadowEnv>, nullptr};
+            fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
+            fn.returns = 0u;
+            fn.maxBytes = 1u << 20;
+            fn.maxRanges = 65536u;
+            registerFunction(fn);
+        }
     }
 }
