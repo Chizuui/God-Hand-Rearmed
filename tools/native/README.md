@@ -52,7 +52,7 @@ with kamite/git_commit.h):
        func_00133948_0x133948 func_00133408_0x133408 func_00135EC8_0x135ec8 func_001361A0_0x1361a0
        HitProbe_probeHitPoint_0x1365b8 func_0012F288_0x12f288 func_0012F4C8_0x12f4c8 func_0012F600_0x12f600
        func_0012F750_0x12f750 func_00136030_0x136030 func_00136458_0x136458 func_00130700_0x130700
-       func_0012ED60_0x12ed60 ChkLine_0x131e10 IK_InverseKinematics_0x152a20"
+       func_0012ED60_0x12ed60 ChkLine_0x131e10 IK_InverseKinematics_0x152a20 func_001329C0_0x1329c0"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
@@ -392,3 +392,31 @@ play). The debug draws (drawLocator, drawArrow3D: real drawing) are returns in t
 bit). `<vectors>.ikg` (whole calls up to the solve in the standard layout: the ray's ends, ChkLine on the room's image,
 the ground step and the lift, against the recompiled function's F +0xA4 / +0xB4 / +0x84 and A +0x1B0) runs in
 libvu0_check.
+
+## C5: the floor func_001329C0 (rung 4, Nov 30)
+
+func_001329C0 fused (claude/rung4-collision-map.md "C5"): the floor check of an object. collision_core.h's floorBody: the
+ground move (*(obj +0xF0) - obj +0x490) in the ground plane, its length (capVu0LengthSq, the R5900's sqrt.s: an
+exponent-0 input gives +0; the sqrtf after it never runs), dir by the thunk; 1.5 m and up a func_0012ED60 query (stepped
+byte 1, queryTest) every 1.5 m from posA (4,096 at most: past it a decline), the ray's top following the floor (a hit's y
++ 1); then ChkLine (chkLineTest) from 1 m over the position to range below it. One GridMem over the callees' window
+[F - 0x550, F): the floor's own 0x170 frame is written in place through it, every load and store in the asm's order; after
+the commit (RealEnv) the thunk's saved ra (F - 0x10) and ChkLine's frame (chkLineWriteFrame, with the registers the floor
+gives ChkLine), as their natives write them in play. shadow_test's setupFloor: a game object from `KM_WALL=<file>` (a
+sandbox pool of the cases' objects, never committed: u32 'WALL', u32 regions, then u32 kind (0 the object 0x5B0, 3 its
+case's room index in KM_COLL), u32 address, u32 size, the bytes) over its own case's room three times in four, else a
+made-up one on a point of the room (the scroll at D_005CAE50, the solids as setupSolids'); the frame's move (none, short,
+exactly 1.5 m and a few ulps either side, a step count's edges, room scale, the native's bound: 4,096 steps compared,
+4,097 declined, underflowing squares, posA over another point of the room), the range (20 / 10, 0, negative, tiny,
+1e4 / 4e4, wild), the outputs (0, the caller's block, obj + 0x480, over the floor's own frame slots: compared exactly,
+misaligned, below the live frames in the window), the object misaligned, its pos pointer misaligned / in the window / on
+a frame slot, wild words; an original that may not end (a wild ray or ground move) only with a checkpoint due. Plants in
+g_collPlants (+ kFloorPlantSteps). Every accepted, uninterrupted call checks the floor's frame [sp - 0x170, sp) byte for
+byte against the recompiled function, and all of the test RAM, every dead-stack byte included, against the recompiled
+function run with its callees' checked natives (IK's check). `<vectors>.flr` (whole calls in setupFloor's standard
+layout: the room's tables, its solids, the object, the outputs, the stack; the native's own decision in w[1]) runs in
+libvu0_check through floorBody on the image (the window below the floor's frame not compared). `KM_FLOOR_TRACE=1` prints
+one line per setup (the move, the plant, the range, the ground length, the checkpoint due): a slow or hung original shows
+which. The C5 full run found an older setup: setupGrid's func_0012F600 misaligned-cell pick left the words after the
+moved cell unset, so the original read past kRegions (invisibility: "the shadow harness changed the call's outcome");
+fixed (the cell's words follow it; its 100k numbers unchanged).

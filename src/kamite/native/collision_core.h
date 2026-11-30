@@ -1241,4 +1241,196 @@ namespace kamite::native::collision
             m.loop();
         }
     }
+
+    // ---- func_001329C0, the floor (asm; claude/rung4-collision-map.md "C5"): collision.cpp's floorNative runs it on GridMem,
+    // libvu0_check on an image (<vectors>.flr) ---------------------------------------------------------------------------
+    constexpr uint32_t kFloorStepsMax = 4096u; // 0x12ED60 steps (6 km; past ~2^25 m the original never ends); past it a decline
+    // sqrt.s (the R5900's, ps2EeSqrt): an exponent-0 input gives +0, exponent 255 declines, else the host's root of |a|
+    inline float floorSqrt(motion::Exact &x, float a)
+    {
+        const uint32_t ex = (floatBits(a) >> 23) & 0xFFu;
+        if (ex == 0u)
+            return bitsFloat(0u);
+        if (ex == 255u)
+            x.ok = false;
+        return sqrtScalar(bitsFloat(floatBits(a) & 0x7FFFFFFFu));
+    }
+    struct FloorEnd // what the floor leaves for its after-commit frame writes
+    {
+        ChkFrame frame;
+        bool loop = false;
+        uint32_t f20 = 0, f21 = 0, f22 = 0;
+        uint32_t outPoint = 0, outNormal = 0, hits = 0; // ChkLine's a2 / a3 / t2 as the floor re-reads them
+    };
+    // the floor's inputs: vf0, VU0's status, a0-a3, f12, ra, the saved registers whole (s0-s7, fp), f20-f25
+    struct FloorIn
+    {
+        Vec4 vf0{};
+        uint16_t status = 0;
+        uint32_t a[4] = {}, f12 = 0, f[6] = {};
+        uint64_t ra = 0;
+        uint8_t saved[9][16] = {}; // s0..s7, fp
+    };
+    template <class M>
+    uint32_t floorBody(M &m, const FloorIn &in, uint32_t F, FloorEnd &end)
+    {
+        motion::Exact x;
+        const Vec4 vf0 = in.vf0;
+        const uint16_t status = in.status;
+        const uint32_t obj = in.a[0];
+        const float range = bitsFloat(in.f12);
+        auto lwf = [&](uint32_t a) { return bitsFloat(m.lw(a)); };
+        auto swf = [&](uint32_t a, float f) { m.sw(a, floatBits(f)); };
+        auto quad = [&](int reg) { return in.saved[reg == 30 ? 8 : reg - 16]; };
+        // the prologue, in the asm's order: s2, s4, f23 (= f12 after), s0, s1, s3, s5, s6, s7, fp, ra, f25, f24, f22, f21,
+        // f20, then a1 / a2 / a3 and the three clears
+        m.sqBytes(F + 0x110u, quad(18)), m.sqBytes(F + 0xF0u, quad(20)), m.sw(F + 0x158u, in.f[3]);
+        m.sqBytes(F + 0x130u, quad(16)), m.sqBytes(F + 0x120u, quad(17)), m.sqBytes(F + 0x100u, quad(19));
+        m.sqBytes(F + 0xE0u, quad(21)), m.sqBytes(F + 0xD0u, quad(22)), m.sqBytes(F + 0xC0u, quad(23));
+        m.sqBytes(F + 0xB0u, quad(30)), m.sd(F + 0xA0u, in.ra);
+        m.sw(F + 0x168u, in.f[5]), m.sw(F + 0x160u, in.f[4]), m.sw(F + 0x150u, in.f[2]);
+        m.sw(F + 0x148u, in.f[1]), m.sw(F + 0x140u, in.f[0]);
+        m.sw(F + 0x90u, in.a[1]), m.sw(F + 0x94u, in.a[2]), m.sw(F + 0x98u, in.a[3]);
+        m.sq(F + 0x30u, vf0), m.sq(F + 0x40u, vf0), m.sq(F + 0x50u, vf0);
+        // d = (*(obj +0xF0) - obj +0x490).xyz (vsub.xyz: xyz below 2^62 keep it the host's), +0x60 = it, +0x50 = (d.x, 0,
+        // d.z) (swc1 x, swc1 z, then sw zero y in capVu0LengthSq's delay slot)
+        const uint32_t pos = m.lw(obj + 0xF0u);
+        m.sq(F + 0x70u, vf0);
+        const Vec4 p = m.lq(pos), pa = m.lq(obj + 0x490u);
+        if (!m.ok || !libvu0::finiteXyz(p) || !libvu0::finiteXyz(pa))
+            return m.ok = false, 0u;
+        m.sq(F + 0x70u, x.xyz(subXyz(p, pa)));
+        m.sq(F + 0x60u, m.lq(F + 0x70u));
+        {
+            const uint32_t dx = m.lw(F + 0x60u), dz = m.lw(F + 0x68u);
+            m.sw(F + 0x50u, dx), m.sw(F + 0x58u, dz), m.sw(F + 0x54u, 0u);
+        }
+        // capVu0LengthSq(+0x50) (vmul.xyz, vaddy.x, vaddz.x); f22 = sqrt.s
+        m.call();
+        const Vec4 h = m.lq(F + 0x50u);
+        if (!m.ok || !libvu0::finiteXyz(h))
+            return m.ok = false, 0u;
+        const float f22 = floorSqrt(x, motion::lengthSq(x, h));
+        // the thunk(+0x50) and capVu0Length: 0 < length -> +0x70 = +0x50 / length (the words +0x7C, +0x78, +0x70, +0x74)
+        m.sq(F + 0x70u, vf0);
+        m.call(), m.call();
+        {
+            Vec4 dir;
+            const Vec4 v = m.lq(F + 0x50u);
+            if (!m.ok || !motion::ikNormalize(x, v, dir))
+                return m.ok = false, 0u;
+            if (motion::fpuLess(bitsFloat(0u), lane<0>(libvu0::length(vf0, v, 0).vf4)))
+            {
+                m.sw(F + 0x7Cu, m.lw(F + 0x5Cu)), m.sw(F + 0x78u, laneBits<2>(dir));
+                m.sw(F + 0x70u, laneBits<0>(dir)), m.sw(F + 0x74u, laneBits<1>(dir));
+            }
+        }
+        m.sq(F + 0x60u, m.lq(F + 0x70u));
+        {
+            const uint32_t w0 = m.lw(F + 0x60u), w1 = m.lw(F + 0x64u), w2 = m.lw(F + 0x68u);
+            m.sw(F + 0x50u, w0), m.sw(F + 0x54u, w1), m.sw(F + 0x58u, w2);
+        }
+        if (!m.ok || !x.ok)
+            return m.ok = false, 0u;
+        end.f22 = floatBits(f22);
+        const float one = motion::one();
+        float f21 = 0.0f;
+        if (lessEqual(bitsFloat(0x3FC00000u), f22)) // 1.5 <= f22: the stepped floor
+        {
+            end.loop = true;
+            const float step = bitsFloat(0x3FC00000u);
+            float f20 = step;
+            f21 = x.add(lwf(obj + 0x494u), one);
+            for (uint32_t steps = 0;; ++steps)
+            {
+                if (steps >= kFloorStepsMax)
+                    return m.ok = false, 0u;
+                // P = posA + dir * f20 (vmulx.xyz, vadd.xyz: posA re-read by lqc2), through +0x80 / +0x70 / +0x60
+                m.sq(F + 0x80u, m.lq(F + 0x50u));
+                {
+                    const Vec4 v = m.lq(F + 0x80u);
+                    m.sq(F + 0x80u, x.xyz(blend<7>(v, mul(v, splat(f20)))));
+                }
+                m.sq(F + 0x70u, m.lq(F + 0x80u));
+                m.sq(F + 0x80u, m.lq(obj + 0x490u));
+                {
+                    const Vec4 a = m.lq(F + 0x80u), b = m.lq(F + 0x70u);
+                    if (!m.ok || !libvu0::finiteXyz(a))
+                        return m.ok = false, 0u;
+                    m.sq(F + 0x80u, x.xyz(blend<7>(a, add(a, b))));
+                }
+                m.sq(F + 0x60u, m.lq(F + 0x80u));
+                // S (+0x30) = P's words, S.y = f21; E (+0x40) = S's words; E.y -= range; +0x60 = vf0; the stack words
+                {
+                    const uint32_t w0 = m.lw(F + 0x60u), w1 = m.lw(F + 0x64u), w2 = m.lw(F + 0x68u);
+                    m.sw(F + 0x30u, w0), m.sw(F + 0x34u, w1), m.sw(F + 0x38u, w2);
+                }
+                swf(F + 0x34u, f21);
+                {
+                    const uint32_t w1 = m.lw(F + 0x34u), w2 = m.lw(F + 0x38u), w0 = m.lw(F + 0x30u);
+                    m.sw(F + 0x44u, w1), m.sw(F + 0x40u, w0), m.sw(F + 0x48u, w2);
+                }
+                swf(F + 0x44u, x.sub(lwf(F + 0x44u), range));
+                m.sq(F + 0x60u, vf0);
+                m.sw(F + 0x0u, 0u), m.sw(F + 0x8u, 0u), m.sw(F + 0x10u, 0u), m.sw(F + 0x18u, 0u), m.sw(F + 0x20u, 0u);
+                m.sw(F + 0x28u, 1u);
+                if (!m.ok || !x.ok)
+                    return m.ok = false, 0u;
+                // func_0012ED60(D_005CAE50, S, E, outPoint +0x60, 0, mask 2, exclude 0x400, hits 0; its stack at F)
+                m.call();
+                const uint32_t r = queryTest(m, vf0, status, kChkLineScroll, signExtend(F + 0x30u), signExtend(F + 0x40u),
+                                             F + 0x60u, 0u, 2u, 0x400u, 0u, F);
+                if (!m.ok)
+                    return 0u;
+                const float hy = lwf(F + 0x64u); // the delay slot's lwc1, either way
+                if (r != 0u)
+                    f21 = x.add(hy, one);
+                f20 = x.add(f20, step);
+                if (!x.ok)
+                    return m.ok = false, 0u;
+                if (lessEqual(f22, f20))
+                    break;
+                m.loop();
+            }
+            end.f20 = floatBits(f20), end.f21 = floatBits(f21);
+            // E = *(obj +0xF0) (re-read; word by word, unless it is +0x40), S = E's words, S.y = f21, E.y -= range
+            const uint32_t q = m.lw(obj + 0xF0u);
+            if (q != F + 0x40u)
+                for (uint32_t k = 0; k < 12u; k += 4u)
+                    m.sw(F + 0x40u + k, m.lw(q + k));
+            for (uint32_t k = 0; k < 12u; k += 4u)
+                m.sw(F + 0x30u + k, m.lw(F + 0x40u + k));
+            const float ey = lwf(F + 0x44u);
+            swf(F + 0x34u, f21);
+            swf(F + 0x44u, x.sub(ey, range));
+        }
+        else
+        {
+            // E = *(obj +0xF0) (re-read; unless it is +0x40), S = E's words, S.y += 1.0, E.y -= range (stored E.y first)
+            const uint32_t q = m.lw(obj + 0xF0u);
+            if (q != F + 0x40u)
+                for (uint32_t k = 0; k < 12u; k += 4u)
+                    m.sw(F + 0x40u + k, m.lw(q + k));
+            for (uint32_t k = 0; k < 12u; k += 4u)
+                m.sw(F + 0x30u + k, m.lw(F + 0x40u + k));
+            const float sy = lwf(F + 0x34u), ey = lwf(F + 0x44u);
+            const float e1 = x.sub(ey, range), s1 = x.add(sy, one);
+            swf(F + 0x44u, e1), swf(F + 0x34u, s1);
+        }
+        if (!m.ok || !x.ok)
+            return m.ok = false, 0u;
+        // ChkLine(S, E, outPoint = a1, outNormal = a2, mask 2, exclude 0x400, hits = a3, capacity = a3 != 0; the stack: +0x20
+        // = 1 (stepped), +0 / +8 / +0x10 / +0x18 = 0), the saved words re-read
+        const uint32_t hits = m.lw(F + 0x98u), outPoint = m.lw(F + 0x90u), outNormal = m.lw(F + 0x94u);
+        end.outPoint = outPoint, end.outNormal = outNormal, end.hits = hits;
+        m.sw(F + 0x20u, 1u), m.sw(F + 0x0u, 0u), m.sw(F + 0x8u, 0u), m.sw(F + 0x10u, 0u), m.sw(F + 0x18u, 0u);
+        if (!m.ok)
+            return 0u;
+        m.call();
+        const uint32_t r = chkLineTest(m, vf0, status, signExtend(F + 0x30u), signExtend(F + 0x40u), outPoint, outNormal, 2u,
+                                       0x400u, hits, hits != 0u ? 1u : 0u, F, &end.frame);
+        if (!m.ok)
+            return 0u;
+        return r != 0u ? 1u : 0u;
+    }
 }

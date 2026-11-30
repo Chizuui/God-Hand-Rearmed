@@ -401,6 +401,78 @@ namespace kamite::native::collision
             returnFrom(ctx);
             return true;
         }
+
+        // ==== C5: the floor (claude/rung4-collision-map.md "C5", grilled Nov 30: the floor first) =======================
+        // caller_scan (ELF + 81 DLLs, Nov 30): 10 ELF sites, none reads a scratch register after the call, no j, no code
+        // pointer.
+
+        // ---- func_001329C0 (obj a0, hit a1, outNormal a2, list a3, range f12; asm): v0 0 / 1 -------------------------------
+        // A 0x170 frame F; its deepest callee ChkLine (0x550 below F; 0x12ED60's 0x3D0 less). The ground move d = (*(obj +0xF0)
+        // - obj +0x490).xyz, its length in the ground plane (capVu0LengthSq, sqrt.s; the sqrtf after it never runs: sqrt.s
+        // gives no NaN), dir by the thunk; 1.5 <= length: a 0x12ED60 query (stepped byte 1) every 1.5 m from posA, the ray's
+        // top following the floor; then ChkLine (stepped) from 1 m over the position to range below it. One GridMem over the
+        // callees' window [F - 0x550, F): the floor's own frame is written in place through it, every load and store in the
+        // asm's order (a callee handed a pointer into it reads what the original's would; a decline puts it back), its
+        // callees run as their natives' bodies (queryTest, chkLineTest). After the commit (RealEnv), as in play: the thunk's
+        // saved ra (its native: F - 0x10), then ChkLine's frame (its native's chkLineWriteFrame), with the registers the
+        // floor gives ChkLine (upper halves the entry's).
+        constexpr uint32_t kFloor = 0x1329C0u, kFloorFrame = 0x170u, kFloorWindow = kFloorFrame + kChkLineWindow;
+        // the floor's inputs from the context (its saves whole: the prologue's sq)
+        FloorIn floorIn(const R5900Context *ctx)
+        {
+            FloorIn in;
+            in.vf0 = e::vf(ctx, 0), in.status = ctx->vu0_status;
+            in.a[0] = e::u32(ctx, e::a0), in.a[1] = e::u32(ctx, e::a1), in.a[2] = e::u32(ctx, e::a2), in.a[3] = e::u32(ctx, e::a3);
+            in.f12 = e::fBits(ctx, 12), in.ra = e::u64(ctx, e::ra);
+            const int saved[9] = {16, 17, 18, 19, 20, 21, 22, 23, 30};
+            for (int k = 0; k < 9; ++k)
+                std::memcpy(in.saved[k], &ctx->r[saved[k]], 16);
+            for (int k = 0; k < 6; ++k)
+                in.f[k] = e::fBits(ctx, 20 + k);
+            return in;
+        }
+        template <class Env>
+        bool floorNative(Env &env, R5900Context *ctx)
+        {
+            uint32_t low;
+            if (!env.atEnd || !e::vf0Constant(ctx) || !frameWindow(ctx, kFloorWindow, low))
+                return false;
+            const uint32_t F = e::u32(ctx, e::sp) - kFloorFrame;
+            FloorEnd end;
+            uint32_t r;
+            {
+                GridMem<Env> m(env, low, kChkLineWindow);
+                r = floorBody(m, floorIn(ctx), F, end);
+                if (!m.ok)
+                    return false;
+            }
+            if constexpr (std::is_same_v<Env, RealEnv>)
+            {
+                // the thunk's native: its saved ra (0x132AA8) at F - 0x10; then ChkLine's native: its frame, from the
+                // registers the floor gives it (s0 1, s1 F + 0x40, s2 F + 0x80 / F + 0x30, s3 F + 0x60 or the entry's, s4
+                // obj, s5 obj + 0x490 or the entry's, s6 F + 0x70, s7 1 or the entry's, fp 0x5D0000 or the entry's; ra
+                // 0x132D4C; f20 / f21 / f24 the loop's or the entry's, f22 the length, f23 range; a2 / a3 / t0 / t1 / t2)
+                uint8_t *f = env.ram + low + (kFloorWindow - kFloorFrame);
+                const uint64_t thunkRa = 0x132AA8u;
+                std::memcpy(f - 0x10, &thunkRa, 8);
+                R5900Context c = *ctx;
+                e::setS32(&c, 16, 1u), e::setS32(&c, 17, F + 0x40u), e::setS32(&c, 18, end.loop ? F + 0x80u : F + 0x30u);
+                e::setLow64(&c, 20, e::u64(ctx, e::a0)), e::setS32(&c, 22, F + 0x70u), e::setS32(&c, 31, 0x132D4Cu);
+                if (end.loop)
+                {
+                    e::setS32(&c, 19, F + 0x60u), e::setS32(&c, 21, e::u32(ctx, e::a0) + 0x490u), e::setS32(&c, 23, 1u);
+                    e::setS32(&c, 30, 0x5D0000u);
+                    std::memcpy(&c.f[20], &end.f20, 4), std::memcpy(&c.f[21], &end.f21, 4), c.f[24] = motion::one();
+                }
+                std::memcpy(&c.f[22], &end.f22, 4), c.f[23] = c.f[12];
+                e::setS32(&c, 6, end.outPoint), e::setS32(&c, 7, end.outNormal), e::setS32(&c, 8, 2u);
+                e::setS32(&c, 9, 0x400u), e::setS32(&c, 10, end.hits);
+                chkLineWriteFrame(f - kChkLineFrame, &c, end.frame);
+            }
+            e::setS32(ctx, e::v0, r);
+            returnFrom(ctx);
+            return true;
+        }
     }
 
     void registerFunctions()
@@ -451,6 +523,10 @@ namespace kamite::native::collision
         // C4 (Nov 28): ChkLine fused, stepped and not; checked (K's plain Build and Replay of 66f0a7a shadowed it: 1.81M
         // calls compared, 0 mismatches, 0 declines; every .ram.bin the reference's). Its footprint: 0x12ED60's per segment.
         add("ChkLine", kChkLine, &chkLineNative<RealEnv>, &chkLineNative<ShadowEnv>, true, NativeFunction::kReturnsV0,
+            65536u, 1024u * 1024u);
+        // C5 (Nov 30, the wall chat): the floor func_001329C0 fused (ChkLine, the stepped 0x12ED60 queries inline); unchecked
+        // (shadowed). Its footprint: ChkLine's and a query per step.
+        add("func_001329C0", kFloor, &floorNative<RealEnv>, &floorNative<ShadowEnv>, false, NativeFunction::kReturnsV0,
             65536u, 1024u * 1024u);
     }
 }

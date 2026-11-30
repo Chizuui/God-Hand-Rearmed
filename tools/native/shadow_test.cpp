@@ -218,6 +218,7 @@ KM_RECOMPILED(func_00130700_0x130700)
 KM_RECOMPILED(func_0012ED60_0x12ed60)
 KM_RECOMPILED(ChkLine_0x131e10)
 KM_RECOMPILED(IK_InverseKinematics_0x152a20)
+KM_RECOMPILED(func_001329C0_0x1329c0)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -239,6 +240,7 @@ namespace
 {
     long g_frameChecked = 0, g_frameThunk[2] = {};
     long g_ikFramesChecked = 0; // IK fused: frames (and all of RAM) compared
+    long g_floorFramesChecked = 0; // C5's floor: frames (and all of RAM) compared
 }
 __m128i PS2Runtime::Load128(uint8_t *, R5900Context *ctx, uint32_t a)
 {
@@ -4669,8 +4671,19 @@ namespace
             uint32_t mask = static_cast<uint32_t>(g_rng() % 8u);
             if (g_rng() % 4u == 0u)
                 mask |= static_cast<uint32_t>(g_rng()) & ~7u;
-            if (pick == 0)
-                cell += 2u, g_collPlants |= kPlantPointer; // the start word misaligned
+            if (pick == 0) // the start word misaligned (the native declines)
+            {
+                // the original reads the start from the unaligned bytes +2..+5 and the counts from +6..+8: give it the cell's
+                // own start and its first two counts there (no class 4: +8 is the next cell's word), so it stays in the id and
+                // polygon tables (wall chat, Nov 30: the full run's invisibility check, the RAM outside kRegions different,
+                // failed on a garbage start)
+                const uint32_t start = rd32(cell), counts = rd32(cell + 4u);
+                setU32(cell + 2u, start);
+                g_ramA[cell + 6u] = g_ramB[cell + 6u] = static_cast<uint8_t>(counts);
+                g_ramA[cell + 7u] = g_ramB[cell + 7u] = static_cast<uint8_t>(counts >> 8);
+                mask &= 3u;
+                cell += 2u, g_collPlants |= kPlantPointer;
+            }
             setGpr(ctx, 4, s | seg), setGpr(ctx, 5, cell | seg), setGpr(ctx, 6, mask);
             return;
         }
@@ -6214,6 +6227,294 @@ namespace
         setGpr(ctx, 4, a0 | seg), setGpr(ctx, 5, a1 | seg);
     }
 
+    // ---- C5: the floor func_001329C0(obj a0, hit a1, outNormal a2, list a3, range f12) ---------------------------------
+    // A game object from KM_WALL=<file> (a sandbox pool of the cases' objects, never committed: u32 'WALL', u32 regions, then
+    // u32 kind (0 the object 0x5B0, 3 its case's room index in KM_COLL), u32 address, u32 size, the bytes) over its own case's
+    // room three times in four, laid out at kWallArea (its pos pointer +0xF0 moved with it); else a made-up one on a point of
+    // the room. Every real object has posA (+0x490) = pos in the cases' snapshots: the setups make the frame's move (none,
+    // short, the 1.5 m edge and its ulps, step-count edges, room scale, the native's step bound, underflowing squares, posA
+    // on another floor). The scroll at D_005CAE50 (chkScroll), the solids as setupSolids'. Plants in g_collPlants (the
+    // decline probe's ledger) plus kFloorPlant*.
+    constexpr uint32_t kFloorAt = 0x1329C0u, kWallArea = 0x20000u;
+    constexpr uint32_t kFloorPlantSteps = 1u << 14; // a move past kFloorMaxSteps x 1.5 m (the native's bound)
+    struct WallObject
+    {
+        std::vector<uint8_t> bytes;
+        uint32_t at = 0, room = 0xFFFFFFFFu;
+    };
+    const std::vector<WallObject> &realWallObjects()
+    {
+        static const std::vector<WallObject> objects = [] {
+            std::vector<WallObject> out;
+            const char *path = std::getenv("KM_WALL");
+            std::FILE *f = path ? std::fopen(path, "rb") : nullptr;
+            if (!f)
+                return out;
+            uint32_t head[2];
+            while (std::fread(head, 4, 2, f) == 2 && head[0] == 0x4C4C4157u)
+            {
+                WallObject o;
+                for (uint32_t r = 0; r < head[1]; ++r)
+                {
+                    uint32_t h[3];
+                    if (std::fread(h, 4, 3, f) != 3)
+                        break;
+                    std::vector<uint8_t> b((h[2] + 3u) & ~3u);
+                    if (std::fread(b.data(), 1, b.size(), f) != b.size())
+                        break;
+                    b.resize(h[2]);
+                    if (h[0] == 3u)
+                        o.room = h[1];
+                    else
+                        o.at = h[1], o.bytes = std::move(b);
+                }
+                out.push_back(std::move(o));
+            }
+            std::fclose(f);
+            std::printf("KM_WALL: %zu real objects\n", out.size());
+            return out;
+        }();
+        return objects;
+    }
+    uint32_t g_floorMovePick = 0; // the move's kind (the probe's coverage)
+    void setupFloor(const NativeFunction &fn, Call &call, bool wild, uint32_t base, uint32_t seg, bool standard = false)
+    {
+        if (fn.address != kFloorAt)
+            return;
+        R5900Context &ctx = call.ctx;
+        // setupBatch1's broken vf0 (its w 2.0, for every function) stays: the ledger takes it
+        uint32_t w3;
+        std::memcpy(&w3, reinterpret_cast<const uint8_t *>(&ctx.vu0_vf[0]) + 12, 4);
+        g_collPlants = w3 != 0x3F800000u ? static_cast<uint32_t>(kPlantVf0) : 0u;
+        if (g_rng() % 4u) // guest calls / loops are checkpoints: most runs to the end
+            call.dueAt = 0;
+        const std::vector<CollRoom> &rooms = realRooms();
+        const std::vector<WallObject> &objects = realWallObjects();
+        const WallObject *real = nullptr;
+        if (!objects.empty() && g_rng() % 4u != 0u)
+            real = &objects[g_rng() % objects.size()];
+        // the room: the object's own case's, else gridRoom's
+        if (real && real->room < rooms.size())
+        {
+            g_realRoom = &rooms[real->room];
+            placeRealRoom(*g_realRoom, kGridArea);
+        }
+        else
+            gridRoom(wild, standard);
+        g_solidsImageAt = g_room.scroll & ~0xFu; // the vectors' image starts here (the tables' area)
+        chkScroll();
+        const uint32_t s = g_room.scroll;
+        solidTables();
+        placeSolids(s, ((g_room.ids + 2u * g_room.nIds + 0x3Fu) & ~0xFu) + 0x40u, wild, standard);
+        g_collPlants |= solidsPlants();
+        // the vectors' layout (standard): the object, the outputs and the stack right after the solids
+        const uint32_t stdObj = (g_solids.end + 0x40u + 0xFu) & ~0xFu, stdOut = stdObj + 0x600u;
+        // the stack: sp 16-aligned, the window's old bytes random (the frames the call leaves are compared)
+        const uint32_t sp = standard ? stdOut + 0x400u + 0x6C0u : 0xF0000u + 0x100u * static_cast<uint32_t>(g_rng() % 16u);
+        setGpr(ctx, 29, sp | ((!standard && g_rng() % 4u == 0u) ? 0x80000000u : 0u));
+        randomBytes(sp - 0x6C0u, 0x6C0u);
+        const uint32_t F = sp - 0x170u;
+        // an address in the window below the live frames (ChkLine's 0x180, 0x12ED60's 0xE0, its callees' 0x160): the
+        // original's write there must not hit a frame word it reads back (C3's lesson)
+        auto inWindow = [&]() { return F - 0x3C0u - 0x10u - 0x10u * static_cast<uint32_t>(g_rng() % 0x18u); };
+        // the object at kWallArea: a real one's 0x5B0 bytes (its low four address bits kept), else a made-up one
+        const uint32_t obj = standard ? stdObj : kWallArea + 0x10u * static_cast<uint32_t>(g_rng() % 64u) + (real ? (real->at & 0xFu) : 0u);
+        randomBytes(obj & ~0xFu, 0x600u);
+        float pos[3];
+        if (real)
+        {
+            std::memcpy(g_ramA + obj, real->bytes.data(), real->bytes.size());
+            std::memcpy(g_ramB + obj, real->bytes.data(), real->bytes.size());
+            for (uint32_t i = 0; i < 3u; ++i)
+                pos[i] = rdF(obj + 0xB0u + 4u * i);
+        }
+        else
+        {
+            roomPoint(s, pos);
+            pos[1] += static_cast<float>(g_rng() % 300u) / 100.0f;
+            setVec(obj + 0xB0u, pos, collW());
+            setVec(obj + 0x490u, pos, collW());
+        }
+        setU32(obj + 0xF0u, (obj + 0xB0u) | ((g_rng() % 8u == 0u) ? seg : 0u));
+        // the frame's move: posA = pos - d
+        float d[3] = {0.0f, 0.0f, 0.0f};
+        const uint32_t mpick = standard ? static_cast<uint32_t>(4u + g_rng() % 10u) : static_cast<uint32_t>(g_rng() % 16u);
+        g_floorMovePick = mpick;
+        auto ulps = [&](float f, int n) { return kamite::native::bitsFloat(static_cast<uint32_t>(static_cast<int64_t>(kamite::native::floatBits(f)) + n)); };
+        const int axis = (g_rng() % 2u) ? 0 : 2, sign = (g_rng() % 2u) ? 1 : -1;
+        if (mpick >= 4u && mpick <= 8u) // short: under the 1.5 m step mostly
+            d[0] = (static_cast<float>(g_rng() % 2401u) / 1000.0f - 1.2f), d[2] = (static_cast<float>(g_rng() % 2401u) / 1000.0f - 1.2f),
+            d[1] = static_cast<float>(g_rng() % 1001u) / 1000.0f - 0.5f;
+        else if (mpick == 9u) // exactly 1.5 in the ground plane (along an axis), or a 3-4-5 triangle of it
+        {
+            if (g_rng() % 2u)
+                d[axis] = 1.5f * static_cast<float>(sign);
+            else
+                d[0] = 0.9f, d[2] = 1.2f;
+        }
+        else if (mpick == 10u) // 1.5 and a few ulps either side
+            d[axis] = ulps(1.5f, static_cast<int>(g_rng() % 9u) - 4) * static_cast<float>(sign);
+        else if (mpick == 11u) // a step count's edge: k x 1.5 and a few ulps either side
+            d[axis] = ulps(1.5f * static_cast<float>(2u + g_rng() % 30u), static_cast<int>(g_rng() % 9u) - 4) * static_cast<float>(sign);
+        else if (mpick == 12u) // room scale
+            d[0] = (static_cast<float>(g_rng() % 4001u) / 10.0f - 200.0f), d[2] = (static_cast<float>(g_rng() % 4001u) / 10.0f - 200.0f);
+        else if (mpick == 13u && !standard && g_rng() % 8u == 0u) // the native's bound: 4,096 steps (compared) or 4,097
+        {
+            const bool past = g_rng() % 2u;
+            d[axis] = (past ? 6146.0f : 6145.0f) * static_cast<float>(sign);
+            if (past)
+                g_collPlants |= kFloorPlantSteps;
+        }
+        else if (mpick == 14u) // posA over another point of the room (its floors along the way)
+        {
+            float q[3];
+            roomPoint(s, q);
+            for (int i = 0; i < 3; ++i)
+                d[i] = pos[i] - q[i];
+        }
+        else if (mpick == 15u) // squares that underflow (the length 0 by a flush)
+            d[axis] = 1.0e-21f * static_cast<float>(1u + g_rng() % 9u);
+        float pa[3];
+        for (int i = 0; i < 3; ++i)
+            pa[i] = pos[i] - d[i];
+        if (mpick != 0u || !real)
+            for (uint32_t i = 0; i < 3u; ++i)
+                setFloat(obj + 0x490u + 4u * i, pa[i]);
+        // the range: 20 / 10 (the game's), now and then 0, negative, tiny, huge, wild
+        float range = (g_rng() % 2u) ? 20.0f : 10.0f;
+        const uint32_t rpick = standard ? 9u : static_cast<uint32_t>(g_rng() % 24u);
+        if (rpick == 0u)
+            range = 0.0f;
+        else if (rpick == 1u)
+            range = -5.0f;
+        else if (rpick == 2u)
+            range = 1.0e-30f;
+        else if (rpick == 3u) // a long ray (1,250 ChkLine segments), now and then past ChkLine's bound (4,096)
+        {
+            range = (g_rng() % 8u) ? 1.0e4f : 4.0e4f;
+            if (range > 3.0e4f)
+                g_collPlants |= kPlantSegments;
+        }
+        else if (rpick == 4u && wild) // wild: ChkLine's line may not end (a checkpoint due)
+        {
+            range = kamite::native::bitsFloat(gameFloat()), g_collPlants |= kPlantWild | kPlantSegments;
+            if (call.dueAt == 0)
+                call.dueAt = 1 + static_cast<int>(g_rng() % 4u);
+        }
+        std::memcpy(&ctx.f[12], &range, 4);
+        // the outputs: hit (a frame slot of the caller in the game: the base block here), outNormal (0, obj + 0x480, the
+        // block), the list (0, a block slot: capacity 1)
+        const uint32_t out = standard ? stdOut : base;
+        for (uint32_t i = 0; i < 0x40u; ++i)
+            setU32(out + 0x180u + 4u * i, static_cast<uint32_t>(g_rng()));
+        uint32_t hit = out + 0x180u + 4u * static_cast<uint32_t>(g_rng() % 4u), outNormal = 0u, list = 0u;
+        const uint32_t npick = static_cast<uint32_t>(g_rng() % 4u);
+        if (npick == 1u)
+            outNormal = obj + 0x480u;
+        else if (npick >= 2u)
+            outNormal = out + 0x1C0u + 4u * static_cast<uint32_t>(g_rng() % 4u);
+        if (g_rng() % 2u)
+            list = out + 0x200u + 4u * static_cast<uint32_t>(g_rng() % 4u);
+        if (standard)
+            hit = out + 0x180u, outNormal = out + 0x1C0u, list = out + 0x200u;
+        uint32_t a0 = obj;
+        const uint32_t pick = standard ? 99u : static_cast<uint32_t>(g_rng() % 40u);
+        switch (pick)
+        {
+        case 0: hit = 0u; break;
+        case 1: hit = F + 0x30u + 0x10u * static_cast<uint32_t>(g_rng() % 4u) + 4u * static_cast<uint32_t>(g_rng() % 3u); break; // over its own frame: compared
+        case 2: hit = inWindow(), g_collPlants |= kPlantFrame; break;
+        case 3: hit += 2u, g_collPlants |= kPlantOutUnaligned; break;
+        case 4: outNormal = inWindow(), g_collPlants |= kPlantFrame; break;
+        case 5: outNormal = out + 0x1C2u, g_collPlants |= kPlantOutUnaligned; break;
+        case 6: list = out + 0x202u, g_collPlants |= kPlantPointer; break;
+        case 7: list = inWindow(), g_collPlants |= kPlantFrame; break;
+        case 8: // lw obj +0xF0 misaligned (the original's unaligned read finds the pos pointer there)
+            a0 = obj + 2u, setU32(obj + 0xF2u, rd32(obj + 0xF0u)), g_collPlants |= kPlantPointer;
+            break;
+        case 9: // lqc2 masks it, the last copy's lwc1 doesn't (its words straddle: maybe wild, a checkpoint due)
+            setU32(obj + 0xF0u, obj + 0xB2u), g_collPlants |= static_cast<uint32_t>(kPlantPointer) | kPlantWild | kPlantSegments;
+            if (call.dueAt == 0)
+                call.dueAt = 1 + static_cast<int>(g_rng() % 4u);
+            break;
+        case 10: // pos read from the window (garbage: a ray that may not end, a checkpoint due)
+            setU32(obj + 0xF0u, inWindow()), g_collPlants |= kPlantFrame | kPlantWild | kPlantSegments | kFloorPlantSteps;
+            if (call.dueAt == 0)
+                call.dueAt = 1 + static_cast<int>(g_rng() % 4u);
+            break;
+        case 11: setU32(obj + 0xF0u, F + 0x40u); break; // E's own slot (the guard): compared
+        case 12: // another frame slot: compared (+0x60 / +0x80 / +0x90 hold the dead stack's old bytes when read: wild)
+        {
+            const uint32_t k = static_cast<uint32_t>(g_rng() % 7u);
+            setU32(obj + 0xF0u, F + 0x30u + 0x10u * k);
+            if (k == 3u || k >= 5u)
+                g_collPlants |= kPlantWild | kPlantSegments;
+            break;
+        }
+        case 13: setU32(obj + 0xB0u + 4u * static_cast<uint32_t>(g_rng() % 3u), gameFloat()), g_collPlants |= kPlantWild; break;
+        case 14: setU32(obj + 0x490u + 4u * static_cast<uint32_t>(g_rng() % 3u), 0x7F800000u | static_cast<uint32_t>(g_rng() % 0x800000u)), g_collPlants |= kPlantWild; break;
+        case 15: setFloat(obj + 0x490u, 5.0e18f), setFloat(obj + 0xB0u, -5.0e18f), g_collPlants |= kPlantFar; break;
+        case 16: list = F + 0x20u; break; // the list over its own stepped word: compared
+        case 17: outNormal = obj + 0x490u; break; // over posA (the steps re-read it): compared
+        case 18: hit = obj + 0xF0u; break;        // over the pos pointer (re-read after the steps): compared
+        case 19: setU32(s, 0u); break;            // the scroll's data word 0: no query
+        case 20: { uint32_t w = 0x3F800000u ^ 1u; std::memcpy(reinterpret_cast<uint8_t *>(&ctx.vu0_vf[0]) + 12, &w, 4); g_collPlants |= kPlantVf0; break; }
+        default: break;
+        }
+        // wild words in pos / posA (or read unaligned): the last ray's ends may be too (S.y = posA.y + 1 after the steps), a
+        // line that may not
+        // end in ChkLine: a checkpoint due
+        const bool wildRay = (pick >= 13u && pick <= 15u) || pick == 8u; // pick 8: posA.y read unaligned (+0x496)
+        if (wildRay && call.dueAt == 0)
+            call.dueAt = 1 + static_cast<int>(g_rng() % 4u);
+        if (wildRay)
+            g_collPlants |= kPlantSegments;
+        setGpr(ctx, 4, a0 | seg);
+        setGpr(ctx, 5, hit ? (hit | ((hit < 0xEF000u) ? seg : 0u)) : 0u);
+        setGpr(ctx, 6, outNormal ? (outNormal | ((outNormal < 0xEF000u) ? seg : 0u)) : 0u);
+        setGpr(ctx, 7, list ? (list | ((list < 0xEF000u) ? seg : 0u)) : 0u);
+        // an original that would not end (a ground move past ~2^25 m: f20 += 1.5 stalls) is set up only with a checkpoint
+        // due (it stops there; the native declines at its bound); one past the bound but finite runs to its end
+        float gp[3], ga[3];
+        const uint32_t posAt = rd32(a0 + 0xF0u) & 0x1FFFFFFu & ~0xFu; // as the original reads it (a misaligned a0 too)
+        for (uint32_t i = 0; i < 3u; ++i)
+            gp[i] = rdF(posAt + 4u * i), ga[i] = rdF(((a0 + 0x490u) & ~0xFu) + 4u * i);
+        // pos in the floor's own frame: +0x30 / +0x40 / +0x50 / +0x70 hold vf0 when the original reads them
+        if (posAt == F + 0x30u || posAt == F + 0x40u || posAt == F + 0x50u || posAt == F + 0x70u)
+            gp[0] = gp[1] = gp[2] = 0.0f;
+        const double gx = static_cast<double>(gp[0]) - ga[0], gz = static_cast<double>(gp[2]) - ga[2];
+        const double groundSeen = std::sqrt(gx * gx + gz * gz);
+        // 0x12ED60 steps: max(1, ceil(g / 1.5) - 1) for 1.5 <= g; past kFloorMaxSteps (4,096: g past 6,145.5 m) the native
+        // declines (2 m of margin: the float path's rounding)
+        if (!(groundSeen <= 6143.5)) // near or past the bound (or not finite)
+        {
+            g_collPlants |= kFloorPlantSteps;
+            if (!(groundSeen < 1.0e6) && call.dueAt == 0)
+                call.dueAt = 1 + static_cast<int>(g_rng() % 4u);
+        }
+        static const bool trace = std::getenv("KM_FLOOR_TRACE") != nullptr; // the setups, one line each (a slow one shows)
+        if (trace)
+            std::printf("floor setup: move %u pick %u range %g ground %g due %d real %d\n", mpick, pick, static_cast<double>(range),
+                        groundSeen, call.dueAt, real ? 1 : 0), std::fflush(stdout);
+        // the ledger: a line the steps move covers the room (its polygons, solids, corners); the last ray's cells
+        const float ground = std::sqrt(d[0] * d[0] + d[2] * d[2]);
+        if (!(ground < 1.4f) || pick == 9u || pick == 10u || pick == 11u || pick == 12u || pick == 17u || pick == 18u)
+        {
+            for (uint32_t k = 0; k < g_room.nPoly; ++k)
+                g_collPlants |= polygonPlants(k);
+            g_collPlants |= solidsPlants() | kPlantAtVertex;
+        }
+        else
+        {
+            const float top = pos[1] + 1.0f, bottom = pos[1] - range;
+            float lo[3] = {pos[0], std::min(top, bottom), pos[2]}, hi[3] = {pos[0], std::max(top, bottom), pos[2]};
+            float st[3] = {pos[0], top, pos[2]}, en[3] = {pos[0], bottom, pos[2]};
+            if (std::isfinite(lo[1] + hi[1]))
+                g_collPlants |= cellsPlants(s, lo, hi, st, en) | cornersOnSegment(st, en);
+            else
+                g_collPlants |= kPlantWild;
+        }
+    }
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
         randomContext(call.ctx);
@@ -6253,6 +6554,7 @@ namespace
         setupGrid(fn, call, wild, base, seg);
         setupSolids(fn, call, wild, base, seg);
         setupIkFull(fn, call, wild, seg, false);
+        setupFloor(fn, call, wild, base, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -6462,17 +6764,21 @@ namespace
             // recompiled function did (RAM A), and all of RAM, every dead-stack byte included, as the recompiled function
             // with its callees' checked natives leaves it (RAM D: as in play, ChkLine's frame written by its native, no
             // other callee's frame)
-            if (accepted && fn.address == kIkAt && !(call.dueAt != 0 && original.checkpointCalls == call.dueAt))
+            // C5 (Nov 30): the floor func_001329C0 the same way (its own frame 0x170; below it the thunk's ra and ChkLine's
+            // frame as their natives write them in play)
+            const uint32_t frameSize = fn.address == kIkAt ? 0x1B0u : fn.address == kFloorAt ? 0x170u : 0u;
+            if (accepted && frameSize && !(call.dueAt != 0 && original.checkpointCalls == call.dueAt))
             {
                 uint32_t sp;
                 std::memcpy(&sp, &call.ctx.r[29], 4);
-                const uint32_t f = (sp & PS2_RAM_MASK) - 0x1B0u;
+                const uint32_t f = (sp & PS2_RAM_MASK) - frameSize;
                 int bad = 0;
-                for (uint32_t o = 0; o < 0x1B0u; ++o)
+                for (uint32_t o = 0; o < frameSize; ++o)
                     if (g_ramA[f + o] != g_ramB[f + o] && bad++ < 4)
-                        std::printf("    IK frame +0x%X: recompiled %02X native %02X\n", o, g_ramA[f + o], g_ramB[f + o]);
+                        std::printf("    %s frame +0x%X: recompiled %02X native %02X\n", fn.name, o, g_ramA[f + o], g_ramB[f + o]);
                 if (bad)
-                    fail("IK_InverseKinematics' frame differs from the original's");
+                    fail(fn.address == kIkAt ? "IK_InverseKinematics' frame differs from the original's"
+                                             : "func_001329C0's frame differs from the original's");
                 restoreRam(g_ramD, before);
                 Call plain = call;
                 plain.dueAt = 0;
@@ -6487,12 +6793,13 @@ namespace
                     {
                         const uint32_t at = region.begin + i;
                         if (g_ramD[at] != g_ramB[at] && badD++ < 4)
-                            std::printf("    IK RAM %06X (sp %+d): recompiled + native callees %02X native %02X\n", at,
+                            std::printf("    %s RAM %06X (sp %+d): recompiled + native callees %02X native %02X\n", fn.name, at,
                                         static_cast<int>(at) - static_cast<int>(sp & PS2_RAM_MASK), g_ramD[at], g_ramB[at]);
                     }
                 if (badD)
-                    fail("IK_InverseKinematics' RAM differs from the recompiled one's with native callees");
-                ++g_ikFramesChecked;
+                    fail(fn.address == kIkAt ? "IK_InverseKinematics' RAM differs from the recompiled one's with native callees"
+                                             : "func_001329C0's RAM differs from the recompiled one's with native callees");
+                ++(fn.address == kIkAt ? g_ikFramesChecked : g_floorFramesChecked);
             }
             // footprint: everything the original changed is declared (a recorded one: every range it recorded)
             kamite::native::Footprint fp;
@@ -6611,6 +6918,9 @@ namespace
             if (fn.address == 0x152A20u)
                 std::printf("%-20s   frames compared (own vs the recompiled, all RAM vs the recompiled with native callees) %ld\n",
                             "", g_ikFramesChecked);
+            if (fn.address == 0x1329C0u)
+                std::printf("%-20s   frames compared (own vs the recompiled, all RAM vs the recompiled with native callees) %ld\n",
+                            "", g_floorFramesChecked);
             if (std::getenv("KM_CHK_FRAME"))
                 std::printf("%-20s   frames compared (KM_CHK_FRAME) %ld; F - 0x10 same %ld, differs %ld\n", "", g_frameChecked,
                             g_frameThunk[0], g_frameThunk[1]);
@@ -7867,6 +8177,66 @@ namespace
         }
         std::fclose(fikg);
         std::printf("wrote %d IK vectors (%d with the target moved) to %s\n", ikgs, ikgHits, ikgPath.c_str());
+
+        // C5's floor (<path>.flr, func_001329C0 fused): whole calls in setupFloor's standard layout (the room's tables, its
+        // solids, the object, the outputs, the stack), each record: 64 words (w[0] 2; w[1] 1 when the native took the call;
+        // w[2..5] a0..a3, w[6] f12, w[7] / w[8] ra's words, w[9..14] f20..f25, w[15] VU0's status, w[16] the image's guest
+        // address, w[17] sp; w[18] the recompiled function's v0, w[19] its cycles; w[20..55] s0..s7, fp whole (4 words each)),
+        // u32 the image's bytes (to sp), the image before, the image after, the scroll's 0x1A0 bytes before and after, the
+        // corner tables 0x41D600..6FF. The frames' window below the floor's own frame is not compared (callees' frames).
+        const std::string flrPath = std::string(path) + ".flr";
+        std::FILE *fflr = std::fopen(flrPath.c_str(), "wb");
+        int flrs = 0, flrTaken = 0;
+        const kamite::native::NativeFunction *flrFn = nullptr;
+        for (const kamite::native::NativeFunction &f : g_natives)
+            if (f.address == kFloorAt)
+                flrFn = &f;
+        for (int i = 0; flrFn && i < count / 2; ++i)
+        {
+            Call call;
+            R5900Context &ctx = call.ctx;
+            randomContext(ctx);
+            const uint32_t base = 0x10000u + 0x400u * static_cast<uint32_t>(g_rng() % 64u);
+            setupFloor(*flrFn, call, false, base, 0u, true);
+            setGpr(ctx, 31, 0x00123450u);
+            ctx.pc = kFloorAt;
+            uint32_t w[64] = {};
+            w[0] = 2u;
+            for (int r = 4; r <= 7; ++r)
+                std::memcpy(&w[2 + r - 4], &ctx.r[r], 4);
+            std::memcpy(&w[6], &ctx.f[12], 4);
+            std::memcpy(&w[7], &ctx.r[31], 8);
+            std::memcpy(&w[9], &ctx.f[20], 24);
+            w[15] = ctx.vu0_status;
+            std::memcpy(&w[17], &ctx.r[29], 4);
+            const int saved[9] = {16, 17, 18, 19, 20, 21, 22, 23, 30};
+            for (int k = 0; k < 9; ++k)
+                std::memcpy(&w[20 + 4 * k], &ctx.r[saved[k]], 16);
+            const uint32_t at = g_solidsImageAt, bytes = (w[17] & 0x1FFFFFFu) - at, sc = kamite::native::collision::kChkLineScroll;
+            w[16] = at;
+            std::vector<uint8_t> before(g_ramA + at, g_ramA + at + bytes), scrollBefore(g_ramA + sc, g_ramA + sc + 0x1A0u);
+            {
+                R5900Context nctx = ctx;
+                kamite::native::RealEnv env{g_ramB, g_rt};
+                w[1] = kamite::native::runNative(*flrFn, flrFn->runReal, env, &nctx) ? 1u : 0u;
+            }
+            g_dueAt = 0;
+            g_charged = 0;
+            func_001329C0_0x1329c0(g_ramA, &ctx, g_rt);
+            std::memcpy(&w[18], &ctx.r[2], 4);
+            w[19] = static_cast<uint32_t>(g_charged);
+            std::fwrite(w, 4, 64, fflr);
+            std::fwrite(&bytes, 4, 1, fflr);
+            std::fwrite(before.data(), 1, bytes, fflr);
+            std::fwrite(g_ramA + at, 1, bytes, fflr);
+            std::fwrite(scrollBefore.data(), 1, 0x1A0u, fflr);
+            std::fwrite(g_ramA + sc, 1, 0x1A0u, fflr);
+            std::fwrite(g_ramA + 0x41D600u, 1, 0x100u, fflr);
+            ++flrs, flrTaken += w[1];
+            resetRam();
+        }
+        std::fclose(fflr);
+        std::printf("wrote %d floor vectors (%d taken by the native) to %s\n", flrs, flrTaken, flrPath.c_str());
     }
 }
 
@@ -8081,7 +8451,7 @@ int main(int argc, char **argv)
         {0x136030u, &func_00136030_0x136030},    {0x136458u, &func_00136458_0x136458},
         {0x130700u, &func_00130700_0x130700},    {0x12ED60u, &func_0012ED60_0x12ed60},
         {0x131E10u, &ChkLine_0x131e10},
-        {0x152A20u, &IK_InverseKinematics_0x152a20}};
+        {0x152A20u, &IK_InverseKinematics_0x152a20}, {0x1329C0u, &func_001329C0_0x1329c0}};
     g_callees.push_back({0x151368u, &func_00151368_0x151368}); // callees only (no native)
     g_callees.push_back({0x309C30u, &Tim2CalcBufWidth_0x309c30});
     g_callees.push_back({0x31DE10u, &ps2___muldi3_0x31de10});
@@ -8257,7 +8627,7 @@ int main(int argc, char **argv)
                                 0x159AD0u, 0x1599B0u, 0x159DA0u, 0x158328u, 0x1F8140u, 0x147C88u, 0x148160u,
                                 0x15ABA0u, 0x153808u, 0x153158u, 0x135EC8u, 0x1361A0u, 0x1365B8u, 0x12F288u,
                                 0x12F4C8u, 0x12F750u, 0x136458u, 0x136030u, 0x130700u, 0x12ED60u, 0x131E10u,
-                                0x152A20u})
+                                0x152A20u, 0x1329C0u})
             if (fn.address == caller && !overridden(fn))
                 checkInvisible(fn, recompiledOf(fn), calls / 4);
     g_nestedCalls = false;

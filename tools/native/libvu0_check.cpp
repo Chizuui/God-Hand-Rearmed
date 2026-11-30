@@ -1152,10 +1152,89 @@ int main(int argc, char **argv)
     }
     bad += ikgBad;
     std::printf("IK fused: %d vectors (%d with a hit), %d differ\n", ikgCount, ikgHits, ikgBad);
+
+    // C5's floor (<vectors>.flr, func_001329C0 fused: whole calls; shadow_test's writer has the layout): floorBody on FloorMem
+    // (ChkMem: the scroll block, the corner tables, else the image; sq of a whole register / sd as words) against the
+    // recompiled function's image, scroll, v0 and cycles; the frames' window below the floor's own frame is not compared.
+    struct FloorMem
+    {
+        ChkMem &c;
+        bool ok = true;
+        void sync() { ok = ok && c.ok; }
+        uint32_t lw(uint32_t a) { const uint32_t v = c.lw(a); sync(); return v; }
+        uint32_t lhu(uint32_t a) { const uint32_t v = c.lhu(a); sync(); return v; }
+        uint32_t lbu(uint32_t a) { const uint32_t v = c.lbu(a); sync(); return v; }
+        Vec4 lq(uint32_t a) { const Vec4 v = c.lq(a); sync(); return v; }
+        void sw(uint32_t a, uint32_t v) { c.sw(a, v), sync(); }
+        void sb(uint32_t a, uint32_t v) { c.sb(a, v), sync(); }
+        void sq(uint32_t a, Vec4 v) { c.sq(a, v), sync(); }
+        void sd(uint32_t a, uint64_t v)
+        {
+            if ((a & 7u) != 0u)
+                ok = false;
+            c.sw(a, static_cast<uint32_t>(v)), c.sw(a + 4u, static_cast<uint32_t>(v >> 32)), sync();
+        }
+        void sqBytes(uint32_t a, const void *v16)
+        {
+            uint32_t w[4];
+            std::memcpy(w, v16, 16);
+            if ((a & 15u) != 0u)
+                ok = false;
+            for (uint32_t k = 0; k < 4u; ++k)
+                c.sw(a + 4u * k, w[k]);
+            sync();
+        }
+        void call() { c.call(); }
+        void loop() { c.loop(); }
+    };
+    int flrCount = 0, flrBad = 0, flrDeclined = 0, flrLoops = 0;
+    if (std::FILE *o = std::fopen((std::string(argv[1]) + ".flr").c_str(), "rb"))
+    {
+        uint32_t w[64], bytes;
+        while (std::fread(w, 4, 64, o) == 64 && std::fread(&bytes, 4, 1, o) == 1)
+        {
+            std::vector<uint8_t> img(bytes), after(bytes), scroll(0x1A0u), scrollAfter(0x1A0u), tables(0x100u);
+            if (std::fread(img.data(), 1, bytes, o) != bytes || std::fread(after.data(), 1, bytes, o) != bytes ||
+                std::fread(scroll.data(), 1, 0x1A0u, o) != 0x1A0u || std::fread(scrollAfter.data(), 1, 0x1A0u, o) != 0x1A0u ||
+                std::fread(tables.data(), 1, 0x100u, o) != 0x100u)
+                break;
+            ChkMem cm{SolidMem{ImageMem{img, w[16]}, tables}, scroll};
+            FloorMem m{cm};
+            collision::FloorIn in;
+            in.vf0 = bitsOf(0u, 0u, 0u, 0x3F800000u), in.status = static_cast<uint16_t>(w[15]);
+            for (int k = 0; k < 4; ++k)
+                in.a[k] = w[2 + k];
+            in.f12 = w[6], in.ra = (uint64_t{w[8]} << 32) | w[7];
+            for (int k = 0; k < 6; ++k)
+                in.f[k] = w[9 + k];
+            for (int k = 0; k < 9; ++k)
+                std::memcpy(in.saved[k], &w[20 + 4 * k], 16);
+            collision::FloorEnd end;
+            const uint32_t F = w[17] - 0x170u;
+            const uint32_t v0 = collision::floorBody(m, in, F, end);
+            if (m.ok != (w[1] == 1u) && ++flrBad <= 5)
+                std::printf("flr vector: the check %s, the native %s\n", m.ok ? "ran" : "declined", w[1] ? "ran" : "declined");
+            if (!m.ok)
+            {
+                ++flrDeclined;
+                continue;
+            }
+            ++flrCount, flrLoops += end.loop;
+            const uint32_t window = (F - 0x550u) - w[16];
+            std::memcpy(img.data() + window, after.data() + window, 0x550u);
+            const uint32_t cycles = 8u * cm.solid.calls + 32u * cm.solid.loops;
+            if ((img != after || scroll != scrollAfter || v0 != w[18] || cycles != w[19]) && ++flrBad <= 5)
+                std::printf("flr vector differs: image %s, scroll %s, v0 %u / %u, cycles %u / %u\n", img == after ? "same" : "differs",
+                            scroll == scrollAfter ? "same" : "differs", v0, w[18], cycles, w[19]);
+        }
+        std::fclose(o);
+    }
+    bad += flrBad;
+    std::printf("collision C5: the floor %d vectors (%d stepped, %d declined), %d differ\n", flrCount, flrLoops, flrDeclined, flrBad);
     std::printf("%s: %d vectors, %d differ; RotMatrix %d vectors, %d differ; batch 1 maths %d vectors, %d differ; batch 2 "
                 "maths %d vectors, %d differ; motion %d vectors, %d differ; blend %d vectors, %d differ; twist %d vectors, "
                 "%d differ; track %d vectors, %d differ; decode %d vectors (%d declined), %d differ\n", path, count,
-                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad - ikgBad, rotCount, rotBad,
+                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad - ikgBad - flrBad, rotCount, rotBad,
                 opsCount, opsBad, b2Count, b2Bad, motionCount, motionBad, blendCount, blendBad, twistCount, twistBad,
                 trackCount, trackBad, decodeCount, decodeDeclined, decodeBad);
     return bad ? 1 : 0;

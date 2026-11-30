@@ -136,6 +136,18 @@ namespace kamite::native::collision
             if (where(a & ~0xFu, 16u, o))
                 store(keep(o, 16u), v);
         }
+        void sd(uint32_t a, uint64_t v) // a whole doubleword (sd ra)
+        {
+            uint32_t o;
+            if (where(a, 8u, o))
+                std::memcpy(keep(o, 8u), &v, 8);
+        }
+        void sqBytes(uint32_t a, const void *v16) // sq of a whole 128-bit GPR (a prologue's save)
+        {
+            uint32_t o;
+            if (where(a, 16u, o))
+                std::memcpy(keep(o, 16u), v16, 16);
+        }
         void call() { env.call(); }
         void loop() { env.checkpoint(32u); }
     };
