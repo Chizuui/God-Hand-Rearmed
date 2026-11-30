@@ -230,7 +230,7 @@ registers overwrite it before its offset is read), would make the original follo
 ## M3 batch 2: the root channels' decode (rung 4, Nov 26)
 
 func_00159AD0 (a cursor's value at t: setMotionInfo and the pose, for the motion's root channels at +0x1B4 / +0x1D4 /
-+0x1F4), RecDecode_readHeader (start a cursor from a record) and func_00159DA0 (the bracketing keys' values and
++0x1F4), RecDecode_readHeader (start a cursor from a record) and QuantBox_decodeBounds (the bracketing keys' values and
 tangents), each running the others and 0x156508 / 0x156550's bodies inline: motion_core.h's RecDecoder over a copy of
 the cursor (its 0x20 bytes written once at the end), everything else read in place through a Mem that declines a read
 outside plain RAM, on the cursor or in the stack window. In the game's em00 / pl00 the root records are kinds 0 and 1

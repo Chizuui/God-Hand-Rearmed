@@ -2340,7 +2340,7 @@ namespace
             setU32(a, 0u);
         setGpr(ctx, 4, model | seg);
     }
-    // ---- M3 batch 2: the root channels' decode (func_00159AD0, RecDecode_readHeader, func_00159DA0) -----------------
+    // ---- M3 batch 2: the root channels' decode (func_00159AD0, RecDecode_readHeader, QuantBox_decodeBounds) ---------
     // A block at 0x80000 + 0x800k: a record at +8 (+0 = count << 16 | kind << 12 | 0x0FF, a root channel's; +8 = the keys'
     // offset from the block, or kind 0's value), the keys at the offset. Kind 1: a real Hermite track (KM_TRACKS) or a
     // made-up one (src = its 12-byte header, K[i] = src + 0xC + 4i); 3: six floats, K[i] = src + 0x18 + 8i (u16 frame,
@@ -3609,7 +3609,7 @@ namespace
         }
         case 0x159AD0u: // func_00159AD0(cursor, block, record, f12 = t): f0
         case 0x1599B0u: // RecDecode_readHeader(cursor, block, record)
-        case 0x159DA0u: // func_00159DA0(cursor)
+        case 0x159DA0u: // QuantBox_decodeBounds(cursor)
             setupDecode(fn.address, ctx, sp, pick, seg, base);
             return;
         case 0x158FC8u: // func_00158FC8(motion, record, f12 = t): f0 (a leaf)

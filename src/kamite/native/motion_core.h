@@ -971,7 +971,7 @@ namespace kamite::native::motion
         return true;
     }
 
-    // ==== M3 batch 2: the root channels' decode (func_00159AD0, RecDecode_readHeader 0x1599B0, func_00159DA0) =========
+    // ==== M3 batch 2: the root channels' decode (func_00159AD0, RecDecode_readHeader 0x1599B0, QuantBox_decodeBounds)
     // A cursor (0x20 bytes: the motion's +0x1B4 / +0x1D4 / +0x1F4; decomp RecTrack.h) walks one record's keys forward:
     // +0 kind, +4 src (the record's block), +8 cur (the key at or after t), +0xC t0 / +0xE t1 (the bracketing keys'
     // frames), +0x10 / +0x14 their values, +0x18 / +0x1C the tangents. Kinds: 1 = the Hermite track's bytes (src: halves
@@ -1078,7 +1078,7 @@ namespace kamite::native::motion
         // ---- RecDecode_readHeader 0x1599B0 (a0 = the cursor, a1 = the block, a2 = the record; src/cod/001599b0.c) -----
         // kind = (record word >> 12) & 0xF; kinds 1 / 3 / 5 point the cursor at the keys (block + the record's +8), reset
         // it when the record (+2) has fewer than 2 keys (kind 0, +0x10 = 0), else t0 = 0, t1 = the first key's frame and
-        // func_00159DA0; any other kind keeps the record's +8 word as the value.
+        // QuantBox_decodeBounds; any other kind keeps the record's +8 word as the value.
         void header(uint32_t block, uint32_t record)
         {
             const uint8_t *r = read(record, 12u, 4u);
@@ -1115,8 +1115,8 @@ namespace kamite::native::motion
         // ---- func_00159AD0 (a0 = the cursor, a1 = the block, a2 = the record, f12 = t; asm): the value at t in f0 (bits)
         // kind 0: +0x10. s1 = t's frame rounded up (0 below 0: cvt.w.s, cvt.s.w, c.eq). t before t0: RecDecode_readHeader
         // (start over). kinds 1 / 3 / 5 while t1 < s1 (sltu): step a key (t0 = t1, cur += 4 / 8 / 16, t1 = t0 + the key's
-        // byte (16 bits) or the key's frame), then func_00159DA0. t on t0: +0x10; on t1: +0x14; kinds 1 / 3 / 5 the Hermite
-        // between them; else +0x10. s1 past 0xFFFF on a walk never ends (t1 is 16 bits): declined.
+        // byte (16 bits) or the key's frame), then QuantBox_decodeBounds. t on t0: +0x10; on t1: +0x14; kinds 1 / 3 / 5
+        // the Hermite between them; else +0x10. s1 past 0xFFFF on a walk never ends (t1 is 16 bits): declined.
         uint32_t decode(uint32_t block, uint32_t record, float t)
         {
             if (o[0] == 0u)

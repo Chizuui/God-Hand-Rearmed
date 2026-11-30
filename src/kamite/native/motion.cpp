@@ -818,9 +818,10 @@ namespace kamite::native::motion
 
         // ==== M3 (batch 2): the root channels' decode (motion_core RecDecoder) ============================================
         // func_00159AD0 (setMotionInfo x3, the pose x6: the cursors at the motion's +0x1B4 / +0x1D4 / +0x1F4),
-        // RecDecode_readHeader (also func_001595F8 x6) and func_00159DA0 (from the two). caller_scan (ELF + 81 DLLs): 9 / 7
-        // / 2 sites, no DLL site, no j, no code pointer; none reads a scratch register after the call. Each runs its
-        // callees inline (0x156508 / 0x156550's bodies: checked natives) on a copy of the cursor; the rest read in place.
+        // RecDecode_readHeader (also func_001595F8 x6) and QuantBox_decodeBounds (from the two). caller_scan (ELF + 81
+        // DLLs): 9 / 7 / 2 sites, no DLL site, no j, no code pointer; none reads a scratch register after the call. Each
+        // runs its callees inline (0x156508 / 0x156550's bodies: checked natives) on a copy of the cursor; the rest read
+        // in place.
         // A decline (anything read outside plain RAM, on the cursor or in the stack window the original's frames cover,
         // an unaligned access, a divide by a 0 span, a value past FLT_MAX - 1 ulp, a walk that never ends) changes nothing;
         // else the cursor's 0x20 bytes are written once at the end (the original writes only them).
