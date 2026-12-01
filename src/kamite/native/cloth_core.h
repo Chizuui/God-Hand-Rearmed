@@ -18,11 +18,22 @@ namespace kamite::native::cloth
     // x - 0.0 or x * 1.0 to x, which the game thread's flush of denormals (DAZ) does not (shadow_test, Dec 1: Adjust_theta
     // of a denormal on the t1 == 0 path). Every operand of the cloth's float ops passes through a volatile copy (portable;
     // vu_vec.h keeps its results that way).
-    template <class T>
-    KM_NATIVE_INLINE T opaque(T v)
+    KM_NATIVE_INLINE float opaque(float v)
     {
-        volatile T t = v;
+        volatile float t = v;
         return t;
+    }
+    // __m128 through four volatile words (MSVC's __m128 is a union: no volatile copy of it; K's build, Dec 1)
+    KM_NATIVE_INLINE __m128 opaque(__m128 v)
+    {
+        uint32_t w[4];
+        std::memcpy(w, &v, 16);
+        volatile uint32_t t[4] = {w[0], w[1], w[2], w[3]};
+        for (int k = 0; k < 4; ++k)
+            w[k] = t[k];
+        __m128 r;
+        std::memcpy(&r, w, 16);
+        return r;
     }
     // The recompiled code's FPU / VU ops on operands the compiler can't see through
     KM_NATIVE_INLINE float fadd(float a, float b) { return FPU_ADD_S(opaque(a), opaque(b)); }
