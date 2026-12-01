@@ -442,3 +442,25 @@ window; inputs in the window, misaligned, word- but not quadword-aligned, repeat
 - window, sp) (0x1A0 / 0x230 / 0x240) byte for byte against the recompiled function and all of the test RAM against the
 recompiled function with its callees' checked natives. `<vectors>.sph` (the sphere leaves in setupSphere's standard
 layout) and `<vectors>.vul` (the VU leaves) run in libvu0_check.
+
+## C5 W2: the push, the solids and the wall query (rung 4, Dec 1)
+
+The second round of ChkCollScrWall's tree (claude/rung4-collision-map.md "C5", "C5: grilled"). collision_core.h's
+pushPolygonBody (func_0012FC20: one polygon against the scroll's sphere: its box, the cells by gridRange and the
+re-clear when the range moved, 0x133408; the normal and the vertex directions by OuterProduct / Normalize / the thunk +
+capVu0Length / InnerProduct; SphereTriangle / SphereSquare as W1's bodies with their frames; the push by SubVector /
+ScaleVector / sqrt.s / DivVector, the result list), solidsBody (func_001311A0: the solids' boards and boxes by the
+corner tables, SphereSquare, the push, the owner list +0x34 / +0x54) and wallQueryBody (func_001321D8: the sphere's box
+and cells, the clear, per cell and class 0x12FC20 inline, then 0x1311A0 inline, the outputs; its debug circle declines),
+each a native of its own (collision.cpp's wallNative) on one GridMem with window 0, as W1's: every frame byte, the
+callees' included, in the asm's order; the saved registers tracked through every move the asm makes to them, so a
+callee's saves see what the original's would; the epilogues reload them. shadow_test's setupWall: the room and solids as
+setupFloor's (a KM_WALL object's own case's room three times in four), the solids' owner lists, a centre off a
+polygon (along its normal by up to 1.5 radii), on a solid or a point of the room, radii as the sites pass and at the
+limits; 0x1321D8 with ChkCollScrWall's arguments mostly (mask 1, capacity 0, outCount 0, the centre in its frame), the
+rest varied (the centre the scroll's +0x100 / +0x120, out 0 / +0x120 / in its frame / misaligned, the list and the count
+in its frame, the scroll's data word 0, the debug word); 0x12FC20 / 0x1311A0 alone with the scroll's sphere state as
+0x1321D8 leaves it (the range words the sphere box's cells or a neighbour). Every accepted, uninterrupted call checks its
+own frame (0x1E0 / 0x180 / 0xF0) byte for byte against the recompiled function and all of the test RAM against the
+recompiled function with its callees' checked natives; "pushes" counts the calls that set the hit byte.
+`<vectors>.wal` (setupWall's standard layout) runs in libvu0_check.

@@ -1232,6 +1232,101 @@ int main(int argc, char **argv)
     bad += flrBad;
     std::printf("collision C5: the floor %d vectors (%d stepped, %d declined), %d differ\n", flrCount, flrLoops, flrDeclined, flrBad);
 
+    // C5 W2 (<vectors>.wal: 0x12FC20 / 0x1311A0 / 0x1321D8; shadow_test's writer has the layout): their bodies on WallMem
+    // (FloorMem's, plus the debug word 0x747A34 as recorded) against the recompiled function's image (the window below its
+    // own frame not compared), scroll, v0 and cycles
+    struct WallMem
+    {
+        FloorMem &f;
+        uint32_t debug;
+        bool ok = true;
+        void sync() { ok = ok && f.ok; }
+        uint32_t lw(uint32_t a)
+        {
+            if ((a & 0x1FFFFFFu) == 0x747A34u)
+                return debug;
+            const uint32_t v = f.lw(a);
+            sync();
+            return v;
+        }
+        uint32_t lhu(uint32_t a) { const uint32_t v = f.lhu(a); sync(); return v; }
+        uint32_t lbu(uint32_t a) { const uint32_t v = f.lbu(a); sync(); return v; }
+        Vec4 lq(uint32_t a) { const Vec4 v = f.lq(a); sync(); return v; }
+        void sw(uint32_t a, uint32_t v) { f.sw(a, v), sync(); }
+        void sb(uint32_t a, uint32_t v) { f.sb(a, v), sync(); }
+        void sq(uint32_t a, Vec4 v) { f.sq(a, v), sync(); }
+        void sd(uint32_t a, uint64_t v) { f.sd(a, v), sync(); }
+        void sqBytes(uint32_t a, const void *v16) { f.sqBytes(a, v16), sync(); }
+        void call() { f.call(); }
+        void loop() { f.loop(); }
+    };
+    int walCount[3] = {}, walBad = 0, walDeclined = 0;
+    if (std::FILE *o = std::fopen((std::string(argv[1]) + ".wal").c_str(), "rb"))
+    {
+        uint32_t w[96], bytes;
+        while (std::fread(w, 4, 96, o) == 96 && std::fread(&bytes, 4, 1, o) == 1)
+        {
+            std::vector<uint8_t> img(bytes), after(bytes), scroll(0x1A0u), scrollAfter(0x1A0u), tables(0x100u);
+            if (std::fread(img.data(), 1, bytes, o) != bytes || std::fread(after.data(), 1, bytes, o) != bytes ||
+                std::fread(scroll.data(), 1, 0x1A0u, o) != 0x1A0u || std::fread(scrollAfter.data(), 1, 0x1A0u, o) != 0x1A0u ||
+                std::fread(tables.data(), 1, 0x100u, o) != 0x100u)
+                break;
+            ChkMem cm{SolidMem{ImageMem{img, w[26]}, tables}, scroll};
+            FloorMem fm{cm};
+            WallMem m{fm, w[30]};
+            const int which = static_cast<int>(w[0]);
+            uint64_t a[8];
+            for (int k = 0; k < 8; ++k)
+                a[k] = (uint64_t{w[3 + 2 * k]} << 32) | w[2 + 2 * k];
+            collision::SphereRegs regs;
+            for (int k = 0; k < 8; ++k)
+                std::memcpy(regs.s[k], &w[32 + 4 * k], 16);
+            std::memcpy(regs.fp, &w[64], 16);
+            regs.ra = (uint64_t{w[21]} << 32) | w[20];
+            for (int k = 0; k < 3; ++k)
+                regs.f[k] = w[22 + k];
+            collision::WallVu vu;
+            vu.vf0 = bitsOf(0u, 0u, 0u, 0x3F800000u), vu.vf6w = w[19], vu.status = static_cast<uint16_t>(w[25]);
+            motion::Exact x;
+            const uint32_t frame = which == 0 ? collision::kPushPolygonFrame : which == 1 ? collision::kSolidsFrame
+                                                                                         : collision::kWallQueryFrame;
+            const uint32_t window = which == 0 ? 0x420u : which == 1 ? 0x3C0u : 0x510u;
+            const uint32_t F = w[27] - frame;
+            uint32_t v0 = 0;
+            if (which == 0)
+                collision::pushPolygonBody(m, x, vu, regs, F, a[0], a[1]);
+            else if (which == 1)
+                collision::solidsBody(m, x, vu, regs, F, a[0], a[1]);
+            else
+            {
+                collision::WallArgs wa;
+                wa.a0 = a[0], wa.a1 = a[1], wa.a2 = a[2], wa.a3 = a[3], wa.t0 = a[4], wa.t1 = a[5], wa.t2 = a[6], wa.t3 = a[7];
+                std::memcpy(&wa.f12, &w[18], 4);
+                v0 = collision::wallQueryBody(m, x, vu, regs, F, wa);
+            }
+            const bool ran = m.ok && x.ok && regs.ra == ((uint64_t{w[21]} << 32) | w[20]);
+            if (ran != (w[1] == 1u) && ++walBad <= 5)
+                std::printf("wal vector (%d): the check %s, the native %s\n", which, ran ? "ran" : "declined", w[1] ? "ran" : "declined");
+            if (!ran)
+            {
+                ++walDeclined;
+                continue;
+            }
+            ++walCount[which];
+            const uint32_t below = ((w[27] & 0x1FFFFFFu) - window) - w[26];
+            std::memcpy(img.data() + below, after.data() + below, window - frame);
+            const uint32_t cycles = 8u * cm.solid.calls + 32u * cm.solid.loops;
+            if ((img != after || scroll != scrollAfter || (which == 2 && v0 != w[28]) || cycles != w[29]) && ++walBad <= 5)
+                std::printf("wal vector (%d) differs: image %s, scroll %s, v0 %u / %u, cycles %u / %u\n", which,
+                            img == after ? "same" : "differs", scroll == scrollAfter ? "same" : "differs", v0, w[28], cycles,
+                            w[29]);
+        }
+        std::fclose(o);
+    }
+    bad += walBad;
+    std::printf("collision C5 W2: 0x12FC20 %d / 0x1311A0 %d / 0x1321D8 %d vectors (%d declined), %d differ\n", walCount[0],
+                walCount[1], walCount[2], walDeclined, walBad);
+
     // C5 W1 (<vectors>.sph: the sphere leaves; shadow_test's writer has the layout): their bodies on SphMem (the operands'
     // 0x400 bytes and the frames' window; misaligned or elsewhere: a decline) against the recompiled function's operands,
     // window, v0, saved registers' reloads and cycles.
@@ -1387,7 +1482,7 @@ int main(int argc, char **argv)
     std::printf("%s: %d vectors, %d differ; RotMatrix %d vectors, %d differ; batch 1 maths %d vectors, %d differ; batch 2 "
                 "maths %d vectors, %d differ; motion %d vectors, %d differ; blend %d vectors, %d differ; twist %d vectors, "
                 "%d differ; track %d vectors, %d differ; decode %d vectors (%d declined), %d differ\n", path, count,
-                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad - ikgBad - flrBad - sphBad - vulBad, rotCount, rotBad,
+                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad - ikgBad - flrBad - sphBad - vulBad - walBad, rotCount, rotBad,
                 opsCount, opsBad, b2Count, b2Bad, motionCount, motionBad, blendCount, blendBad, twistCount, twistBad,
                 trackCount, trackBad, decodeCount, decodeDeclined, decodeBad);
     return bad ? 1 : 0;

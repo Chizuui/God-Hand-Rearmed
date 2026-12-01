@@ -532,6 +532,65 @@ namespace kamite::native::collision
             returnFrom(ctx);
             return true;
         }
+
+        // ---- W2 (C5, Dec 1, the wall chat): func_0012FC20 (one polygon against the sphere, the push), func_001311A0 (the
+        // solids), func_001321D8 (the wall query: both per cell inline) -- collision_core.h pushPolygonBody / solidsBody /
+        // wallQueryBody. As W1's: every frame byte in the asm's order through GridMem (window 0), the callees' frames
+        // included (the thunk's ra, SphereTriangle / SphereSquare and 0x135348's); the saved registers as the epilogues
+        // reload them. Windows: each frame plus its deepest callee chain (SphereSquare's 0x240).
+        constexpr uint32_t kPushPolygon = 0x12FC20u, kSolidsWall = 0x1311A0u, kWallQuery = 0x1321D8u;
+        constexpr uint32_t kSphereDeepest = kSphereSquareFrame + kClosestFrame;
+        constexpr uint32_t kPushPolygonWindow = kPushPolygonFrame + kSphereDeepest;
+        constexpr uint32_t kSolidsWallWindow = kSolidsFrame + kSphereDeepest;
+        constexpr uint32_t kWallQueryWindow = kWallQueryFrame + kPushPolygonWindow;
+        // which: 0 func_0012FC20, 1 func_001311A0, 2 func_001321D8
+        template <class Env, int which>
+        bool wallNative(Env &env, R5900Context *ctx)
+        {
+            constexpr uint32_t frame = which == 0 ? kPushPolygonFrame : which == 1 ? kSolidsFrame : kWallQueryFrame;
+            constexpr uint32_t window =
+                which == 0 ? kPushPolygonWindow : which == 1 ? kSolidsWallWindow : kWallQueryWindow;
+            uint32_t low;
+            if (!env.atEnd || !e::vf0Constant(ctx) || !frameWindow(ctx, window, low))
+                return false;
+            const uint32_t F = e::u32(ctx, e::sp) - frame;
+            Exact x;
+            WallVu vu;
+            vu.vf0 = e::vf(ctx, 0), vu.vf6w = laneBits<3>(e::vf(ctx, 6)), vu.status = ctx->vu0_status;
+            SphereRegs regs = sphereRegs(ctx);
+            uint32_t r = 0;
+            {
+                GridMem<Env> m(env, low, 0u);
+                if constexpr (which == 0)
+                    pushPolygonBody(m, x, vu, regs, F, e::u64(ctx, e::a0), e::u64(ctx, e::a1));
+                else if constexpr (which == 1)
+                    solidsBody(m, x, vu, regs, F, e::u64(ctx, e::a0), e::u64(ctx, e::a1));
+                else
+                {
+                    WallArgs a;
+                    a.a0 = e::u64(ctx, e::a0), a.a1 = e::u64(ctx, e::a1), a.a2 = e::u64(ctx, e::a2);
+                    a.a3 = e::u64(ctx, e::a3), a.t0 = e::u64(ctx, e::t0), a.t1 = e::u64(ctx, 9);
+                    a.t2 = e::u64(ctx, 10), a.t3 = e::u64(ctx, 11), a.f12 = ctx->f[12];
+                    r = wallQueryBody(m, x, vu, regs, F, a);
+                }
+                if (!x.ok)
+                    m.ok = false;
+                if (regs.ra != e::u64(ctx, e::ra))
+                    m.ok = false;
+                if (!m.ok)
+                    return false;
+            }
+            for (int k = 0; k < 8; ++k)
+                std::memcpy(&ctx->r[16 + k], regs.s[k], 16);
+            std::memcpy(&ctx->r[30], regs.fp, 16);
+            std::memcpy(&ctx->r[e::ra], &regs.ra, 8);
+            for (int k = 0; k < 7; ++k)
+                std::memcpy(&ctx->f[20 + k], &regs.f[k], 4);
+            if constexpr (which == 2)
+                e::setS32(ctx, e::v0, r);
+            returnFrom(ctx);
+            return true;
+        }
     }
 
     void registerFunctions()
@@ -597,5 +656,13 @@ namespace kamite::native::collision
             NativeFunction::kReturnsV0);
         add("SphereSquare", kSphereSquare, &sphereNative<RealEnv, 2>, &sphereNative<ShadowEnv, 2>, true,
             NativeFunction::kReturnsV0);
+        // W2 (C5, Dec 1, the wall chat): 0x12FC20 / 0x1311A0 / 0x1321D8, each with its callees inline and every frame byte
+        // as the original writes it; not checked yet (shadowed). Footprints: a query's (the grid, its polygons and the
+        // solids) and a whole room's seen bits (the clears).
+        add("func_0012FC20", kPushPolygon, &wallNative<RealEnv, 0>, &wallNative<ShadowEnv, 0>, false, 0u, 65536u,
+            1024u * 1024u);
+        add("func_001311A0", kSolidsWall, &wallNative<RealEnv, 1>, &wallNative<ShadowEnv, 1>, false, 0u, 1024u);
+        add("func_001321D8", kWallQuery, &wallNative<RealEnv, 2>, &wallNative<ShadowEnv, 2>, false,
+            NativeFunction::kReturnsV0, 65536u, 1024u * 1024u);
     }
 }
