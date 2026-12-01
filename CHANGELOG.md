@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 1, 2026
 
+- Performance: the cloth's helpers (a link pushed out of the body's collision volumes, the volume list, the bend that keeps a node out of them, the nodes' reset to the pose, a rotation about an axis) and three small routines (an angle wrap, a sine, a string compare) run as native code, whole.
 - Performance: the wall check's query (the level's polygons and solids around a sphere, each pushing it out of the wall) runs as native code, whole.
 - Performance: the wall check's sphere tests (a sphere against a triangle or a quad of the level, and the closest point of a triangle they use) and three VU0 vector helpers (a squared length, a subtraction, a division) run as native code, whole.
 

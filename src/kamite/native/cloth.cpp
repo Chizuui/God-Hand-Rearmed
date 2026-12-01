@@ -1343,46 +1343,47 @@ namespace kamite::native::cloth
 
     void registerFunctions()
     {
-        // K1 (Dec 1): the cloth step's leaves and helpers, unchecked: shadowed in dev replays.
-        registerFunction(NativeFunction{"Adjust_theta", kAdjustTheta, "cloth", false, &adjustThetaNative<RealEnv>,
+        // K1 (Dec 1): the cloth step's leaves and helpers. Checked from K's plain run of 6791af7 (46 replays: ~22M calls
+        // shadowed, every one matched, 0 declines); func_00106BF8 stays shadowed: no case calls it (rung 3's rule).
+        registerFunction(NativeFunction{"Adjust_theta", kAdjustTheta, "cloth", true, &adjustThetaNative<RealEnv>,
                                         &adjustThetaNative<ShadowEnv>, nullptr});
-        registerFunction(NativeFunction{"capVu0Sin", kCapVu0Sin, "cloth", false, &capVu0SinNative<RealEnv>,
+        registerFunction(NativeFunction{"capVu0Sin", kCapVu0Sin, "cloth", true, &capVu0SinNative<RealEnv>,
                                         &capVu0SinNative<ShadowEnv>, nullptr});
         {
-            NativeFunction fn{"strcmp", kStrcmp, "cloth", false, &strcmpNative<RealEnv>, &strcmpNative<ShadowEnv>, nullptr};
+            NativeFunction fn{"strcmp", kStrcmp, "cloth", true, &strcmpNative<RealEnv>, &strcmpNative<ShadowEnv>, nullptr};
             fn.flags = NativeFunction::kChargeAtEnd;
             registerFunction(fn);
         }
         {
-            NativeFunction fn{"func_0015AF30", kRotDir, "cloth", false, &rotDirNative<RealEnv>, &rotDirNative<ShadowEnv>,
+            NativeFunction fn{"func_0015AF30", kRotDir, "cloth", true, &rotDirNative<RealEnv>, &rotDirNative<ShadowEnv>,
                               nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u;
             registerFunction(fn);
         }
         {
-            NativeFunction fn{"func_00107C68", kNodePose, "cloth", false, &nodePoseNative<RealEnv>,
+            NativeFunction fn{"func_00107C68", kNodePose, "cloth", true, &nodePoseNative<RealEnv>,
                               &nodePoseNative<ShadowEnv>, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u;
             registerFunction(fn);
         }
         {
-            NativeFunction fn{"func_00107360", kSegment, "cloth", false, &segmentNative<RealEnv>, &segmentNative<ShadowEnv>,
+            NativeFunction fn{"func_00107360", kSegment, "cloth", true, &segmentNative<RealEnv>, &segmentNative<ShadowEnv>,
                               nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u;
             registerFunction(fn);
         }
         {
-            NativeFunction fn{"func_00106218", kVolumes, "cloth", false, &volumesNative<RealEnv>, &volumesNative<ShadowEnv>,
+            NativeFunction fn{"func_00106218", kVolumes, "cloth", true, &volumesNative<RealEnv>, &volumesNative<ShadowEnv>,
                               nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = NativeFunction::kReturnsV0;
             registerFunction(fn);
         }
         {
-            NativeFunction fn{"func_001067B8", kBend, "cloth", false, &bendNative<RealEnv>, &bendNative<ShadowEnv>, nullptr};
+            NativeFunction fn{"func_001067B8", kBend, "cloth", true, &bendNative<RealEnv>, &bendNative<ShadowEnv>, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = NativeFunction::kReturnsV0;
             registerFunction(fn);
