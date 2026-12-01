@@ -41,4 +41,8 @@ namespace kamite::native
     {
         void registerFunctions();
     }
+    namespace cloth
+    {
+        void registerFunctions();
+    }
 }

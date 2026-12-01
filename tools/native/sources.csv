@@ -129,3 +129,12 @@ func_001321D8,0x001321D8,asm,,,,,rung 4 collision C5 W2: the wall query fused (t
 capVu0LengthSq,0x001F7E28,decomp,capVu0LengthSq,src/cod/001f7e28.c,98ceb84,3d7d768c1404,rung 4 collision C5 W1: record (the C is the VU0 op sequence the native follows): vmul.xyz / vaddy.x / vaddz.x into v0 and f0; libvu0's whole-context bar
 sceVu0SubVector,0x0030A4B8,decomp,sceVu0SubVector,src/cod/0030a4b8.c,98ceb84,138be1b7ed11,rung 4 collision C5 W1: record (the C is the VU0 op sequence the native follows): vsub.xyzw into vf6, stored; libvu0's whole-context bar
 sceVu0DivVector,0x0030A468,decomp,sceVu0DivVector,src/cod/0030a468.c,98ceb84,19dd002d4d70,rung 4 collision C5 W1: record (the C is the VU0 op sequence the native follows): vdiv Q = 1 / f12 (I / D cleared), vmulq.xyzw, stored; an ordinary divisor in [2^-63, 2^64) else a decline; libvu0's whole-context bar
+Adjust_theta,0x001F7D48,asm,,,,,rung 4 cloth K1: whole context; the cvt.w.s clamp + add overflow (the recompiled code's exception) declined
+capVu0Sin,0x001F7EF0,asm,,,,,rung 4 cloth K1: whole context; the VU program as generated (cloth_core.h)
+strcmp,0x003A5678,asm,,,,,rung 4 cloth K1: newlib's EE strcmp (MMI word scan) transcribed from the generated code; kChargeAtEnd
+func_0015AF30,0x0015AF30,decomp,func_0015AF30,src/cod/0015af30.c,68958b9,502be1b98af6,rung 4 cloth K1: fused (its callees' checked bodies: motion_core.h's)
+func_00107C68,0x00107C68,asm,,,,,rung 4 cloth K1: every node's position from its part's pose; ApplyMatrix inline
+func_00107360,0x00107360,asm,,,,,rung 4 cloth K1: fused on a frame image (the thunk + capVu0Length and ApplyMatrix inline)
+func_00106218,0x00106218,asm,,,,,rung 4 cloth K1: fused on frame / record images (ApplyMatrix, capVu0LengthSq, OuterProduct, the thunk, MtxInverse)
+func_001067B8,0x001067B8,asm,,,,,rung 4 cloth K1: fused (capVu0Acos / Atan2 exact, OuterProduct, 0x15AF30 with its dead frame, the thunk, ApplyMatrix)
+func_00106BF8,0x00106BF8,asm,,,,,rung 4 cloth K1: as 0x1067B8; the tangent case (libm asinf) declined up front (K, Dec 1: option 1)

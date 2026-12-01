@@ -178,6 +178,7 @@ namespace kamite::native
         packet::registerFunctions();
         motion::registerFunctions();
         collision::registerFunctions();
+        cloth::registerFunctions();
         // Rung 3 step b's draw list (draw_list.h): live in every build unless KAMITE_NATIVE_DRAWLIST=0.
         draw_list::begin(runtime.memory().getRDRAM());
 

@@ -5,12 +5,20 @@
 #include "kamite/native/libvu0_core.h"
 #include "kamite/native/motion_core.h"
 #include "kamite/native/collision_core.h"
+#ifdef KAMITE_CHECK_CLOTH
+#include "kamite/native/cloth_core.h" // needs the runtime's headers and ps2_ee_float.cpp (README)
+#endif
 
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#ifdef KAMITE_CHECK_CLOTH
+#define CLO_BAD cloBad
+#else
+#define CLO_BAD 0
+#endif
 int main(int argc, char **argv)
 {
     using namespace kamite::native;
@@ -1479,10 +1487,155 @@ int main(int argc, char **argv)
     }
     bad += vulBad;
     std::printf("collision C5 W1: the VU leaves %d vectors (%d declined), %d differ\n", vulCount, vulDeclined, vulBad);
+
+#ifdef KAMITE_CHECK_CLOTH
+    // Rung 4 cloth K1 (<vectors>.clo; shadow_test's writer has the layout): cloth_core.h's pieces against the recompiled
+    // leaves, then whole bodies (segmentBody, volumeEntry) against shadow_test's build of them. The cloth natives use the
+    // runtime's own FPU / VU ops: this check needs the runtime's headers (x86: SSE; no plain C++ or NEON build of them).
+    int cloCount = 0, cloBad = 0, cloBodies = 0;
+    // the game thread's float environment, as shadow_test and the game run them (round toward zero, denormals flushed)
+    _mm_setcsr((_mm_getcsr() & ~0x6000u) | 0x6000u | 0x8040u);
+    if (std::FILE *o = std::fopen((std::string(argv[1]) + ".clo").c_str(), "rb"))
+    {
+        namespace cl = kamite::native::cloth;
+        uint32_t w[64];
+        const uint32_t vf0w[4] = {0u, 0u, 0u, 0x3F800000u};
+        __m128 vf0;
+        std::memcpy(&vf0, vf0w, 16);
+        const float atanC[9] = {cl::bitsf(0x3F7FFFF5u), cl::bitsf(0xBEAAA61Cu), cl::bitsf(0x3E4C40A6u), cl::bitsf(0xBE0E6C63u),
+                                cl::bitsf(0x3DC577DFu), cl::bitsf(0xBD6501C4u), cl::bitsf(0x3CB31652u), cl::bitsf(0xBB84D7E7u),
+                                cl::bitsf(0x3F490FDBu)};
+        long pos = 0;
+        // the leaf records come first (64 words, kind 1-9); the bodies after (kind 100 / 101)
+        while (std::fread(w, 4, 1, o) == 1)
+        {
+            if (w[0] >= 100u)
+            {
+                uint32_t ni, no;
+                if (std::fread(&ni, 4, 1, o) != 1)
+                    break;
+                std::vector<uint8_t> in(ni);
+                if (std::fread(in.data(), 1, ni, o) != ni || std::fread(&no, 4, 1, o) != 1)
+                    break;
+                std::vector<uint8_t> want(no), got;
+                if (std::fread(want.data(), 1, no, o) != no)
+                    break;
+                ++cloBodies;
+                const uint32_t sp = 0xF0000u - 0x190u;
+                if (w[0] == 100u)
+                {
+                    cl::SegFrame F;
+                    size_t at = 0;
+                    std::memcpy(F.b, in.data(), sizeof(F.b)), at += sizeof(F.b);
+                    float nl[3], n[3];
+                    int32_t cnt;
+                    std::memcpy(nl, in.data() + at, 12), at += 12;
+                    std::memcpy(n, in.data() + at, 12), at += 12;
+                    std::memcpy(&cnt, in.data() + at, 4), at += 4;
+                    std::vector<cl::SegVolume> vols(static_cast<size_t>(cnt));
+                    if (cnt)
+                        std::memcpy(vols.data(), in.data() + at, sizeof(cl::SegVolume) * vols.size());
+                    cl::SegResult r;
+                    cl::segmentBody(F, sp, vf0, nl, n, cnt, vols.data(), r);
+                    const uint32_t res[3] = {r.writeBack ? 1u : 0u, static_cast<uint32_t>(r.calls), static_cast<uint32_t>(r.loops)};
+                    got.assign(F.b, F.b + sizeof(F.b));
+                    got.insert(got.end(), reinterpret_cast<const uint8_t *>(res), reinterpret_cast<const uint8_t *>(res) + 12);
+                }
+                else
+                {
+                    cl::FrameImage<0x150> F;
+                    alignas(16) uint8_t rec[0xC0];
+                    uint32_t recGuest;
+                    cl::VolDesc d;
+                    size_t at = 0;
+                    std::memcpy(F.b, in.data(), sizeof(F.b)), at += sizeof(F.b);
+                    std::memcpy(rec, in.data() + at, sizeof(rec)), at += sizeof(rec);
+                    std::memcpy(&recGuest, in.data() + at, 4), at += 4;
+                    std::memcpy(&d, in.data() + at, sizeof(d));
+                    int calls = 0;
+                    cl::volumeEntry(F, rec, recGuest, sp, vf0, d, calls);
+                    got.assign(F.b, F.b + sizeof(F.b));
+                    got.insert(got.end(), rec, rec + sizeof(rec));
+                    got.insert(got.end(), reinterpret_cast<const uint8_t *>(&calls), reinterpret_cast<const uint8_t *>(&calls) + 4);
+                }
+                if (got != want && ++cloBad <= 5)
+                    std::printf("clo body %u differs\n", w[0]);
+                continue;
+            }
+            if (std::fread(w + 1, 4, 63, o) != 63)
+                break;
+            ++cloCount;
+            uint32_t g[16] = {};
+            auto F = [](uint32_t b) { return cl::bitsf(b); };
+            __m128 a, b, c;
+            switch (w[0])
+            {
+            case 1:
+                g[0] = cl::fbits(cl::atan2Exact(F(w[1]), F(w[2]), atanC, vf0));
+                break;
+            case 2:
+                g[0] = cl::fbits(cl::acosExact(F(w[1]), atanC, vf0));
+                break;
+            case 3:
+            {
+                const uint8_t *bytes = reinterpret_cast<const uint8_t *>(&w[4]);
+                cl::mtxInverseExact(bytes + w[1], bytes + (w[1] & ~0xFu), reinterpret_cast<uint8_t *>(g), vf0);
+                break;
+            }
+            case 4:
+                std::memcpy(&a, &w[4], 16), std::memcpy(&b, &w[8], 16), std::memcpy(&c, &w[12], 16);
+                c = cl::outerExact(a, b, c);
+                std::memcpy(g, &c, 16);
+                break;
+            case 5:
+            {
+                __m128 m[4];
+                std::memcpy(m, &w[4], 64), std::memcpy(&b, &w[20], 16);
+                c = cl::segApply(m, b);
+                std::memcpy(g, &c, 16);
+                break;
+            }
+            case 6:
+                std::memcpy(&a, &w[4], 16);
+                g[0] = cl::fbits(cl::segLength(vf0, a));
+                break;
+            case 7:
+                std::memcpy(&a, &w[4], 16);
+                g[0] = cl::fbits(cl::lengthSqExact(a));
+                break;
+            case 8:
+            {
+                R5900Context ctx{};
+                std::memcpy(&ctx.f[12], &w[1], 4);
+                cl::adjustTheta(&ctx);
+                std::memcpy(g, &ctx.f[0], 4);
+                break;
+            }
+            default:
+            {
+                R5900Context ctx{};
+                std::memcpy(&ctx.f[12], &w[1], 4);
+                std::memcpy(&ctx.vu0_vf[0], vf0w, 16);
+                cl::capVu0Sin(&ctx, reinterpret_cast<const uint8_t *>(&w[4]));
+                std::memcpy(g, &ctx.f[0], 4);
+                break;
+            }
+            }
+            const uint32_t *want = (w[0] == 3u || w[0] == 5u) ? &w[32] : &w[16];
+            const size_t words = w[0] == 3u ? 16 : (w[0] == 4u || w[0] == 5u) ? 4 : 1;
+            if (std::memcmp(g, want, 4 * words) != 0 && ++cloBad <= 5)
+                std::printf("clo vector kind %u differs: %08X / %08X (in %08X %08X)\n", w[0], g[0], want[0], w[1], w[2]);
+            (void)pos;
+        }
+        std::fclose(o);
+    }
+    bad += cloBad;
+    std::printf("cloth K1: %d leaf vectors, %d whole bodies, %d differ\n", cloCount, cloBodies, cloBad);
+#endif
     std::printf("%s: %d vectors, %d differ; RotMatrix %d vectors, %d differ; batch 1 maths %d vectors, %d differ; batch 2 "
                 "maths %d vectors, %d differ; motion %d vectors, %d differ; blend %d vectors, %d differ; twist %d vectors, "
                 "%d differ; track %d vectors, %d differ; decode %d vectors (%d declined), %d differ\n", path, count,
-                bad - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad - ikgBad - flrBad - sphBad - vulBad - walBad, rotCount, rotBad,
+                bad - CLO_BAD - rotBad - opsBad - b2Bad - motionBad - blendBad - twistBad - trackBad - decodeBad - kind3Bad - eulerBad - asinBad - aimBad - ikBad - collBad - gridBad - solidBad - chkBad - ikgBad - flrBad - sphBad - vulBad - walBad, rotCount, rotBad,
                 opsCount, opsBad, b2Count, b2Bad, motionCount, motionBad, blendCount, blendBad, twistCount, twistBad,
                 trackCount, trackBad, decodeCount, decodeDeclined, decodeBad);
     return bad ? 1 : 0;

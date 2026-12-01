@@ -18,10 +18,13 @@
 #include "kamite/native/shadow.h"
 #include "kamite/native/libvu0_core.h"
 #include "kamite/native/collision_core.h" // C4: ChkLine's schedule for the setups
+#include "kamite/native/cloth_core.h"     // cloth K1: the bodies for <vectors>.clo
 #include "kamite/texture_slots.h"
 #include "kamite/model_detail.h"
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
 
+#include <array>
+#include <map>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -34,6 +37,9 @@
 #include <string>
 #include <tuple>
 #include <vector>
+
+// The cloth decline probe (Dec 1): the sandbox's probe copy of cloth.cpp records each call's decline line here.
+thread_local int g_clothProbeLine = 0;
 
 #include <sys/mman.h>
 #include <xmmintrin.h>
@@ -228,6 +234,16 @@ KM_RECOMPILED(sceVu0DivVector_0x30a468)
 KM_RECOMPILED(func_0012FC20_0x12fc20)
 KM_RECOMPILED(func_001311A0_0x1311a0)
 KM_RECOMPILED(func_001321D8_0x1321d8)
+// rung 4 cloth, K1: the cloth step's leaves and helpers
+KM_RECOMPILED(Adjust_theta_0x1f7d48)
+KM_RECOMPILED(capVu0Sin_0x1f7ef0)
+KM_RECOMPILED(strcmp_0x3a5678)
+KM_RECOMPILED(func_0015AF30_0x15af30)
+KM_RECOMPILED(func_00107C68_0x107c68)
+KM_RECOMPILED(func_00107360_0x107360)
+KM_RECOMPILED(func_00106218_0x106218)
+KM_RECOMPILED(func_001067B8_0x1067b8)
+KM_RECOMPILED(func_00106BF8_0x106bf8)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -252,6 +268,17 @@ namespace
     long g_floorFramesChecked = 0; // C5's floor: frames (and all of RAM) compared
     long g_sphereFramesChecked[3] = {}; // C5 W1: 0x135348, SphereTriangle, SphereSquare (the whole window, all of RAM)
     long g_wallFramesChecked[3] = {};   // C5 W2: 0x12FC20, 0x1311A0, 0x1321D8 (own frame, all of RAM)
+    // Cloth K1 (Dec 1): the fused helpers' own frames (the C4 rule: own frame vs the recompiled, all of RAM vs the
+    // recompiled with its callees' checked natives); index = clothFrame()'s
+    long g_clothFramesChecked[8] = {};
+    int clothFrame(uint32_t address, uint32_t &size)
+    {
+        static const uint32_t at[][2] = {{0x15AF30u, 0xE0u}, {0x107C68u, 0xD0u}, {0x107360u, 0x190u}, {0x106218u, 0x150u}, {0x1067B8u, 0x160u}, {0x106BF8u, 0x190u}};
+        for (int k = 0; k < static_cast<int>(sizeof(at) / sizeof(at[0])); ++k)
+            if (at[k][0] == address)
+                return size = at[k][1], k;
+        return size = 0u, -1;
+    }
     long g_wallHits[3] = {};            // C5 W2: accepted calls that set the scroll's hit byte (a push)
     uint32_t g_wallHitBefore = 0;       // the hit byte as the setup left it
 }
@@ -310,11 +337,10 @@ void PS2Runtime::Store64(uint8_t *, R5900Context *, uint32_t, uint64_t)
     std::fprintf(stderr, "unexpected Store64 (special address)\n");
     std::abort();
 }
-void PS2Runtime::SignalException(R5900Context *, PS2Exception)
-{
-    std::fprintf(stderr, "unexpected SignalException\n");
-    std::abort();
-}
+// An integer overflow (add / addi / sub) or a trap: counted, the function carries on as the generated code does; the
+// native must have declined that call (checkNative; cloth K1: Adjust_theta's add after cvt.w.s clamps).
+int g_signalled = 0;
+void PS2Runtime::SignalException(R5900Context *, PS2Exception) { ++g_signalled; }
 void PS2Runtime::requestStop() { g_stopRequested = true; }
 // func_00150F68's `break 7` (the natives decline before it): the recompiled function's only.
 int g_breaks = 0;
@@ -450,7 +476,8 @@ namespace
                                    {0x41EDF0u, 0x40u}, // M3: func_00156550's table
                                    {0x45F000u, 0x40u}, // M5: _LIB_VERSION (0x45F024)
                                    {0x41D600u, 0x100u},  // collision C3: the solids' corner tables (0x41D630 / 0x41D640)
-                                   {0x5CAE50u, 0x1A0u}}; // C4: ChkLine's scroll D_005CAE50
+                                   {0x5CAE50u, 0x1A0u}, // C4: ChkLine's scroll D_005CAE50
+                                   {0x461600u, 0x3500u}}; // cloth K1: func_00106218's volume list (70 records)
     constexpr uint32_t usedBytes()
     {
         uint32_t total = 0;
@@ -7164,6 +7191,673 @@ namespace
         call.ctx.f[12] = d;
     }
 
+    // Rung 4 cloth K1 (Dec 1): the leaves' inputs. Adjust_theta: angles, multiples of pi and either side of them, huge
+    // (x / pi past 2^31: cvt.w.s clamps, the add overflows: a decline), +-0, denormals, wild words. capVu0Sin: angles in
+    // and past +-pi, +-0, denormals, wild (its polynomial and vsqrt at any input: the runtime's own functions).
+    void setupClothLeaves(const NativeFunction &fn, Call &call, bool wild)
+    {
+        if (fn.address != 0x1F7D48u && fn.address != 0x1F7EF0u)
+            return;
+        const uint32_t pick = static_cast<uint32_t>(g_rng() % 12u);
+        float x = angle();
+        if (pick == 0)
+            x = static_cast<float>(static_cast<int>(g_rng() % 41u) - 20) * 3.14159274f; // k pi
+        else if (pick == 1)
+            x = std::nextafter(static_cast<float>(static_cast<int>(g_rng() % 41u) - 20) * 3.14159274f,
+                               (g_rng() % 2u) ? 1e9f : -1e9f);
+        else if (pick == 2)
+            x = static_cast<float>(static_cast<int>(g_rng() % 2000001u) - 1000000) / 100.0f;
+        else if (pick == 3)
+            x = std::ldexp((g_rng() % 2u) ? 1.0f : -1.0f, 28 + static_cast<int>(g_rng() % 8u)) *
+                (1.0f + static_cast<float>(g_rng() % 1000u) / 1000.0f); // around x / pi = 2^31
+        else if (pick == 4)
+            x = (g_rng() % 2u) ? 0.0f : -0.0f;
+        else if (pick == 5)
+        {
+            const uint32_t bits = static_cast<uint32_t>(g_rng()) & 0x807FFFFFu; // a denormal (or 0)
+            std::memcpy(&x, &bits, 4);
+        }
+        else if (pick == 6 && wild)
+        {
+            const uint32_t bits = gameFloat();
+            std::memcpy(&x, &bits, 4);
+        }
+        call.ctx.f[12] = x;
+        call.dueAt = 0; // leaves: no calls, no loops
+    }
+
+    // Rung 4 cloth K1 (Dec 1): strcmp's two strings in the call's area: lengths 0-40, each start at any offset (both 16-
+    // aligned, both 8-aligned or not), the second equal, differing at one byte (either sign of the difference), shorter or
+    // longer; "pl00" against the cloth's names; sometimes a1 = a0. (A special address can't be planted: the recompiled
+    // original's Load8 aborts the harness.)
+    void setupStrcmp(const NativeFunction &fn, Call &call, bool wild, uint32_t base, uint32_t seg)
+    {
+        if (fn.address != 0x3A5678u)
+            return;
+        (void)wild;
+        const uint32_t align = static_cast<uint32_t>(g_rng() % 4u);
+        uint32_t o1 = static_cast<uint32_t>(g_rng() % 16u), o2 = static_cast<uint32_t>(g_rng() % 16u);
+        if (align == 0)
+            o1 = o2 = 0u;
+        else if (align == 1)
+            o1 = 8u * (o1 % 2u), o2 = 8u * (o2 % 2u);
+        uint32_t s1 = base + o1, s2 = base + 0x100u + o2;
+        const uint32_t len = static_cast<uint32_t>(g_rng() % 41u);
+        char a[64] = {}, b[64] = {};
+        for (uint32_t k = 0; k < len; ++k)
+            a[k] = static_cast<char>(1 + g_rng() % 255u);
+        std::memcpy(b, a, sizeof(a));
+        const uint32_t kind = static_cast<uint32_t>(g_rng() % 6u);
+        if (kind == 1 && len)
+            b[g_rng() % len] = static_cast<char>(1 + g_rng() % 255u);
+        else if (kind == 2 && len)
+            b[g_rng() % len] = 0;
+        else if (kind == 3)
+            for (uint32_t k = len; k < len + 1u + g_rng() % 12u && k < 60u; ++k)
+                b[k] = static_cast<char>(1 + g_rng() % 255u);
+        else if (kind == 4)
+        {
+            std::memcpy(a, "pl00", 5);
+            std::memcpy(b, (g_rng() % 2u) ? "pl00" : (g_rng() % 2u) ? "em18" : "pl01", 5);
+        }
+        const int fill = static_cast<int>(g_rng() & 0xFFu);
+        for (uint8_t *ram : {g_ramA, g_ramB})
+        {
+            std::memset(ram + base, fill, 0x200);
+            std::memcpy(ram + s1, a, 64);
+            std::memcpy(ram + s2, b, 64);
+        }
+        // the bytes after the strings: the same random garbage in both RAMs (the scans read past the end)
+        if (g_rng() % 8u == 0)
+            s2 = s1; // the same string
+        setGpr(call.ctx, 4, s1 | seg);
+        setGpr(call.ctx, 5, s2 | seg);
+        if (g_rng() % 4u)
+            call.dueAt = 0; // uninterrupted three times in four
+    }
+
+    // Rung 4 cloth K1 (Dec 1): func_0015AF30's direction (unit-ish, along y alone (x = z = 0, +-0 too), short, long,
+    // denormal lanes, wild words), out in the call's area (16-aligned or not, or in the frame: a decline), pos the
+    // cloth's 0x3BD880 (0, 0, 0, 1) or a point, roll an angle; the frame below sp.
+    void setupRotDir(const NativeFunction &fn, Call &call, bool wild, uint32_t base, uint32_t seg)
+    {
+        if (fn.address != 0x15AF30u)
+            return;
+        float d[3];
+        for (float &v : d)
+            v = static_cast<float>(static_cast<int>(g_rng() % 2001u) - 1000) / 1000.0f;
+        const uint32_t pick = static_cast<uint32_t>(g_rng() % 10u);
+        if (pick == 0)
+            d[0] = d[2] = (g_rng() % 2u) ? 0.0f : -0.0f;
+        else if (pick == 1)
+            d[0] = (g_rng() % 2u) ? 0.0f : -0.0f;
+        else if (pick == 2)
+            for (float &v : d)
+                v *= 1000.0f;
+        else if (pick == 3)
+        {
+            const uint32_t bits = static_cast<uint32_t>(g_rng()) & 0x807FFFFFu;
+            std::memcpy(&d[g_rng() % 3u], &bits, 4);
+        }
+        else if (pick == 4 && wild)
+            for (float &v : d)
+            {
+                const uint32_t bits = gameFloat();
+                std::memcpy(&v, &bits, 4);
+            }
+        const uint32_t dir = base + 0x40u + 4u * static_cast<uint32_t>(g_rng() % 4u);
+        uint32_t out = base + 0x100u + ((g_rng() % 4u) ? 0u : 4u * static_cast<uint32_t>(g_rng() % 4u));
+        uint32_t pos = (g_rng() % 2u) ? 0x3BD880u : base + 0x200u;
+        float p[4] = {static_cast<float>(g_rng() % 200u) / 10.0f - 10.0f, static_cast<float>(g_rng() % 200u) / 10.0f,
+                      static_cast<float>(g_rng() % 200u) / 10.0f - 10.0f, 1.0f};
+        for (uint8_t *ram : {g_ramA, g_ramB})
+        {
+            std::memcpy(ram + dir, d, 12);
+            std::memcpy(ram + base + 0x200u, p, 16);
+        }
+        uint32_t sp;
+        std::memcpy(&sp, &call.ctx.r[29], 4);
+        if (g_rng() % 40u == 0)
+            out = (sp & 0x1FFFFFFu) - 0x80u; // in the frame
+        setGpr(call.ctx, 4, out | seg);
+        setGpr(call.ctx, 5, dir | seg);
+        setGpr(call.ctx, 6, pos | (pos == 0x3BD880u ? 0u : seg));
+        call.ctx.f[12] = angle();
+        if (g_rng() % 4u)
+            call.dueAt = 0; // uninterrupted three times in four
+    }
+
+    // Rung 4 cloth K1 (Dec 1): a cloth in 0x70000-0x7FFFF (both RAMs): self (+0x278 the parts table, +0x2B4 its count),
+    // work (+0 the node count, +4 the id list, +0x54 the per-node object table or 0, the rest the step's fields), the
+    // parts' objects (+0x80 a matrix), the model's nodes (0xA0 each). Counts 0-40 (sometimes past 255: a decline), ids in
+    // and past the parts' count (object 0: its matrix read at 0x80), repeated ids, the model 16-aligned or not, a table
+    // entry pointing into the nodes (a write over a later read: a decline). Returns the work block.
+    struct ClothFixture
+    {
+        uint32_t self, work, model, list, table, count;
+    };
+    ClothFixture setupClothFixture(bool wild)
+    {
+        ClothFixture c{};
+        const uint32_t area = 0x70000u;
+        std::memset(g_ramA + area, 0, 0x10000);
+        c.self = area + 0xE000u;
+        c.work = area + 0xE800u;
+        c.list = area + 0xC000u;
+        c.model = area + 16u * static_cast<uint32_t>(g_rng() % 16u) + ((g_rng() % 16u) ? 0u : 4u);
+        const uint32_t pick = static_cast<uint32_t>(g_rng() % 20u);
+        c.count = pick == 0 ? 0u : pick == 1 ? 300u : 1u + static_cast<uint32_t>(g_rng() % 40u);
+        const uint32_t parts = 1u + static_cast<uint32_t>(g_rng() % 48u);
+        const uint32_t ids = std::min(c.count, 64u);
+        for (uint32_t i = 0; i < ids; ++i)
+            g_ramA[c.list + i] = static_cast<uint8_t>((g_rng() % 8u) ? g_rng() % std::max(1u, std::min(parts + 4u, 60u)) : g_rng() % 4u);
+        // the nodes (up to 64, 0xA0 each from the model), their floats
+        fillFloats(g_ramA, c.model & ~3u, 64 * 0xA0 / 4, wild);
+        // the parts' objects at 0x7D000 + 0x100 k, matrices at +0x80
+        const uint32_t objects = area + 0xD000u - 0x3000u; // 0x7A000
+        for (uint32_t k = 0; k < 48u; ++k)
+            fillFloats(g_ramA, objects + 0x100u * k + 0x80u, 16, wild);
+        const uint32_t partsTable = area + 0xF000u;
+        for (uint32_t k = 0; k < 64u; ++k)
+        {
+            uint32_t obj = objects + 0x100u * (k % 48u);
+            if (g_rng() % 200u == 0)
+                obj = c.model + 0xA0u * (g_rng() % 8u); // a matrix in the nodes: a write over a later read
+            std::memcpy(g_ramA + partsTable + 4u * k, &obj, 4);
+        }
+        g_ramA[c.self + 0x2B4u] = static_cast<uint8_t>(parts);
+        std::memcpy(g_ramA + c.self + 0x278u, &partsTable, 4);
+        c.table = (g_rng() % 2u) ? partsTable : 0u;
+        std::memcpy(g_ramA + c.work, &c.count, 4);
+        std::memcpy(g_ramA + c.work + 4u, &c.list, 4);
+        std::memcpy(g_ramA + c.work + 0x54u, &c.table, 4);
+        std::memcpy(g_ramB + area, g_ramA + area, 0x10000);
+        std::memcpy(g_ramB + 0x80u, g_ramA + 0x80u, 64);
+        return c;
+    }
+    void setupNodePose(const NativeFunction &fn, Call &call, bool wild)
+    {
+        if (fn.address != 0x107C68u)
+            return;
+        const ClothFixture c = setupClothFixture(wild);
+        setGpr(call.ctx, 4, c.self);
+        setGpr(call.ctx, 5, c.work);
+        setGpr(call.ctx, 6, c.model);
+        if (g_rng() % 4u)
+            call.dueAt = 0;
+    }
+
+    // Rung 4 cloth K1 (Dec 1): KM_CLOTH=<file>, a sandbox pool of the cases' cloths (never committed; cloth_pool.py):
+    // 'CLTL' u32 count + the volume list's 0xC0-byte records as the game left them (0x461608); 'CLTC' u32 bound, f32 scale,
+    // bound x (the part object's +0x80 matrix, *(its +0xF0)), u32 descs + 0x30 each, u32 nodes + (u32 parent index, the
+    // node's +0x40 quadword) each. The cloth setups use it three times in four when it is given.
+    // The cloth decline probe's ledger (Dec 1): what a cloth setup planted (bit 1 a null-free list past the cap, 2 an
+    // input in the frame or over a later read, 4 wild words) and whether it used KM_CLOTH's real data; a declined call on
+    // real data with nothing planted (and vf0 whole) is unexplained: tallied by g_clothProbeLine (the line the sandbox's
+    // probe copy of cloth.cpp records; 0 otherwise) and printed.
+    uint32_t g_clothPlants = 0;
+    bool g_clothReal = false;
+    long g_clothUnexplained = 0, g_clothRealSetups = 0;
+    std::map<int, long> g_clothProbeTally;
+    struct PoolCloth
+    {
+        uint32_t bound = 0;
+        float scale = 1.0f;
+        std::vector<uint8_t> parts, descs; // bound x 80, descs x 0x30
+        std::vector<uint32_t> parent;
+        std::vector<std::array<float, 4>> pos;
+    };
+    struct ClothPool
+    {
+        std::vector<std::vector<uint8_t>> lists;
+        std::vector<PoolCloth> cloths;
+    };
+    const ClothPool &clothPool()
+    {
+        static const ClothPool pool = [] {
+            ClothPool out;
+            const char *path = std::getenv("KM_CLOTH");
+            std::FILE *f = path ? std::fopen(path, "rb") : nullptr;
+            if (!f)
+                return out;
+            char tag[4];
+            auto u = [f]() {
+                uint32_t v = 0;
+                if (std::fread(&v, 4, 1, f) != 1)
+                    v = 0;
+                return v;
+            };
+            while (std::fread(tag, 1, 4, f) == 4)
+            {
+                if (std::memcmp(tag, "CLTL", 4) == 0)
+                {
+                    std::vector<uint8_t> b(0xC0u * u());
+                    if (std::fread(b.data(), 1, b.size(), f) != b.size())
+                        break;
+                    out.lists.push_back(std::move(b));
+                    continue;
+                }
+                if (std::memcmp(tag, "CLTC", 4) != 0)
+                    break;
+                PoolCloth c;
+                c.bound = u();
+                const uint32_t sb = u();
+                std::memcpy(&c.scale, &sb, 4);
+                c.parts.resize(80u * c.bound);
+                if (std::fread(c.parts.data(), 1, c.parts.size(), f) != c.parts.size())
+                    break;
+                c.descs.resize(0x30u * u());
+                if (std::fread(c.descs.data(), 1, c.descs.size(), f) != c.descs.size())
+                    break;
+                const uint32_t nn = u();
+                for (uint32_t k = 0; k < nn; ++k)
+                {
+                    c.parent.push_back(u());
+                    std::array<float, 4> q{};
+                    if (std::fread(q.data(), 4, 4, f) != 4)
+                        break;
+                    c.pos.push_back(q);
+                }
+                out.cloths.push_back(std::move(c));
+            }
+            std::fclose(f);
+            std::printf("KM_CLOTH: %zu lists, %zu cloths\n", out.lists.size(), out.cloths.size());
+            return out;
+        }();
+        return pool;
+    }
+    // A real link (a node and its parent) and a real list, the link moved next to one of the list's spheres (its own
+    // length and direction kept): the records written at `vols` (8 mod 16, as the game's), the list's header at listAt.
+    bool realLink(float a[3], float b[3], uint32_t vols, uint32_t listAt, uint32_t seg)
+    {
+        const ClothPool &pool = clothPool();
+        if (pool.lists.empty() || pool.cloths.empty() || g_rng() % 4u == 0u)
+            return false;
+        const std::vector<uint8_t> &L = pool.lists[g_rng() % pool.lists.size()];
+        const PoolCloth &c = pool.cloths[g_rng() % pool.cloths.size()];
+        std::vector<uint32_t> linked;
+        for (uint32_t k = 0; k < c.parent.size(); ++k)
+            if (c.parent[k] < c.pos.size())
+                linked.push_back(k);
+        if (linked.empty())
+            return false;
+        const uint32_t k = linked[g_rng() % linked.size()];
+        const uint32_t count = static_cast<uint32_t>(L.size() / 0xC0u);
+        float centre[3], r;
+        const uint32_t pick = static_cast<uint32_t>(g_rng() % count);
+        std::memcpy(centre, L.data() + 0xC0u * pick + 0x90u, 12);
+        std::memcpy(&r, L.data() + 0xC0u * pick + 0xB0u, 4);
+        const auto &P = c.pos[k], &Q = c.pos[c.parent[k]];
+        const float t = static_cast<float>(g_rng() % 1001u) / 1000.0f;
+        for (int q = 0; q < 3; ++q)
+        {
+            const float mid = Q[q] + (P[q] - Q[q]) * t; // the point of the link put near the sphere
+            const float off = centre[q] + r * (static_cast<float>(g_rng() % 2001u) / 1000.0f - 1.0f) - mid;
+            a[q] = Q[q] + off; // a = the parent's end (n_l / q), b = the node's (n / p)
+            b[q] = P[q] + off;
+        }
+        std::memcpy(g_ramA + vols, L.data(), L.size());
+        const uint32_t first = vols | seg;
+        std::memcpy(g_ramA + listAt, &count, 4);
+        std::memcpy(g_ramA + listAt + 4u, &first, 4);
+        g_clothReal = true;
+        ++g_clothRealSetups;
+        g_clothPlants &= ~1u; // the list's count is the real one
+        return true;
+    }
+
+    // Rung 4 cloth K1 (Dec 1): func_00107360's link (n_l = A, n = B: two nodes' +0x40 in 0x70000-0x7FFFF, the same node,
+    // overlapping by a word, or in the frame: a decline) against a volume list (+0 count, +4 the 0xC0-byte records at
+    // 0x74000 + 0 / 4 / 8 / 12): spheres (+0x90 centre, +0xB0 radius) near the segment, on it (a zero push: y = 1.0),
+    // at an end; capsules (+0x50 to the volume's frame, +0x10 back, +0xB0 radius, +0xB4 height: rotations about y with
+    // a translation, or any floats). Links of length 0 (the early return), along y alone, denormal-short; a null list,
+    // count 0, past the cap (a decline; a negative count loops 2^32 times in the original: not set); wild floats.
+    void setupSegment(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
+    {
+        if (fn.address != 0x107360u)
+            return;
+        g_clothPlants = wild ? 4u : 0u, g_clothReal = false;
+        const uint32_t area = 0x70000u, model = area + 0x100u, listAt = area + 0xC000u;
+        const uint32_t vols = area + 0x4000u + 4u * static_cast<uint32_t>(g_rng() % 4u);
+        std::memset(g_ramA + area, 0, 0x10000);
+        fillFloats(g_ramA, model, 32 * 0xA0 / 4, wild);
+        auto rnd = [](float lo, float hi) { return lo + (hi - lo) * static_cast<float>(g_rng() % 1000001u) / 1000000.0f; };
+        auto put = [](uint32_t at, float f) { std::memcpy(g_ramA + at, &f, 4); };
+        const uint32_t i = static_cast<uint32_t>(g_rng() % 32u), j = static_cast<uint32_t>(g_rng() % 32u);
+        uint32_t nl = model + 0xA0u * i + 0x40u, n = model + 0xA0u * j + 0x40u;
+        const uint32_t alias = static_cast<uint32_t>(g_rng() % 24u);
+        if (alias == 0)
+            n = nl;
+        else if (alias == 1)
+            n = nl + 4u;
+        else if (alias == 2)
+            nl = n + 4u;
+        float a[3], b[3];
+        for (float &v : a)
+            v = rnd(-2.0f, 2.0f);
+        const uint32_t shape = static_cast<uint32_t>(g_rng() % 12u);
+        for (int k = 0; k < 3; ++k)
+            b[k] = a[k] + rnd(-1.0f, 1.0f);
+        if (shape == 0)
+            std::memcpy(b, a, 12); // zero length
+        else if (shape == 1)
+            b[0] = a[0], b[2] = a[2]; // along y alone
+        else if (shape == 2)
+        {
+            const uint32_t bits = static_cast<uint32_t>(g_rng() & 0x807FFFFFu); // a denormal step
+            float d;
+            std::memcpy(&d, &bits, 4);
+            std::memcpy(b, a, 12);
+            const uint32_t q = static_cast<uint32_t>(g_rng() % 3u);
+            a[q] = 0.0f, b[q] = d;
+        }
+        if (!wild || g_rng() % 4u)
+            for (int k = 0; k < 3; ++k)
+                put(nl + 4u * k, a[k]), put(n + 4u * k, b[k]);
+        if (alias == 1 || alias == 2)
+            for (int k = 0; k < 3; ++k) // the overlap: n_l's words as written, n's over them where they meet
+                put(nl + 4u * k, a[k]), put(n + 4u * k, b[k]);
+        const uint32_t cpick = static_cast<uint32_t>(g_rng() % 30u);
+        int32_t count = cpick == 0 ? 0 : cpick == 1 ? 300 : 1 + static_cast<int32_t>(g_rng() % 8u);
+        for (int32_t k = 0; k < std::min(count, 8); ++k)
+        {
+            const uint32_t v = vols + 0xC0u * static_cast<uint32_t>(k);
+            fillFloats(g_ramA, v, 0xC0 / 4, wild);
+            const float t = rnd(-0.3f, 1.3f);
+            float p[3];
+            for (int q = 0; q < 3; ++q)
+                p[q] = a[q] + (b[q] - a[q]) * t;
+            const float r = rnd(0.05f, 1.5f);
+            const uint32_t kind = static_cast<uint32_t>(g_rng() % 2u);
+            const uint32_t type = kind == 0 ? 0u : (g_rng() % 4u) ? 1u : static_cast<uint32_t>(g_rng());
+            std::memcpy(g_ramA + v, &type, 4);
+            if (kind == 0)
+            {
+                const uint32_t where = static_cast<uint32_t>(g_rng() % 8u);
+                for (int q = 0; q < 3; ++q)
+                    put(v + 0x90u + 4u * q, where == 0 ? p[q] : where == 1 ? a[q] : p[q] + rnd(-r, r));
+                put(v + 0xB0u, r);
+                continue;
+            }
+            put(v + 0xB0u, r);
+            put(v + 0xB4u, rnd(-0.2f, 2.5f));
+            if (wild && g_rng() % 4u == 0)
+                continue; // the matrices as filled
+            const float th = rnd(-3.2f, 3.2f), c = std::cos(th), sn = std::sin(th);
+            float T[3];
+            for (int q = 0; q < 3; ++q)
+                T[q] = p[q] + rnd(-r, r);
+            T[1] = p[1] - rnd(-0.3f, 2.0f);
+            const float world[16] = {c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, T[0], T[1], T[2], 1};
+            const float lx = -(c * T[0] - sn * T[2]), lz = -(sn * T[0] + c * T[2]);
+            const float local[16] = {c, 0, sn, 0, 0, 1, 0, 0, -sn, 0, c, 0, lx, -T[1], lz, 1};
+            std::memcpy(g_ramA + ((v + 0x10u) & ~0xFu), world, 64);
+            std::memcpy(g_ramA + ((v + 0x50u) & ~0xFu), local, 64);
+            std::memcpy(g_ramA + v, &type, 4); // (the matrix at & ~0xF may start before +0x10: the type kept)
+            put(v + 0xB0u, r);
+        }
+        uint32_t list = listAt | seg, first = vols | seg;
+        std::memcpy(g_ramA + listAt, &count, 4);
+        std::memcpy(g_ramA + listAt + 4u, &first, 4);
+        if (g_rng() % 30u == 0)
+            list = 0u;
+        if (count > 255)
+            g_clothPlants |= 1u;
+        {
+            float ra[3], rb[3];
+            if (realLink(ra, rb, area + 0x4008u, listAt, seg))
+            {
+                for (int k = 0; k < 3; ++k) // n_l's words, then n's over them where they meet
+                    put(nl + 4u * k, ra[k]), put(n + 4u * k, rb[k]);
+            }
+        }
+        std::memcpy(g_ramB + area, g_ramA + area, 0x10000);
+        uint32_t sp;
+        std::memcpy(&sp, &call.ctx.r[29], 4);
+        if (g_rng() % 50u == 0)
+            n = (sp & 0x1FFFFFFu) - 0x190u + 0x40u, g_clothPlants |= 2u; // in the frame
+        setGpr(call.ctx, 4, n | seg);
+        setGpr(call.ctx, 5, nl | seg);
+        setGpr(call.ctx, 6, list);
+        if (g_rng() % 4u)
+            call.dueAt = 0;
+    }
+
+    // Rung 4 cloth K1 (Dec 1): func_00106218's description entries (0x30 each at 0x7C000: u16 type 0 / 1 (sometimes 2+:
+    // a sphere), part bytes below and past self +0x2B4, blend t, radius, the ends' quadwords at +0x10 / +0x20) over
+    // self (0x7E000: +0x278 the parts table, +0x2B4 its count, +0x114 the scale) and the parts' objects (+0x80 rigid
+    // matrices, or any floats); the list 0x461600's records hold stale floats. Ends equal (zero axes: the unit inverse),
+    // |dx| = |dz|, along y; desc / count / self 0 (v0 = 0); counts past 64 (a decline), a desc in the list (a decline).
+    void setupVolumes(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
+    {
+        if (fn.address != 0x106218u)
+            return;
+        g_clothPlants = wild ? 4u : 0u, g_clothReal = false;
+        const uint32_t area = 0x70000u, self = area + 0xE000u, descAt = area + 0xC000u, partsAt = area + 0xF000u,
+                       objects = area + 0x1000u;
+        std::memset(g_ramA + area, 0, 0x10000);
+        auto rnd = [](float lo, float hi) { return lo + (hi - lo) * static_cast<float>(g_rng() % 1000001u) / 1000000.0f; };
+        auto put = [](uint32_t at, float f) { std::memcpy(g_ramA + at, &f, 4); };
+        const uint32_t bound = 1u + static_cast<uint32_t>(g_rng() % 40u);
+        g_ramA[self + 0x2B4u] = static_cast<uint8_t>(bound);
+        std::memcpy(g_ramA + self + 0x278u, &partsAt, 4);
+        put(self + 0x114u, (g_rng() % 4u) ? 1.0f : rnd(0.5f, 2.0f));
+        for (uint32_t k = 0; k < 48u; ++k)
+        {
+            const uint32_t obj = objects + 0x100u * k;
+            std::memcpy(g_ramA + partsAt + 4u * k, &obj, 4);
+            if (wild && g_rng() % 4u == 0)
+            {
+                fillFloats(g_ramA, obj + 0x80u, 16, wild);
+                continue;
+            }
+            const float th = rnd(-3.2f, 3.2f), c = std::cos(th), sn = std::sin(th);
+            const float m[16] = {c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, rnd(-3, 3), rnd(-1, 2), rnd(-3, 3), 1};
+            std::memcpy(g_ramA + obj + 0x80u, m, 64);
+        }
+        fillFloats(g_ramA, 0x80u, 16, wild); // object 0's matrix (a part past the bound)
+        const uint32_t cpick = static_cast<uint32_t>(g_rng() % 30u);
+        uint32_t count = cpick == 0 ? 0u : cpick == 1 ? 65u + static_cast<uint32_t>(g_rng() % 5u) : 1u + static_cast<uint32_t>(g_rng() % 10u);
+        for (uint32_t k = 0; k < std::min(count, 70u); ++k)
+        {
+            const uint32_t d = descAt + 0x30u * k;
+            fillFloats(g_ramA, d, 12, wild);
+            const uint32_t tp = static_cast<uint32_t>(g_rng() % 10u);
+            const uint16_t type = tp < 4 ? 0 : tp < 9 ? 1 : static_cast<uint16_t>(2 + g_rng() % 300u);
+            std::memcpy(g_ramA + d, &type, 2);
+            for (int e2 = 0; e2 < 2; ++e2)
+                g_ramA[d + 2u + e2] = static_cast<uint8_t>((g_rng() % 8u) ? g_rng() % bound : g_rng() % 256u);
+            if (!wild || g_rng() % 4u)
+            {
+                put(d + 4u, rnd(-0.2f, 1.2f));
+                put(d + 8u, rnd(0.02f, 1.0f));
+                float a[4] = {rnd(-0.5f, 0.5f), rnd(-0.5f, 0.5f), rnd(-0.5f, 0.5f), 1.0f}, b[4];
+                std::memcpy(b, a, 16);
+                const uint32_t shape = static_cast<uint32_t>(g_rng() % 8u);
+                if (shape == 0)
+                    ; // equal ends (in the part's frame: the world ends differ when the parts do)
+                else if (shape == 1)
+                    b[1] += rnd(0.1f, 1.0f); // along y
+                else if (shape == 2)
+                    b[0] += 0.5f, b[2] += 0.5f; // |dx| = |dz| when the parts' rotations match
+                else
+                    for (int q = 0; q < 3; ++q)
+                        b[q] += rnd(-1.0f, 1.0f);
+                if (shape == 0 && g_rng() % 2u)
+                    g_ramA[d + 3u] = g_ramA[d + 2u]; // the same part: a zero-length capsule
+                std::memcpy(g_ramA + d + 0x10u, a, 16);
+                std::memcpy(g_ramA + d + 0x20u, b, 16);
+            }
+        }
+        bool real = false;
+        {
+            const ClothPool &pool = clothPool();
+            std::vector<const PoolCloth *> withDescs;
+            for (const PoolCloth &c : pool.cloths)
+                if (!c.descs.empty())
+                    withDescs.push_back(&c);
+            if (!withDescs.empty() && g_rng() % 4u)
+            {
+                const PoolCloth &c = *withDescs[g_rng() % withDescs.size()];
+                real = true;
+                g_clothReal = true;
+                ++g_clothRealSetups;
+                g_ramA[self + 0x2B4u] = static_cast<uint8_t>(c.bound);
+                std::memcpy(g_ramA + self + 0x114u, &c.scale, 4);
+                for (uint32_t k = 0; k < c.bound && k < 64u; ++k)
+                {
+                    const uint32_t obj = objects + 0x100u * k;
+                    std::memcpy(g_ramA + partsAt + 4u * k, &obj, 4);
+                    std::memcpy(g_ramA + obj + 0x80u, c.parts.data() + 80u * k, 64);
+                }
+                count = static_cast<uint32_t>(c.descs.size() / 0x30u);
+                std::memcpy(g_ramA + descAt, c.descs.data(), c.descs.size());
+            }
+        }
+        fillFloats(g_ramA, 0x461600u, 0x3500 / 4, wild); // stale records
+        if (real && !clothPool().lists.empty())
+        {
+            const std::vector<uint8_t> &L = clothPool().lists[g_rng() % clothPool().lists.size()];
+            std::memcpy(g_ramA + 0x461608u, L.data(), L.size()); // the game's own stale records
+        }
+        std::memcpy(g_ramB + 0x461600u, g_ramA + 0x461600u, 0x3500);
+        std::memcpy(g_ramB + 0x80u, g_ramA + 0x80u, 64);
+        std::memcpy(g_ramB + area, g_ramA + area, 0x10000);
+        uint32_t desc = descAt | seg, selfArg = self | seg;
+        const uint32_t pick = static_cast<uint32_t>(g_rng() % 40u);
+        if (pick == 0)
+            desc = 0u;
+        else if (pick == 1)
+            selfArg = 0u;
+        else if (pick == 2)
+        {
+            desc = 0x461600u + 0x40u, g_clothPlants |= 2u; // in the list: a decline (the original reads its own records)
+            std::memcpy(g_ramB + 0x461600u, g_ramA + 0x461600u, 0x3500);
+        }
+        setGpr(call.ctx, 4, selfArg);
+        setGpr(call.ctx, 5, desc);
+        if (count > 64u)
+            g_clothPlants |= 1u;
+        setGpr(call.ctx, 6, count);
+        if (g_rng() % 4u)
+            call.dueAt = 0;
+    }
+
+    // Rung 4 cloth K1 (Dec 1): func_001067B8's p / q (nodes' +0x40 in 0x70000-0x7FFFF; p moved, q read) against a volume
+    // list (0x7C000: count, the 0xC0 records at 0x74000 + 0 / 4 / 8 / 12, only +0x90 centre / +0xB0 radius read): centres
+    // around p with radii that hold it or not, the centre on the link's line (the acos near 0 or pi: the push), at q (d =
+    // 0: a zero divisor), p = q (L = 0); the tables 0x15AF30 reads (the atan table, the unit rows 0x3C3C40, (0, 0, 0, 1) at
+    // 0x3BD880); a null list, count 0, past the cap (a decline), p over a record (a decline); wild floats.
+    // func_00106BF8 (the other bend helper) takes the same inputs: its records' type +0 is set (0 three times in four: only
+    // type 0 is read further), centres also at the link's middle with small radii (the tangent case: a decline), on the line beyond p
+    // with the surface just past p (the acos near 0: the push).
+    void setupBend(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
+    {
+        if (fn.address != 0x1067B8u && fn.address != 0x106BF8u)
+            return;
+        const bool second = fn.address == 0x106BF8u;
+        g_clothPlants = wild ? 4u : 0u, g_clothReal = false;
+        const uint32_t area = 0x70000u, model = area + 0x100u, listAt = area + 0xC000u;
+        const uint32_t vols = area + 0x4000u + 4u * static_cast<uint32_t>(g_rng() % 4u);
+        std::memset(g_ramA + area, 0, 0x10000);
+        fillFloats(g_ramA, model, 32 * 0xA0 / 4, wild);
+        auto rnd = [](float lo, float hi) { return lo + (hi - lo) * static_cast<float>(g_rng() % 1000001u) / 1000000.0f; };
+        auto put = [](uint32_t at, float f) { std::memcpy(g_ramA + at, &f, 4); };
+        const uint32_t i = static_cast<uint32_t>(g_rng() % 32u);
+        uint32_t j = static_cast<uint32_t>(g_rng() % 32u);
+        if (j == i)
+            j = (j + 1u) % 32u;
+        uint32_t p = model + 0xA0u * i + 0x40u, q = model + 0xA0u * j + 0x40u;
+        float qv[3], pv[3];
+        for (float &v : qv)
+            v = rnd(-2.0f, 2.0f);
+        const float L = (g_rng() % 16u) ? rnd(0.05f, 1.0f) : 0.0f;
+        float dir[3] = {rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)};
+        const float n = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]) + 1e-6f;
+        for (int k = 0; k < 3; ++k)
+            pv[k] = qv[k] + dir[k] / n * L;
+        if (!wild || g_rng() % 4u)
+            for (int k = 0; k < 3; ++k)
+                put(p + 4u * k, pv[k]), put(q + 4u * k, qv[k]), put(q + 12u, 1.0f);
+        const uint32_t cpick = static_cast<uint32_t>(g_rng() % 30u);
+        const uint32_t count = cpick == 0 ? 0u : cpick == 1 ? 65u : 1u + static_cast<uint32_t>(g_rng() % 6u);
+        for (uint32_t k = 0; k < std::min(count, 65u); ++k)
+        {
+            const uint32_t v = vols + 0xC0u * k;
+            fillFloats(g_ramA, v, 0xC0 / 4, wild);
+            const uint32_t where = static_cast<uint32_t>(g_rng() % 10u);
+            const float r = rnd(0.05f, 1.2f);
+            float c[3];
+            for (int q2 = 0; q2 < 3; ++q2)
+                c[q2] = pv[q2] + rnd(-r, r);
+            if (second)
+            {
+                const uint32_t type = (g_rng() % 4u) ? 0u : 1u + static_cast<uint32_t>(g_rng() % 3u);
+                std::memcpy(g_ramA + v, &type, 4);
+            }
+            float rr = r;
+            if (second && where == 2)
+                for (int q2 = 0; q2 < 3; ++q2) // the link's middle, a small radius
+                    c[q2] = (qv[q2] + pv[q2]) * 0.5f + rnd(-0.05f, 0.05f);
+            if (second && where == 3)
+            {
+                // on the line beyond p, its surface just past p: the acos near 0 (the push)
+                const float kk = rnd(1.05f, 1.2f);
+                float d2 = 0;
+                for (int q2 = 0; q2 < 3; ++q2)
+                    c[q2] = qv[q2] + (pv[q2] - qv[q2]) * kk, d2 += (c[q2] - pv[q2]) * (c[q2] - pv[q2]);
+                rr = std::sqrt(d2) + 1e-5f;
+            }
+            if (where == 0)
+                std::memcpy(c, qv, 12); // at q
+            else if (where == 1)
+                for (int q2 = 0; q2 < 3; ++q2) // on the line beyond p (the angle ~0 or ~pi)
+                    c[q2] = qv[q2] + (pv[q2] - qv[q2]) * 1.3f;
+            if (!wild || g_rng() % 4u)
+            {
+                for (int q2 = 0; q2 < 3; ++q2)
+                    put(v + 0x90u + 4u * q2, c[q2]);
+                put(v + 0xB0u, rr);
+            }
+        }
+        std::memcpy(g_ramA + listAt, &count, 4);
+        const uint32_t first = vols | seg;
+        std::memcpy(g_ramA + listAt + 4u, &first, 4);
+        {
+            float ra[3], rb[3];
+            if (realLink(ra, rb, area + 0x4008u, listAt, seg))
+            {
+                for (int k = 0; k < 3; ++k)
+                    put(q + 4u * k, ra[k]), put(p + 4u * k, rb[k]);
+                put(q + 12u, 1.0f);
+            }
+        }
+        std::memcpy(g_ramB + area, g_ramA + area, 0x10000);
+        setBlendTables(false);
+        const float unit[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, pos[4] = {0, 0, 0, 1};
+        auto floatBitsOf = [](float f) {
+            uint32_t b;
+            std::memcpy(&b, &f, 4);
+            return b;
+        };
+        for (int k = 0; k < 16; ++k)
+            setU32(0x3C3C40u + 4u * k, floatBitsOf(unit[k]));
+        for (int k = 0; k < 4; ++k)
+            setU32(0x3BD880u + 4u * k, floatBitsOf(pos[k]));
+        uint32_t list = listAt | seg;
+        if (g_rng() % 30u == 0)
+            list = 0u;
+        if (count > 64u && !g_clothReal)
+            g_clothPlants |= 1u;
+        if (g_rng() % 40u == 0)
+            p = vols + 0x90u, g_clothPlants |= 2u; // over a record's centre: a decline
+        setGpr(call.ctx, 4, p | seg);
+        setGpr(call.ctx, 5, q | seg);
+        setGpr(call.ctx, 6, list);
+        if (g_rng() % 4u)
+            call.dueAt = 0;
+    }
+
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
         randomContext(call.ctx);
@@ -7207,6 +7901,13 @@ namespace
         setupSphere(fn, call, wild, base, seg);
         setupVuLeaves(fn, call, wild, base, seg);
         setupWall(fn, call, wild, base, seg);
+        setupClothLeaves(fn, call, wild);
+        setupStrcmp(fn, call, wild, base, seg);
+        setupRotDir(fn, call, wild, base, seg);
+        setupNodePose(fn, call, wild);
+        setupSegment(fn, call, wild, seg);
+        setupVolumes(fn, call, wild, seg);
+        setupBend(fn, call, wild, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -7375,12 +8076,20 @@ namespace
                     recordedRan = kamite::native::runNative(fn, fn.runShadow, env, ctx);
                 });
             }
+            g_signalled = 0;
             const Outcome original = runFrom(call, [&](R5900Context *ctx) { recompiled(g_ramA, ctx, g_rt); });
+            const int signalled = g_signalled;
             bool accepted = false;
             const Outcome native = runFrom(call, [&](R5900Context *ctx) {
                 kamite::native::RealEnv env{g_ramB, g_rt};
                 accepted = kamite::native::runNative(fn, fn.runReal, env, ctx);
             });
+            if (signalled != 0 && accepted)
+            {
+                char text[160];
+                std::snprintf(text, sizeof(text), "%s call %d: the original raised an exception, the native ran", fn.name, i);
+                fail(text);
+            }
             // KM_CHK_FRAME (C4, Nov 29): an accepted ChkLine leaves its frame [sp - 0x180, sp) as the original
             // did; F - 0x10 (the thunk's ra) only counted apart (the recompiled 0x12ED60's frame reaches it here, not live,
             // where C3's 0x12ED60 is native and writes no frame)
@@ -7423,9 +8132,12 @@ namespace
             // C5 W2 (Dec 1): 0x12FC20 / 0x1311A0 / 0x1321D8 the same way, their own frames (below them gridRange's and
             // the clears' natives write none in play: RAM D shows the rest)
             const int wall = fn.address == 0x12FC20u ? 0 : fn.address == 0x1311A0u ? 1 : fn.address == 0x1321D8u ? 2 : -1;
+            uint32_t clothSize;
+            const int cloth = clothFrame(fn.address, clothSize);
             const uint32_t frameSize = fn.address == kIkAt ? 0x1B0u : fn.address == kFloorAt ? 0x170u
                                        : sphere >= 0 ? (sphere == 0 ? 0x1A0u : sphere == 1 ? 0x230u : 0x240u)
-                                       : wall >= 0   ? (wall == 0 ? 0x1E0u : wall == 1 ? 0x180u : 0xF0u) : 0u;
+                                       : wall >= 0   ? (wall == 0 ? 0x1E0u : wall == 1 ? 0x180u : 0xF0u)
+                                       : cloth >= 0  ? clothSize : 0u;
             if (accepted && frameSize && !(call.dueAt != 0 && original.checkpointCalls == call.dueAt))
             {
                 uint32_t sp;
@@ -7439,6 +8151,7 @@ namespace
                     fail(fn.address == kIkAt ? "IK_InverseKinematics' frame differs from the original's"
                          : sphere >= 0       ? "a sphere leaf's frames differ from the original's"
                          : wall >= 0         ? "a W2 function's frame differs from the original's"
+                         : cloth >= 0        ? "a cloth native's frame differs from the original's"
                                              : "func_001329C0's frame differs from the original's");
                 restoreRam(g_ramD, before);
                 Call plain = call;
@@ -7461,9 +8174,11 @@ namespace
                     fail(fn.address == kIkAt ? "IK_InverseKinematics' RAM differs from the recompiled one's with native callees"
                          : sphere >= 0       ? "a sphere leaf's RAM differs from the recompiled one's with native callees"
                          : wall >= 0         ? "a W2 function's RAM differs from the recompiled one's with native callees"
+                         : cloth >= 0        ? "a cloth native's RAM differs from the recompiled one's with native callees"
                                              : "func_001329C0's RAM differs from the recompiled one's with native callees");
                 ++(fn.address == kIkAt ? g_ikFramesChecked : sphere >= 0 ? g_sphereFramesChecked[sphere]
-                                       : wall >= 0 ? g_wallFramesChecked[wall] : g_floorFramesChecked);
+                                       : wall >= 0 ? g_wallFramesChecked[wall] : cloth >= 0 ? g_clothFramesChecked[cloth]
+                                       : g_floorFramesChecked);
             }
             if (accepted && wall >= 0) // the coverage: calls that ended with the hit byte set (a push happened in it or before)
             {
@@ -7499,6 +8214,8 @@ namespace
                         inside |= at - (range.address & PS2_RAM_MASK) < range.size;
                     if (!inside)
                     {
+                        if (std::getenv("KM_DIFF") && g_failures <= 3)
+                            std::printf("    at %08X (sp %08X)\n", at, static_cast<uint32_t>(_mm_cvtsi128_si32(call.ctx.r[29])));
                         fail("the original wrote outside the footprint");
                         break;
                     }
@@ -7539,6 +8256,18 @@ namespace
                 }
                 if (!wild)
                     ++declinedOrdinary;
+                {
+                    uint32_t frameSize;
+                    if (clothFrame(fn.address, frameSize) >= 2 && g_clothReal && g_clothPlants == 0u &&
+                        [&] {
+                            const uint32_t want[4] = {0u, 0u, 0u, 0x3F800000u};
+                            return std::memcmp(&call.ctx.vu0_vf[0], want, 16) == 0;
+                        }())
+                    {
+                        ++g_clothUnexplained;
+                        ++g_clothProbeTally[g_clothProbeLine];
+                    }
+                }
                 copyRam(g_ramB, g_ramA); // back in step
                 continue;
             }
@@ -7599,6 +8328,21 @@ namespace
                 if (fn.address == (k == 0 ? 0x12FC20u : k == 1 ? 0x1311A0u : 0x1321D8u))
                     std::printf("%-20s   frames compared (own vs the recompiled, all RAM vs the recompiled with native callees) "
                                 "%ld; pushes (the hit byte 0 -> 1) %ld\n", "", g_wallFramesChecked[k], g_wallHits[k]);
+            {
+                uint32_t size;
+                const int k = clothFrame(fn.address, size);
+                if (k >= 0)
+                    std::printf("%-20s   frames compared (own vs the recompiled, all RAM vs the recompiled with native callees) "
+                                "%ld\n", "", g_clothFramesChecked[k]);
+                if (k >= 2 && g_clothRealSetups)
+                {
+                    std::printf("%-20s   KM_CLOTH: %ld setups on real data, %ld declined with nothing planted (lines: the probe build)\n", "",
+                                g_clothRealSetups, g_clothUnexplained);
+                    for (const auto &t : g_clothProbeTally)
+                        std::printf("%-20s     probe line %d: %ld\n", "", t.first, t.second);
+                }
+                g_clothRealSetups = 0, g_clothUnexplained = 0, g_clothProbeTally.clear();
+            }
             if (std::getenv("KM_CHK_FRAME"))
                 std::printf("%-20s   frames compared (KM_CHK_FRAME) %ld; F - 0x10 same %ld, differs %ld\n", "", g_frameChecked,
                             g_frameThunk[0], g_frameThunk[1]);
@@ -9096,6 +9840,203 @@ namespace
         }
         std::fclose(fvul);
         std::printf("wrote %d VU leaf vectors to %s\n", vuls, vulPath.c_str());
+
+        // Rung 4 cloth K1 (<path>.clo): cloth_core.h's pieces against the recompiled leaves (64-word records: w[0] kind, its
+        // inputs from w[1], the recompiled function's outputs from w[16]: 1 capVu0Atan2 (y, x), 2 capVu0Acos (x), 3
+        // MtxInverse (a1's offset w[1] (0 / 8 / 4), a0's w[2], the 0x60 bytes from the 16-aligned base at w[4..27]; out's
+        // four quadwords w[32..47]), 4 OuterProduct (a w[4..7], b w[8..11], vf6 w[12..15] -> w[16..19]), 5 ApplyMatrix (m
+        // w[4..19], b w[20..23] -> w[32..35]), 6 capVu0Length (v w[4..7]), 7 capVu0LengthSq, 8 Adjust_theta (x; those the
+        // native takes), 9 capVu0Sin (x, the table w[4..7])); then whole bodies on this build (kind 100 segmentBody, 101
+        // volumeEntry: u32 kind, u32 bytes in, them, u32 bytes out, them) for another compiler's build to reproduce.
+        {
+            namespace cl = kamite::native::cloth;
+            const std::string cloPath = std::string(path) + ".clo";
+            std::FILE *fclo = std::fopen(cloPath.c_str(), "wb");
+            int clos = 0, bodies = 0;
+            const uint32_t vf0w[4] = {0u, 0u, 0u, 0x3F800000u};
+            auto special = [](uint32_t k) -> uint32_t {
+                static const uint32_t s[] = {0u, 0x80000000u, 0x3727C5ACu, 0x3727C5ABu, 0xB727C5ACu, 0x3F800000u, 0xBF800000u,
+                                             0x00000001u, 0x807FFFFFu, 0x7F7FFFFFu, 0x7F800000u, 0xFFFFFFFFu, 0x40490FDBu};
+                return s[k % 13u];
+            };
+            for (int i = 0; fclo && i < count; ++i)
+            {
+                const uint32_t kind = 1u + static_cast<uint32_t>(i % 9);
+                const bool wild = g_rng() % 4u == 0u;
+                auto value = [&]() { return g_rng() % 8u == 0u ? special(static_cast<uint32_t>(g_rng())) : inputFloat(wild); };
+                Call call;
+                R5900Context &ctx = call.ctx;
+                randomContext(ctx);
+                std::memcpy(&ctx.vu0_vf[0], vf0w, 16);
+                setGpr(ctx, 29, 0xF0000u); // capVu0Acos's frame
+                setGpr(ctx, 31, 0x00123450u);
+                setBlendTables(false);
+                uint32_t w[64] = {};
+                w[0] = kind;
+                const uint32_t base = 0x10000u + 0x400u * static_cast<uint32_t>(g_rng() % 64u);
+                for (int k = 0; k < 0x100; ++k)
+                    setU32(base + 4u * k, value());
+                Recompiled f = nullptr;
+                switch (kind)
+                {
+                case 1:
+                    w[1] = value(), w[2] = value();
+                    std::memcpy(&ctx.f[12], &w[1], 4), std::memcpy(&ctx.f[13], &w[2], 4);
+                    f = &capVu0Atan2_0x1f8180;
+                    break;
+                case 2:
+                    {
+                        const float v = static_cast<float>(static_cast<int>(g_rng() % 3001u) - 1500) / 1000.0f;
+                        std::memcpy(&w[1], &v, 4);
+                        if (g_rng() % 4u == 0u)
+                            w[1] = value();
+                    }
+                    std::memcpy(&ctx.f[12], &w[1], 4);
+                    f = &capVu0Acos_0x1f8140;
+                    break;
+                case 3:
+                    w[1] = (g_rng() % 3u) * 4u, w[2] = (g_rng() % 4u) * 4u;
+                    if (g_rng() % 4u == 0u)
+                        for (int k = 0; k < 16; ++k) // a rigid-ish matrix: rotation rows, then a translation
+                            setU32(base + w[1] + 4u * k, k % 5 == 0 && k < 12 ? 0x3F800000u : k < 12 ? 0u : value());
+                    std::memcpy(&w[4], g_ramA + base, 0x60);
+                    setGpr(ctx, 4, base + 0x80u + w[2]), setGpr(ctx, 5, base + w[1]);
+                    f = &MtxInverse_0x147568;
+                    break;
+                case 4:
+                    std::memcpy(&w[4], g_ramA + base, 32);
+                    for (int k = 12; k < 16; ++k)
+                        w[k] = value();
+                    std::memcpy(&ctx.vu0_vf[6], &w[12], 16);
+                    setGpr(ctx, 4, base + 0x100u), setGpr(ctx, 5, base), setGpr(ctx, 6, base + 0x10u);
+                    f = &sceVu0OuterProduct_0x30a328;
+                    break;
+                case 5:
+                    std::memcpy(&w[4], g_ramA + base, 80);
+                    setGpr(ctx, 4, base + 0x100u), setGpr(ctx, 5, base), setGpr(ctx, 6, base + 0x40u);
+                    f = &sceVu0ApplyMatrix_0x30a2b0;
+                    break;
+                case 6:
+                case 7:
+                    std::memcpy(&w[4], g_ramA + base, 16);
+                    setGpr(ctx, 4, base);
+                    f = kind == 6 ? &capVu0Length_0x1f7df8 : &capVu0LengthSq_0x1f7e28;
+                    break;
+                case 8:
+                    w[1] = g_rng() % 2u ? value() : [&] {
+                        const float v = static_cast<float>(static_cast<int>(g_rng() % 40001u) - 20000) / 1000.0f;
+                        uint32_t b;
+                        std::memcpy(&b, &v, 4);
+                        return b;
+                    }();
+                    std::memcpy(&ctx.f[12], &w[1], 4);
+                    {
+                        R5900Context probe = ctx;
+                        if (!cl::adjustTheta(&probe))
+                            continue; // the add overflows: the recompiled code raises its exception
+                    }
+                    f = &Adjust_theta_0x1f7d48;
+                    break;
+                default:
+                    w[1] = value();
+                    std::memcpy(&ctx.f[12], &w[1], 4);
+                    std::memcpy(&w[4], g_ramA + base, 16);
+                    std::memcpy(g_ramA + 0x3BF140u, &w[4], 16);
+                    f = &capVu0Sin_0x1f7ef0;
+                    break;
+                }
+                ctx.pc = 0;
+                g_dueAt = 0;
+                f(g_ramA, &ctx, g_rt);
+                if (kind != 3 && kind != 4 && kind != 5) // (3 / 5: inputs to w[27] / w[23], outputs from w[32])
+                    std::memcpy(&w[16], &ctx.f[0], 4);
+                if (kind == 3)
+                    std::memcpy(&w[32], g_ramA + ((base + 0x80u + w[2]) & ~0xFu), 64);
+                else if (kind == 4)
+                    std::memcpy(&w[16], g_ramA + base + 0x100u, 16);
+                else if (kind == 5)
+                    std::memcpy(&w[32], g_ramA + base + 0x100u, 16);
+                std::fwrite(w, 4, 64, fclo);
+                ++clos;
+                resetRam();
+            }
+            // whole bodies (kind 100 / 101): their inputs at random (ordinary, edge and wild words), this build's outputs
+            for (int i = 0; fclo && i < count / 4; ++i)
+            {
+                const bool wild = g_rng() % 4u == 0u;
+                auto fv = [&]() {
+                    const uint32_t b = g_rng() % 16u == 0u ? special(static_cast<uint32_t>(g_rng())) : inputFloat(wild);
+                    float x;
+                    std::memcpy(&x, &b, 4);
+                    return x;
+                };
+                std::vector<uint8_t> in, out;
+                auto put = [&in](const void *p, size_t n) { in.insert(in.end(), static_cast<const uint8_t *>(p), static_cast<const uint8_t *>(p) + n); };
+                auto putOut = [&out](const void *p, size_t n) { out.insert(out.end(), static_cast<const uint8_t *>(p), static_cast<const uint8_t *>(p) + n); };
+                uint32_t kind;
+                __m128 vf0;
+                std::memcpy(&vf0, vf0w, 16);
+                const uint32_t sp = 0xF0000u - 0x190u;
+                if (i % 2 == 0)
+                {
+                    kind = 100;
+                    cl::SegFrame F;
+                    for (auto &b : F.b)
+                        b = static_cast<uint8_t>(g_rng());
+                    float nl[3], n[3];
+                    for (int k = 0; k < 3; ++k)
+                        nl[k] = fv(), n[k] = (g_rng() % 8u == 0u) ? nl[k] : fv();
+                    const int32_t cnt = static_cast<int32_t>(g_rng() % 6u);
+                    std::vector<cl::SegVolume> vols(static_cast<size_t>(cnt));
+                    for (cl::SegVolume &v : vols)
+                    {
+                        v.type = g_rng() % 2u ? 0u : 1u;
+                        for (float &c : v.c)
+                            c = (g_rng() % 2u) ? fv() : nl[&c - v.c] + fv();
+                        v.r = fv(), v.h = fv();
+                        for (int k = 0; k < 4; ++k)
+                            v.toLocal[k] = _mm_setr_ps(fv(), fv(), fv(), fv()), v.toWorld[k] = _mm_setr_ps(fv(), fv(), fv(), fv());
+                    }
+                    put(F.b, sizeof(F.b)), put(nl, 12), put(n, 12), put(&cnt, 4);
+                    if (cnt)
+                        put(vols.data(), sizeof(cl::SegVolume) * vols.size());
+                    cl::SegResult r;
+                    cl::segmentBody(F, sp, vf0, nl, n, cnt, vols.data(), r);
+                    const uint32_t res[3] = {r.writeBack ? 1u : 0u, static_cast<uint32_t>(r.calls), static_cast<uint32_t>(r.loops)};
+                    putOut(F.b, sizeof(F.b)), putOut(res, 12);
+                }
+                else
+                {
+                    kind = 101;
+                    cl::FrameImage<0x150> F;
+                    for (auto &b : F.b)
+                        b = static_cast<uint8_t>(g_rng());
+                    alignas(16) uint8_t rec[0xC0];
+                    for (auto &b : rec)
+                        b = static_cast<uint8_t>(g_rng());
+                    cl::VolDesc d;
+                    d.type = static_cast<uint16_t>(g_rng() % 3u);
+                    d.bound = static_cast<uint32_t>(g_rng() % 64u);
+                    d.t = fv(), d.r = fv(), d.scale = fv();
+                    for (int k = 0; k < 2; ++k)
+                        d.ends[k] = _mm_setr_ps(fv(), fv(), fv(), fv());
+                    for (int k = 0; k < 4; ++k)
+                        d.ma[k] = _mm_setr_ps(fv(), fv(), fv(), fv()), d.mb[k] = _mm_setr_ps(fv(), fv(), fv(), fv());
+                    const uint32_t recGuest = 0x461608u + 0xC0u * static_cast<uint32_t>(g_rng() % 12u);
+                    put(F.b, sizeof(F.b)), put(rec, sizeof(rec)), put(&recGuest, 4), put(&d, sizeof(d));
+                    int calls = 0;
+                    cl::volumeEntry(F, rec, recGuest, sp, vf0, d, calls);
+                    putOut(F.b, sizeof(F.b)), putOut(rec, sizeof(rec)), putOut(&calls, 4);
+                }
+                const uint32_t ni = static_cast<uint32_t>(in.size()), no = static_cast<uint32_t>(out.size());
+                std::fwrite(&kind, 4, 1, fclo), std::fwrite(&ni, 4, 1, fclo), std::fwrite(in.data(), 1, ni, fclo);
+                std::fwrite(&no, 4, 1, fclo), std::fwrite(out.data(), 1, no, fclo);
+                ++bodies;
+            }
+            if (fclo)
+                std::fclose(fclo);
+            std::printf("wrote %d cloth leaf vectors and %d whole bodies to %s\n", clos, bodies, cloPath.c_str());
+        }
     }
 }
 
@@ -9247,6 +10188,7 @@ int main(int argc, char **argv)
     kamite::native::packet::registerFunctions();
     kamite::native::motion::registerFunctions();
     kamite::native::collision::registerFunctions();
+    kamite::native::cloth::registerFunctions();
     const NativeFunction &apply = g_natives[1];
     // Every native with its recompiled function.
     const std::vector<std::pair<uint32_t, Recompiled>> recompiled = {
@@ -9315,7 +10257,14 @@ int main(int argc, char **argv)
         {0x135D50u, &SphereSquare_0x135d50},     {0x1F7E28u, &capVu0LengthSq_0x1f7e28},
         {0x30A4B8u, &sceVu0SubVector_0x30a4b8},  {0x30A468u, &sceVu0DivVector_0x30a468},
         {0x12FC20u, &func_0012FC20_0x12fc20},    {0x1311A0u, &func_001311A0_0x1311a0},
-        {0x1321D8u, &func_001321D8_0x1321d8}};
+        {0x1321D8u, &func_001321D8_0x1321d8},
+        {0x1F7D48u, &Adjust_theta_0x1f7d48},     {0x1F7EF0u, &capVu0Sin_0x1f7ef0},
+        {0x3A5678u, &strcmp_0x3a5678},          {0x15AF30u, &func_0015AF30_0x15af30},
+        {0x107C68u, &func_00107C68_0x107c68},
+        {0x107360u, &func_00107360_0x107360},
+        {0x106218u, &func_00106218_0x106218},
+        {0x1067B8u, &func_001067B8_0x1067b8},
+        {0x106BF8u, &func_00106BF8_0x106bf8}};
     g_callees.push_back({0x151368u, &func_00151368_0x151368}); // callees only (no native)
     g_callees.push_back({0x309C30u, &Tim2CalcBufWidth_0x309c30});
     g_callees.push_back({0x31DE10u, &ps2___muldi3_0x31de10});

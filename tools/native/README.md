@@ -54,11 +54,15 @@ with kamite/git_commit.h):
        func_0012F750_0x12f750 func_00136030_0x136030 func_00136458_0x136458 func_00130700_0x130700
        func_0012ED60_0x12ed60 ChkLine_0x131e10 IK_InverseKinematics_0x152a20 func_001329C0_0x1329c0
        func_00135348_0x135348 SphereTriangle_0x135b18 SphereSquare_0x135d50 capVu0LengthSq_0x1f7e28
-       sceVu0SubVector_0x30a4b8 sceVu0DivVector_0x30a468"
+       sceVu0SubVector_0x30a4b8 sceVu0DivVector_0x30a468 func_0012FC20_0x12fc20 func_001311A0_0x1311a0
+       func_001321D8_0x1321d8 Adjust_theta_0x1f7d48 capVu0Sin_0x1f7ef0 strcmp_0x3a5678 func_0015AF30_0x15af30
+       func_00107C68_0x107c68 func_00107360_0x107360 func_00106218_0x106218 func_001067B8_0x1067b8
+       func_00106BF8_0x106bf8"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
         src/kamite/native/libvu0.cpp src/kamite/native/packet.cpp src/kamite/native/motion.cpp src/kamite/native/collision.cpp \
+        src/kamite/native/cloth.cpp \
         src/kamite/native/recording.cpp \
         src/kamite/texture_slots.cpp src/kamite/model_detail.cpp runtime/ps2xRuntime/src/lib/ps2_ee_float.cpp \
         /tmp/nt/*.o -o /tmp/nt/shadow_test
@@ -76,6 +80,12 @@ The maths alone on every path (SSE, plain C++, NEON under qemu):
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off -Isrc tools/native/libvu0_check.cpp -o c && ./c /tmp/nt/vectors.bin
     g++ -std=c++20 -O2 -ffp-contract=off -DKAMITE_VU_SCALAR -Isrc tools/native/libvu0_check.cpp -o c && ./c ...
     aarch64-linux-gnu-g++ -std=c++20 -O2 -ffp-contract=off -static -Isrc tools/native/libvu0_check.cpp -o c && qemu-aarch64 ./c ...
+
+The cloth natives (rung 4 K1) use the runtime's own FPU / VU ops (cloth_core.h), so their check builds with the runtime's
+headers on x86 only (no plain C++ or NEON build of those ops exists; vu_vec.h's parts they reuse are in the checks above):
+
+    g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off -DKAMITE_CHECK_CLOTH $INC tools/native/libvu0_check.cpp \
+        runtime/ps2xRuntime/src/lib/ps2_ee_float.cpp -o c && ./c /tmp/nt/vectors.bin
 
 A new native function: add its recompiled function to the build lines and to shadow_test's tables (the declarations,
 main's recompiled list, setupBatch1 or its own setup for its arguments, the nested list if it calls another), and its
@@ -464,3 +474,28 @@ in its frame, the scroll's data word 0, the debug word); 0x12FC20 / 0x1311A0 alo
 own frame (0x1E0 / 0x180 / 0xF0) byte for byte against the recompiled function and all of the test RAM against the
 recompiled function with its callees' checked natives; "pushes" counts the calls that set the hit byte.
 `<vectors>.wal` (setupWall's standard layout) runs in libvu0_check.
+
+## Rung 4 cloth K1: the cloth step's helpers and leaves (Dec 1)
+
+claude/rung4-cloth-map.md (the tech deck) has the maps. cloth.cpp (switch KAMITE_NATIVE_CLOTH) + cloth_core.h: the float
+ops are the recompiled code's own (FPU_*_S, ps2FpuDivide / Sqrt, PS2_V*, ps2VuSqrt / Divide) on opaque() operands (a
+volatile copy: GCC folds x + -0.0 and the like, which the game thread's DAZ does not), so no native declines on a float.
+Adjust_theta, capVu0Sin (whole context), strcmp (kChargeAtEnd), func_0015AF30, func_00107C68, func_00107360,
+func_00106218, func_001067B8 and func_00106BF8 (kRenderPath | kChargeAtEnd; ELF + 81 DLLs: 0 call sites read a scratch
+register after them). The fused ones run on images of their frames (and 0x106218 of each record of the volume list
+0x461600) copied back whole: every byte of their own frame and of their callees' dead frames as the original leaves it
+(0x15AF30's 0xE0 frame under 0x1067B8 / 0x106BF8, capVu0Acos's and the thunk's ra). Everything is read before anything
+is written; a read the original would make after one of its own writes to the same bytes declines up front.
+func_00106BF8's tangent case (the libm asinf chain) declines up front, the whole call (K, Dec 1).
+
+shadow_test: setupClothLeaves, setupStrcmp, setupRotDir, setupNodePose (setupClothFixture), setupSegment, setupVolumes,
+setupBend (0x1067B8 and 0x106BF8); each accepted, uninterrupted call checks its own frame byte for byte against the
+recompiled function and all of the test RAM against the recompiled function with its callees' checked natives.
+`KM_CLOTH=<file>`: a sandbox pool of the cases' cloths (never committed: 'CLTL' u32 count + the volume list's 0xC0-byte
+records as the game left them; 'CLTC' u32 bound, f32 scale, bound x (a part's +0x80 matrix, *(its +0xF0)), u32 descs +
+0x30 each, u32 nodes + (u32 parent index, the node's +0x40 quadword) each), used three times in four: a real link (a node
+and its parent) moved next to one of a real list's spheres, a real cloth's descriptions over its own parts' matrices. A
+declined call on real data with nothing planted counts as unexplained (g_clothPlants / g_clothReal; the line comes from a
+sandbox probe copy of cloth.cpp). `<vectors>.clo`: cloth_core.h's pieces against the recompiled leaves (capVu0Atan2 /
+Acos, MtxInverse, OuterProduct, ApplyMatrix, capVu0Length / LengthSq, Adjust_theta, capVu0Sin), then whole segmentBody /
+volumeEntry runs for another compiler's build to reproduce.
