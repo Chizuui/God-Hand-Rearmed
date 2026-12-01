@@ -476,7 +476,7 @@ namespace kamite::native::collision
 
         // ---- W1 (C5, Nov 30, the wall chat): the sphere leaves (collision_core.h closestBody / sphereTriangleBody /
         // sphereSquareBody). Every frame byte written in the asm's order through GridMem (window 0: nothing deferred);
-        // InnerProduct / OuterProduct inline with their natives' checks. Unchecked: shadowed in dev replays.
+        // InnerProduct / OuterProduct inline with their natives' checks. Checked (Dec 1).
         constexpr uint32_t kClosest = 0x135348u, kSphereTriangle = 0x135B18u, kSphereSquare = 0x135D50u;
         SphereRegs sphereRegs(const R5900Context *ctx)
         {
@@ -589,11 +589,13 @@ namespace kamite::native::collision
         add("func_001329C0", kFloor, &floorNative<RealEnv>, &floorNative<ShadowEnv>, true, NativeFunction::kReturnsV0,
             65536u, 1024u * 1024u);
         // W1 (C5, Nov 30, the wall chat): the sphere leaves, each with its callees inline and every frame byte as the
-        // original writes it; unchecked (shadowed).
-        add("func_00135348", kClosest, &sphereNative<RealEnv, 0>, &sphereNative<ShadowEnv, 0>, false, 0u);
-        add("SphereTriangle", kSphereTriangle, &sphereNative<RealEnv, 1>, &sphereNative<ShadowEnv, 1>, false,
+        // original writes it; checked (K's plain Build and Replay of 5d8f5c3 shadowed them: 0x135348 39,308 calls,
+        // SphereTriangle 3,446, SphereSquare 18,911 (1 interrupted), every one matched, 0 declines; every .ram.bin the
+        // reference's).
+        add("func_00135348", kClosest, &sphereNative<RealEnv, 0>, &sphereNative<ShadowEnv, 0>, true, 0u);
+        add("SphereTriangle", kSphereTriangle, &sphereNative<RealEnv, 1>, &sphereNative<ShadowEnv, 1>, true,
             NativeFunction::kReturnsV0);
-        add("SphereSquare", kSphereSquare, &sphereNative<RealEnv, 2>, &sphereNative<ShadowEnv, 2>, false,
+        add("SphereSquare", kSphereSquare, &sphereNative<RealEnv, 2>, &sphereNative<ShadowEnv, 2>, true,
             NativeFunction::kReturnsV0);
     }
 }

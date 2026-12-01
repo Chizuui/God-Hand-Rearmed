@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 1, 2026
+
+- Performance: the wall check's sphere tests (a sphere against a triangle or a quad of the level, and the closest point of a triangle they use) and three VU0 vector helpers (a squared length, a subtraction, a division) run as native code, whole.
+
 ## November 30, 2026
 
 - Performance: an object's floor check (the ground along its move since the last frame, every 1.5 m, then the line down to the floor) runs as native code, whole.

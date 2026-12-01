@@ -1651,12 +1651,13 @@ namespace kamite::native::libvu0
         registerFunction(NativeFunction{"sceVu0InnerProduct", kInnerProduct, "libvu0", true, &innerProductNative<RealEnv>,
                                         &innerProductNative<ShadowEnv>, nullptr});
         // Rung 4 collision W1 (C5, Nov 30, the wall chat): the VU leaves of ChkCollScrWall's tree, the whole context;
-        // unchecked (shadowed).
-        registerFunction(NativeFunction{"capVu0LengthSq", kCapVu0LengthSq, "libvu0", false, &lengthSqNative<RealEnv>,
+        // checked (K's plain Build and Replay of 5d8f5c3 shadowed them: capVu0LengthSq 5,010,223 calls, SubVector
+        // 2,569,914, DivVector 6,815,106, every one matched, 0 declines).
+        registerFunction(NativeFunction{"capVu0LengthSq", kCapVu0LengthSq, "libvu0", true, &lengthSqNative<RealEnv>,
                                         &lengthSqNative<ShadowEnv>, nullptr});
-        registerFunction(NativeFunction{"sceVu0SubVector", kSubVector, "libvu0", false, &subVectorNative<RealEnv>,
+        registerFunction(NativeFunction{"sceVu0SubVector", kSubVector, "libvu0", true, &subVectorNative<RealEnv>,
                                         &subVectorNative<ShadowEnv>, nullptr});
-        registerFunction(NativeFunction{"sceVu0DivVector", kDivVector, "libvu0", false, &divVectorNative<RealEnv>,
+        registerFunction(NativeFunction{"sceVu0DivVector", kDivVector, "libvu0", true, &divVectorNative<RealEnv>,
                                         &divVectorNative<ShadowEnv>, nullptr});
     }
 }
