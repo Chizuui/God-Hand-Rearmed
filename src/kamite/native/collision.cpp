@@ -537,7 +537,7 @@ namespace kamite::native::collision
         // solids), func_001321D8 (the wall query: both per cell inline) -- collision_core.h pushPolygonBody / solidsBody /
         // wallQueryBody. As W1's: every frame byte in the asm's order through GridMem (window 0), the callees' frames
         // included (the thunk's ra, SphereTriangle / SphereSquare and 0x135348's); the saved registers as the epilogues
-        // reload them. Windows: each frame plus its deepest callee chain (SphereSquare's 0x240).
+        // reload them. Windows: each frame plus its deepest callee chain (SphereSquare's 0x240). Checked (Dec 1).
         constexpr uint32_t kPushPolygon = 0x12FC20u, kSolidsWall = 0x1311A0u, kWallQuery = 0x1321D8u;
         constexpr uint32_t kSphereDeepest = kSphereSquareFrame + kClosestFrame;
         constexpr uint32_t kPushPolygonWindow = kPushPolygonFrame + kSphereDeepest;
@@ -657,12 +657,14 @@ namespace kamite::native::collision
         add("SphereSquare", kSphereSquare, &sphereNative<RealEnv, 2>, &sphereNative<ShadowEnv, 2>, true,
             NativeFunction::kReturnsV0);
         // W2 (C5, Dec 1, the wall chat): 0x12FC20 / 0x1311A0 / 0x1321D8, each with its callees inline and every frame byte
-        // as the original writes it; not checked yet (shadowed). Footprints: a query's (the grid, its polygons and the
-        // solids) and a whole room's seen bits (the clears).
-        add("func_0012FC20", kPushPolygon, &wallNative<RealEnv, 0>, &wallNative<ShadowEnv, 0>, false, 0u, 65536u,
+        // as the original writes it; checked (K's plain Build and Replay of 5ed536b shadowed them: 0x12FC20 1,236,325
+        // calls, 0x1311A0 154,753, 0x1321D8 154,753 (25 / 0 / 40 interrupted), every one matched, 0 declines; every .ram.bin
+        // the reference's). Footprints: a query's (the grid, its polygons and the solids) and a whole room's seen bits (the
+        // clears).
+        add("func_0012FC20", kPushPolygon, &wallNative<RealEnv, 0>, &wallNative<ShadowEnv, 0>, true, 0u, 65536u,
             1024u * 1024u);
-        add("func_001311A0", kSolidsWall, &wallNative<RealEnv, 1>, &wallNative<ShadowEnv, 1>, false, 0u, 1024u);
-        add("func_001321D8", kWallQuery, &wallNative<RealEnv, 2>, &wallNative<ShadowEnv, 2>, false,
+        add("func_001311A0", kSolidsWall, &wallNative<RealEnv, 1>, &wallNative<ShadowEnv, 1>, true, 0u, 1024u);
+        add("func_001321D8", kWallQuery, &wallNative<RealEnv, 2>, &wallNative<ShadowEnv, 2>, true,
             NativeFunction::kReturnsV0, 65536u, 1024u * 1024u);
     }
 }

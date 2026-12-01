@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 1, 2026
 
+- Performance: the wall check's query (the level's polygons and solids around a sphere, each pushing it out of the wall) runs as native code, whole.
 - Performance: the wall check's sphere tests (a sphere against a triangle or a quad of the level, and the closest point of a triangle they use) and three VU0 vector helpers (a squared length, a subtraction, a division) run as native code, whole.
 
 ## November 30, 2026
