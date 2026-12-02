@@ -1404,11 +1404,13 @@ namespace kamite::native::cloth
             fn.returns = NativeFunction::kReturnsV0;
             registerFunction(fn);
         }
-        // K2 (Dec 2): the step 0x104010 fused (cloth_step.inc), unchecked: shadowed in dev replays only. caller_scan (ELF
-        // + 81 DLLs): 7 ELF sites, none reads a scratch register after it; void. Its footprint: the nodes, the objects,
-        // the twister's state, the volume list and ChkLine's grid on the floor path.
+        // K2 (Dec 2): the step 0x104010 fused (cloth_step.inc). Checked from K's plain run of 7abbfa0 (48 replays: 59,639
+        // calls, 58,067 shadowed and every one matched, 1,572 interrupted at the original's own checkpoint, 0 declines;
+        // the floor path shadowed in room 0x704): live, RealEnv declines the floor path (grill 13). caller_scan (ELF + 81
+        // DLLs): 7 ELF sites, none reads a scratch register after it; void. Its footprint: the nodes, the objects, the
+        // twister's state, the volume list and ChkLine's grid on the floor path.
         {
-            NativeFunction fn{"func_00104010", kStep, "cloth", false, &stepNative<RealEnv>, &stepNative<ShadowEnv>, nullptr};
+            NativeFunction fn{"func_00104010", kStep, "cloth", true, &stepNative<RealEnv>, &stepNative<ShadowEnv>, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u;
             fn.maxBytes = 1u << 20;

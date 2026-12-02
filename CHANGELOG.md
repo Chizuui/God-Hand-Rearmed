@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 2, 2026
+
+- Performance: the cloth step (Gene's coat and the enemies' cloth: wind, swing, the solver and the push out of the body) runs as native code, whole; a cloth that also checks the floor keeps the original code.
+
 ## December 1, 2026
 
 - Performance: the cloth's helpers (a link pushed out of the body's collision volumes, the volume list, the bend that keeps a node out of them, the nodes' reset to the pose, a rotation about an axis) and three small routines (an angle wrap, a sine, a string compare) run as native code, whole.
