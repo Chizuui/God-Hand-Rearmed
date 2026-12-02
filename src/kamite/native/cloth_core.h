@@ -16,25 +16,34 @@ namespace kamite::native::cloth
 {
     // A value the compiler must not know (no float op folded on a path where it knows an operand): GCC folds x + -0.0,
     // x - 0.0 or x * 1.0 to x, which the game thread's flush of denormals (DAZ) does not (shadow_test, Dec 1: Adjust_theta
-    // of a denormal on the t1 == 0 path). Every operand of the cloth's float ops passes through a volatile copy (portable;
-    // vu_vec.h keeps its results that way).
+    // of a denormal on the t1 == 0 path), and folds constants with its own rounding, not the game thread's chop. Every
+    // operand of the cloth's float ops passes through it. GCC / clang (the sandbox, the Linux builds): an empty asm that
+    // owns the register (free); MSVC (no inline asm on x64): a volatile copy, the __m128 one as two volatile doublewords
+    // (MSVC's __m128 is a union: no volatile copy of it; K's build, Dec 1; K2, Dec 2: two halves, not four words).
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(KAMITE_OPAQUE_VOLATILE) // the sandbox: the MSVC path on GCC
+    KM_NATIVE_INLINE float opaque(float v)
+    {
+        __asm__ volatile("" : "+x"(v));
+        return v;
+    }
+    KM_NATIVE_INLINE __m128 opaque(__m128 v)
+    {
+        __asm__ volatile("" : "+x"(v));
+        return v;
+    }
+#else
     KM_NATIVE_INLINE float opaque(float v)
     {
         volatile float t = v;
         return t;
     }
-    // __m128 through four volatile words (MSVC's __m128 is a union: no volatile copy of it; K's build, Dec 1)
     KM_NATIVE_INLINE __m128 opaque(__m128 v)
     {
-        uint32_t w[4];
-        std::memcpy(w, &v, 16);
-        volatile uint32_t t[4] = {w[0], w[1], w[2], w[3]};
-        for (int k = 0; k < 4; ++k)
-            w[k] = t[k];
-        __m128 r;
-        std::memcpy(&r, w, 16);
-        return r;
+        const __m128i i = _mm_castps_si128(v);
+        volatile int64_t lo = _mm_cvtsi128_si64(i), hi = _mm_extract_epi64(i, 1);
+        return _mm_castsi128_ps(_mm_set_epi64x(hi, lo));
     }
+#endif
     // The recompiled code's FPU / VU ops on operands the compiler can't see through
     KM_NATIVE_INLINE float fadd(float a, float b) { return FPU_ADD_S(opaque(a), opaque(b)); }
     KM_NATIVE_INLINE float fsub(float a, float b) { return FPU_SUB_S(opaque(a), opaque(b)); }

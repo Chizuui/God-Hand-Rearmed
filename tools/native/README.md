@@ -57,7 +57,8 @@ with kamite/git_commit.h):
        sceVu0SubVector_0x30a4b8 sceVu0DivVector_0x30a468 func_0012FC20_0x12fc20 func_001311A0_0x1311a0
        func_001321D8_0x1321d8 Adjust_theta_0x1f7d48 capVu0Sin_0x1f7ef0 strcmp_0x3a5678 func_0015AF30_0x15af30
        func_00107C68_0x107c68 func_00107360_0x107360 func_00106218_0x106218 func_001067B8_0x1067b8
-       func_00106BF8_0x106bf8"
+       func_00106BF8_0x106bf8 func_00104010_0x104010 fRand0_1_0x31d000 fRand1_1_0x31d020 func_0030F518_0x30f518
+       func_0030F348_0x30f348 func_0030F2B0_0x30f2b0"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
@@ -499,3 +500,17 @@ declined call on real data with nothing planted counts as unexplained (g_clothPl
 sandbox probe copy of cloth.cpp). `<vectors>.clo`: cloth_core.h's pieces against the recompiled leaves (capVu0Atan2 /
 Acos, MtxInverse, OuterProduct, ApplyMatrix, capVu0Length / LengthSq, Adjust_theta, capVu0Sin), then whole segmentBody /
 volumeEntry runs for another compiler's build to reproduce.
+
+The cloth step itself, func_00104010 (rung 4 K2), is not in the call loop: its setups are whole guest RAMs. `k2
+[sequences] [steps]` with `KM_K2=<dir>` (a sandbox's step_cases.py output, never committed: NN.ram, a case's 32 MB of
+guest RAM, and NN.cloths, "self work model layout" per candidate cloth found by the step's callers' layouts) steps each
+cloth from its case's state: per step a random pace (30 / 60 even / 60 odd), sp and callee-saved registers; on two
+sequences in three (wild) the nodes, the twister's index, the descriptions' alignment, the flags' path bits and (one in
+five) the model's alignment are nudged first. Each step runs the native (ShadowEnv, RealEnv one time in eight) on RAM B,
+the recompiled step with ChkLine's native only on RAM A, and the recompiled step with every checked callee native (as
+in play) on RAM D: B against A whole RAM, context and cycles; D against B outside the dead stack. `KM_K2_CLOTHS=1` adds a
+line per cloth on its case's own data (steps run, the decline's line, the ns per step); KM_K2_PLAYONLY / PLAYEXCEPT
+=<address> narrow the as-in-play run's natives (a bisection aid). The audit build (-DKAMITE_STEP_AUDIT, with
+kmStepAuditMiss) checks every access of the generated body against stepCheck's inventory. -DKAMITE_STEP_NO_K1 runs every
+K1 callee through its generated fallback. cloth_step_gen.inc is generated (the sandbox's step_gen.py from the recompiled
+functions); a change to the step's asm or its hooks means regenerating it.

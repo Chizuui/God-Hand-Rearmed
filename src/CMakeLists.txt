@@ -351,6 +351,10 @@ if(NOT MSVC)
                                 kamite/native/libvu0.cpp kamite/native/packet.cpp kamite/native/motion.cpp
                                 kamite/native/collision.cpp kamite/native/cloth.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+else()
+    # The cloth step's native (rung 4 K2) carries the step's body as generated C++ (cloth_step_gen.inc, the step itself
+    # 2,158 instructions): the options the generated game code gets for the same shape (kamite_game_code above)
+    set_source_files_properties(kamite/native/cloth.cpp PROPERTIES COMPILE_OPTIONS "/bigobj;/d2OptimizeHugeFunctions")
 endif()
 if(KAMITE_RELEASE) # CMakeLists.txt: GHR.exe's own code and the runtime, not the generated game code
     target_compile_definitions(kamite PRIVATE KAMITE_RELEASE=1)

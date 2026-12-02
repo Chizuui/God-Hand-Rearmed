@@ -33,6 +33,7 @@
 // next frame (0x30ADD8..0x30ADF0), where the pnach's stick hook ran; the per-vblank writes run there too, once per
 // game frame.
 #include "kamite/frame_patches.h"
+#include "kamite/cloth_pace.h"
 
 #include <cmath>
 #include "kamite/hud_layout.h"
@@ -2068,21 +2069,21 @@ namespace kamite
         template <int Dst, int A, int B>
         void clothSubQuarter(uint8_t *, R5900Context *ctx, PS2Runtime *) // sub.s Dst,A,B: the gravity step
         {
-            ctx->f[Dst] = ctx->f[A] - ctx->f[B] * (g_clothDisplay ? 0.25f : 1.0f);
+            ctx->f[Dst] = cloth_pace::gravity(ctx->f[A], ctx->f[B], g_clothDisplay);
         }
         template <int Dst, int A, int B>
         void clothAddQuarter(uint8_t *, R5900Context *ctx, PS2Runtime *) // add.s Dst,A,B: a push's swing factor
         {
-            ctx->f[Dst] = (ctx->f[A] + ctx->f[B]) * (g_clothDisplay ? 0.25f : 1.0f);
+            ctx->f[Dst] = cloth_pace::swing(ctx->f[A], ctx->f[B], g_clothDisplay);
         }
         template <int Dst, int A, int B>
         void clothAddHalf(uint8_t *, R5900Context *ctx, PS2Runtime *) // add.s Dst,A,B: the swing phase steps
         {
-            ctx->f[Dst] = ctx->f[A] + ctx->f[B] * (g_clothDisplay ? 0.5f : 1.0f);
+            ctx->f[Dst] = cloth_pace::phase(ctx->f[A], ctx->f[B], g_clothDisplay);
         }
         void clothDamp(uint8_t *, R5900Context *ctx, PS2Runtime *) // mfc1 t0,f20 at 0x105F24: the velocity's damping
         {
-            const float damp = g_clothDisplay ? std::sqrt(std::max(ctx->f[20], 0.0f)) : ctx->f[20];
+            const float damp = cloth_pace::damp(ctx->f[20], g_clothDisplay);
             uint32_t bits = 0;
             std::memcpy(&bits, &damp, sizeof(bits));
             SET_GPR_U32(ctx, 8, bits);
@@ -2092,7 +2093,7 @@ namespace kamite
         {
             float k = 0.0f;
             std::memcpy(&k, &ram8(rdram, GPR_U32(ctx, 20) + 0x4Cu), sizeof(k));
-            ctx->f[Dst] = (!g_clothDisplay || k >= 1.0f) ? k : 1.0f - std::sqrt(std::max(1.0f - k, 0.0f));
+            ctx->f[Dst] = cloth_pace::spring(k, g_clothDisplay);
         }
 
         // The state an even step left, kept over the odd frame's half step (per cloth, by its work block): each node's
@@ -2119,12 +2120,37 @@ namespace kamite
             return top;
         }
 
-        // Before sqc2 vf0,0x70(sp) at 0x104064, the cloth step's entry (func_00104010: a0 the cloth object, s4 its work
-        // block, a2 its nodes). Odd frame: keep the state. Even frame: put back the state the last even step left (if the
-        // odd frame kept it), moved by the owner's odd-frame move.
+        // The entry observer of the cloth step func_00104010 (a0 the cloth object, a1 its work block, a2 its nodes; K2,
+        // Dec 2: was a hook before sqc2 vf0,0x70(sp) at 0x104064, where s4 = a1 and only the prologue's frame stores lie
+        // between), so it runs once before the recompiled step or its native. Odd frame: keep the state. Even frame: put
+        // back the state the last even step left (if the odd frame kept it), moved by the owner's odd-frame move.
         void clothBegin(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            const uint32_t cloth = GPR_U32(ctx, 4), work = GPR_U32(ctx, 20), nodes = GPR_U32(ctx, 6);
+            // Grill 13 (K2, Dec 2): a cloth without work+0x5C's 0x100 (the floor path: kinds 0x223 / 0x266) runs the
+            // recompiled step in play (its native declines it, the shadow harness checks it) until a case covers it; the
+            // first one of each kind to step names its room and kind (the owner's +0x564) in the log.
+            {
+                uint32_t flags = 0, count = 0;
+                std::memcpy(&flags, &ram8(rdram, GPR_U32(ctx, 5) + 0x5Cu), sizeof(flags));
+                std::memcpy(&count, &ram8(rdram, GPR_U32(ctx, 5)), sizeof(count));
+                if (count != 0u && (flags & 0x100u) == 0u)
+                {
+                    static std::vector<uint16_t> logged;
+                    uint16_t kind = 0, room = 0;
+                    std::memcpy(&kind, &ram8(rdram, GPR_U32(ctx, 4) + 0x564u), sizeof(kind));
+                    std::memcpy(&room, &ram8(rdram, game::GameWork::address(game::GameWork::kRoom)), sizeof(room));
+                    if (std::find(logged.begin(), logged.end(), kind) == logged.end())
+                    {
+                        logged.push_back(kind);
+                        KM_INFO(Game, "cloth step: a floor-path cloth (flags 0x" << std::hex << flags << ", kind 0x" << kind
+                                << ") steps in room 0x" << room << std::dec << " (its native declines it: grill 13)");
+                    }
+                }
+            }
+            static const uint32_t fps60 = ps2xPatchFlagMask("fps60");
+            if ((g_ps2xPatchFlags.load(std::memory_order_relaxed) & fps60) == 0u)
+                return;
+            const uint32_t cloth = GPR_U32(ctx, 4), work = GPR_U32(ctx, 5), nodes = GPR_U32(ctx, 6);
             const uint32_t frame = gameFrames(rdram);
             g_clothDisplay = skipFrame(rdram);
             if (!g_clothDisplay)
@@ -2978,7 +3004,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_countdown_pl15b0", &countdownLoadExact<17, 0x15B0u, 2, 4>);    // Dead Pan's wait (s1)
         ps2xRegisterHostHook("km_fps60_float_add_f0f1", &floatAddParity<0, 0, 1>);         // add.s f0,f0,f1
         ps2xRegisterHostHook("km_fps60_coat_wind", &floatAddHalf<0, 0, 3>);                // add.s f0,f0,f3
-        ps2xRegisterHostHook("km_fps60_cloth_begin", &clothBegin);
+        FunctionHooks::instance().observeEntry(0x104010u, "cloth step pace (clothBegin)", &clothBegin);
         ps2xRegisterHostHook("km_fps60_cloth_wind", &clothAddHalf<2, 2, 0>);               // add.s f2,f2,f0 (cloth step)
         ps2xRegisterHostHook("km_fps60_cloth_sway", &clothAddHalf<1, 1, 0>);               // add.s f1,f1,f0 (cloth step)
         ps2xRegisterHostHook("km_fps60_cloth_global_wind", &clothAddQuarter<22, 0, 21>);
@@ -3166,6 +3192,12 @@ namespace kamite
     bool fps60()
     {
         return g_fps60Shown.load(std::memory_order_relaxed);
+    }
+
+    cloth_pace::Pace cloth_pace::current()
+    {
+        static const uint32_t fps60 = ps2xPatchFlagMask("fps60");
+        return {(g_ps2xPatchFlags.load(std::memory_order_relaxed) & fps60) != 0u, g_clothDisplay};
     }
 
     void requestFps60(bool on)

@@ -7,12 +7,20 @@
 
 #include "kamite/native/native.h"
 #include "kamite/native/cloth_core.h"
+#include "kamite/native/collision_mem.h"
 #include "kamite/native/ee_ctx.h"
 #include "kamite/native/libvu0_core.h"
 #include "kamite/native/motion_core.h"
+#include "kamite/cloth_pace.h"
 
+#include <algorithm>
 #include <cstring>
+#include <type_traits>
 #include <vector>
+
+#if defined(KAMITE_STEP_AUDIT)
+void kmStepAuditMiss(uint32_t offset, uint32_t size, bool write); // the sandbox's shadow_test (K2's audit build)
+#endif
 
 namespace kamite::native::cloth
 {
@@ -1339,6 +1347,8 @@ namespace kamite::native::cloth
             ctx->in_delay_slot = false;
             return true;
         }
+
+#include "kamite/native/cloth_step.inc"
     }
 
     void registerFunctions()
@@ -1392,6 +1402,17 @@ namespace kamite::native::cloth
             NativeFunction fn{"func_00106BF8", kBend2, "cloth", false, &bend2Native<RealEnv>, &bend2Native<ShadowEnv>, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = NativeFunction::kReturnsV0;
+            registerFunction(fn);
+        }
+        // K2 (Dec 2): the step 0x104010 fused (cloth_step.inc), unchecked: shadowed in dev replays only. caller_scan (ELF
+        // + 81 DLLs): 7 ELF sites, none reads a scratch register after it; void. Its footprint: the nodes, the objects,
+        // the twister's state, the volume list and ChkLine's grid on the floor path.
+        {
+            NativeFunction fn{"func_00104010", kStep, "cloth", false, &stepNative<RealEnv>, &stepNative<ShadowEnv>, nullptr};
+            fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
+            fn.returns = 0u;
+            fn.maxBytes = 1u << 20;
+            fn.maxRanges = 16384u;
             registerFunction(fn);
         }
     }

@@ -19,6 +19,7 @@
 #include "kamite/native/libvu0_core.h"
 #include "kamite/native/collision_core.h" // C4: ChkLine's schedule for the setups
 #include "kamite/native/cloth_core.h"     // cloth K1: the bodies for <vectors>.clo
+#include "kamite/cloth_pace.h"            // cloth K2: the step's pace (the bench's)
 #include "kamite/texture_slots.h"
 #include "kamite/model_detail.h"
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
@@ -36,6 +37,7 @@
 #include <type_traits>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 // The cloth decline probe (Dec 1): the sandbox's probe copy of cloth.cpp records each call's decline line here.
@@ -244,6 +246,13 @@ KM_RECOMPILED(func_00107360_0x107360)
 KM_RECOMPILED(func_00106218_0x106218)
 KM_RECOMPILED(func_001067B8_0x1067b8)
 KM_RECOMPILED(func_00106BF8_0x106bf8)
+// rung 4 cloth, K2: the step and its twister
+KM_RECOMPILED(func_00104010_0x104010)
+KM_RECOMPILED(fRand0_1_0x31d000)
+KM_RECOMPILED(fRand1_1_0x31d020)
+KM_RECOMPILED(func_0030F518_0x30f518)
+KM_RECOMPILED(func_0030F348_0x30f348)
+KM_RECOMPILED(func_0030F2B0_0x30f2b0)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -397,14 +406,32 @@ using SlotFunction = PS2Runtime::RecompiledFunction;
 std::vector<std::pair<uint32_t, SlotFunction>> g_callees; // set in main: every recompiled function in the test
 bool g_nestedCalls = false;                               // route callees that have a shadow slot to shadow::entry
 bool g_nativeCallees = false; // bench: callees with a checked native run it (as in play), declines the recompiled code
+uint32_t g_nativeCalleeOnly = 0u; // K2's reference: only this callee's checked native (ChkLine's: the C4 target)
+uint32_t g_nativeCalleeExcept = 0u; // (a bisection aid, KM_K2_PLAYEXCEPT: every checked native but this one)
 bool runCalleeNative(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc); // below, by the registry
 SlotFunction g_ecossinSlot = &_sceVu0ecossin_0x30a5d0;    // the rung-2 nested test's switch
+std::unordered_map<uint32_t, SlotFunction> &calleeIndex() // g_callees by address (the last entry wins, as the scan did)
+{
+    static std::unordered_map<uint32_t, SlotFunction> index;
+    static size_t built = 0;
+    if (built != g_callees.size())
+    {
+        index.clear();
+        for (const auto &[address, f] : g_callees)
+            index[address] = f;
+        built = g_callees.size();
+    }
+    return index;
+}
 bool PS2Runtime::callGuestFunction(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t, uint32_t fallthroughPc)
 {
     SlotFunction fn = nullptr;
-    for (const auto &[address, f] : g_callees)
-        if (address == targetPc)
-            fn = f;
+    {
+        const auto &index = calleeIndex();
+        const auto it = index.find(targetPc);
+        if (it != index.end())
+            fn = it->second;
+    }
     if (targetPc == 0x30A5D0u)
         fn = g_ecossinSlot;
     else if (g_nestedCalls && kamite::native::shadow::stats(targetPc))
@@ -433,14 +460,25 @@ static std::vector<kamite::native::NativeFunction> g_natives;
 void kamite::native::registerFunction(const NativeFunction &function) { g_natives.push_back(function); }
 bool runCalleeNative(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc)
 {
-    for (const kamite::native::NativeFunction &fn : g_natives)
-        if (fn.address == targetPc && fn.checked)
-        {
-            alignas(64) static unsigned char storage[64]; // never dereferenced (eeCheckpointDue: the stub above)
-            kamite::native::RealEnv env{rdram, reinterpret_cast<PS2Runtime *>(storage)};
-            return kamite::native::runNative(fn, fn.runReal, env, ctx);
-        }
-    return false;
+    // the first checked native at each address (an index: the bench's dispatch is not a linear search)
+    static std::unordered_map<uint32_t, const kamite::native::NativeFunction *> first;
+    static size_t built = 0;
+    if (built != g_natives.size())
+    {
+        first.clear();
+        for (const kamite::native::NativeFunction &fn : g_natives)
+            if (fn.checked && !first.count(fn.address))
+                first[fn.address] = &fn;
+        built = g_natives.size();
+    }
+    const auto it = first.find(targetPc);
+    if (it == first.end() || !(g_nativeCalleeOnly == 0u || targetPc == g_nativeCalleeOnly) ||
+        (g_nativeCalleeOnly == 0u && targetPc == g_nativeCalleeExcept))
+        return false;
+    const kamite::native::NativeFunction &fn = *it->second;
+    alignas(64) static unsigned char storage[64]; // never dereferenced (eeCheckpointDue: the stub above)
+    kamite::native::RealEnv env{rdram, reinterpret_cast<PS2Runtime *>(storage)};
+    return kamite::native::runNative(fn, fn.runReal, env, ctx);
 }
 
 namespace
@@ -10180,6 +10218,407 @@ namespace
     }
 }
 
+// ==== Rung 4 cloth K2 (Dec 2): the step func_00104010 fused, on the cases' whole guest RAM ============================
+// The pace the step reads (frame_patches.cpp's clothBegin / cloth_pace::current in the game) and the twelve fps60 hooks
+// of the recompiled step (frame_patches.cpp's registrations, on cloth_pace.h), driven by the bench.
+namespace
+{
+    kamite::cloth_pace::Pace g_benchPace{};
+    template <int Dst, int A, int B>
+    void benchGravity(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[Dst] = kamite::cloth_pace::gravity(ctx->f[A], ctx->f[B], g_benchPace.display); }
+    template <int Dst, int A, int B>
+    void benchSwing(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[Dst] = kamite::cloth_pace::swing(ctx->f[A], ctx->f[B], g_benchPace.display); }
+    template <int Dst, int A, int B>
+    void benchPhase(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[Dst] = kamite::cloth_pace::phase(ctx->f[A], ctx->f[B], g_benchPace.display); }
+    void benchDamp(uint8_t *, R5900Context *ctx, PS2Runtime *)
+    {
+        const float damp = kamite::cloth_pace::damp(ctx->f[20], g_benchPace.display);
+        uint32_t bits = 0;
+        std::memcpy(&bits, &damp, sizeof(bits));
+        SET_GPR_U32(ctx, 8, bits);
+    }
+    template <int Dst>
+    void benchSpring(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        float k = 0.0f;
+        uint32_t w;
+        std::memcpy(&w, &ctx->r[20], 4);
+        std::memcpy(&k, rdram + ((w + 0x4Cu) & PS2_RAM_MASK), sizeof(k));
+        ctx->f[Dst] = kamite::cloth_pace::spring(k, g_benchPace.display);
+    }
+    void registerClothHooks()
+    {
+        ps2xRegisterHostHook("km_fps60_cloth_wind", &benchPhase<2, 2, 0>);
+        ps2xRegisterHostHook("km_fps60_cloth_sway", &benchPhase<1, 1, 0>);
+        ps2xRegisterHostHook("km_fps60_cloth_global_wind", &benchSwing<22, 0, 21>);
+        ps2xRegisterHostHook("km_fps60_cloth_gravity_table", &benchGravity<1, 1, 0>);
+        ps2xRegisterHostHook("km_fps60_cloth_gravity", &benchGravity<0, 0, 1>);
+        ps2xRegisterHostHook("km_fps60_cloth_push", &benchSwing<22, 0, 21>);
+        ps2xRegisterHostHook("km_fps60_cloth_flare", &benchSwing<22, 0, 1>);
+        ps2xRegisterHostHook("km_fps60_cloth_damp", &benchDamp);
+        ps2xRegisterHostHook("km_fps60_cloth_spring_f2", &benchSpring<2>);
+        ps2xRegisterHostHook("km_fps60_cloth_spring_f1", &benchSpring<1>);
+    }
+    void setBenchPace(int regime) // 0: 30 FPS (no fps60 flag), 1: 60 FPS even frame, 2: 60 FPS odd frame (display)
+    {
+        g_benchPace = {regime != 0, regime == 2};
+        ps2xSetPatchFlag("fps60", regime != 0);
+    }
+}
+kamite::cloth_pace::Pace kamite::cloth_pace::current() { return g_benchPace; }
+// K2's audit build (-DKAMITE_STEP_AUDIT, the sandbox): a guest access of the generated body outside stepCheck's inventory
+long g_stepAuditMisses = 0;
+uint32_t g_stepAuditCloth[3] = {}; // the k2 mode's cloth: self, work, model (for the report)
+void kmStepAuditMiss(uint32_t offset, uint32_t size, bool write)
+{
+    if (++g_stepAuditMisses <= 12)
+        std::printf("    audit: %s %08X +%u outside the inventory (self %+d, work %+d, model %+d)\n", write ? "write" : "read",
+                    offset, size, static_cast<int>(offset - (g_stepAuditCloth[0] & 0x1FFFFFFu)),
+                    static_cast<int>(offset - (g_stepAuditCloth[1] & 0x1FFFFFFu)),
+                    static_cast<int>(offset - (g_stepAuditCloth[2] & 0x1FFFFFFu)));
+}
+
+namespace
+{
+    // KM_K2=<dir> (the sandbox's step_cases.py: NN.ram, the 32 MB of a case's guest RAM, and NN.cloths, "self work model
+    // layout" per line): each cloth stepped `steps` times in a row from the case's state, each step from a random pace
+    // (30 / 60 even / 60 odd), sp, callee-saved registers, and on two in three sequences (wild) its nodes nudged, the
+    // twister's index and words, the flags varied. Reference: the recompiled step on RAM A, its callees recompiled but
+    // ChkLine (its checked native: the C4 target, the original's dead frames but ChkLine's tree as its native leaves it);
+    // the native (ShadowEnv; RealEnv on one step in eight: the floor path's decline) on RAM B. Every accepted step: the
+    // context (what lasts), all 32 MB (the dead stack included) and the cycles must be equal. The audit build checks
+    // every access of the generated body against stepCheck's inventory. After each sequence the case's bytes come back.
+    struct K2Stats
+    {
+        long steps = 0, accepted = 0, declined = 0, floor = 0, floorDeclinedReal = 0, mismatches = 0, outside = 0;
+        long paced[3] = {}, chkLines = 0;
+        std::map<int, long> declines; // the probe build's line x 2 + wild (cloth_step.inc's lines: 100000 + line)
+        struct Layout
+        {
+            long accepted = 0;
+            std::map<int, long> declined;
+        };
+        std::map<std::string, Layout> layouts; // step_cases.py's layout (work - self + model's offset)
+        std::vector<std::string> cloths;       // KM_K2_CLOTHS=1: each cloth's sequence on the case's own data
+        double nsRecompiled = 0, nsNative = 0, nsPlay = 0;
+        long playMismatches = 0, playCycles = 0, playMismatchesCase = 0;
+    };
+    int checkStepCases(const char *dir, int sequences, int steps)
+    {
+        using kamite::native::RealEnv;
+        using kamite::native::ShadowEnv;
+        const NativeFunction *step = nullptr;
+        for (const NativeFunction &fn : g_natives)
+            if (fn.address == 0x104010u)
+                step = &fn;
+        if (!dir || !step)
+        {
+            std::printf("k2: KM_K2 and the step's native needed\n");
+            return 2;
+        }
+        constexpr uint32_t kRam = 32u * 1024u * 1024u;
+        std::vector<uint8_t> pristine(kRam);
+        K2Stats st;
+        g_nativeCallees = true, g_nativeCalleeOnly = 0x131E10u;
+        int cases = 0;
+        for (int n = 0; n < 100; ++n)
+        {
+            char path[512];
+            std::snprintf(path, sizeof(path), "%s/%02d.ram", dir, n);
+            FILE *f = std::fopen(path, "rb");
+            if (!f)
+                break;
+            const size_t got = std::fread(pristine.data(), 1, kRam, f);
+            std::fclose(f);
+            if (got != kRam)
+                break;
+            std::snprintf(path, sizeof(path), "%s/%02d.cloths", dir, n);
+            f = std::fopen(path, "r");
+            if (!f)
+                break;
+            std::vector<std::array<uint32_t, 3>> cloths;
+            char layout[64];
+            unsigned s0, w0, m0;
+            std::vector<std::string> layouts;
+            while (std::fscanf(f, "%x %x %x %63s", &s0, &w0, &m0, layout) == 4)
+                cloths.push_back({s0, w0, m0}), layouts.emplace_back(layout);
+            std::fclose(f);
+            ++cases;
+            std::memcpy(g_ramA, pristine.data(), kRam);
+            std::memcpy(g_ramB, pristine.data(), kRam);
+            std::memcpy(g_ramD, pristine.data(), kRam);
+            for (size_t ci = 0; ci < cloths.size(); ++ci)
+                for (int q = 0; q < sequences; ++q)
+                {
+                    const auto &c = cloths[ci];
+                    K2Stats::Layout &ly = st.layouts[layouts[ci]];
+                    g_stepAuditCloth[0] = c[0], g_stepAuditCloth[1] = c[1], g_stepAuditCloth[2] = c[2];
+                    const bool wild = q % 3 != 0;
+                    // one wild sequence in five: the nodes' base misaligned by 2 (K1's 0x107360 / 0x1067B8 decline their
+                    // misaligned nodes: the generated ones run, their exact fallbacks)
+                    const uint32_t modelArg = (wild && g_rng() % 5u == 0u) ? c[2] + 2u : c[2];
+                    if (wild)
+                    {
+                        // nudges: the nodes' positions / velocities, the twister, the phase and the flags' low bits
+                        const uint32_t work = c[1] & 0x1FFFFFFu, model = c[2] & 0x1FFFFFFu;
+                        uint32_t count;
+                        std::memcpy(&count, g_ramA + work, 4);
+                        for (uint32_t i = 0; i < count && i < 64u; ++i)
+                        {
+                            uint32_t ids;
+                            std::memcpy(&ids, g_ramA + work + 4u, 4);
+                            const uint32_t id = g_ramA[(ids + i) & 0x1FFFFFFu];
+                            for (uint32_t k = 0; k < 7u; ++k)
+                            {
+                                const uint32_t at = model + 0xA0u * id + 0x30u + 4u * (k < 3u ? k : k + 1u);
+                                float v;
+                                std::memcpy(&v, g_ramA + at, 4);
+                                const uint32_t pick = static_cast<uint32_t>(g_rng() % 100u);
+                                if (pick < 60)
+                                    v += (static_cast<float>(g_rng() % 2001u) / 1000.0f - 1.0f) * 0.2f;
+                                else if (pick < 63)
+                                {
+                                    uint32_t bits = static_cast<uint32_t>(g_rng()) & 0x807FFFFFu;
+                                    std::memcpy(&v, &bits, 4);
+                                }
+                                else if (pick < 65)
+                                    v = -0.0f;
+                                std::memcpy(g_ramA + at, &v, 4), std::memcpy(g_ramB + at, &v, 4), std::memcpy(g_ramD + at, &v, 4);
+                            }
+                        }
+                        if (g_rng() % 4u == 0u) // the twister: any index (625: the seeding first; half of them 620-625:
+                        {                       // a refill within the sequence)
+                            const uint32_t mti = g_rng() % 2u ? static_cast<uint32_t>(620u + g_rng() % 6u)
+                                                              : static_cast<uint32_t>(g_rng() % 626u);
+                            std::memcpy(g_ramA + 0x3C3D08u, &mti, 4), std::memcpy(g_ramB + 0x3C3D08u, &mti, 4), std::memcpy(g_ramD + 0x3C3D08u, &mti, 4);
+                        }
+                        if (g_rng() % 6u == 0u) // the descriptions' pointer misaligned: K1's 0x106218 declines it (the
+                        {                       // generated one runs: its exact fallback)
+                            uint32_t desc;
+                            std::memcpy(&desc, g_ramA + work + 0x34u, 4);
+                            if (desc)
+                            {
+                                desc += 1u + static_cast<uint32_t>(g_rng() % 3u);
+                                std::memcpy(g_ramA + work + 0x34u, &desc, 4), std::memcpy(g_ramB + work + 0x34u, &desc, 4),
+                                    std::memcpy(g_ramD + work + 0x34u, &desc, 4);
+                            }
+                        }
+                        if (g_rng() % 3u == 0u) // the flags' path bits (0x80 / 0x100 left as they are: their own lines)
+                        {
+                            uint32_t flags;
+                            std::memcpy(&flags, g_ramA + work + 0x5Cu, 4);
+                            flags ^= static_cast<uint32_t>(g_rng()) & 0x47Fu & ~0x80u;
+                            std::memcpy(g_ramA + work + 0x5Cu, &flags, 4), std::memcpy(g_ramB + work + 0x5Cu, &flags, 4), std::memcpy(g_ramD + work + 0x5Cu, &flags, 4);
+                        }
+                    }
+                    int caseLine = 0, caseAccepted = 0; // the case's own data (KM_K2_CLOTHS): the decline's line, steps run
+                    bool caseReal = false, caseDeclined = false;
+                    double caseNs = 0, casePlayNs = 0;
+                    for (int k = 0; k < steps; ++k)
+                    {
+                        const int regime = static_cast<int>(g_rng() % 3u);
+                        setBenchPace(regime);
+                        Call call;
+                        randomContext(call.ctx);
+                        call.dueAt = 0;
+                        const uint32_t sp = 0x000FF000u - 0x10u * static_cast<uint32_t>(g_rng() % 64u);
+                        setGpr(call.ctx, 4, c[0]), setGpr(call.ctx, 5, c[1]), setGpr(call.ctx, 6, modelArg);
+                        setGpr(call.ctx, 29, sp), setGpr(call.ctx, 31, 0x00100EC0u);
+                        call.ctx.pc = 0x104010u;
+                        call.ctx.in_delay_slot = false;
+                        ++st.steps;
+                        // KM_K2_REAL=1: RealEnv every step (the bench as live runs it: ShadowEnv's at() is not inlined;
+                        // the floor path then declines every time, grill 13)
+                        static const bool forceReal = std::getenv("KM_K2_REAL") != nullptr;
+                        const bool real = (g_rng() % 8u == 0u) || forceReal;
+                        Outcome nat;
+                        std::memcpy(static_cast<void *>(&nat.ctx), &call.ctx, sizeof(R5900Context));
+                        g_checkpointCalls = 0, g_charged = 0, g_dueAt = 0;
+                        g_clothProbeLine = 0;
+                        const auto t0 = std::chrono::steady_clock::now();
+                        bool accepted;
+                        uint64_t nativeCharged = 0;
+                        if (real)
+                        {
+                            alignas(64) static unsigned char storage[64];
+                            RealEnv env{g_ramB, reinterpret_cast<PS2Runtime *>(storage)};
+                            accepted = kamite::native::runNative(*step, step->runReal, env, &nat.ctx);
+                            nativeCharged = g_charged;
+                        }
+                        else
+                        {
+                            ShadowEnv env{g_ramB};
+                            accepted = kamite::native::runNative(*step, step->runShadow, env, &nat.ctx);
+                            nativeCharged = env.charged;
+                        }
+                        const auto t1 = std::chrono::steady_clock::now();
+                        uint32_t flags, work = c[1] & 0x1FFFFFFu, count;
+                        std::memcpy(&flags, g_ramA + work + 0x5Cu, 4);
+                        std::memcpy(&count, g_ramA + work, 4);
+                        const bool floorPath = count != 0u && !(flags & 0x100u);
+                        st.floor += floorPath;
+                        if (!accepted)
+                        {
+                            ++st.declined;
+                            ++st.declines[g_clothProbeLine * 2 + (wild ? 1 : 0)];
+                            ++ly.declined[g_clothProbeLine];
+                            if (real && floorPath)
+                                ++st.floorDeclinedReal;
+                            if (!wild)
+                                caseLine = g_clothProbeLine, caseReal = real, caseDeclined = true;
+                            break; // the native changed nothing: this sequence ends here (RAM A untouched too)
+                        }
+                        ++st.accepted, ++st.paced[regime], ++ly.accepted;
+                        caseAccepted += !wild;
+                        st.chkLines += floorPath;
+                        const Outcome ref = runFrom(call, [&](R5900Context *ctx) { func_00104010_0x104010(g_ramA, ctx, g_rt); });
+                        const auto t2 = std::chrono::steady_clock::now();
+                        // as in play today: the recompiled step with every checked callee native (K1's eight, the libvu0
+                        // leaves, ChkLine) on RAM D; what lasts must equal the native's (its dead stack differs: the
+                        // checked leaves write no frames)
+                        {
+                            static const char *only = std::getenv("KM_K2_PLAYONLY"); // a bisection aid: one callee's native
+                            g_nativeCalleeOnly = only ? static_cast<uint32_t>(std::strtoul(only, nullptr, 16)) : 0u;
+                            static const char *except = std::getenv("KM_K2_PLAYEXCEPT");
+                            g_nativeCalleeExcept = except ? static_cast<uint32_t>(std::strtoul(except, nullptr, 16)) : 0u;
+                        }
+                        const Outcome play = runFrom(call, [&](R5900Context *ctx) { func_00104010_0x104010(g_ramD, ctx, g_rt); });
+                        g_nativeCalleeOnly = 0x131E10u;
+                        const auto t3 = std::chrono::steady_clock::now();
+                        st.nsNative += std::chrono::duration<double, std::nano>(t1 - t0).count();
+                        st.nsRecompiled += std::chrono::duration<double, std::nano>(t2 - t1).count();
+                        st.nsPlay += std::chrono::duration<double, std::nano>(t3 - t2).count();
+                        if (!wild)
+                            caseNs += std::chrono::duration<double, std::nano>(t1 - t0).count(),
+                                casePlayNs += std::chrono::duration<double, std::nano>(t3 - t2).count();
+                        {
+                            const uint32_t deadLow = (sp & PS2_RAM_MASK) - NativeFunction::kDefaultDeadStack;
+                            const bool ram = std::memcmp(g_ramD, g_ramB, deadLow) == 0 &&
+                                             std::memcmp(g_ramD + (sp & PS2_RAM_MASK), g_ramB + (sp & PS2_RAM_MASK),
+                                                         kRam - (sp & PS2_RAM_MASK)) == 0;
+                            if (!ram && !wild)
+                                ++st.playMismatchesCase;
+                            if (!ram && ++st.playMismatches <= 3)
+                            {
+                                std::printf("  PLAY differs (RAM): case %02d cloth %08X seq %d%s step %d\n", n, c[0], q, wild ? " (wild)" : "", k);
+                                int shown = 0;
+                                for (uint32_t at = 0; at < kRam && shown < 6; at += 4)
+                                    if ((at < deadLow || at >= (sp & PS2_RAM_MASK)) && std::memcmp(g_ramD + at, g_ramB + at, 4) != 0)
+                                    {
+                                        uint32_t u, v;
+                                        std::memcpy(&u, g_ramD + at, 4), std::memcpy(&v, g_ramB + at, 4);
+                                        std::printf("    ram %08X: as in play %08X native %08X\n", at, u, v), ++shown;
+                                    }
+                            }
+                            if (play.charged != nativeCharged && ++st.playCycles <= 3)
+                                std::printf("  PLAY cycles: case %02d cloth %08X step %d: %llu as in play, %llu native (= the "
+                                            "recompiled)\n", n, c[0], k, (unsigned long long)play.charged,
+                                            (unsigned long long)nativeCharged);
+                            std::memcpy(g_ramD + deadLow, g_ramB + deadLow, sp - deadLow);
+                        }
+                        bool same = ref.charged == nativeCharged;
+                        const auto *x = reinterpret_cast<const uint8_t *>(&ref.ctx), *y = reinterpret_cast<const uint8_t *>(&nat.ctx);
+                        for (size_t at = 0; at < sizeof(R5900Context) && same; ++at)
+                            if (x[at] != y[at] && kamite::native::lastingContextByte(*step, at))
+                                same = false;
+                        if (same && std::memcmp(g_ramA, g_ramB, kRam) != 0)
+                            same = false;
+                        if (!same)
+                        {
+                            if (++st.mismatches <= 6)
+                            {
+                                std::printf("  MISMATCH case %02d cloth %08X step %d pace %d%s: cycles %llu / %llu\n", n, c[0], k,
+                                            regime, real ? " real" : "", (unsigned long long)ref.charged,
+                                            (unsigned long long)nativeCharged);
+                                int shown = 0;
+                                for (size_t at = 0; at < sizeof(R5900Context) && shown < 8; at += 4)
+                                    if (std::memcmp(x + at, y + at, 4) != 0 && kamite::native::lastingContextByte(*step, at))
+                                    {
+                                        uint32_t u, v;
+                                        std::memcpy(&u, x + at, 4), std::memcpy(&v, y + at, 4);
+                                        std::printf("    ctx +0x%zX: recompiled %08X native %08X\n", at, u, v), ++shown;
+                                    }
+                                for (uint32_t at = 0; at < kRam && shown < 16; at += 4)
+                                    if (std::memcmp(g_ramA + at, g_ramB + at, 4) != 0)
+                                    {
+                                        uint32_t u, v;
+                                        std::memcpy(&u, g_ramA + at, 4), std::memcpy(&v, g_ramB + at, 4);
+                                        std::printf("    ram %08X (sp%+d): recompiled %08X native %08X\n", at,
+                                                    static_cast<int>(at) - static_cast<int>(sp), u, v), ++shown;
+                                    }
+                            }
+                            fail("K2: the step's native differs from the recompiled step (whole RAM)");
+                            std::memcpy(g_ramB, g_ramA, kRam);
+                            std::memcpy(g_ramD, g_ramA, kRam);
+                        }
+                    }
+                    static const bool reportCloths = std::getenv("KM_K2_CLOTHS") != nullptr;
+                    if (!wild && reportCloths)
+                    {
+                        uint32_t flags, count;
+                        std::memcpy(&flags, pristine.data() + (c[1] & 0x1FFFFFFu) + 0x5Cu, 4);
+                        std::memcpy(&count, pristine.data() + (c[1] & 0x1FFFFFFu), 4);
+                        char line[192];
+                        std::snprintf(line, sizeof(line), "  case %02d %08X %08X %08X %-10s count %3u flags %03X: %d stepped%s", n,
+                                      c[0], c[1], c[2], layouts[ci].c_str(), count, flags, caseAccepted,
+                                      caseDeclined ? "" : " (all)");
+                        std::string text = line;
+                        if (caseAccepted)
+                        {
+                            std::snprintf(line, sizeof(line), " (native %.0f ns, as in play %.0f ns)", caseNs / caseAccepted,
+                                          casePlayNs / caseAccepted);
+                            text += line;
+                        }
+                        if (caseDeclined)
+                        {
+                            std::snprintf(line, sizeof(line), ", then declined at %s line %d%s",
+                                          caseLine >= 100000 ? "cloth_step.inc" : "cloth.cpp",
+                                          caseLine >= 100000 ? caseLine - 100000 : caseLine, caseReal ? " (RealEnv)" : "");
+                            text += line;
+                        }
+                        st.cloths.push_back(text);
+                    }
+                    // the case's bytes back
+                    for (uint32_t at = 0; at < kRam; at += 4096u)
+                        if (std::memcmp(g_ramA + at, pristine.data() + at, 4096u) != 0 ||
+                            std::memcmp(g_ramD + at, pristine.data() + at, 4096u) != 0)
+                        {
+                            std::memcpy(g_ramA + at, pristine.data() + at, 4096u);
+                            std::memcpy(g_ramB + at, pristine.data() + at, 4096u);
+                            std::memcpy(g_ramD + at, pristine.data() + at, 4096u);
+                        }
+                }
+        }
+        setBenchPace(0);
+        g_nativeCallees = false, g_nativeCalleeOnly = 0u;
+        std::printf("K2 (%d cases): %ld steps, %ld accepted (30 %ld, 60 even %ld, 60 odd %ld), %ld declined; floor path %ld "
+                    "(ChkLine replayed %ld, RealEnv declined %ld); mismatches %ld; audit misses %ld\n",
+                    cases, st.steps, st.accepted, st.paced[0], st.paced[1], st.paced[2], st.declined, st.floor, st.chkLines,
+                    st.floorDeclinedReal, st.mismatches, g_stepAuditMisses);
+        for (const auto &[key, n] : st.declines)
+            std::printf("  declined at %s line %d (%s): %ld\n", key / 2 >= 100000 ? "cloth_step.inc" : "cloth.cpp",
+                        key / 2 >= 100000 ? key / 2 - 100000 : key / 2, key % 2 ? "wild" : "the case's data", n);
+        for (const std::string &line : st.cloths)
+            std::printf("%s\n", line.c_str());
+        for (const auto &[name, ly] : st.layouts)
+        {
+            std::printf("  layout %-10s accepted %ld, declined", name.c_str(), ly.accepted);
+            for (const auto &[line, n] : ly.declined)
+                std::printf(" %d:%ld", line >= 100000 ? line - 100000 : line, n);
+            std::printf("\n");
+        }
+        std::printf("K2 as in play (the recompiled step, every checked callee native): %ld differ in what lasts, %ld in "
+                    "cycles (%ld of them on the case's own data)\n", st.playMismatches, st.playCycles, st.playMismatchesCase);
+        if (st.playMismatches)
+            fail("K2: the native differs from the step as in play (what lasts)");
+        if (st.accepted)
+            std::printf("K2 bench (GCC -O2, host; the harness dispatches by address hash): recompiled %.0f ns, as in play "
+                        "%.0f ns, native %.0f ns per step (%.2fx as in play)\n",
+                        st.nsRecompiled / st.accepted, st.nsPlay / st.accepted, st.nsNative / st.accepted, st.nsPlay / st.nsNative);
+        return g_failures ? 1 : 0;
+    }
+}
+
 int main(int argc, char **argv)
 {
     // The game thread's float environment: round toward zero, denormals flushed (main.cpp applyEeFloatingPointMode).
@@ -10189,6 +10628,7 @@ int main(int argc, char **argv)
     kamite::native::motion::registerFunctions();
     kamite::native::collision::registerFunctions();
     kamite::native::cloth::registerFunctions();
+    registerClothHooks(); // K2: the recompiled step's fps60 hooks (the flag is set per call by setBenchPace)
     const NativeFunction &apply = g_natives[1];
     // Every native with its recompiled function.
     const std::vector<std::pair<uint32_t, Recompiled>> recompiled = {
@@ -10265,6 +10705,12 @@ int main(int argc, char **argv)
         {0x106218u, &func_00106218_0x106218},
         {0x1067B8u, &func_001067B8_0x1067b8},
         {0x106BF8u, &func_00106BF8_0x106bf8}};
+    g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
+    g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
+    g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});
+    g_callees.push_back({0x30F518u, &func_0030F518_0x30f518});
+    g_callees.push_back({0x30F348u, &func_0030F348_0x30f348});
+    g_callees.push_back({0x30F2B0u, &func_0030F2B0_0x30f2b0});
     g_callees.push_back({0x151368u, &func_00151368_0x151368}); // callees only (no native)
     g_callees.push_back({0x309C30u, &Tim2CalcBufWidth_0x309c30});
     g_callees.push_back({0x31DE10u, &ps2___muldi3_0x31de10});
@@ -10360,6 +10806,8 @@ int main(int argc, char **argv)
         writeVectors(argv[2], 20000);
         return 0;
     }
+    if (argc > 1 && std::strcmp(argv[1], "k2") == 0) // K2: the step on the cases' whole RAM (KM_K2)
+        return checkStepCases(std::getenv("KM_K2"), argc > 2 ? std::atoi(argv[2]) : 3, argc > 3 ? std::atoi(argv[3]) : 12);
     if (argc > 2 && std::strcmp(argv[1], "rerun") == 0)
         return rerun(argv[2], recompiled);
     if (argc > 1 && std::strcmp(argv[1], "bench") == 0)
@@ -10415,13 +10863,16 @@ int main(int argc, char **argv)
         std::printf(g_failures ? "%d FAILURES\n" : "all passed\n", g_failures);
         return g_failures ? 1 : 0;
     }
+    // K2's step runs on the cases' whole RAM (the k2 mode), not on these setups' regions
+    auto k2 = [](const NativeFunction &fn) { return fn.address == 0x104010u; };
     for (const NativeFunction &fn : g_natives)
-        checkNative(fn, recompiledOf(fn), calls);
+        if (!k2(fn))
+            checkNative(fn, recompiledOf(fn), calls);
     for (const NativeFunction &fn : g_natives)
-        if (!overridden(fn))
+        if (!overridden(fn) && !k2(fn))
             kamite::native::shadow::add(fn, recompiledOf(fn));
     for (const NativeFunction &fn : g_natives)
-        if (!overridden(fn))
+        if (!overridden(fn) && !k2(fn))
             checkInvisible(fn, recompiledOf(fn), calls);
     // Nested: RotMatrix shadowed while the ecossin it calls is shadowed too (its own frame); every native that calls
     // another (CameraMatrix, NormalLightMatrix, the wrappers, the queue) with its callees shadowed too.
