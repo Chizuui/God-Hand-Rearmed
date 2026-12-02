@@ -514,3 +514,13 @@ line per cloth on its case's own data (steps run, the decline's line, the ns per
 kmStepAuditMiss) checks every access of the generated body against stepCheck's inventory. -DKAMITE_STEP_NO_K1 runs every
 K1 callee through its generated fallback. cloth_step_gen.inc is generated (the sandbox's step_gen.py from the recompiled
 functions); a change to the step's asm or its hooks means regenerating it.
+
+## The sweep (1): the dead-frames fill (Dec 2)
+
+`KAMITE_NATIVE_FILL=<names, 0x addresses, subsystems, all>` (dev builds; claude/sweep-map.md (1)): before a listed live
+native runs, [sp - reach, sp) (dead_frames.h kReach: its original's reach over its static call tree, from the ELF;
+clamped to the guest thread's stack) gets tags 0xC4E5_ssaa (s = its slot, a = the word's address >> 2); what it writes
+as the original overwrites them, a decline puts the bytes back. kKeep: words a native reads before writing them, as its
+original does (IK's frame +0x70 / +0x90 quadwords), and the cloth step, are not filled. A replay that moves then shows a
+read of a byte a native leaves unwritten (the sandbox's fill_read.py sorts the snapshot words: a tag at its own address,
+a copied tag, anything else). Boot lines `[native] fill: slot N ...`; at exit the counts.

@@ -4,11 +4,13 @@
 #include "kamite/native/shadow.h"
 #include "kamite/native/chain_digest.h"
 #include "kamite/native/draw_list.h"
+#include "kamite/native/dead_frames.h"
 
 #include "kamite/frame_patches.h"
 #include "kamite/function_hooks.h"
 #include "kamite/git_commit.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/ps2_address.h"
 
 #include <algorithm>
 #include <array>
@@ -65,6 +67,82 @@ namespace kamite::native
             return {&nativeEntry<I>...};
         }
         constexpr std::array<PS2Runtime::RecompiledFunction, kMaxNatives> kEntries = entries(std::make_index_sequence<kMaxNatives>{});
+
+#if !defined(KAMITE_RELEASE)
+        // KAMITE_NATIVE_FILL (the dead-frames diagnostic, dead_frames.h): a second trampoline set, picked at install for
+        // the listed natives with a frame (none listed: no cost on the calls). Before the native runs, the stack its
+        // original would use below the entry sp gets the slot's tags; a decline puts the bytes back first.
+        uint32_t g_fillReach[kMaxNatives] = {};
+        uint64_t g_fillFilled = 0, g_fillRestored = 0, g_fillNoBounds = 0, g_fillArgIn = 0;
+
+        // The current guest thread's stack as RAM offsets [low, high): sp must lie in (low, high]. A thread made by
+        // SetupThread with stack -1 records its top as `stack` (System.cpp): its stack is [stack - size, stack) then.
+        bool threadStack(PS2Runtime *runtime, uint32_t top, uint32_t &low, uint32_t &high)
+        {
+            const GuestThread *t = runtime->eeScheduler().currentThread();
+            if (!t || t->stackSize == 0u || Ps2IsSpecialAddress(t->stack))
+                return false;
+            const uint32_t base = t->stack & PS2_RAM_MASK, size = t->stackSize;
+            if (base + size <= PS2_RAM_MASK + 1u && top > base && top <= base + size)
+            {
+                low = base;
+                high = base + size;
+                return true;
+            }
+            if (base >= size && top > base - size && top <= base)
+            {
+                low = base - size;
+                high = base;
+                return true;
+            }
+            return false;
+        }
+
+        template <size_t I>
+        void fillEntry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const Installed &slot = g_installed[I];
+            if (ctx->pc != slot.fn.address)
+            {
+                slot.held(rdram, ctx, runtime);
+                return;
+            }
+            uint32_t sp;
+            std::memcpy(&sp, &ctx->r[29], 4);
+            const uint32_t top = sp & PS2_RAM_MASK;
+            uint32_t low = 0, stackLow = 0, stackHigh = 0;
+            alignas(16) uint8_t saved[dead_frames::kMaxReach];
+            bool fill = !Ps2IsSpecialAddress(sp - 1u) && threadStack(runtime, top, stackLow, stackHigh) &&
+                        dead_frames::bounds(top, g_fillReach[I], stackLow, stackHigh, low);
+            if (!fill)
+                ++g_fillNoBounds;
+            else if (dead_frames::argumentIn(ctx, low, top))
+            {
+                fill = false;
+                ++g_fillArgIn;
+            }
+            else
+            {
+                dead_frames::fill(rdram, low, top, static_cast<uint32_t>(I), saved, slot.fn.address);
+                ++g_fillFilled;
+            }
+            RealEnv env{rdram, runtime};
+            if (runNative(slot.fn, slot.fn.runReal, env, ctx))
+                return;
+            if (fill)
+            {
+                dead_frames::restore(rdram, low, top, saved);
+                ++g_fillRestored;
+            }
+            slot.held(rdram, ctx, runtime); // declined: the slot's previous function, on the stack as it was
+        }
+        template <size_t... I>
+        constexpr std::array<PS2Runtime::RecompiledFunction, kMaxNatives> fillEntries(std::index_sequence<I...>)
+        {
+            return {&fillEntry<I>...};
+        }
+        constexpr std::array<PS2Runtime::RecompiledFunction, kMaxNatives> kFillEntries = fillEntries(std::make_index_sequence<kMaxNatives>{});
+#endif
 
         std::string lower(std::string text)
         {
@@ -207,6 +285,9 @@ namespace kamite::native
         // selves): installed in registry order, a later one wraps what the slot holds (the live native, whose declines
         // fall to the recompiled code). The harness keeps one slot per address: a second shadow there is left out.
         std::vector<uint32_t> shadowedAddresses;
+        // KAMITE_NATIVE_FILL=<names, 0x addresses, subsystems, all> (the dead-frames diagnostic: dead_frames.h).
+        const char *fillValue = std::getenv("KAMITE_NATIVE_FILL");
+        const std::string fillList = fillValue && *fillValue ? lower(fillValue) : "";
 #endif
         for (const NativeFunction &fn : registry())
         {
@@ -270,13 +351,25 @@ namespace kamite::native
                 continue;
             }
             g_installed[g_installedCount] = Installed{fn, nullptr};
+            PS2Runtime::RecompiledFunction entry = kEntries[g_installedCount];
+#if !defined(KAMITE_RELEASE)
+            const uint32_t reach = fillList.empty() || !listed(fillList, fn) ? 0u : dead_frames::reachOf(fn.address);
+            g_fillReach[g_installedCount] = reach;
+            if (reach != 0u)
+                entry = kFillEntries[g_installedCount];
+#endif
             const PS2Runtime::RecompiledFunction held = FunctionHooks::instance().replaceBehindObservers(
-                fn.address, fn.name, kEntries[g_installedCount], ReplacementStatus::Native, how);
+                fn.address, fn.name, entry, ReplacementStatus::Native, how);
             if (!held)
                 continue;
             g_installed[g_installedCount].held = held;
-            ++g_installedCount;
             std::fprintf(stderr, "[native] %s 0x%08X: native (%s)\n", fn.name, fn.address, how.c_str());
+#if !defined(KAMITE_RELEASE)
+            if (reach != 0u)
+                std::fprintf(stderr, "[native] fill: slot %zu %s 0x%08X reach 0x%X (KAMITE_NATIVE_FILL)\n", g_installedCount,
+                             fn.name, fn.address, reach);
+#endif
+            ++g_installedCount;
         }
     }
 
@@ -287,6 +380,12 @@ namespace kamite::native
         draw_list::end();
         if (g_shadowing)
             shadow::writeSummary();
+        if (g_fillFilled != 0u || g_fillNoBounds != 0u || g_fillArgIn != 0u)
+            std::fprintf(stderr,
+                         "[native] fill: %llu calls filled, %llu declines put back; not filled: %llu sp outside its thread's "
+                         "stack, %llu an argument register pointing into the window\n",
+                         static_cast<unsigned long long>(g_fillFilled), static_cast<unsigned long long>(g_fillRestored),
+                         static_cast<unsigned long long>(g_fillNoBounds), static_cast<unsigned long long>(g_fillArgIn));
 #endif
     }
 }
