@@ -12,6 +12,7 @@
 #include "kamite/native/native.h"
 #include "kamite/native/motion_core.h"
 #include "kamite/native/collision_mem.h"
+#include "kamite/native/undo_log.h"
 #include "kamite/native/ee_ctx.h"
 
 namespace kamite::native::motion
@@ -1114,6 +1115,10 @@ namespace kamite::native::motion
             bool ok = true;
             bool kept = false;
             MotionJournalStore *store = nullptr;
+            // the shared undo log (undo_log.h), or the old vectors (KAMITE_NATIVE_LEAN=0)
+            bool lean = leanLayer();
+            UndoLog *log = nullptr;
+            UndoMark mark{};
             JournalEnv(Env &e, uint32_t windowLow, uint32_t windowSize) : env(e), low(windowLow), size(windowSize)
             {
                 MotionJournalStore &s = motionJournalStore();
@@ -1122,14 +1127,23 @@ namespace kamite::native::motion
                 else
                 {
                     s.busy = true, store = &s;
-                    s.entries.clear(), s.bytes.clear();
+                    if (lean)
+                        log = &undoLog(), mark = undoOpen(*log);
+                    else
+                        s.entries.clear(), s.bytes.clear();
                 }
             }
             ~JournalEnv()
             {
                 if (!store)
                     return;
-                if (!kept)
+                if (lean)
+                {
+                    if (!kept)
+                        undoRollback(*log, env, mark);
+                    undoClose(*log);
+                }
+                else if (!kept)
                     for (size_t i = store->entries.size(); i-- > 0u;)
                     {
                         const MotionJournalStore::Entry &w = store->entries[i];
@@ -1140,6 +1154,8 @@ namespace kamite::native::motion
             JournalEnv(const JournalEnv &) = delete;
             JournalEnv &operator=(const JournalEnv &) = delete;
             void commit() { kept = true; }
+            // A rollback's write (undo_log.h undoAt): its env's RAM, nothing logged.
+            uint8_t *rawAt(uint32_t offset, uint32_t bytes) { return env.at(offset, bytes); }
             // A read that keeps nothing (M4's pose: its tracks are read in place, only writes need their old bytes).
             const uint8_t *read(uint32_t offset, uint32_t bytes)
             {
@@ -1157,6 +1173,13 @@ namespace kamite::native::motion
                 }
                 if (e::overlaps(offset, bytes, low, size))
                     ok = false; // still kept: the inner native may write it before the decline
+                if (lean)
+                {
+                    if (undoSave(*log, offset, p, bytes))
+                        return p;
+                    ok = false; // the log is full: decline (reads and writes land in the scratch)
+                    return bytes <= 64u * 1024u ? undoScratch() : p;
+                }
                 const uint32_t old = static_cast<uint32_t>(store->bytes.size());
                 store->entries.push_back({offset, bytes, old});
                 store->bytes.insert(store->bytes.end(), p, p + bytes);

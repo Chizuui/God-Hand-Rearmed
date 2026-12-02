@@ -524,3 +524,15 @@ as the original overwrites them, a decline puts the bytes back. kKeep: words a n
 original does (IK's frame +0x70 / +0x90 quadwords), and the cloth step, are not filled. A replay that moves then shows a
 read of a byte a native leaves unwritten (the sandbox's fill_read.py sorts the snapshot words: a tag at its own address,
 a copied tag, anything else). Boot lines `[native] fill: slot N ...`; at exit the counts.
+
+## The sweep (2): the lean memory layer (Dec 2)
+
+src/kamite/native/undo_log.h: one undo log per thread, allocated once (262,144 entries, 4 MB), shared by GridMem
+(collision_mem.h), JournalEnv (motion.cpp) and Journal (packet.cpp) in place of their own stores (GridJournal's and
+MotionJournalStore's vectors, JournalStore's 16-byte pieces). A write saves its old bytes (an entry and one copy); a
+decline rolls back to the layer's mark, newest first, through the env's raw RAM (JournalEnv::rawAt: a rollback inside a
+logging env never logs); the log empties when the outermost layer closes; a full log declines the native. GridMem's
+where() takes Journal::span's fast plain-RAM path. Each layer keeps its own busy flag. KAMITE_NATIVE_LEAN=0 (dev builds)
+runs the old layers (the A/B; removed once read). At exit (dev builds): "[native] undo log (...): peak N entries, M bytes
+(capacity ...), K full".
+

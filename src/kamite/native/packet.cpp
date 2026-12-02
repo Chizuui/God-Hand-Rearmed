@@ -6,6 +6,7 @@
 
 #include "kamite/native/native.h"
 #include "kamite/native/draw_list.h"
+#include "kamite/native/undo_log.h"
 #include "kamite/native/ee_ctx.h"
 #include "kamite/native/libvu0_core.h"
 #include "kamite/texture_slots.h"
@@ -4483,19 +4484,33 @@ namespace kamite::native::packet
             JournalStore *store = nullptr;
             uint32_t count = 0;
             bool kept = false;
+            // the shared undo log (undo_log.h), or the old fixed entries (KAMITE_NATIVE_LEAN=0)
+            bool lean = leanLayer();
+            UndoLog *log = nullptr;
+            UndoMark mark{};
             Journal(Env &e, uint32_t low, uint32_t high) : env(e), stackLow(low), stackHigh(high)
             {
                 JournalStore &s = journalStore();
                 if (s.busy)
                     ok = false;
                 else
+                {
                     s.busy = true, store = &s;
+                    if (lean)
+                        log = &undoLog(), mark = undoOpen(*log);
+                }
             }
             ~Journal()
             {
                 if (!store)
                     return;
-                if (!kept)
+                if (lean)
+                {
+                    if (!kept)
+                        undoRollback(*log, env, mark);
+                    undoClose(*log);
+                }
+                else if (!kept)
                     for (uint32_t i = count; i-- > 0u;)
                     {
                         const JournalStore::Entry &w = store->entries[i];
@@ -4529,6 +4544,19 @@ namespace kamite::native::packet
             void putOffset(uint32_t at, uint32_t size, const void *in)
             {
                 const uint8_t *src = static_cast<const uint8_t *>(in);
+                if (lean)
+                {
+                    if (!ok)
+                        return;
+                    uint8_t *p = env.at(at, size);
+                    if (!undoSave(*log, at, p, size))
+                    {
+                        ok = false; // the log is full: decline, nothing written
+                        return;
+                    }
+                    std::memcpy(p, src, size);
+                    return;
+                }
                 while (size != 0u && ok)
                 {
                     const uint32_t n = size < 16u ? size : 16u;

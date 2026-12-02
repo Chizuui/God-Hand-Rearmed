@@ -6,6 +6,7 @@
 #include "kamite/native/collision_core.h"
 #include "kamite/native/ee_ctx.h"
 #include "kamite/native/native_function.h"
+#include "kamite/native/undo_log.h"
 
 #include <cstring>
 #include <type_traits>
@@ -42,6 +43,10 @@ namespace kamite::native::collision
         uint32_t low, size; // the frames' window (RAM offsets); size 0: a leaf, none
         bool ok = true;
         GridJournal *journal = nullptr;
+        // the shared undo log (undo_log.h), or the old vectors (KAMITE_NATIVE_LEAN=0)
+        bool lean = leanLayer();
+        UndoLog *log = nullptr;
+        UndoMark mark{};
         GridMem(Env &e, uint32_t windowLow, uint32_t windowSize) : env(e), low(windowLow), size(windowSize)
         {
             GridJournal &j = gridJournal();
@@ -50,14 +55,23 @@ namespace kamite::native::collision
             else
             {
                 j.busy = true, journal = &j;
-                j.entries.clear(), j.bytes.clear();
+                if (lean)
+                    log = &undoLog(), mark = undoOpen(*log);
+                else
+                    j.entries.clear(), j.bytes.clear();
             }
         }
         ~GridMem()
         {
             if (!journal)
                 return;
-            if (!ok)
+            if (lean)
+            {
+                if (!ok)
+                    undoRollback(*log, env, mark);
+                undoClose(*log);
+            }
+            else if (!ok)
                 for (size_t i = journal->entries.size(); i-- > 0u;)
                 {
                     const GridJournal::Entry &w = journal->entries[i];
@@ -67,17 +81,28 @@ namespace kamite::native::collision
         }
         GridMem(const GridMem &) = delete;
         GridMem &operator=(const GridMem &) = delete;
-        bool where(uint32_t address, uint32_t bytes, uint32_t &offset)
+        KM_NATIVE_INLINE bool where(uint32_t address, uint32_t bytes, uint32_t &offset)
         {
             if (!ok)
                 return false;
             if ((address & (bytes - 1u)) != 0u) // misaligned for its width
                 ok = false;
-            else if (!plainRam(address, bytes, offset)) // not plain RAM
+            else if (lean ? !fastPlain(address, bytes, offset) : !plainRam(address, bytes, offset)) // not plain RAM
                 ok = false;
             else if (size != 0u && ee::overlaps(offset, bytes, low, size)) // in the frames' window
                 ok = false;
             return ok;
+        }
+        // plainRam's answer, quickly for RAM below the I/O range (KUSEG, KSEG0 / KSEG1: packet.cpp Journal::span's)
+        static KM_NATIVE_INLINE bool fastPlain(uint32_t address, uint32_t bytes, uint32_t &offset)
+        {
+            const uint32_t phys = address - 0x80000000u < 0x40000000u ? address & 0x1FFFFFFFu : address;
+            if (phys < PS2_IO_BASE && phys + bytes <= PS2_IO_BASE)
+            {
+                offset = address & PS2_RAM_MASK;
+                return offset + bytes <= PS2_RAM_MASK + 1u;
+            }
+            return plainRam(address, bytes, offset);
         }
         const uint8_t *rd(uint32_t offset, uint32_t bytes)
         {
@@ -86,9 +111,16 @@ namespace kamite::native::collision
             else
                 return env.at(offset, bytes);
         }
-        uint8_t *keep(uint32_t offset, uint32_t bytes)
+        KM_NATIVE_INLINE uint8_t *keep(uint32_t offset, uint32_t bytes)
         {
             uint8_t *p = env.at(offset, bytes);
+            if (lean)
+            {
+                if (undoSave(*log, offset, p, bytes))
+                    return p;
+                ok = false; // the log is full: decline (the write lands in the scratch)
+                return undoScratch();
+            }
             journal->entries.push_back({offset, bytes, static_cast<uint32_t>(journal->bytes.size())});
             journal->bytes.insert(journal->bytes.end(), p, p + bytes);
             return p;
