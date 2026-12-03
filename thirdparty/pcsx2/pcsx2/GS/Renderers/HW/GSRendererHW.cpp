@@ -4,6 +4,7 @@
 #include <atomic>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include "GS/Renderers/HW/GSRendererHW.h"
 #include <unordered_set>
 #include "GS/Renderers/HW/GSTextureReplacements.h"
@@ -32,6 +33,9 @@ namespace pcsx2gs
 		float wall;        // the rest of a wall the oval opens: dissolved this much (0..1)
 	};
 	bool GetSeeThrough(SeeThroughParams& out); // compat/Bridge.cpp: pcsx2gs_set_option("see_through")
+	// compat/Bridge.cpp, rung 5: a native draw's PATH1 packet is being drawn (GS thread); its draws' decisions go there.
+	extern bool g_nativePairOpen;
+	void NativeDecisionMet(const char* key, bool pass_then_fail);
 	void SetSceneOffset(float ox, float oy);   // compat/HostStubs.cpp: the overlay's GS -> frame mapping
 	extern std::atomic<int> g_drawDumpState;   // compat/Bridge.cpp: pcsx2gs_set_option("draw_dump"); 2 = recording
 	extern std::FILE* g_drawDumpFile;
@@ -5956,8 +5960,22 @@ namespace
 	}
 }
 
+// KmDepth: m_km_depth_outcome's codes (the decision census; | 0x80 = a tie draw, +256/256).
+enum KmDepth : u8
+{
+	KM_DEPTH_OFF,       // Precise Depth off
+	KM_DEPTH_NA,        // not a draw it looks at (no triangles / depth read / 16-bit depth / 3 vertices)
+	KM_DEPTH_NOTPERSP,  // no TME or FST: integer depth
+	KM_DEPTH_BADVERT,   // a vertex past 0xFFFF or with Q <= 0: integer depth
+	KM_DEPTH_NOLINE,    // no line fits: integer depth
+	KM_DEPTH_PTF_STEP,  // pass-then-fail that can't order its ties: whole steps, one up
+	KM_DEPTH_LINE,      // a line's depth with 8 bits of fraction
+	KM_DEPTH_LINE_TIES, // a line's, triangle by triangle with the frame's lifts (order_ties)
+};
+
 void GSRendererHW::ApplyPreciseDepth()
 {
+	m_km_depth_outcome = KM_DEPTH_OFF;
 	if (!pcsx2gs::g_preciseDepth.load(std::memory_order_relaxed))
 		return;
 
@@ -5982,6 +6000,7 @@ void GSRendererHW::ApplyPreciseDepth()
 		}
 	}
 
+	m_km_depth_outcome = KM_DEPTH_NA;
 	if (m_vt.m_primclass != GS_TRIANGLE_CLASS || !m_conf.ds || !m_cached_ctx.DepthRead())
 		return;
 	if (GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].fmt != 2) // 16-bit depth only
@@ -6001,6 +6020,7 @@ void GSRendererHW::ApplyPreciseDepth()
 	// far enough for a step to show, and came and went with the camera at +255/256; Oct 26). "Does not write depth"
 	// includes the alpha-test trick (ATE with ATST NEVER and AFAIL FB_ONLY / RGB_ONLY), not only ZMSK.
 	const bool tie = !m_cached_ctx.DepthWrite() && m_cached_ctx.TEST.ZTST == ZTST_GEQUAL;
+	const u8 km_tie = tie ? 0x80 : 0;
 
 	// Work on the draw's own copy of the vertices (m_vertex->buff keeps the game's, strips carry over from it).
 	const auto own_vertices = [this, n]() {
@@ -6030,7 +6050,8 @@ void GSRendererHW::ApplyPreciseDepth()
 	// triangle the game culls leaves wrapped depths near 2^24 there, so whether a decal kept its lift depended on the
 	// camera (Oct 26). A read-only draw is not clamped (GSRendererHW::SetupIA: clamping is for depth writes), so the
 	// scaled depth keeps the full value; 64-bit, as 0xFFFFFF * 256 + 256 is 2^32.
-	const auto integer_tie = [&]() {
+	const auto integer_tie = [&](u8 km_reason) {
+		m_km_depth_outcome = static_cast<u8>(km_reason | km_tie);
 		if (!tie)
 			return;
 		GSVertex* verts = own_vertices();
@@ -6041,7 +6062,7 @@ void GSRendererHW::ApplyPreciseDepth()
 
 	if (!PRIM->TME || PRIM->FST)
 	{
-		integer_tie();
+		integer_tie(KM_DEPTH_NOTPERSP);
 		return;
 	}
 
@@ -6066,6 +6087,7 @@ void GSRendererHW::ApplyPreciseDepth()
 							m_conf.nindices <= m_max_vertex_count;
 	if (pass_then_fail && !order_ties)
 	{
+		m_km_depth_outcome = KM_DEPTH_PTF_STEP;
 		GSVertex* verts = own_vertices();
 		const u32 limit = std::min<u32>(m_conf.cb_vs.max_depth, 0xFFFFu); // 16-bit depth
 		for (u32 i = 0; i < n; i++)
@@ -6081,7 +6103,7 @@ void GSRendererHW::ApplyPreciseDepth()
 		const float q = v.RGBAQ.Q;
 		if (v.XYZ.Z > 0xFFFFu || !(q > 0.0f) || !std::isfinite(q))
 		{
-			integer_tie();
+			integer_tie(KM_DEPTH_BADVERT);
 			return;
 		}
 		sq += q;
@@ -6134,7 +6156,7 @@ void GSRendererHW::ApplyPreciseDepth()
 	}
 	if (!line)
 	{
-		integer_tie();
+		integer_tie(KM_DEPTH_NOLINE);
 		return;
 	}
 	if (own)
@@ -6147,6 +6169,7 @@ void GSRendererHW::ApplyPreciseDepth()
 	}
 	line->idle = 0;
 
+	m_km_depth_outcome = static_cast<u8>((order_ties ? KM_DEPTH_LINE_TIES : KM_DEPTH_LINE) | km_tie);
 	GSVertex* verts = own_vertices();
 	const double top = tie ? 256.0 : 0.0;
 	for (u32 i = 0; i < n; i++)
@@ -6249,6 +6272,52 @@ void GSRendererHW::ApplySeeThrough(float rtscale)
 	// Render-target pixel -> GS primitive coordinates (the shader's depth scale is a constant there); w: this draw's
 	// translucency outside the oval.
 	m_conf.cb_ps.SeeThroughMap = GSVector4(1.0f / scale, ox, oy, touches ? std::clamp(s.wall, 0.0f, 1.0f) : 0.0f);
+}
+
+// pcsx2gs (Kamite): rung 5's decision census (the tech deck's claude/rung5-map.md "Found before building 1c"; dev,
+// shadow only): what this renderer decided for a draw of a native draw's PATH1 packet, so the native rasterizer covers
+// exactly the paths the scenery strip takes. compat/Bridge.cpp tallies the keys into render.txt.
+void GSRendererHW::KamiteNativeDecision()
+{
+	static const char* const s_alpha_test[] = {"none", "keep", "feedback", "simple_fb_only", "simple_rgb_only",
+		"pass_then_fail", "never", "abort"};
+	static const char* const s_depth[] = {"off", "n/a", "notpersp", "badvert", "noline", "ptf_step", "line", "line_ties"};
+	const GSHWDrawConfig& c = m_conf;
+	const u32 at = static_cast<u32>(c.alpha_test);
+	const u32 depth = m_km_depth_outcome & 0x7Fu;
+	const int alpha_max = GetAlphaMinMax().max;
+	char key[640];
+	std::snprintf(key, sizeof(key),
+		"at %s atst %u afail %u | 2nd %u atst %u afail %u wrgba %x zwe %u | "
+		"blend %u op %u src %u dst %u srca %u dsta %u const %u/%u multipass %u | sw abcd %u%u%u%u hw %u mix %u fixed1 %u "
+		"amask %u dual %u rta %u/%u colclip %u | barrier %u/%u | wrgba %x z tst %u zwe %u zclamp %u zfloor %u pd %s%s | "
+		"persp %u | see %u wall %u | pal_fmt %u pal %u aem %u tfx %u tcc %u ltf %u sampler %02x sw_aniso %u lod %u%u "
+		"point %u wm %u%u region %u | fog %u dither %u date %u | alpha max %s",
+		at < 8 ? s_alpha_test[at] : "?", static_cast<u32>(c.ps.atst), static_cast<u32>(c.ps.afail),
+		c.alpha_second_pass.enable ? 1u : 0u, static_cast<u32>(c.alpha_second_pass.ps.atst),
+		static_cast<u32>(c.alpha_second_pass.ps.afail), static_cast<u32>(c.alpha_second_pass.colormask.wrgba),
+		static_cast<u32>(c.alpha_second_pass.depth.zwe),
+		c.blend.enable ? 1u : 0u, static_cast<u32>(c.blend.op), static_cast<u32>(c.blend.src_factor),
+		static_cast<u32>(c.blend.dst_factor), static_cast<u32>(c.blend.src_factor_alpha),
+		static_cast<u32>(c.blend.dst_factor_alpha), c.blend.constant_enable ? 1u : 0u, static_cast<u32>(c.blend.constant),
+		c.blend_multi_pass.enable ? 1u : 0u,
+		static_cast<u32>(c.ps.blend_a), static_cast<u32>(c.ps.blend_b), static_cast<u32>(c.ps.blend_c),
+		static_cast<u32>(c.ps.blend_d), static_cast<u32>(c.ps.blend_hw), static_cast<u32>(c.ps.blend_mix),
+		static_cast<u32>(c.ps.fixed_one_a), static_cast<u32>(c.ps.a_masked), c.ps.no_color1 ? 0u : 1u,
+		static_cast<u32>(c.ps.rta_correction), static_cast<u32>(c.ps.rta_source_correction), static_cast<u32>(c.ps.colclip),
+		c.require_one_barrier ? 1u : 0u, c.require_full_barrier ? 1u : 0u,
+		static_cast<u32>(c.colormask.wrgba), static_cast<u32>(c.depth.ztst), static_cast<u32>(c.depth.zwe),
+		static_cast<u32>(c.ps.zclamp), static_cast<u32>(c.ps.zfloor), depth < 8 ? s_depth[depth] : "?",
+		(m_km_depth_outcome & 0x80u) ? "+tie" : "",
+		static_cast<u32>(c.ps.persp_color), static_cast<u32>(c.ps.see_through),
+		(c.ps.see_through && c.cb_ps.SeeThroughMap.w > 0.0f) ? 1u : 0u,
+		static_cast<u32>(c.ps.pal_fmt), c.pal ? 1u : 0u, static_cast<u32>(c.ps.aem), static_cast<u32>(c.ps.tfx),
+		static_cast<u32>(c.ps.tcc), static_cast<u32>(c.ps.ltf), static_cast<u32>(c.sampler.key),
+		static_cast<u32>(c.ps.sw_aniso), static_cast<u32>(c.ps.automatic_lod), static_cast<u32>(c.ps.manual_lod),
+		static_cast<u32>(c.ps.point_sampler), static_cast<u32>(c.ps.wms), static_cast<u32>(c.ps.wmt),
+		static_cast<u32>(c.ps.region_rect), static_cast<u32>(c.ps.fog), static_cast<u32>(c.ps.dither),
+		static_cast<u32>(c.ps.date), alpha_max > 128 ? "> 0x80" : "<= 0x80");
+	pcsx2gs::NativeDecisionMet(key, c.alpha_test == GSHWDrawConfig::AlphaTestMode::PASS_THEN_FAIL);
 }
 
 void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
@@ -10194,6 +10263,9 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	{
 		GSHWDrawConfig::DumpConfig(GetDrawDumpPath("%05d_hwconfig.txt", s_n), m_conf);
 	}
+
+	if (pcsx2gs::g_nativePairOpen)
+		KamiteNativeDecision(); // pcsx2gs (Kamite): rung 5's decision census (dev, shadow only)
 
 	if (!m_channel_shuffle_width)
 		g_gs_device->RenderHW(m_conf);

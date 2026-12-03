@@ -236,6 +236,10 @@ private:
 	void ApplyPerspectiveShading(); // pcsx2gs (Kamite): vertex colour interpolated with perspective
 	void KamiteDumpDraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds); // pcsx2gs (Kamite): the Shift+F10 draw dump
 	void ApplySeeThrough(float rtscale); // pcsx2gs (Kamite): the see-through oval round the player
+	// pcsx2gs (Kamite), rung 5's decision census (dev, shadow only): what ApplyPreciseDepth did to this draw (KmDepth),
+	// and the decisions of a draw whose PATH1 packet a native draw stands for, sent to compat/Bridge.cpp.
+	u8 m_km_depth_outcome = 0;
+	void KamiteNativeDecision();
 	void EmulateAA1();
 	static void GetAlphaTestConfigPS(const u32 atst, const u8 aref, const bool invert_test, PS_ATST& ps_atst_out, float& aref_out);
 	void EmulateAlphaTest(DATEOptions& date_options);

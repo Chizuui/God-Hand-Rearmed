@@ -1114,7 +1114,6 @@ namespace
         uint64_t draws = 0, vertices = 0, unpaired = 0;
         uint64_t byProgram[8] = {};
     } g_nativeStats;
-    bool g_nativeOpen = false; // a native draw whose packet has not ended yet
 
     // Build 1c's census: the GS state each native draw meets (what the native shader has to reproduce), by key.
     std::map<std::string, uint64_t> g_nativeCensus;
@@ -1143,6 +1142,93 @@ namespace
                       c.ZBUF.PSM, c.ZBUF.ZMSK);
         ++g_nativeCensus[key];
     }
+
+    // Census 2 (K, Dec 3): what GSRendererHW decided for the draws of each pair's packet (KamiteNativeDecision), by key;
+    // how many draws a packet made; and, for pass-then-fail draws, whether the packet's triangles overlap on screen
+    // (the one place pcsx2gs's two passes and the PS2's triangle-by-triangle alpha test can differ).
+    std::map<std::string, uint64_t> g_nativeDecisions;
+    uint64_t g_nativeDrawsPerPair[3] = {}; // 0, 1, 2+
+    uint32_t g_nativePairDraws = 0;
+    struct NativeXY
+    {
+        int32_t x, y;
+        bool adc;
+    };
+    std::vector<NativeXY> g_nativeXY; // the open pair's vertices
+    int g_nativeOverlap = -1;          // -1: not worked out yet for the open pair
+
+    // The packet's triangles (strip: each non-ADC vertex from the third on kicks the last three) overlap with
+    // positive area somewhere: no edge of either separates them (touching or shared edges don't count).
+    bool nativeTrianglesOverlap()
+    {
+        struct Tri
+        {
+            int64_t x[3], y[3];
+            int64_t minx, maxx, miny, maxy;
+            int64_t sign;
+        };
+        std::vector<Tri> tris;
+        for (size_t i = 2; i < g_nativeXY.size(); ++i)
+        {
+            if (g_nativeXY[i].adc)
+                continue;
+            Tri t;
+            for (int k = 0; k < 3; ++k)
+            {
+                t.x[k] = g_nativeXY[i - 2 + k].x;
+                t.y[k] = g_nativeXY[i - 2 + k].y;
+            }
+            const int64_t area = (t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - (t.y[1] - t.y[0]) * (t.x[2] - t.x[0]);
+            if (area == 0)
+                continue;
+            t.sign = area > 0 ? 1 : -1;
+            t.minx = std::min({t.x[0], t.x[1], t.x[2]});
+            t.maxx = std::max({t.x[0], t.x[1], t.x[2]});
+            t.miny = std::min({t.y[0], t.y[1], t.y[2]});
+            t.maxy = std::max({t.y[0], t.y[1], t.y[2]});
+            tris.push_back(t);
+        }
+        const auto separates = [](const Tri &a, const Tri &b) {
+            for (int e = 0; e < 3; ++e)
+            {
+                const int64_t ex = a.x[(e + 1) % 3] - a.x[e], ey = a.y[(e + 1) % 3] - a.y[e];
+                bool outside = true;
+                for (int k = 0; k < 3 && outside; ++k)
+                    outside = a.sign * (ex * (b.y[k] - a.y[e]) - ey * (b.x[k] - a.x[e])) <= 0;
+                if (outside)
+                    return true;
+            }
+            return false;
+        };
+        for (size_t i = 0; i < tris.size(); ++i)
+            for (size_t j = i + 1; j < tris.size(); ++j)
+            {
+                const Tri &a = tris[i], &b = tris[j];
+                if (a.maxx <= b.minx || b.maxx <= a.minx || a.maxy <= b.miny || b.maxy <= a.miny)
+                    continue;
+                if (!separates(a, b) && !separates(b, a))
+                    return true;
+            }
+        return false;
+    }
+}
+
+namespace pcsx2gs
+{
+    bool g_nativePairOpen = false; // a native draw whose packet has not ended yet (GS thread)
+
+    void NativeDecisionMet(const char *key, bool pass_then_fail)
+    {
+        ++g_nativePairDraws;
+        std::string k = key;
+        if (pass_then_fail)
+        {
+            if (g_nativeOverlap < 0)
+                g_nativeOverlap = nativeTrianglesOverlap() ? 1 : 0;
+            k += g_nativeOverlap ? " | tris overlap yes" : " | tris overlap no";
+        }
+        ++g_nativeDecisions[k];
+    }
 }
 
 PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
@@ -1150,14 +1236,19 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     if (!draw || !g_open || !g_gs_renderer)
         return;
     const HostFpuMode fpu;
-    if (g_nativeOpen)
+    if (pcsx2gs::g_nativePairOpen)
         ++g_nativeStats.unpaired;
     g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
     ++g_nativeStats.draws;
     g_nativeStats.vertices += draw->count;
     ++g_nativeStats.byProgram[draw->program & 7u];
     nativeCensus(*draw);
-    g_nativeOpen = true;
+    g_nativeXY.resize(draw->count);
+    for (uint32_t i = 0; i < draw->count; ++i)
+        g_nativeXY[i] = {draw->vertices[i].x, draw->vertices[i].y, draw->vertices[i].adc != 0};
+    g_nativeOverlap = -1;
+    g_nativePairDraws = 0;
+    pcsx2gs::g_nativePairOpen = true;
 }
 
 PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
@@ -1165,10 +1256,12 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
     if (!g_open || !g_gs_renderer)
         return;
     const HostFpuMode fpu;
-    if (!g_nativeOpen)
+    if (!pcsx2gs::g_nativePairOpen)
         ++g_nativeStats.unpaired;
     g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
-    g_nativeOpen = false;
+    if (pcsx2gs::g_nativePairOpen)
+        ++g_nativeDrawsPerPair[g_nativePairDraws < 2u ? g_nativePairDraws : 2u];
+    pcsx2gs::g_nativePairOpen = false;
 }
 
 PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
@@ -1190,6 +1283,24 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
     {
         std::snprintf(line, sizeof(line), "  %10llu  %s\n", static_cast<unsigned long long>(n), key->c_str());
         text += line;
+    }
+    // census 2: the renderer's decisions, most frequent first
+    std::snprintf(line, sizeof(line), "GS draws per native draw's packet: 0 %llu, 1 %llu, 2+ %llu\n",
+                  static_cast<unsigned long long>(g_nativeDrawsPerPair[0]), static_cast<unsigned long long>(g_nativeDrawsPerPair[1]),
+                  static_cast<unsigned long long>(g_nativeDrawsPerPair[2]));
+    text += line;
+    keys.clear();
+    for (const auto &[key, n] : g_nativeDecisions)
+        keys.emplace_back(n, &key);
+    std::sort(keys.begin(), keys.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    std::snprintf(line, sizeof(line), "GS decisions met (%zu):\n", keys.size());
+    text += line;
+    for (const auto &[n, key] : keys)
+    {
+        std::snprintf(line, sizeof(line), "  %10llu  ", static_cast<unsigned long long>(n));
+        text += line;
+        text += *key;
+        text += '\n';
     }
     const uint32_t len = static_cast<uint32_t>(text.size());
     if (dst && size)
