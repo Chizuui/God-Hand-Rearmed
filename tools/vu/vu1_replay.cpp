@@ -12,6 +12,7 @@
 //   vu1_replay survey <trace> [passes]   per (image, entry pc): runs, compiled time and share, cycles, GIF output
 //   vu1_replay native <trace> [pc]       the native programs (src/kamite/render) against the interpreter, every field
 //   vu1_replay nativebench <trace> [n]   time in the VU call: native programs + AOT vs AOT only
+//   vu1_replay nativedraw <trace>        rung 5: each native draw record against the GIF packet its kick sends
 //   vu1_replay nativedump <trace> <out>  the native programs' runs as test vectors for vu1_native_check.cpp
 //   vu1_replay chain[native] <trace>     each run's end state here vs the next run's entry state recorded in the game
 //                                        (did the game's VU1 leave what this build does?)
@@ -435,6 +436,92 @@ int main(int argc, char **argv)
                 std::printf("  image %016llx: %llu\n", static_cast<unsigned long long>(h), static_cast<unsigned long long>(n));
         }
         return 0;
+    }
+    if (mode == "nativedraw")
+    {
+        // nativedraw <trace>: rung 5's record check: every native draw a native program hands over (runtime/
+        // ps2_native_draw.h) against the GIF packet its kick sends, decoded the GS's way (PACKED STQ / RGBAQ /
+        // XYZF2 with the ADC bit), field for field; and every native run's packets that got no record, by shape.
+        vu1NativeRegistry().mode = 1;
+        kamite::render::registerNativeVu1Programs();
+        g_native = true;
+        static std::vector<std::pair<NativeDraw, std::vector<NativeDrawVertex>>> drawn;
+        ps2x::vu1hooks::setNativeDrawSink(
+            [](void *, const NativeDraw &d) { drawn.emplace_back(d, std::vector<NativeDrawVertex>(d.vertices, d.vertices + d.count)); },
+            nullptr);
+        uint64_t records = 0, recordRuns = 0, unrecorded = 0, differ = 0, vertices = 0, adcs = 0;
+        std::map<uint32_t, uint64_t> byProgram, unrecordedAt;
+        for (size_t i = 0; i < runs.size(); ++i)
+        {
+            std::vector<uint8_t> &code = images[runs[i].hash];
+            if (code.size() != 0x4000u)
+                continue;
+            drawn.clear();
+            const uint64_t before = g_nativeRuns;
+            const Outcome fast = runOne(runs[i], code, true);
+            if (g_nativeRuns == before)
+                continue;
+            if (drawn.empty())
+            {
+                ++unrecorded;
+                ++unrecordedAt[runs[i].state.state.pc];
+                continue;
+            }
+            ++recordRuns;
+            // a record per packet, in order
+            if (drawn.size() != fast.packets.size())
+            {
+                ++differ;
+                std::printf("run %zu: %zu records, %zu packets\n", i, drawn.size(), fast.packets.size());
+                continue;
+            }
+            for (size_t k = 0; k < drawn.size(); ++k)
+            {
+                const NativeDraw &d = drawn[k].first;
+                const std::vector<uint8_t> &pk = fast.packets[k];
+                ++records;
+                ++byProgram[d.program];
+                uint64_t lo, hi;
+                std::memcpy(&lo, pk.data(), 8);
+                std::memcpy(&hi, pk.data() + 8, 8);
+                const uint32_t nloop = static_cast<uint32_t>(lo & 0x7FFFu), nreg = static_cast<uint32_t>((lo >> 60) & 0xFu);
+                bool bad = nloop != d.count || ((lo >> 46) & 1u) != (d.hasPrim ? 1u : 0u) ||
+                           (d.hasPrim && ((lo >> 47) & 0x7FFu) != d.prim) || nreg != 3u || (hi & 0xFFFu) != 0x412u ||
+                           pk.size() < 16u * (1u + 3u * nloop);
+                for (uint32_t v = 0; !bad && v < nloop; ++v)
+                {
+                    const uint8_t *q = pk.data() + 16u * (1u + 3u * v);
+                    uint32_t w[12];
+                    std::memcpy(w, q, 48);
+                    const NativeDrawVertex &e = drawn[k].second[v];
+                    float s, t, qq;
+                    std::memcpy(&s, &w[0], 4);
+                    std::memcpy(&t, &w[1], 4);
+                    std::memcpy(&qq, &w[2], 4);
+                    const uint32_t rgba = (w[4] & 0xFFu) | (w[5] & 0xFFu) << 8 | (w[6] & 0xFFu) << 16 | (w[7] & 0xFFu) << 24;
+                    const uint16_t x = static_cast<uint16_t>(w[8]), y = static_cast<uint16_t>(w[9]);
+                    const uint32_t z = (w[10] >> 4) & 0xFFFFFFu;
+                    const uint8_t f = static_cast<uint8_t>(w[11] >> 4);
+                    const uint8_t adc = static_cast<uint8_t>((w[11] >> 15) & 1u);
+                    bad = std::memcmp(&s, &e.s, 4) != 0 || std::memcmp(&t, &e.t, 4) != 0 || std::memcmp(&qq, &e.q, 4) != 0 ||
+                          rgba != e.rgba || x != e.x || y != e.y || z != e.z || f != e.fog || adc != e.adc;
+                    if (bad)
+                        std::printf("run %zu record %zu vertex %u differs\n", i, k, v);
+                    ++vertices;
+                    adcs += adc;
+                }
+                differ += bad ? 1u : 0u;
+            }
+        }
+        std::printf("native draws: %llu records in %llu runs (%llu vertices, %llu ADC), %llu differ; %llu native runs without a record\n",
+                    static_cast<unsigned long long>(records), static_cast<unsigned long long>(recordRuns),
+                    static_cast<unsigned long long>(vertices), static_cast<unsigned long long>(adcs),
+                    static_cast<unsigned long long>(differ), static_cast<unsigned long long>(unrecorded));
+        for (const auto &[program, n] : byProgram)
+            std::printf("  program %u: %llu records\n", program, static_cast<unsigned long long>(n));
+        for (const auto &[pc, n] : unrecordedAt)
+            std::printf("  no record: entry %04x, %llu runs\n", pc, static_cast<unsigned long long>(n));
+        return differ ? 1 : 0;
     }
     if (mode == "nativedump")
     {

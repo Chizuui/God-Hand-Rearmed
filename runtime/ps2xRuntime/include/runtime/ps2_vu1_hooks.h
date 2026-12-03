@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "runtime/ps2_native_draw.h"
+
 // Hooks a game can set on VU1's microcode and on its PATH1 output (vu/ps2_vu1_core.cpp). Both are called on the
 // thread that runs VU1 (the VIF1 / MTVU worker), in VIF order: an upload is seen before any XGKICK of the code it
 // brings. Set them before the game starts; nullptr = none.
@@ -25,4 +27,7 @@ namespace ps2x::vu1hooks
                                  std::vector<uint8_t> &extra);
     void setPath1Filter(Path1Filter filter);
     [[nodiscard]] Path1Filter path1Filter();
+
+    // Native draws (rung 5): the sink every native VU1 program run gets (Vu1NativeRun::draw); nullptr = none.
+    void setNativeDrawSink(NativeDrawSink sink, void *user);
 }

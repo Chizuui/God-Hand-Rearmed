@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "runtime/ps2_native_draw.h"
+
 struct VU1State;
 
 // Native VU1 programs: a game registers hand-written replacements for microprograms it knows (its own code, not the
@@ -25,6 +27,10 @@ struct Vu1NativeRun
     // runtime's PATH1 filters). The data memory must already hold the packet.
     void (*kick)(void *user, uint32_t qwordAddress, uint32_t kickPc) = nullptr;
     void *user = nullptr;
+    // Native draws (runtime/ps2_native_draw.h; rung 5): when set, a program that knows its packet hands it over as a
+    // NativeDraw before each kick. Null: no record (the kick alone, as before rung 5).
+    NativeDrawSink draw = nullptr;
+    void *drawUser = nullptr;
 };
 
 // false: declined before changing anything (the AOT runs the program instead).

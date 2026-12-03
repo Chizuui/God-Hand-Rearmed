@@ -1655,6 +1655,12 @@ bool VU1InterpreterAccess::runLoop(VU1Interpreter &vu, uint8_t *vuCode, uint32_t
     return runLoopWith(vu, vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles, compiled);
 }
 
+namespace ps2x::vu1hooks
+{
+    extern std::atomic<NativeDrawSink> g_nativeDrawSink; // setNativeDrawSink (below)
+    extern std::atomic<void *> g_nativeDrawUser;
+}
+
 namespace
 {
     // XGKICK for a native program: the whole packet at once, in the program's order (it may kick several; the cycles,
@@ -1691,6 +1697,8 @@ bool VU1InterpreterAccess::runNative(VU1Interpreter &vu, Vu1NativeProgram progra
     run.budget = maxCycles;
     run.kick = &nativeVu1Kick;
     run.user = &vu;
+    run.draw = ps2x::vu1hooks::g_nativeDrawSink.load(std::memory_order_acquire);
+    run.drawUser = ps2x::vu1hooks::g_nativeDrawUser.load(std::memory_order_relaxed);
     if (!program(run))
         return false;
     vu.m_cycle += run.cycles;
@@ -2157,6 +2165,15 @@ namespace ps2x::vu1hooks
     {
         std::atomic<UploadHook> g_uploadHook{nullptr};
         std::atomic<Path1Filter> g_path1Filter{nullptr};
+    }
+
+    std::atomic<NativeDrawSink> g_nativeDrawSink{nullptr};
+    std::atomic<void *> g_nativeDrawUser{nullptr};
+
+    void setNativeDrawSink(NativeDrawSink sink, void *user)
+    {
+        g_nativeDrawUser.store(user, std::memory_order_relaxed);
+        g_nativeDrawSink.store(sink, std::memory_order_release);
     }
 
     void setUploadHook(UploadHook hook) { g_uploadHook.store(hook, std::memory_order_release); }

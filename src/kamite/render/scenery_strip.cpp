@@ -183,6 +183,26 @@ namespace kamite::render
             }
         }
 
+        // The native draw's vertex (runtime/ps2_native_draw.h): what the GS takes from the three qwords emitVertex writes
+        // (PACKED STQ, RGBAQ, XYZF2 / XYZF3), field for field.
+        inline NativeDrawVertex drawVertex(const OutVertex &v, bool adc)
+        {
+            NativeDrawVertex d;
+            d.s = lane<0>(v.stq);
+            d.t = lane<1>(v.stq);
+            d.q = lane<2>(v.stq);
+            d.rgba = (laneBits<0>(v.rgba) & 0xFFu) | (laneBits<1>(v.rgba) & 0xFFu) << 8 | (laneBits<2>(v.rgba) & 0xFFu) << 16 |
+                     (laneBits<3>(v.rgba) & 0xFFu) << 24;
+            d.x = static_cast<uint16_t>(laneBits<0>(v.xyzf));
+            d.y = static_cast<uint16_t>(laneBits<1>(v.xyzf));
+            d.z = (laneBits<2>(v.xyzf) >> 4) & 0xFFFFFFu;
+            const uint32_t w = adc ? (laneBits<3>(v.xyzf) + 0x8000u) & 0xFFFFu : laneBits<3>(v.xyzf);
+            d.fog = static_cast<uint8_t>(w >> 4);
+            d.adc = static_cast<uint8_t>((w >> 15) & 1u);
+            d.pad = 0;
+            return d;
+        }
+
         // ---- the program --------------------------------------------------------------------------------------------
 
         inline uint64_t cyclesFor(uint32_t entryPc, int32_t count, int32_t flagged, int32_t backface)
@@ -271,6 +291,8 @@ namespace kamite::render
 
             // header: the GIF tag goes first in the packet, the second qword is kept
             store(mem.qw(out), mem.load(top));
+            // The native draw (rung 5; only when the runtime asks for one): count <= 340 by the decline above.
+            NativeDrawVertex drawn[341];
             const Vec4 header = mem.load(top + 1);
 
             for (int32_t i = 0; i < count; ++i)
@@ -299,6 +321,8 @@ namespace kamite::render
                     ++backfaceCount;
 
                 emitVertex(mem, out + 1 + 3 * i, v, adc);
+                if (r.draw)
+                    drawn[i] = drawVertex(v, adc);
 
                 loadedPrev1 = prev1;
                 loadedPrev2 = prev2;
@@ -374,7 +398,26 @@ namespace kamite::render
             }
             st.pc = lastAdc ? 0x2378u : 0x2338u;
 
-            r.kick(r.user, static_cast<uint32_t>(out), lastAdc ? 0x2360u : 0x2320u);
+            const uint32_t kickPc = lastAdc ? 0x2360u : 0x2320u;
+            uint64_t tag = 0, tagRegs = 0;
+            std::memcpy(&tag, mem.qw(out), 8);
+            std::memcpy(&tagRegs, mem.qw(out) + 8, 8);
+            // The record stands for the packet only in the shape it decodes: PACKED, NLOOP = the vertices, registers
+            // STQ, RGBAQ, XYZF2 (every traced batch). Any other shape: no record, the GS alone draws it.
+            const bool recordable = (tag & 0x7FFFu) == static_cast<uint32_t>(count) && ((tag >> 58) & 3u) == 0u &&
+                                    ((tag >> 60) & 0xFu) == 3u && (tagRegs & 0xFFFu) == 0x412u;
+            if (r.draw && recordable)
+            {
+                NativeDraw d;
+                d.program = kNativeDrawScenery;
+                d.kickPc = kickPc;
+                d.hasPrim = ((tag >> 46) & 1u) != 0u;
+                d.prim = (tag >> 47) & 0x7FFu;
+                d.count = static_cast<uint32_t>(count);
+                d.vertices = drawn;
+                r.draw(r.drawUser, d);
+            }
+            r.kick(r.user, static_cast<uint32_t>(out), kickPc);
             r.cycles = cyclesFor(entryPc, count, flaggedCount, backfaceCount);
             return true;
         }
