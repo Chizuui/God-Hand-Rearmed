@@ -539,5 +539,6 @@ path. K's A/B (Dec 3): the layers' share of the host thread 0.40% -> 0.19%; in p
 cloth_core.h opaque() on MSVC: an AND with g_opaqueMask (all ones, read at startup through a volatile: no optimizer,
 LTCG included, knows it) instead of a volatile copy; bitwise, so the bits (denormals, NaNs) pass unchanged and nothing
 folds. GCC / clang keep the empty asm. Sandbox: -DKAMITE_OPAQUE_MASK builds the MSVC path with GCC,
--DKAMITE_OPAQUE_VOLATILE the old one. Dev builds: KAMITE_OPAQUE=volatile runs the old copy (the A/B; removed once read).
+-DKAMITE_OPAQUE_VOLATILE the old one. K's A/B (Dec 3): no measurable difference (busy 19.35% vs 19.44%; the
+cloth step ~0.08% of the host thread either way).
 

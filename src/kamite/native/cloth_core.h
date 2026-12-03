@@ -10,7 +10,6 @@
 #include "ps2_runtime_macros.h"
 
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 
 namespace kamite::native::cloth
@@ -22,8 +21,7 @@ namespace kamite::native::cloth
     // owns the register (free). MSVC (no inline asm on x64; the sweep's (3), Dec 3): an AND with an all-ones mask read at
     // startup through a volatile, so no optimizer (LTCG included) knows it: the bits pass unchanged (bitwise: DAZ and
     // NaNs untouched) and the operand is unknown, so nothing folds; one andps per operand. Until Dec 3 it was a volatile
-    // copy (a store and a load on each op's path); dev builds keep it as KAMITE_OPAQUE=volatile for the A/B (to be
-    // removed once read). The sandbox builds the MSVC path with GCC: -DKAMITE_OPAQUE_MASK.
+    // copy (K's A/B, Dec 3: no measurable difference on MSVC; the mask kept as the simpler of the two). The sandbox builds the MSVC path with GCC: -DKAMITE_OPAQUE_MASK.
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(KAMITE_OPAQUE_VOLATILE) && !defined(KAMITE_OPAQUE_MASK)
     KM_NATIVE_INLINE float opaque(float v)
     {
@@ -54,33 +52,12 @@ namespace kamite::native::cloth
         return _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(ones)));
     }
     inline const __m128 g_opaqueMask = opaqueMaskInit();
-#if !defined(KAMITE_RELEASE)
-    inline const bool g_opaqueVolatile = [] {
-        const char *v = std::getenv("KAMITE_OPAQUE");
-        return v && std::strcmp(v, "volatile") == 0;
-    }();
-#endif
     KM_NATIVE_INLINE float opaque(float v)
     {
-#if !defined(KAMITE_RELEASE)
-        if (g_opaqueVolatile)
-        {
-            volatile float t = v;
-            return t;
-        }
-#endif
         return _mm_cvtss_f32(_mm_and_ps(_mm_set_ss(v), g_opaqueMask));
     }
     KM_NATIVE_INLINE __m128 opaque(__m128 v)
     {
-#if !defined(KAMITE_RELEASE)
-        if (g_opaqueVolatile)
-        {
-            const __m128i i = _mm_castps_si128(v);
-            volatile int64_t lo = _mm_cvtsi128_si64(i), hi = _mm_extract_epi64(i, 1);
-            return _mm_castsi128_ps(_mm_set_epi64x(hi, lo));
-        }
-#endif
         return _mm_and_ps(v, g_opaqueMask);
     }
 #endif
