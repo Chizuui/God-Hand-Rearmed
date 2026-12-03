@@ -60,7 +60,11 @@ namespace
 	{
 		D_NOT_VULKAN,
 		D_NO_PRIM,
-		D_TARGETS,
+		D_TARGET_RT,
+		D_TARGET_DS,
+		D_TARGET_TEX,
+		D_TARGET_FORMAT,
+		D_SCRATCH,
 		D_TEXTURE_PATH,
 		D_PRIM,
 		D_BLEND_1001,
@@ -77,8 +81,8 @@ namespace
 		D_PIPELINE,
 		D_COUNT
 	};
-	const char* const kDeclineNames[D_COUNT] = {"not Vulkan", "no PRIM in the tag", "targets / texture formats",
-		"texture path", "not textured STQ triangles", "blend 1001", "other blend", "alpha-only", "alpha over 0x80",
+	const char* const kDeclineNames[D_COUNT] = {"not Vulkan", "no PRIM in the tag", "no colour target", "no depth target",
+		"no texture bound", "target / texture format", "scratch copies failed", "texture path", "not textured STQ triangles", "blend 1001", "other blend", "alpha-only", "alpha over 0x80",
 		"alpha test", "depth", "frame", "PABE / DTHE / COLCLAMP / FBA", "flat with different colours", "nothing to draw",
 		"packet split into 2+ GS draws", "pipeline failed"};
 
@@ -193,9 +197,13 @@ namespace
 		u32 frame_draw = 0;
 
 		// counts
-		u64 pairs = 0, drawn = 0, passes = 0, issued = 0, nodraw_pairs = 0, nodraw_kept = 0, nodraw_kept_rect_empty = 0,
-			nodraw_kept_gs_had_triangles = 0, nooutput_gs = 0, nooutput_both = 0, nooutput_native_only = 0,
-			compare_dropped = 0, rt_cleared = 0, ds_cleared = 0;
+		u64 pairs = 0, drawn = 0, passes = 0, issued = 0, nodraw_pairs = 0, nodraw_kept = 0,
+			nodraw_kept_gs_had_triangles = 0, nodraw_idx_differ = 0, compare_dropped = 0, rt_cleared = 0, ds_cleared = 0,
+			targets_alpha_only = 0;
+		// no-draw pairs the GS kept triangles in: where GSRendererHW::Draw stopped (GS) against where the native mirror of
+		// Draw's two skips stops (native), [gs stop][native stop]
+		u64 nodraw_verdict[3][4] = {};
+		std::vector<std::string> nodraw_evidence; // the first disagreements
 		std::unordered_map<u32, Info> info;
 		std::map<u32, u64> nodraw_lines;
 		u64 declined[D_COUNT] = {};
@@ -699,7 +707,13 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_NO_PRIM);
 	if (!gs.rt || !gs.ds || !gs.tex || gs.rt->GetFormat() != GSTexture::Format::Color ||
 		gs.ds->GetFormat() != GSTexture::Format::DepthStencil || gs.tex->GetFormat() != GSTexture::Format::Color)
-		return Declined(D_TARGETS);
+	{
+		// split by site (the 456 of d5fc8b2's run); and whether the draw has the alpha-only signature (0101 with the
+		// draw's alpha max 0: Cd unchanged), the decline run 1 named
+		if (prim.ABE && ctx.ALPHA.A == 0 && ctx.ALPHA.B == 1 && ctx.ALPHA.C == 0 && ctx.ALPHA.D == 1 && gs.alpha_max == 0)
+			++s.targets_alpha_only;
+		return Declined(!gs.rt ? D_TARGET_RT : !gs.ds ? D_TARGET_DS : !gs.tex ? D_TARGET_TEX : D_TARGET_FORMAT);
+	}
 	if (!gs.tex_path_plain)
 		return Declined(D_TEXTURE_PATH);
 	if (prim.PRIM != GS_TRIANGLESTRIP || !prim.TME || prim.FST || prim.AA1)
@@ -1032,7 +1046,7 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_NOTHING);
 
 	if (!EnsureScratch(gs.rt, gs.ds))
-		return Declined(D_TARGETS);
+		return Declined(D_SCRATCH);
 
 	// ---- render: copies of the targets' rectangle, then the native draw into them ----
 	// A target with a clear still pending (the GS clears it as its render pass starts) is not copied: the rectangle
@@ -1234,8 +1248,8 @@ void pcsx2gs::native::Compare()
 }
 
 void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
-	bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line, bool gs_skip_no_output, bool ate_seen, int ate_alpha_min,
-	int ate_alpha_max)
+	bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line, bool gs_skip_no_output, bool gs_skip_empty_rect,
+	const GSVector4i& gs_rect, bool ate_seen, int ate_alpha_min, int ate_alpha_max)
 {
 	if (!s.open || s.hooks != 0)
 		return;
@@ -1247,21 +1261,21 @@ void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim
 	if (k.idx.empty())
 		return;
 	++s.nodraw_kept;
-	if (gs_flush_indices != 0)
-	{
-		++s.nodraw_kept_gs_had_triangles; // the GS kept triangles too: its Draw skipped the draw later
-		++s.nodraw_lines[gs_draw_line];    // the last checkpoint it reached (GSRendererHW.cpp line)
-		// Draw's skip for no colour nor depth output, and the native reasoning on the same inputs
-		if (ate_seen && !(ctx.TEST.ZTE && ctx.TEST.ZTST == ZTST_NEVER) && !prim.AA1)
-		{
-			const bool native = NothingWritten(ctx, prim, ate_alpha_min, ate_alpha_max);
-			s.nooutput_gs += gs_skip_no_output;
-			s.nooutput_both += gs_skip_no_output && native;
-			s.nooutput_native_only += !gs_skip_no_output && native;
-		}
-	}
-	// GSRendererHW::Draw skips a draw whose rectangle (the vertex trace's bounds in pixels, + 0.4, rounded to nearest
-	// even; a zero-size side + 1) is empty inside scissor.in
+	if (gs_flush_indices == 0)
+		return;
+	// the GS kept triangles too: its Draw skipped the draw later
+	++s.nodraw_kept_gs_had_triangles;
+	++s.nodraw_lines[gs_draw_line]; // the last checkpoint it reached (GSRendererHW.cpp line)
+	if (k.idx.size() != gs_flush_indices)
+		++s.nodraw_idx_differ;
+
+	// The native mirror of GSRendererHW::Draw's two skips, in Draw's order: (1) no colour nor depth output (on the
+	// range the first TryAlphaTest saw); (2) the rectangle: the vertex trace's bounds (GSVertexTrace::Update over the
+	// indexed vertices: min / max of the 12.4 XY, minus XYOFFSET, / 16), + 0.4, rounded to nearest even, a zero-size side
+	// + 1, intersected with scissor.in: skipped when empty. A pair stopped by (1) never reaches (2).
+	enum : u32 { V_NOOUT, V_RECT, V_DRAW, V_UNKNOWN };
+	u32 native = V_UNKNOWN;
+	bool noout_known = ate_seen && !(ctx.TEST.ZTE && ctx.TEST.ZTST == ZTST_NEVER) && !prim.AA1;
 	float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
 	for (const u16 i : k.idx)
 	{
@@ -1279,10 +1293,24 @@ void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim
 	if (r[1] == r[3])
 		r[3]++;
 	const GSVector4i& in = ctx.scissor.in;
-	const int ix0 = std::min(std::max(r[0], in.x), in.z), iy0 = std::min(std::max(r[1], in.y), in.w);
-	const int ix1 = std::min(std::max(r[2], in.x), in.z), iy1 = std::min(std::max(r[3], in.y), in.w);
-	if (!(ix0 < ix1 && iy0 < iy1))
-		++s.nodraw_kept_rect_empty;
+	const bool rect_empty = !(std::max(r[0], in.x) < std::min(r[2], in.z) && std::max(r[1], in.y) < std::min(r[3], in.w));
+	if (noout_known)
+		native = NothingWritten(ctx, prim, ate_alpha_min, ate_alpha_max) ? V_NOOUT : rect_empty ? V_RECT : V_DRAW;
+	const u32 gs = gs_skip_no_output ? 0u : gs_skip_empty_rect ? 1u : 2u;
+	++s.nodraw_verdict[gs][native];
+	if (gs != native && s.nodraw_evidence.size() < 8)
+	{
+		static const char* const kGs[3] = {"no output", "empty rect", "other"};
+		static const char* const kNative[4] = {"no output", "empty rect", "would draw", "unknown"};
+		char line[384];
+		std::snprintf(line, sizeof(line),
+			"  no-draw differs: frame %u draw %u: GS %s (line %u%s), native %s; native rect %d,%d,%d,%d%s; GS rect %d,%d,%d,%d; "
+			"scissor.in %d,%d,%d,%d; indices native %u GS %u\n",
+			s.serial >> 16, s.serial & 0xFFFFu, kGs[gs], gs_draw_line, gs_skip_empty_rect ? "" : ", GS rect stale",
+			kNative[native], r[0], r[1], r[2], r[3], rect_empty ? " (empty)" : "", gs_rect.x, gs_rect.y, gs_rect.z, gs_rect.w,
+			in.x, in.y, in.z, in.w, static_cast<u32>(k.idx.size()), gs_flush_indices);
+		s.nodraw_evidence.emplace_back(line);
+	}
 }
 
 void pcsx2gs::native::End()
@@ -1316,11 +1344,11 @@ std::string pcsx2gs::native::Report()
 	std::snprintf(line, sizeof(line),
 		"native rasterizer (1c): %llu pairs; drawn natively %llu (passes %llu; on a target with a clear pending: colour %llu, "
 		"depth %llu); pairs with no GS draw %llu (native keeps triangles in %llu of them; of those the GS kept triangles too in "
-		"%llu, Draw's own rectangle is empty in %llu)\n",
+		"%llu, with other indices %llu)\n",
 		static_cast<unsigned long long>(s.pairs), static_cast<unsigned long long>(s.drawn), static_cast<unsigned long long>(s.passes),
 		static_cast<unsigned long long>(s.rt_cleared), static_cast<unsigned long long>(s.ds_cleared),
 		static_cast<unsigned long long>(s.nodraw_pairs), static_cast<unsigned long long>(s.nodraw_kept),
-		static_cast<unsigned long long>(s.nodraw_kept_gs_had_triangles), static_cast<unsigned long long>(s.nodraw_kept_rect_empty));
+		static_cast<unsigned long long>(s.nodraw_kept_gs_had_triangles), static_cast<unsigned long long>(s.nodraw_idx_differ));
 	text += line;
 	if (!s.nodraw_lines.empty())
 	{
@@ -1331,11 +1359,25 @@ std::string pcsx2gs::native::Report()
 			text += line;
 		}
 		text += "\n";
-		std::snprintf(line, sizeof(line),
-			"  of those, Draw's skip for no colour nor depth output: GS %llu, the native reasoning agrees in %llu; native alone %llu\n",
-			static_cast<unsigned long long>(s.nooutput_gs), static_cast<unsigned long long>(s.nooutput_both),
-			static_cast<unsigned long long>(s.nooutput_native_only));
+		static const char* const kGs[3] = {"no output", "empty rect", "other"};
+		static const char* const kNative[4] = {"no output", "empty rect", "would draw", "unknown"};
+		text += "  where Draw stopped, GS / native mirror (same / differ):";
+		u64 same = 0, differ = 0;
+		for (u32 g = 0; g < 3; g++)
+			for (u32 n = 0; n < 4; n++)
+			{
+				const u64 c = s.nodraw_verdict[g][n];
+				if (!c)
+					continue;
+				(g == n ? same : differ) += c;
+				std::snprintf(line, sizeof(line), " %s / %s %llu;", kGs[g], kNative[n], static_cast<unsigned long long>(c));
+				text += line;
+			}
+		std::snprintf(line, sizeof(line), " same %llu, differ %llu\n", static_cast<unsigned long long>(same),
+			static_cast<unsigned long long>(differ));
 		text += line;
+		for (const std::string& e : s.nodraw_evidence)
+			text += e;
 	}
 	text += "  left to the GS:";
 	bool any = false;
@@ -1348,6 +1390,12 @@ std::string pcsx2gs::native::Report()
 		any = true;
 	}
 	text += any ? "\n" : " none\n";
+	if (s.targets_alpha_only)
+	{
+		std::snprintf(line, sizeof(line), "  of the target / texture declines, alpha-only by the blend (0101, draw alpha max 0): %llu\n",
+			static_cast<unsigned long long>(s.targets_alpha_only));
+		text += line;
+	}
 	text += "  checks against the GS's draw (differ):";
 	for (u32 i = 0; i < C_COUNT; i++)
 	{

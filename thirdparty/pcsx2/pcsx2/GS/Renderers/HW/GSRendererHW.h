@@ -297,6 +297,7 @@ private:
 	int m_km_ate2_alpha_min = 0, m_km_ate2_alpha_max = 255;
 	bool m_km_ate_seen = false;      // rung 5's diff: Draw reached the first TryAlphaTest (m_km_ate_alpha_* are this draw's)
 	bool m_km_skip_no_output = false; // rung 5's diff: Draw skipped the draw for no colour nor depth output
+	bool m_km_skip_empty_rect = false; // rung 5's diff: Draw skipped the draw for an empty rectangle (m_r_no_scissor is its)
 	u32 m_km_draw_line = 0; // rung 5's diff: the last checkpoint Draw / DrawPrims reached
 	void KamiteNativeDecision();
 	void KamiteNativeShadow(bool after); // rung 5 build 1c / 1d: the native draw and its diff (compat/NativeRenderVK.cpp)

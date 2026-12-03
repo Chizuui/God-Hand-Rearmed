@@ -2914,6 +2914,7 @@ void GSRendererHW::Draw()
 	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 	m_km_ate_seen = false;
 	m_km_skip_no_output = false;
+	m_km_skip_empty_rect = false;
 	static u32 num_skipped_channel_shuffle_draws = 0;
 	GSVertexBuff& vtx_buff = *m_vertex;
 	GSIndexBuff& idx_buff = *m_index;
@@ -3250,6 +3251,7 @@ void GSRendererHW::Draw()
 	if (m_r.rempty())
 	{
 		GL_INS("HW: Draw %lld skipped due to having an empty rect", s_n);
+		m_km_skip_empty_rect = true; // pcsx2gs (Kamite): rung 5's diff
 		return;
 	}
 
@@ -6442,7 +6444,7 @@ void GSRendererHW::KamiteNativeShadow(bool after)
 void GSRendererHW::KamiteNativeNoDraw()
 {
 	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid, m_km_flush_indices, m_km_draw_line,
-		m_km_skip_no_output, m_km_ate_seen, m_km_ate_alpha_min, m_km_ate_alpha_max);
+		m_km_skip_no_output, m_km_skip_empty_rect, m_r_no_scissor, m_km_ate_seen, m_km_ate_alpha_min, m_km_ate_alpha_max);
 }
 
 void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
