@@ -50,7 +50,8 @@ namespace
 
 	// The diff's results buffer (native_diff.glsl's Results): a header, the evidence slots' meta, their pixels.
 	constexpr u32 kSlots = 6, kSlotW = 1024, kSlotH = 1024, kSlotPixels = kSlotW * kSlotH;
-	constexpr u32 kHeaderWords = 16 + kSlots * 8;
+	constexpr u32 kMetaWords = 12;
+	constexpr u32 kHeaderWords = 16 + kSlots * kMetaWords;
 	constexpr VkDeviceSize kResultsBytes = (static_cast<VkDeviceSize>(kHeaderWords) + kSlots * 2ull * kSlotPixels) * 4ull;
 	constexpr u32 kTolerance = 2; // a channel more than 2/255 apart (K's grill, Dec 3: the starting value)
 
@@ -160,6 +161,15 @@ namespace
 		u32 next = 0;
 	};
 
+	// What the native draw decided, kept per serial for the evidence lines.
+	struct Info
+	{
+		u8 mode, blend, outcome, npass;
+		bool zwe, persp, iip, rt_cleared, ds_cleared;
+		u8 checks; // bit per Check that differed
+		u16 tris;
+	};
+
 	struct State
 	{
 		// the open pair's record
@@ -173,7 +183,9 @@ namespace
 		u32 frame_draw = 0;
 
 		// counts
-		u64 pairs = 0, drawn = 0, passes = 0, issued = 0, nodraw_pairs = 0, nodraw_kept = 0, compare_dropped = 0;
+		u64 pairs = 0, drawn = 0, passes = 0, issued = 0, nodraw_pairs = 0, nodraw_kept = 0, nodraw_kept_rect_empty = 0,
+			compare_dropped = 0, rt_cleared = 0, ds_cleared = 0;
+		std::unordered_map<u32, Info> info;
 		u64 declined[D_COUNT] = {};
 		u64 checks[C_COUNT] = {};
 
@@ -680,8 +692,13 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 	// ---- the vertices: the GS's queue, culling and vertex buffer for this packet ----
 	Kicked k;
 	Kick(ctx, gs.xyof, gs.nativeres, k);
+	u8 differ = 0;
+	const auto check = [&differ](Check c) {
+		++s.checks[c];
+		differ |= static_cast<u8>(1u << c);
+	};
 	if (k.next != gs.gs_verts || k.idx.size() != gs.gs_indices)
-		++s.checks[C_KEPT];
+		check(C_KEPT);
 	if (k.idx.empty())
 		return Declined(D_NOTHING);
 
@@ -751,9 +768,9 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		}
 	}
 	if (ToConf(mode) != gs.conf->alpha_test)
-		++s.checks[C_ALPHA_TEST];
+		check(C_ALPHA_TEST);
 	if (static_cast<bool>(gs.conf->blend.enable) != (blend != B_NONE))
-		++s.checks[C_BLEND];
+		check(C_BLEND);
 
 	// depth (GSRendererHW's depth clamp and floor)
 	const bool flat_z = eq_z;
@@ -810,17 +827,17 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		}
 	}
 	if (outcome != gs.gs_depth_outcome)
-		++s.checks[C_PRECISE];
+		check(C_PRECISE);
 	if (zfloor != static_cast<bool>(gs.conf->ps.zfloor) || zclamp != static_cast<bool>(gs.conf->ps.zclamp))
-		++s.checks[C_ZFLOOR];
+		check(C_ZFLOOR);
 
 	// Perspective Shading (GSRendererHW::ApplyPerspectiveShading)
 	const bool iip = prim.IIP && !eq_rgba;
 	const bool persp = pcsx2gs::g_perspectiveShading.load(std::memory_order_relaxed) && iip && qmin > 0.0f && std::isfinite(qmax);
 	if (persp != static_cast<bool>(gs.conf->ps.persp_color))
-		++s.checks[C_PERSP];
+		check(C_PERSP);
 	if (depth_write != (gs.conf->depth.zwe || (mode == A_SIMPLE_FB_ONLY && gs.conf->alpha_second_pass.depth.zwe)))
-		++s.checks[C_DEPTH_WRITE];
+		check(C_DEPTH_WRITE);
 
 	// ---- the passes ----
 	PipeKey base = {};
@@ -900,8 +917,17 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_TARGETS);
 
 	// ---- render: copies of the targets' rectangle, then the native draw into them ----
-	dev->CopyRect(gs.rt, s.scratch_rt, rect, rect.left, rect.top);
-	dev->CopyRect(gs.ds, s.scratch_ds, rect, rect.left, rect.top);
+	// A target with a clear still pending (the GS clears it as its render pass starts) is not copied: the rectangle
+	// is cleared to the same value inside the native render pass (GSDeviceVK::CopyRect's clear carry-forward clears
+	// at the copy's source position, not its destination).
+	const bool rt_cleared = gs.rt->GetState() == GSTexture::State::Cleared;
+	const bool ds_cleared = gs.ds->GetState() == GSTexture::State::Cleared;
+	if (!rt_cleared)
+		dev->CopyRect(gs.rt, s.scratch_rt, rect, rect.left, rect.top);
+	if (!ds_cleared)
+		dev->CopyRect(gs.ds, s.scratch_ds, rect, rect.left, rect.top);
+	s.rt_cleared += rt_cleared;
+	s.ds_cleared += ds_cleared;
 	dev->IASetVertexBuffer(verts.data(), sizeof(GSVertex), verts.size());
 	dev->IASetIndexBuffer(idx.data(), idx.size());
 
@@ -917,6 +943,26 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 			GSVector4i(0, 0, srt->GetWidth(), srt->GetHeight()));
 
 	const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
+	if (rt_cleared || ds_cleared)
+	{
+		VkClearAttachment ca[2] = {};
+		u32 nca = 0;
+		if (rt_cleared)
+		{
+			ca[nca].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			ca[nca].colorAttachment = 0;
+			GSVector4::store<false>(ca[nca].clearValue.color.float32, gs.rt->GetClearForFormat());
+			nca++;
+		}
+		if (ds_cleared)
+		{
+			ca[nca].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+			ca[nca].clearValue.depthStencil.depth = gs.ds->GetClearDepth();
+			nca++;
+		}
+		const VkClearRect cr = {{{rect.left, rect.top}, {static_cast<u32>(rect.width()), static_cast<u32>(rect.height())}}, 0u, 1u};
+		vkCmdClearAttachments(cmd, nca, ca, 1, &cr);
+	}
 	const VkViewport vp = {0.0f, 0.0f, static_cast<float>(srt->GetWidth()), static_cast<float>(srt->GetHeight()), 0.0f, 1.0f};
 	vkCmdSetViewport(cmd, 0, 1, &vp);
 	const VkRect2D sc = {{gs.scissor.left, gs.scissor.top},
@@ -966,6 +1012,19 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 
 	++s.drawn;
 	s.passes += npass;
+	Info info = {};
+	info.mode = static_cast<u8>(mode);
+	info.blend = static_cast<u8>(blend);
+	info.outcome = outcome;
+	info.npass = static_cast<u8>(npass);
+	info.zwe = depth_write;
+	info.persp = persp;
+	info.iip = iip;
+	info.rt_cleared = rt_cleared;
+	info.ds_cleared = ds_cleared;
+	info.checks = differ;
+	info.tris = static_cast<u16>(std::min<size_t>(k.idx.size() / 3, 0xFFFF));
+	s.info[s.serial] = info;
 	s.pending = true;
 	s.rect = rect;
 	s.rt = gs.rt;
@@ -996,10 +1055,10 @@ void pcsx2gs::native::Compare()
 		const VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, src, dst};
 		vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 1, &mb, 0, nullptr, 0, nullptr);
 	};
-	// the draw's own counters (cur_over, cur_depth, cur_slot, cur_worst) to zero
+	// the draw's own counters (cur_over, cur_depth, cur_slot, cur_worst) and its depth sample to zero
 	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
 		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-	vkCmdFillBuffer(cmd, s.results, 8 * 4, 4 * 4, 0);
+	vkCmdFillBuffer(cmd, s.results, 8 * 4, 8 * 4, 0);
 	barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
@@ -1047,8 +1106,32 @@ void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim
 		return;
 	Kicked k;
 	Kick(ctx, xyof, nativeres, k);
-	if (!k.idx.empty())
-		++s.nodraw_kept;
+	if (k.idx.empty())
+		return;
+	++s.nodraw_kept;
+	// GSRendererHW::Draw skips a draw whose rectangle (the vertex trace's bounds in pixels, + 0.4, rounded to nearest
+	// even; a zero-size side + 1) is empty inside scissor.in
+	float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+	for (const u16 i : k.idx)
+	{
+		const float x = static_cast<float>(static_cast<int>(k.buf[i].XYZ.X) - static_cast<int>(ctx.XYOFFSET.OFX)) / 16.0f;
+		const float y = static_cast<float>(static_cast<int>(k.buf[i].XYZ.Y) - static_cast<int>(ctx.XYOFFSET.OFY)) / 16.0f;
+		x0 = std::min(x0, x);
+		y0 = std::min(y0, y);
+		x1 = std::max(x1, x);
+		y1 = std::max(y1, y);
+	}
+	int r[4] = {static_cast<int>(std::nearbyint(x0 + 0.4f)), static_cast<int>(std::nearbyint(y0 + 0.4f)),
+		static_cast<int>(std::nearbyint(x1 + 0.4f)), static_cast<int>(std::nearbyint(y1 + 0.4f))};
+	if (r[0] == r[2])
+		r[2]++;
+	if (r[1] == r[3])
+		r[3]++;
+	const GSVector4i& in = ctx.scissor.in;
+	const int ix0 = std::min(std::max(r[0], in.x), in.z), iy0 = std::min(std::max(r[1], in.y), in.w);
+	const int ix1 = std::min(std::max(r[2], in.x), in.z), iy1 = std::min(std::max(r[3], in.y), in.w);
+	if (!(ix0 < ix1 && iy0 < iy1))
+		++s.nodraw_kept_rect_empty;
 }
 
 void pcsx2gs::native::End()
@@ -1080,10 +1163,13 @@ std::string pcsx2gs::native::Report()
 	std::string text;
 	char line[512];
 	std::snprintf(line, sizeof(line),
-		"native rasterizer (1c): %llu pairs; drawn natively %llu (passes %llu); pairs with no GS draw %llu (native keeps "
-		"triangles in %llu of them)\n",
+		"native rasterizer (1c): %llu pairs; drawn natively %llu (passes %llu; on a target with a clear pending: colour %llu, "
+		"depth %llu); pairs with no GS draw %llu (native keeps triangles in %llu of them, %llu of those with an empty draw "
+		"rectangle in GSRendererHW::Draw)\n",
 		static_cast<unsigned long long>(s.pairs), static_cast<unsigned long long>(s.drawn), static_cast<unsigned long long>(s.passes),
-		static_cast<unsigned long long>(s.nodraw_pairs), static_cast<unsigned long long>(s.nodraw_kept));
+		static_cast<unsigned long long>(s.rt_cleared), static_cast<unsigned long long>(s.ds_cleared),
+		static_cast<unsigned long long>(s.nodraw_pairs), static_cast<unsigned long long>(s.nodraw_kept),
+		static_cast<unsigned long long>(s.nodraw_kept_rect_empty));
 	text += line;
 	text += "  left to the GS:";
 	bool any = false;
@@ -1106,7 +1192,7 @@ std::string pcsx2gs::native::Report()
 	const u32* r = Results();
 	if (!r)
 	{
-		std::snprintf(line, sizeof(line), "diff (1d): issued %llu, no results (no Vulkan device)\n", static_cast<unsigned long long>(s.issued));
+		std::snprintf(line, sizeof(line), "diff (1d): issued %llu, no results (nothing drawn natively)\n", static_cast<unsigned long long>(s.issued));
 		text += line;
 		return text;
 	}
@@ -1116,12 +1202,31 @@ std::string pcsx2gs::native::Report()
 		r[0], static_cast<unsigned long long>(s.issued), static_cast<unsigned long long>(s.compare_dropped), kTolerance, r[1], r[2],
 		r[3], r[4], r[5], static_cast<double>(r[6]), r[7]);
 	text += line;
+	static const char* const kModes[4] = {"none", "keep", "simple_fb_only", "pass_then_fail"};
+	static const char* const kBlends[4] = {"none", "0101", "0201", "1201"};
+	static const char* const kDepths[8] = {"off", "n/a", "notpersp", "badvert", "noline", "ptf_step", "line", "line_ties"};
 	for (u32 k = 0; k < std::min<u32>(r[7], kSlots); k++)
 	{
-		const u32* m = r + 16 + k * 8;
-		std::snprintf(line, sizeof(line), "  evidence %u: frame %u draw %u, rect %u,%u %ux%u, pixels over %u (worst %u), depth %u\n",
-			k + 1, m[0] >> 16, m[0] & 0xFFFFu, m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
+		const u32* m = r + 16 + k * kMetaWords;
+		float gz, nz;
+		std::memcpy(&gz, &m[8], 4);
+		std::memcpy(&nz, &m[9], 4);
+		std::snprintf(line, sizeof(line),
+			"  evidence %u: frame %u draw %u, rect %u,%u %ux%u, pixels over %u (worst %u), depth %u (at %u,%u: GS %.4f native %.4f "
+			"steps)",
+			k + 1, m[0] >> 16, m[0] & 0xFFFFu, m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[10] & 0xFFFFu, m[10] >> 16,
+			static_cast<double>(gz) * 4294967296.0, static_cast<double>(nz) * 4294967296.0);
 		text += line;
+		if (const auto it = s.info.find(m[0]); it != s.info.end())
+		{
+			const Info& i = it->second;
+			std::snprintf(line, sizeof(line),
+				"; %u tris, alpha %s, blend %s, depth %s%s, zwe %u, persp %u, iip %u, passes %u%s%s, checks differ 0x%02x",
+				i.tris, kModes[i.mode & 3], kBlends[i.blend & 3], kDepths[i.outcome & 7], (i.outcome & 0x80) ? "+tie" : "", i.zwe,
+				i.persp, i.iip, i.npass, i.rt_cleared ? ", colour cleared" : "", i.ds_cleared ? ", depth cleared" : "", i.checks);
+			text += line;
+		}
+		text += "\n";
 	}
 	return text;
 }
@@ -1135,7 +1240,7 @@ u32 pcsx2gs::native::Evidence(const char* base)
 	std::vector<u8> gs, nat, diff;
 	for (u32 k = 0; k < n; k++)
 	{
-		const u32* m = r + 16 + k * 8;
+		const u32* m = r + 16 + k * kMetaWords;
 		const u32 w = std::min(m[3], kSlotW), h = std::min(m[4], kSlotH);
 		if (!w || !h)
 			continue;

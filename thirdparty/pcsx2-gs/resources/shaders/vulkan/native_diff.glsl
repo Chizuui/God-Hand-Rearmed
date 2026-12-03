@@ -12,6 +12,7 @@
 #define SLOT_W 1024
 #define SLOT_H 1024
 #define SLOT_PIXELS (SLOT_W * SLOT_H)
+#define META 12u
 
 layout(push_constant) uniform DiffPC
 {
@@ -39,8 +40,8 @@ layout(std430, set = 0, binding = 4) buffer Results
 	uint cur_depth;
 	uint cur_slot;
 	uint cur_worst;
-	uint pad0, pad1, pad2, pad3;
-	uint meta[SLOTS * 8u]; // serial, x, y, w, h, pixels over, worst, depth pixels
+	uint cur_dflag, cur_gz, cur_nz, cur_dpos; // the draw's first differing depth: GS / native float bits, x | y << 16
+	uint meta[SLOTS * META]; // serial, x, y, w, h, pixels over, worst, depth pixels, GS z, native z, z at, 0
 	uint pixels[];         // per slot: SLOT_PIXELS of the GS's, then SLOT_PIXELS of the native draw's (RGBA8)
 };
 
@@ -74,6 +75,12 @@ void main()
 		atomicAdd(cur_depth, 1u);
 		atomicAdd(depth_pixels, 1u);
 		atomicMax(depth_worst, uint(min(abs(gz - nz) * exp2(40.0f), 4.0e9f)));
+		if (atomicCompSwap(cur_dflag, 0u, 1u) == 0u)
+		{
+			cur_gz = floatBitsToUint(gz);
+			cur_nz = floatBitsToUint(nz);
+			cur_dpos = uint(p.x) | (uint(p.y) << 16);
+		}
 	}
 #elif DIFF_CLAIM
 	compared += 1u;
@@ -86,14 +93,18 @@ void main()
 	{
 		const uint s = evidence;
 		evidence = s + 1u;
-		meta[s * 8u + 0u] = Serial;
-		meta[s * 8u + 1u] = uint(Rect.x);
-		meta[s * 8u + 2u] = uint(Rect.y);
-		meta[s * 8u + 3u] = uint(Rect.z);
-		meta[s * 8u + 4u] = uint(Rect.w);
-		meta[s * 8u + 5u] = cur_over;
-		meta[s * 8u + 6u] = cur_worst;
-		meta[s * 8u + 7u] = cur_depth;
+		meta[s * META + 0u] = Serial;
+		meta[s * META + 1u] = uint(Rect.x);
+		meta[s * META + 2u] = uint(Rect.y);
+		meta[s * META + 3u] = uint(Rect.z);
+		meta[s * META + 4u] = uint(Rect.w);
+		meta[s * META + 5u] = cur_over;
+		meta[s * META + 6u] = cur_worst;
+		meta[s * META + 7u] = cur_depth;
+		meta[s * META + 8u] = cur_gz;
+		meta[s * META + 9u] = cur_nz;
+		meta[s * META + 10u] = cur_dpos;
+		meta[s * META + 11u] = 0u;
 		cur_slot = s + 1u;
 	}
 #elif DIFF_EVIDENCE
