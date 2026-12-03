@@ -1089,16 +1089,9 @@ namespace kamite::native::motion
         // JournalEnv: every access keeps the bytes it touched (the inner natives reach RAM through at() alone, reads and
         // writes alike), and a decline puts them back newest first: RAM as it was, the original runs. Any access inside
         // the stack window (the bytes below the entry sp that the original's frames write) declines.
+        // The old bytes live in the shared undo log (undo_log.h); this is the busy flag (one JournalEnv at a time).
         struct MotionJournalStore
         {
-            struct Entry
-            {
-                uint32_t at;
-                uint32_t size;
-                uint32_t old; // offset into bytes
-            };
-            std::vector<Entry> entries;
-            std::vector<uint8_t> bytes;
             bool busy = false;
         };
         inline MotionJournalStore &motionJournalStore()
@@ -1115,8 +1108,6 @@ namespace kamite::native::motion
             bool ok = true;
             bool kept = false;
             MotionJournalStore *store = nullptr;
-            // the shared undo log (undo_log.h), or the old vectors (KAMITE_NATIVE_LEAN=0)
-            bool lean = leanLayer();
             UndoLog *log = nullptr;
             UndoMark mark{};
             JournalEnv(Env &e, uint32_t windowLow, uint32_t windowSize) : env(e), low(windowLow), size(windowSize)
@@ -1127,28 +1118,16 @@ namespace kamite::native::motion
                 else
                 {
                     s.busy = true, store = &s;
-                    if (lean)
-                        log = &undoLog(), mark = undoOpen(*log);
-                    else
-                        s.entries.clear(), s.bytes.clear();
+                    log = &undoLog(), mark = undoOpen(*log);
                 }
             }
             ~JournalEnv()
             {
                 if (!store)
                     return;
-                if (lean)
-                {
-                    if (!kept)
-                        undoRollback(*log, env, mark);
-                    undoClose(*log);
-                }
-                else if (!kept)
-                    for (size_t i = store->entries.size(); i-- > 0u;)
-                    {
-                        const MotionJournalStore::Entry &w = store->entries[i];
-                        std::memcpy(env.at(w.at, w.size), store->bytes.data() + w.old, w.size);
-                    }
+                if (!kept)
+                    undoRollback(*log, env, mark);
+                undoClose(*log);
                 store->busy = false;
             }
             JournalEnv(const JournalEnv &) = delete;
@@ -1173,17 +1152,10 @@ namespace kamite::native::motion
                 }
                 if (e::overlaps(offset, bytes, low, size))
                     ok = false; // still kept: the inner native may write it before the decline
-                if (lean)
-                {
-                    if (undoSave(*log, offset, p, bytes))
-                        return p;
-                    ok = false; // the log is full: decline (reads and writes land in the scratch)
-                    return bytes <= 64u * 1024u ? undoScratch() : p;
-                }
-                const uint32_t old = static_cast<uint32_t>(store->bytes.size());
-                store->entries.push_back({offset, bytes, old});
-                store->bytes.insert(store->bytes.end(), p, p + bytes);
-                return p;
+                if (undoSave(*log, offset, p, bytes))
+                    return p;
+                ok = false; // the log is full: decline (reads and writes land in the scratch)
+                return bytes <= 64u * 1024u ? undoScratch() : p;
             }
             bool call() { return env.call(); }
             bool checkpoint(uint32_t cycles) { return env.checkpoint(cycles); }

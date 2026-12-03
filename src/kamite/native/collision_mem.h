@@ -19,16 +19,9 @@ namespace kamite::native::collision
     // old bytes and a decline puts them back newest first (the original then runs on RAM as it was). Reads keep nothing
     // (an env with a read() that keeps nothing, motion.cpp's JournalEnv, reads through it). The callees run inline as their
     // natives' bodies, with their checks.
+    // The old bytes live in the shared undo log (undo_log.h); this is the busy flag (one GridMem at a time).
     struct GridJournal
     {
-        struct Entry
-        {
-            uint32_t at;
-            uint32_t size;
-            uint32_t old; // offset into bytes
-        };
-        std::vector<Entry> entries;
-        std::vector<uint8_t> bytes;
         bool busy = false;
     };
     inline GridJournal &gridJournal()
@@ -43,8 +36,6 @@ namespace kamite::native::collision
         uint32_t low, size; // the frames' window (RAM offsets); size 0: a leaf, none
         bool ok = true;
         GridJournal *journal = nullptr;
-        // the shared undo log (undo_log.h), or the old vectors (KAMITE_NATIVE_LEAN=0)
-        bool lean = leanLayer();
         UndoLog *log = nullptr;
         UndoMark mark{};
         GridMem(Env &e, uint32_t windowLow, uint32_t windowSize) : env(e), low(windowLow), size(windowSize)
@@ -55,28 +46,16 @@ namespace kamite::native::collision
             else
             {
                 j.busy = true, journal = &j;
-                if (lean)
-                    log = &undoLog(), mark = undoOpen(*log);
-                else
-                    j.entries.clear(), j.bytes.clear();
+                log = &undoLog(), mark = undoOpen(*log);
             }
         }
         ~GridMem()
         {
             if (!journal)
                 return;
-            if (lean)
-            {
-                if (!ok)
-                    undoRollback(*log, env, mark);
-                undoClose(*log);
-            }
-            else if (!ok)
-                for (size_t i = journal->entries.size(); i-- > 0u;)
-                {
-                    const GridJournal::Entry &w = journal->entries[i];
-                    std::memcpy(env.at(w.at, w.size), journal->bytes.data() + w.old, w.size);
-                }
+            if (!ok)
+                undoRollback(*log, env, mark);
+            undoClose(*log);
             journal->busy = false;
         }
         GridMem(const GridMem &) = delete;
@@ -87,7 +66,7 @@ namespace kamite::native::collision
                 return false;
             if ((address & (bytes - 1u)) != 0u) // misaligned for its width
                 ok = false;
-            else if (lean ? !fastPlain(address, bytes, offset) : !plainRam(address, bytes, offset)) // not plain RAM
+            else if (!fastPlain(address, bytes, offset)) // not plain RAM
                 ok = false;
             else if (size != 0u && ee::overlaps(offset, bytes, low, size)) // in the frames' window
                 ok = false;
@@ -114,16 +93,10 @@ namespace kamite::native::collision
         KM_NATIVE_INLINE uint8_t *keep(uint32_t offset, uint32_t bytes)
         {
             uint8_t *p = env.at(offset, bytes);
-            if (lean)
-            {
-                if (undoSave(*log, offset, p, bytes))
-                    return p;
-                ok = false; // the log is full: decline (the write lands in the scratch)
-                return undoScratch();
-            }
-            journal->entries.push_back({offset, bytes, static_cast<uint32_t>(journal->bytes.size())});
-            journal->bytes.insert(journal->bytes.end(), p, p + bytes);
-            return p;
+            if (undoSave(*log, offset, p, bytes))
+                return p;
+            ok = false; // the log is full: decline (the write lands in the scratch)
+            return undoScratch();
         }
         uint32_t lw(uint32_t a)
         {

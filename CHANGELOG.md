@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 3, 2026
+
+- Performance: the native code's undo memory (what lets a native step aside for the original part-way) is one shared, preallocated log; about half its cost is gone.
+
 ## December 2, 2026
 
 - Performance: the cloth step (Gene's coat and the enemies' cloth: wind, swing, the solver and the push out of the body) runs as native code, whole; a cloth that also checks the floor keeps the original code.

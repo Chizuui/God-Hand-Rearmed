@@ -6,12 +6,12 @@
 // an entry and a copy, nothing grows. GridMem (collision_mem.h), JournalEnv (motion.cpp) and Journal (packet.cpp) log
 // here; each keeps its own busy flag (a second one of the same kind inside declines, as before), and they nest: each
 // takes a mark at its start, rolls back to its mark, and the log empties when the outermost one ends.
-// Dev builds: KAMITE_NATIVE_LEAN=0 runs the old layers instead (the A/B batch; to be removed once it's read).
+// Measured (K's A/B, Dec 3, claude/sweep-map.md (2)): the layers' share of the host thread 0.40% -> 0.19%; in play the
+// log peaks at 5,645 entries / 55 KB.
 
 #include "kamite/native/native_function.h"
 
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <memory>
 
@@ -32,31 +32,11 @@ namespace kamite::native
         uint32_t count = 0, used = 0;
         uint32_t depth = 0; // layers open
     };
-    // Every thread's peak and full-log declines (dev builds print them at exit: native.cpp flush).
-    struct UndoStats
-    {
-        uint32_t peakCount = 0, peakUsed = 0;
-        uint64_t full = 0;
-    };
-    inline UndoStats g_undoStats;
+
     inline UndoLog &undoLog()
     {
         thread_local UndoLog log;
         return log;
-    }
-
-    // The old layers (KAMITE_NATIVE_LEAN=0, dev builds) or this one.
-    inline bool leanLayer()
-    {
-#if defined(KAMITE_RELEASE)
-        return true;
-#else
-        static const bool lean = [] {
-            const char *v = std::getenv("KAMITE_NATIVE_LEAN");
-            return !(v && std::strcmp(v, "0") == 0);
-        }();
-        return lean;
-#endif
     }
 
     struct UndoMark
@@ -68,30 +48,37 @@ namespace kamite::native
         ++log.depth;
         return UndoMark{log.count, log.used};
     }
+    // memcpy with the common sizes as fixed-size copies (inlined; the rest a call)
+    KM_NATIVE_INLINE void undoCopy(void *to, const void *from, uint32_t size)
+    {
+        switch (size)
+        {
+        case 4:
+            std::memcpy(to, from, 4);
+            break;
+        case 8:
+            std::memcpy(to, from, 8);
+            break;
+        case 16:
+            std::memcpy(to, from, 16);
+            break;
+        case 32:
+            std::memcpy(to, from, 32);
+            break;
+        case 64:
+            std::memcpy(to, from, 64);
+            break;
+        default:
+            std::memcpy(to, from, size);
+        }
+    }
     // Saves [p, p + size) (RAM offset `at`); false when the log is full (the caller declines: nothing written).
     KM_NATIVE_INLINE bool undoSave(UndoLog &log, uint32_t at, const uint8_t *p, uint32_t size)
     {
         if (log.count == UndoLog::kEntries || size > UndoLog::kBytes - log.used)
-        {
-            ++g_undoStats.full;
             return false;
-        }
         log.entries[log.count++] = UndoLog::Entry{at, size, log.used};
-        uint8_t *to = log.bytes.get() + log.used;
-        switch (size)
-        {
-        case 4:
-            std::memcpy(to, p, 4);
-            break;
-        case 16:
-            std::memcpy(to, p, 16);
-            break;
-        case 8:
-            std::memcpy(to, p, 8);
-            break;
-        default:
-            std::memcpy(to, p, size);
-        }
+        undoCopy(log.bytes.get() + log.used, p, size);
         log.used += size;
         return true;
     }
@@ -119,10 +106,6 @@ namespace kamite::native
     }
     inline void undoClose(UndoLog &log)
     {
-        if (log.count > g_undoStats.peakCount)
-            g_undoStats.peakCount = log.count;
-        if (log.used > g_undoStats.peakUsed)
-            g_undoStats.peakUsed = log.used;
         if (--log.depth == 0u)
             log.count = log.used = 0;
     }

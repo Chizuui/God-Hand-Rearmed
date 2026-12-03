@@ -4456,23 +4456,14 @@ namespace kamite::native::packet
         // else ok = false and the native declines. Its interface is Txn's and BlockTxn's, so their bodies run on it.
         constexpr uint32_t kOneBits = 0x3F800000u;
 
+        // The old bytes live in the shared undo log (undo_log.h); this is the busy flag (one Journal at a time).
         struct JournalStore
         {
-            struct Entry
-            {
-                uint32_t at;
-                uint32_t size;
-                alignas(16) uint8_t old[16];
-            };
-            static constexpr uint32_t kEntries = 1u << 16;
-            std::vector<Entry> entries;
             bool busy = false;
         };
         inline JournalStore &journalStore()
         {
             thread_local JournalStore store;
-            if (store.entries.empty())
-                store.entries.resize(JournalStore::kEntries);
             return store;
         }
         template <class Env>
@@ -4482,10 +4473,7 @@ namespace kamite::native::packet
             uint32_t stackLow, stackHigh;
             bool ok = true;
             JournalStore *store = nullptr;
-            uint32_t count = 0;
             bool kept = false;
-            // the shared undo log (undo_log.h), or the old fixed entries (KAMITE_NATIVE_LEAN=0)
-            bool lean = leanLayer();
             UndoLog *log = nullptr;
             UndoMark mark{};
             Journal(Env &e, uint32_t low, uint32_t high) : env(e), stackLow(low), stackHigh(high)
@@ -4496,26 +4484,16 @@ namespace kamite::native::packet
                 else
                 {
                     s.busy = true, store = &s;
-                    if (lean)
-                        log = &undoLog(), mark = undoOpen(*log);
+                    log = &undoLog(), mark = undoOpen(*log);
                 }
             }
             ~Journal()
             {
                 if (!store)
                     return;
-                if (lean)
-                {
-                    if (!kept)
-                        undoRollback(*log, env, mark);
-                    undoClose(*log);
-                }
-                else if (!kept)
-                    for (uint32_t i = count; i-- > 0u;)
-                    {
-                        const JournalStore::Entry &w = store->entries[i];
-                        std::memcpy(env.at(w.at, w.size), w.old, w.size);
-                    }
+                if (!kept)
+                    undoRollback(*log, env, mark);
+                undoClose(*log);
                 store->busy = false;
             }
             Journal(const Journal &) = delete;
@@ -4540,39 +4518,18 @@ namespace kamite::native::packet
                     return ok = false;
                 return true;
             }
-            // a write at a RAM offset already proved plain and clear of the stack window (a plan's), in pieces of 16
-            void putOffset(uint32_t at, uint32_t size, const void *in)
+            // a write at a RAM offset already proved plain and clear of the stack window (a plan's)
+            KM_NATIVE_INLINE void putOffset(uint32_t at, uint32_t size, const void *in)
             {
-                const uint8_t *src = static_cast<const uint8_t *>(in);
-                if (lean)
+                if (!ok)
+                    return;
+                uint8_t *p = env.at(at, size);
+                if (!undoSave(*log, at, p, size))
                 {
-                    if (!ok)
-                        return;
-                    uint8_t *p = env.at(at, size);
-                    if (!undoSave(*log, at, p, size))
-                    {
-                        ok = false; // the log is full: decline, nothing written
-                        return;
-                    }
-                    std::memcpy(p, src, size);
+                    ok = false; // the log is full: decline, nothing written
                     return;
                 }
-                while (size != 0u && ok)
-                {
-                    const uint32_t n = size < 16u ? size : 16u;
-                    if (count == JournalStore::kEntries)
-                    {
-                        ok = false;
-                        return;
-                    }
-                    JournalStore::Entry &w = store->entries[count++];
-                    uint8_t *p = env.at(at, n);
-                    w.at = at;
-                    w.size = n;
-                    std::memcpy(w.old, p, n);
-                    std::memcpy(p, src, n);
-                    at += n, src += n, size -= n;
-                }
+                undoCopy(p, in, size);
             }
             void read(uint32_t address, uint32_t size, void *out)
             {

@@ -5,7 +5,6 @@
 #include "kamite/native/chain_digest.h"
 #include "kamite/native/draw_list.h"
 #include "kamite/native/dead_frames.h"
-#include "kamite/native/undo_log.h"
 
 #include "kamite/frame_patches.h"
 #include "kamite/function_hooks.h"
@@ -381,11 +380,6 @@ namespace kamite::native
         draw_list::end();
         if (g_shadowing)
             shadow::writeSummary();
-        // the lean memory layer (undo_log.h): its peak per call and declines on a full log, or the old layers
-        if (g_undoStats.peakCount != 0u || g_undoStats.full != 0u)
-            std::fprintf(stderr, "[native] undo log (%s): peak %u entries, %u bytes (capacity %u / %u), %llu full\n",
-                         leanLayer() ? "lean" : "KAMITE_NATIVE_LEAN=0", g_undoStats.peakCount, g_undoStats.peakUsed,
-                         UndoLog::kEntries, UndoLog::kBytes, static_cast<unsigned long long>(g_undoStats.full));
         if (g_fillFilled != 0u || g_fillNoBounds != 0u || g_fillArgIn != 0u)
             std::fprintf(stderr,
                          "[native] fill: %llu calls filled, %llu declines put back; not filled: %llu sp outside its thread's "
