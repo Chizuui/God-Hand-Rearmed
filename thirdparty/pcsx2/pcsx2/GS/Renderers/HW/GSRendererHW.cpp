@@ -2911,6 +2911,7 @@ void GSRendererHW::RoundSpriteOffset()
 
 void GSRendererHW::Draw()
 {
+	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 	static u32 num_skipped_channel_shuffle_draws = 0;
 	GSVertexBuff& vtx_buff = *m_vertex;
 	GSIndexBuff& idx_buff = *m_index;
@@ -3115,6 +3116,7 @@ void GSRendererHW::Draw()
 	// pcsx2gs (Kamite): rung 5's native draw decides its alpha test on the range this test saw
 	m_km_ate_alpha_min = GetAlphaMinMax().min;
 	m_km_ate_alpha_max = GetAlphaMinMax().max;
+	m_km_ate2_valid = false;
 
 	// Need to fix the alpha test, since the alpha will be fixed to 1.0 if ABE is disabled and AA1 is enabled
 	// So if it doesn't meet the condition, always fail, if it does, always pass (turn off the test).
@@ -3179,11 +3181,13 @@ void GSRendererHW::Draw()
 		m_cached_ctx.TEST.ZTST = ZTST_ALWAYS;
 	}
 
+	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 	if (no_rt && no_ds)
 	{
 		GL_CACHE("HW: Skipping draw with no color nor depth output.");
 		return;
 	}
+	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 
 	// I hate that I have to do this, but some games (like Pac-Man World Rally) troll us by causing a flush with degenerate triangles, so we don't have all available information about the next draw.
 	// So we have to check when the next draw happens if our frame has changed or if it's become recursive.
@@ -3245,6 +3249,7 @@ void GSRendererHW::Draw()
 		return;
 	}
 
+	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 	m_process_texture = PRIM->TME && !(NeedsBlending() && m_context->ALPHA.IsBlack() && !m_cached_ctx.TEX0.TCC) && !(no_rt && (!m_cached_ctx.TEST.ATE || m_cached_ctx.TEST.ATST <= ATST_ALWAYS));
 
 	// We trigger the sw prim render here super early, to avoid creating superfluous render targets.
@@ -3781,6 +3786,10 @@ void GSRendererHW::Draw()
 			if (!IsPossibleChannelShuffle() && src->m_valid_alpha_minmax)
 			{
 				CalcAlphaMinMax(src->m_alpha_minmax.first, src->m_alpha_minmax.second);
+				// pcsx2gs (Kamite): rung 5's native draw: the second alpha test try, on the source's range
+				m_km_ate2_valid = m_cached_ctx.TEST.ATE;
+				m_km_ate2_alpha_min = GetAlphaMinMax().min;
+				m_km_ate2_alpha_max = GetAlphaMinMax().max;
 
 				u32 new_fm = m_context->FRAME.FBMSK;
 				u32 new_zm = (m_cached_ctx.ZBUF.ZMSK || m_cached_ctx.TEST.ZTE == 0 ||
@@ -5449,6 +5458,7 @@ void GSRendererHW::Draw()
 	//
 	const GSVector4i real_rect = m_r;
 
+	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 	if (!skip_draw)
 		DrawPrims(rt, ds, src, tmm);
 
@@ -6400,6 +6410,9 @@ void GSRendererHW::KamiteNativeShadow(bool after)
 	d.alpha_max = GetAlphaMinMax().max;
 	d.ate_alpha_min = m_km_ate_alpha_min;
 	d.ate_alpha_max = m_km_ate_alpha_max;
+	d.ate2_valid = m_km_ate2_valid;
+	d.ate2_alpha_min = m_km_ate2_alpha_min;
+	d.ate2_alpha_max = m_km_ate2_alpha_max;
 	const GSHWDrawConfig::PSSelector& ps = m_conf.ps;
 	d.tex_path_plain = !ps.ltf && ps.aem_fmt == 0 && ps.pal_fmt == 0 && !ps.region_rect && ps.wms < 2 && ps.wmt < 2 &&
 					   !ps.adjs && !ps.adjt && !ps.tcoffsethack && !ps.tex_is_fb && ps.channel == 0 && !ps.shuffle &&
@@ -6424,7 +6437,7 @@ void GSRendererHW::KamiteNativeShadow(bool after)
 // the native draw would have kept any of its triangles.
 void GSRendererHW::KamiteNativeNoDraw()
 {
-	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid, m_km_flush_indices);
+	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid, m_km_flush_indices, m_km_draw_line);
 }
 
 void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
@@ -10105,6 +10118,7 @@ void GSRendererHW::ResetStates()
 
 __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Target* ds, GSTextureCache::Source* tex, const TextureMinMaxResult& tmm)
 {
+	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 #ifdef ENABLE_OGL_DEBUG
 	const GSVector4i area_out = GSVector4i(m_vt.m_min.p.upld(m_vt.m_max.p)).rintersect(m_context->scissor.in);
 	const GSVector4i area_in = GSVector4i(m_vt.m_min.t.upld(m_vt.m_max.t));
@@ -10373,6 +10387,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 
 	// pcsx2gs (Kamite): rung 5 (dev, shadow only): the decision census, then the native draw of the same packet into
 	// scratch copies of the targets (build 1c) and its diff against what RenderHW draws (build 1d).
+	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 	if (pcsx2gs::g_nativePairOpen)
 	{
 		KamiteNativeDecision();

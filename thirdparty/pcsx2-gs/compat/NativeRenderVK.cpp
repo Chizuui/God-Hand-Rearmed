@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -172,6 +173,9 @@ namespace
 		u8 gs_mode;       // GSHWDrawConfig::AlphaTestMode
 		u8 test_ate, test_atst, test_afail, test_aref;
 		u8 vert_diff;     // the first vertex field that differed: 1 count, 2 XY, 3 Z, 4 Q, 5 ST, 6 RGBA, 7 FOG, 8 indices
+		u16 vert_at;      // which vertex
+		bool eq_z;
+		u32 gs_q, nat_q, gs_z, nat_z; // that vertex's Q (bits) and Z in the GS's draw and the native one
 		s16 ate_amin, ate_amax, amin, amax;
 	};
 
@@ -192,6 +196,7 @@ namespace
 			nodraw_kept_gs_had_triangles = 0,
 			compare_dropped = 0, rt_cleared = 0, ds_cleared = 0;
 		std::unordered_map<u32, Info> info;
+		std::map<u32, u64> nodraw_lines;
 		u64 declined[D_COUNT] = {};
 		u64 checks[C_COUNT] = {};
 
@@ -677,7 +682,11 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 			known = true;
 		if (!known)
 		{
-			const AlphaResult r = AlphaRange(test.ATST, test.AREF, gs.ate_alpha_min, gs.ate_alpha_max);
+			// GSRendererHW::Draw: TryAlphaTest on the vertex / palette range, then again on the source's range when the
+			// first could not tell and the source knows its alpha
+			AlphaResult r = AlphaRange(test.ATST, test.AREF, gs.ate_alpha_min, gs.ate_alpha_max);
+			if (r == R_UNKNOWN && gs.ate2_valid)
+				r = AlphaRange(test.ATST, test.AREF, gs.ate2_alpha_min, gs.ate2_alpha_max);
 			if (r == R_ALL_FAIL)
 			{
 				zm = true;
@@ -836,6 +845,7 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		check(C_PRECISE);
 	// the vertices and indices the GS draws (after Precise Depth) against the native draw's
 	u8 vert_diff = 0;
+	size_t vert_at = 0;
 	if (gs.conf->nverts != verts.size() || gs.conf->nindices != idx.size() || !gs.conf->verts || !gs.conf->indices)
 		vert_diff = 1;
 	else
@@ -844,6 +854,7 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		{
 			const GSVertex& a = gs.conf->verts[i];
 			const GSVertex& b = verts[i];
+			vert_at = i;
 			if (a.XYZ.X != b.XYZ.X || a.XYZ.Y != b.XYZ.Y)
 				vert_diff = 2;
 			else if (a.XYZ.Z != b.XYZ.Z)
@@ -1064,6 +1075,15 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 	info.test_afail = static_cast<u8>(test.AFAIL);
 	info.test_aref = static_cast<u8>(test.AREF);
 	info.vert_diff = vert_diff;
+	info.vert_at = static_cast<u16>(std::min<size_t>(vert_at, 0xFFFF));
+	info.eq_z = eq_z;
+	if (vert_diff >= 2 && vert_diff <= 7)
+	{
+		std::memcpy(&info.gs_q, &gs.conf->verts[vert_at].RGBAQ.Q, 4);
+		std::memcpy(&info.nat_q, &verts[vert_at].RGBAQ.Q, 4);
+		info.gs_z = gs.conf->verts[vert_at].XYZ.Z;
+		info.nat_z = verts[vert_at].XYZ.Z;
+	}
 	info.ate_amin = static_cast<s16>(gs.ate_alpha_min);
 	info.ate_amax = static_cast<s16>(gs.ate_alpha_max);
 	info.amin = static_cast<s16>(gs.alpha_min);
@@ -1141,7 +1161,7 @@ void pcsx2gs::native::Compare()
 }
 
 void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
-	bool scissor_invalid, u32 gs_flush_indices)
+	bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line)
 {
 	if (!s.open || s.hooks != 0)
 		return;
@@ -1154,7 +1174,10 @@ void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim
 		return;
 	++s.nodraw_kept;
 	if (gs_flush_indices != 0)
+	{
 		++s.nodraw_kept_gs_had_triangles; // the GS kept triangles too: its Draw skipped the draw later
+		++s.nodraw_lines[gs_draw_line];    // the last checkpoint it reached (GSRendererHW.cpp line)
+	}
 	// GSRendererHW::Draw skips a draw whose rectangle (the vertex trace's bounds in pixels, + 0.4, rounded to nearest
 	// even; a zero-size side + 1) is empty inside scissor.in
 	float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
@@ -1217,6 +1240,16 @@ std::string pcsx2gs::native::Report()
 		static_cast<unsigned long long>(s.nodraw_pairs), static_cast<unsigned long long>(s.nodraw_kept),
 		static_cast<unsigned long long>(s.nodraw_kept_gs_had_triangles), static_cast<unsigned long long>(s.nodraw_kept_rect_empty));
 	text += line;
+	if (!s.nodraw_lines.empty())
+	{
+		text += "  no-draw pairs the native draw would draw, by the last GSRendererHW.cpp checkpoint Draw reached:";
+		for (const auto& [ln, n] : s.nodraw_lines)
+		{
+			std::snprintf(line, sizeof(line), " line %u: %llu", ln, static_cast<unsigned long long>(n));
+			text += line;
+		}
+		text += "\n";
+	}
 	text += "  left to the GS:";
 	bool any = false;
 	for (u32 i = 0; i < D_COUNT; i++)
@@ -1276,6 +1309,12 @@ std::string pcsx2gs::native::Report()
 				i.iip, i.npass, i.rt_cleared ? ", colour cleared" : "", i.ds_cleared ? ", depth cleared" : "", i.checks,
 				kVertDiff[i.vert_diff & 15]);
 			text += line;
+			if (i.vert_diff >= 2 && i.vert_diff <= 7)
+			{
+				std::snprintf(line, sizeof(line), " (vertex %u of the draw, flat Z %u: GS Q %08X Z %u, native Q %08X Z %u)", i.vert_at,
+					i.eq_z, i.gs_q, i.gs_z, i.nat_q, i.nat_z);
+				text += line;
+			}
 		}
 		text += "\n";
 	}

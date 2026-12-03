@@ -293,6 +293,9 @@ private:
 	u8 m_km_depth_outcome = 0;
 	u32 m_km_order_first = 0; // ApplyPreciseDepth: the first order-tie triangle this draw used
 	int m_km_ate_alpha_min = 0, m_km_ate_alpha_max = 255; // the alpha range TryAlphaTest saw (rung 5's native draw)
+	bool m_km_ate2_valid = false; // the second TryAlphaTest (the source's alpha range) ran, and on what range
+	int m_km_ate2_alpha_min = 0, m_km_ate2_alpha_max = 255;
+	u32 m_km_draw_line = 0; // rung 5's diff: the last checkpoint Draw / DrawPrims reached
 	void KamiteNativeDecision();
 	void KamiteNativeShadow(bool after); // rung 5 build 1c / 1d: the native draw and its diff (compat/NativeRenderVK.cpp)
 
