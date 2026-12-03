@@ -2525,6 +2525,7 @@ void GSState::IncDraw()
 
 void GSState::FlushPrim()
 {
+	m_km_flush_indices = m_index->tail; // pcsx2gs (Kamite): rung 5's diff, whether a native draw's packet reached Draw
 	if (m_index->tail > 0)
 	{
 		GL_REG("FlushPrim ctxt %d", PRIM->CTXT);

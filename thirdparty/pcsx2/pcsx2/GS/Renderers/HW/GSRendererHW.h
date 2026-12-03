@@ -292,6 +292,7 @@ private:
 	// and the decisions of a draw whose PATH1 packet a native draw stands for, sent to compat/Bridge.cpp.
 	u8 m_km_depth_outcome = 0;
 	u32 m_km_order_first = 0; // ApplyPreciseDepth: the first order-tie triangle this draw used
+	int m_km_ate_alpha_min = 0, m_km_ate_alpha_max = 255; // the alpha range TryAlphaTest saw (rung 5's native draw)
 	void KamiteNativeDecision();
 	void KamiteNativeShadow(bool after); // rung 5 build 1c / 1d: the native draw and its diff (compat/NativeRenderVK.cpp)
 

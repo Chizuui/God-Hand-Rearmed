@@ -3112,6 +3112,9 @@ void GSRendererHW::Draw()
 
 	//  Test if we can optimize Alpha Test as a NOP
 	m_cached_ctx.TEST.ATE = !!m_cached_ctx.TEST.ATE && !GSRenderer::TryAlphaTest(fm, zm);
+	// pcsx2gs (Kamite): rung 5's native draw decides its alpha test on the range this test saw
+	m_km_ate_alpha_min = GetAlphaMinMax().min;
+	m_km_ate_alpha_max = GetAlphaMinMax().max;
 
 	// Need to fix the alpha test, since the alpha will be fixed to 1.0 if ABE is disabled and AA1 is enabled
 	// So if it doesn't meet the condition, always fail, if it does, always pass (turn off the test).
@@ -6395,6 +6398,8 @@ void GSRendererHW::KamiteNativeShadow(bool after)
 	d.rta_correction = m_conf.ps.rta_correction;
 	d.alpha_min = GetAlphaMinMax().min;
 	d.alpha_max = GetAlphaMinMax().max;
+	d.ate_alpha_min = m_km_ate_alpha_min;
+	d.ate_alpha_max = m_km_ate_alpha_max;
 	const GSHWDrawConfig::PSSelector& ps = m_conf.ps;
 	d.tex_path_plain = !ps.ltf && ps.aem_fmt == 0 && ps.pal_fmt == 0 && !ps.region_rect && ps.wms < 2 && ps.wmt < 2 &&
 					   !ps.adjs && !ps.adjt && !ps.tcoffsethack && !ps.tex_is_fb && ps.channel == 0 && !ps.shuffle &&
@@ -6419,7 +6424,7 @@ void GSRendererHW::KamiteNativeShadow(bool after)
 // the native draw would have kept any of its triangles.
 void GSRendererHW::KamiteNativeNoDraw()
 {
-	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid);
+	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid, m_km_flush_indices);
 }
 
 void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)

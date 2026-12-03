@@ -302,6 +302,7 @@ public:
 	bool m_isPackedUV_HackFlag = false;
 	bool m_channel_shuffle = false;
 	u32 m_km_draw_class = 1; // pcsx2gs (Kamite): what the current PATH1 packets draw (GIFRegHandlerNOP); 1 until told
+	u32 m_km_flush_indices = 0; // pcsx2gs (Kamite), rung 5's diff: the indices the last FlushPrim had (0: no draw)
 	bool m_using_temp_z = false;
 	bool m_temp_z_full_copy = false;
 	bool m_in_target_draw = false;

@@ -83,6 +83,7 @@ namespace
 
 	enum Check : u32
 	{
+		C_VERTS,
 		C_KEPT,
 		C_ALPHA_TEST,
 		C_DEPTH_WRITE,
@@ -92,7 +93,7 @@ namespace
 		C_ZFLOOR,
 		C_COUNT
 	};
-	const char* const kCheckNames[C_COUNT] = {"kept vertices / triangles", "alpha test mode", "depth write", "blend on / off",
+	const char* const kCheckNames[C_COUNT] = {"vertices / indices drawn", "kept vertices / triangles", "alpha test mode", "depth write", "blend on / off",
 		"Precise Depth outcome", "Perspective Shading", "zfloor / zclamp"};
 
 	enum Blend : u32
@@ -168,6 +169,10 @@ namespace
 		bool zwe, persp, iip, rt_cleared, ds_cleared;
 		u8 checks; // bit per Check that differed
 		u16 tris;
+		u8 gs_mode;       // GSHWDrawConfig::AlphaTestMode
+		u8 test_ate, test_atst, test_afail, test_aref;
+		u8 vert_diff;     // the first vertex field that differed: 1 count, 2 XY, 3 Z, 4 Q, 5 ST, 6 RGBA, 7 FOG, 8 indices
+		s16 ate_amin, ate_amax, amin, amax;
 	};
 
 	struct State
@@ -184,6 +189,7 @@ namespace
 
 		// counts
 		u64 pairs = 0, drawn = 0, passes = 0, issued = 0, nodraw_pairs = 0, nodraw_kept = 0, nodraw_kept_rect_empty = 0,
+			nodraw_kept_gs_had_triangles = 0,
 			compare_dropped = 0, rt_cleared = 0, ds_cleared = 0;
 		std::unordered_map<u32, Info> info;
 		u64 declined[D_COUNT] = {};
@@ -671,7 +677,7 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 			known = true;
 		if (!known)
 		{
-			const AlphaResult r = AlphaRange(test.ATST, test.AREF, gs.alpha_min, gs.alpha_max);
+			const AlphaResult r = AlphaRange(test.ATST, test.AREF, gs.ate_alpha_min, gs.ate_alpha_max);
 			if (r == R_ALL_FAIL)
 			{
 				zm = true;
@@ -828,6 +834,34 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 	}
 	if (outcome != gs.gs_depth_outcome)
 		check(C_PRECISE);
+	// the vertices and indices the GS draws (after Precise Depth) against the native draw's
+	u8 vert_diff = 0;
+	if (gs.conf->nverts != verts.size() || gs.conf->nindices != idx.size() || !gs.conf->verts || !gs.conf->indices)
+		vert_diff = 1;
+	else
+	{
+		for (size_t i = 0; i < verts.size() && !vert_diff; i++)
+		{
+			const GSVertex& a = gs.conf->verts[i];
+			const GSVertex& b = verts[i];
+			if (a.XYZ.X != b.XYZ.X || a.XYZ.Y != b.XYZ.Y)
+				vert_diff = 2;
+			else if (a.XYZ.Z != b.XYZ.Z)
+				vert_diff = 3;
+			else if (std::memcmp(&a.RGBAQ.Q, &b.RGBAQ.Q, 4) != 0)
+				vert_diff = 4;
+			else if (std::memcmp(&a.ST, &b.ST, 8) != 0)
+				vert_diff = 5;
+			else if (a.RGBAQ.U32[0] != b.RGBAQ.U32[0])
+				vert_diff = 6;
+			else if ((a.FOG & 0xFFu) != (b.FOG & 0xFFu))
+				vert_diff = 7;
+		}
+		if (!vert_diff && std::memcmp(gs.conf->indices, idx.data(), idx.size() * sizeof(u16)) != 0)
+			vert_diff = 8;
+	}
+	if (vert_diff)
+		check(C_VERTS);
 	if (zfloor != static_cast<bool>(gs.conf->ps.zfloor) || zclamp != static_cast<bool>(gs.conf->ps.zclamp))
 		check(C_ZFLOOR);
 
@@ -1024,6 +1058,16 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 	info.ds_cleared = ds_cleared;
 	info.checks = differ;
 	info.tris = static_cast<u16>(std::min<size_t>(k.idx.size() / 3, 0xFFFF));
+	info.gs_mode = static_cast<u8>(gs.conf->alpha_test);
+	info.test_ate = static_cast<u8>(test.ATE);
+	info.test_atst = static_cast<u8>(test.ATST);
+	info.test_afail = static_cast<u8>(test.AFAIL);
+	info.test_aref = static_cast<u8>(test.AREF);
+	info.vert_diff = vert_diff;
+	info.ate_amin = static_cast<s16>(gs.ate_alpha_min);
+	info.ate_amax = static_cast<s16>(gs.ate_alpha_max);
+	info.amin = static_cast<s16>(gs.alpha_min);
+	info.amax = static_cast<s16>(gs.alpha_max);
 	s.info[s.serial] = info;
 	s.pending = true;
 	s.rect = rect;
@@ -1097,7 +1141,7 @@ void pcsx2gs::native::Compare()
 }
 
 void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
-	bool scissor_invalid)
+	bool scissor_invalid, u32 gs_flush_indices)
 {
 	if (!s.open || s.hooks != 0)
 		return;
@@ -1109,6 +1153,8 @@ void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim
 	if (k.idx.empty())
 		return;
 	++s.nodraw_kept;
+	if (gs_flush_indices != 0)
+		++s.nodraw_kept_gs_had_triangles; // the GS kept triangles too: its Draw skipped the draw later
 	// GSRendererHW::Draw skips a draw whose rectangle (the vertex trace's bounds in pixels, + 0.4, rounded to nearest
 	// even; a zero-size side + 1) is empty inside scissor.in
 	float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
@@ -1164,12 +1210,12 @@ std::string pcsx2gs::native::Report()
 	char line[512];
 	std::snprintf(line, sizeof(line),
 		"native rasterizer (1c): %llu pairs; drawn natively %llu (passes %llu; on a target with a clear pending: colour %llu, "
-		"depth %llu); pairs with no GS draw %llu (native keeps triangles in %llu of them, %llu of those with an empty draw "
-		"rectangle in GSRendererHW::Draw)\n",
+		"depth %llu); pairs with no GS draw %llu (native keeps triangles in %llu of them; of those the GS kept triangles too in "
+		"%llu, Draw's own rectangle is empty in %llu)\n",
 		static_cast<unsigned long long>(s.pairs), static_cast<unsigned long long>(s.drawn), static_cast<unsigned long long>(s.passes),
 		static_cast<unsigned long long>(s.rt_cleared), static_cast<unsigned long long>(s.ds_cleared),
 		static_cast<unsigned long long>(s.nodraw_pairs), static_cast<unsigned long long>(s.nodraw_kept),
-		static_cast<unsigned long long>(s.nodraw_kept_rect_empty));
+		static_cast<unsigned long long>(s.nodraw_kept_gs_had_triangles), static_cast<unsigned long long>(s.nodraw_kept_rect_empty));
 	text += line;
 	text += "  left to the GS:";
 	bool any = false;
@@ -1204,6 +1250,8 @@ std::string pcsx2gs::native::Report()
 	text += line;
 	static const char* const kModes[4] = {"none", "keep", "simple_fb_only", "pass_then_fail"};
 	static const char* const kBlends[4] = {"none", "0101", "0201", "1201"};
+	static const char* const kVertDiff[16] = {"equal", "count", "XY", "Z", "Q", "ST", "RGBA", "FOG", "indices", "?", "?", "?",
+		"?", "?", "?", "?"};
 	static const char* const kDepths[8] = {"off", "n/a", "notpersp", "badvert", "noline", "ptf_step", "line", "line_ties"};
 	for (u32 k = 0; k < std::min<u32>(r[7], kSlots); k++)
 	{
@@ -1221,9 +1269,12 @@ std::string pcsx2gs::native::Report()
 		{
 			const Info& i = it->second;
 			std::snprintf(line, sizeof(line),
-				"; %u tris, alpha %s, blend %s, depth %s%s, zwe %u, persp %u, iip %u, passes %u%s%s, checks differ 0x%02x",
-				i.tris, kModes[i.mode & 3], kBlends[i.blend & 3], kDepths[i.outcome & 7], (i.outcome & 0x80) ? "+tie" : "", i.zwe,
-				i.persp, i.iip, i.npass, i.rt_cleared ? ", colour cleared" : "", i.ds_cleared ? ", depth cleared" : "", i.checks);
+				"; %u tris, alpha %s (GS mode %u; TEST ate %u atst %u afail %u aref %u, alpha range %d-%d at the test, %d-%d "
+				"final), blend %s, depth %s%s, zwe %u, persp %u, iip %u, passes %u%s%s, checks differ 0x%02x, vertices %s",
+				i.tris, kModes[i.mode & 3], i.gs_mode, i.test_ate, i.test_atst, i.test_afail, i.test_aref, i.ate_amin, i.ate_amax,
+				i.amin, i.amax, kBlends[i.blend & 3], kDepths[i.outcome & 7], (i.outcome & 0x80) ? "+tie" : "", i.zwe, i.persp,
+				i.iip, i.npass, i.rt_cleared ? ", colour cleared" : "", i.ds_cleared ? ", depth cleared" : "", i.checks,
+				kVertDiff[i.vert_diff & 15]);
 			text += line;
 		}
 		text += "\n";

@@ -36,6 +36,7 @@ namespace pcsx2gs::native
 		GSVector4i drawarea; // the GS's
 		bool rta_correction = false;
 		int alpha_min = 0, alpha_max = 255; // the draw's alpha range (vertices x texture)
+		int ate_alpha_min = 0, ate_alpha_max = 255; // the range GSRendererHW::Draw's TryAlphaTest saw (earlier, coarser)
 		bool tex_path_plain = false;        // the texture path native_draw.glsl has (else declined)
 		// the registers and the GS state the native draw works from
 		GIFRegPRIM prim;
@@ -55,7 +56,7 @@ namespace pcsx2gs::native
 	void Draw(const GsDraw& gs);                // before the GS's RenderHW: the native draw, into scratch copies
 	void Compare();                             // after the GS's RenderHW: build 1d's diff
 	void NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
-		bool scissor_invalid);    // pcsx2gs_native_draw_end: the packet made no GS draw
+		bool scissor_invalid, u32 gs_flush_indices);    // pcsx2gs_native_draw_end: the packet made no GS draw
 	void End();                                 // pcsx2gs_native_draw_end
 	std::string Report();                       // render.txt's native rasterizer and diff lines
 	u32 Evidence(const char* base);             // the first differing draws as PNGs: <base>.render.<k>.{gs,native,diff}.png
