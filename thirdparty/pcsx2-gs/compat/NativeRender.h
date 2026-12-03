@@ -1,0 +1,63 @@
+// Rung 5's native rasterizer inside pcsx2gs (the tech deck's claude/rung5-map.md "1c design", K's grill answers of Dec
+// 3): build 1c draws each native draw (the scenery strip) itself, with its own shaders, into scratch copies of the
+// targets just before the GS draws the same packet; build 1d compares the two (dev builds, KAMITE_NATIVE_RENDER=shadow).
+//
+// What a native draw borrows from the GS's own draw of the packet (K, Dec 3: our own lookups are step 1e): the render
+// and depth targets, the texture and its sampler, the screen transform and scissor, the draw's alpha range. Everything
+// that makes the picture is its own: the vertices from the record, the GS's culling and vertex buffer, Precise Depth (the
+// helper GSRendererHW shares), Perspective Shading, fog, the alpha test's passes, the blend, the depth test. Each of its
+// decisions is checked against the GS's (counted in render.txt).
+#pragma once
+
+#include "GS/GSDrawingContext.h"
+#include "GS/GSDrawingEnvironment.h"
+#include "GS/Renderers/Common/GSDevice.h"
+
+#include <cstdint>
+#include <string>
+
+class GSDeviceVK;
+struct Pcsx2GsNativeDraw; // pcsx2gs_api.h (only the DLL's own files see it)
+
+namespace pcsx2gs::native
+{
+	// The GS's draw of a native draw's packet, read at GSRendererHW::KamiteNativeShadow (just before RenderHW).
+	struct GsDraw
+	{
+		// borrowed (step 1e replaces these with our own lookups)
+		GSTexture* rt = nullptr;
+		GSTexture* ds = nullptr;
+		GSTexture* tex = nullptr;
+		GSHWDrawConfig::SamplerSelector sampler;
+		u32 sw_aniso = 0;
+		bool automatic_lod = false;
+		GSVector2 vertex_scale, vertex_offset, st_scale;
+		GSVector4i scissor;  // render-target pixels
+		GSVector4i drawarea; // the GS's
+		bool rta_correction = false;
+		int alpha_min = 0, alpha_max = 255; // the draw's alpha range (vertices x texture)
+		bool tex_path_plain = false;        // the texture path native_draw.glsl has (else declined)
+		// the registers and the GS state the native draw works from
+		GIFRegPRIM prim;
+		const GSDrawingContext* ctx = nullptr;
+		const GSDrawingEnvironment* env = nullptr;
+		GSVector4i scissor_cull, xyof;
+		bool nativeres = false;
+		u32 max_vertex_count = 0;
+		// the GS's own decisions (checked, never used)
+		const GSHWDrawConfig* conf = nullptr;
+		u32 gs_verts = 0, gs_indices = 0;
+		u8 gs_depth_outcome = 0;
+		u32 gs_order_first = 0;
+	};
+
+	void Begin(const Pcsx2GsNativeDraw& draw);  // pcsx2gs_native_draw: the record
+	void Draw(const GsDraw& gs);                // before the GS's RenderHW: the native draw, into scratch copies
+	void Compare();                             // after the GS's RenderHW: build 1d's diff
+	void NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
+		bool scissor_invalid);    // pcsx2gs_native_draw_end: the packet made no GS draw
+	void End();                                 // pcsx2gs_native_draw_end
+	std::string Report();                       // render.txt's native rasterizer and diff lines
+	u32 Evidence(const char* base);             // the first differing draws as PNGs: <base>.render.<k>.{gs,native,diff}.png
+	void ReleaseDevice(GSDeviceVK* dev, bool gpu_idle); // GSDeviceVK::Destroy: before (false) and after (true) the GPU is idle
+}

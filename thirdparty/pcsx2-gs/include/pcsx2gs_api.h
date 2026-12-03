@@ -205,6 +205,7 @@ typedef const Pcsx2GsApi *(*Pcsx2GsGetApiFn)(uint32_t version);
 //   void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)  before the GIF packet it stands for (through gif())
 //   void pcsx2gs_native_draw_end(void)                       after that packet
 //   uint32_t pcsx2gs_native_report(char *dst, uint32_t size) the counts so far as text (dev replays' render.txt)
+//   uint32_t pcsx2gs_native_evidence(const char *base)        the first differing draws as PNGs (base.render.<k>.*.png)
 typedef struct Pcsx2GsNativeVertex
 {
     float s, t, q;

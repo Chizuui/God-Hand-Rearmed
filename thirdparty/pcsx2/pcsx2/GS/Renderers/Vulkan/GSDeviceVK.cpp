@@ -6,6 +6,7 @@
 #include "GS/GSPerfMon.h"
 #include "GS/GSUtil.h"
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
+#include "NativeRender.h" // pcsx2gs (Kamite): rung 5's native rasterizer (compat/)
 #include "GS/Renderers/Vulkan/VKBuilders.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
 #include "GS/Renderers/Vulkan/VKSwapChain.h"
@@ -2329,6 +2330,7 @@ void GSDeviceVK::Destroy()
 	m_warm_pool.Stop(); // pcsx2gs (Kamite): the warm-up's threads use the device and the shader cache
 	m_warm_list.Close();
 
+	pcsx2gs::native::ReleaseDevice(this, false); // pcsx2gs (Kamite): rung 5's scratch copies back to the pool
 	GSDevice::Destroy();
 
 	EndRenderPass();
@@ -2337,6 +2339,7 @@ void GSDeviceVK::Destroy()
 		ExecuteCommandBuffer(false);
 		WaitForGPUIdle();
 	}
+	pcsx2gs::native::ReleaseDevice(this, true); // pcsx2gs (Kamite): rung 5's pipelines and diff buffer
 
 	m_swap_chain.reset();
 

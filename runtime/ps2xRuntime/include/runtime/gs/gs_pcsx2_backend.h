@@ -131,3 +131,4 @@ private:
 
 // Rung 5 (dev replays' render.txt): pcsx2gs's native draw counts as text; 0 = none (no DLL / an older one).
 uint32_t gsPcsx2NativeReport(char *dst, uint32_t size);
+uint32_t gsPcsx2NativeEvidence(const char *base); // rung 5 build 1d: the first differing draws as PNGs

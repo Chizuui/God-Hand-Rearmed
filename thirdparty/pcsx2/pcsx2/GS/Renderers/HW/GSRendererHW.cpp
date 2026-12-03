@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include "GS/Renderers/HW/GSRendererHW.h"
+#include "NativeRender.h" // pcsx2gs (Kamite): rung 5's native rasterizer (compat/)
 #include <unordered_set>
 #include "GS/Renderers/HW/GSTextureReplacements.h"
 #include "GS/GSGL.h"
@@ -5958,30 +5959,13 @@ namespace
 		a = mz - b * mq;
 		return b > 0.0;
 	}
-}
 
-// KmDepth: m_km_depth_outcome's codes (the decision census; | 0x80 = a tie draw, +256/256).
-enum KmDepth : u8
-{
-	KM_DEPTH_OFF,       // Precise Depth off
-	KM_DEPTH_NA,        // not a draw it looks at (no triangles / depth read / 16-bit depth / 3 vertices)
-	KM_DEPTH_NOTPERSP,  // no TME or FST: integer depth
-	KM_DEPTH_BADVERT,   // a vertex past 0xFFFF or with Q <= 0: integer depth
-	KM_DEPTH_NOLINE,    // no line fits: integer depth
-	KM_DEPTH_PTF_STEP,  // pass-then-fail that can't order its ties: whole steps, one up
-	KM_DEPTH_LINE,      // a line's depth with 8 bits of fraction
-	KM_DEPTH_LINE_TIES, // a line's, triangle by triangle with the frame's lifts (order_ties)
-};
-
-void GSRendererHW::ApplyPreciseDepth()
-{
-	m_km_depth_outcome = KM_DEPTH_OFF;
-	if (!pcsx2gs::g_preciseDepth.load(std::memory_order_relaxed))
-		return;
-
-	const u32 frame = pcsx2gs::g_frame.load(std::memory_order_relaxed);
-	if (frame != s_depth_frame)
+	// At a new frame: each line refitted from what it gathered (once per frame, whoever asks first).
+	void PreciseDepthNewFrame()
 	{
+		const u32 frame = pcsx2gs::g_frame.load(std::memory_order_relaxed);
+		if (frame == s_depth_frame)
+			return;
 		s_depth_frame = frame;
 		s_order_tris = 0;
 		for (DepthLine& line : s_depth_lines)
@@ -5999,15 +5983,23 @@ void GSRendererHW::ApplyPreciseDepth()
 			line.n = line.sq = line.sz = line.sqq = line.sqz = 0.0;
 		}
 	}
+}
 
-	m_km_depth_outcome = KM_DEPTH_NA;
-	if (m_vt.m_primclass != GS_TRIANGLE_CLASS || !m_conf.ds || !m_cached_ctx.DepthRead())
-		return;
-	if (GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].fmt != 2) // 16-bit depth only
-		return;
-	const u32 n = m_conf.nverts;
-	if (n < 3 || !m_conf.verts)
-		return;
+// pcsx2gs (Kamite): Precise Depth's decision for one draw (PlanPreciseDepth) and its vertex depths
+// (ApplyPreciseDepthPlan), shared by GSRendererHW::ApplyPreciseDepth and rung 5's native rasterizer
+// (compat/NativeRenderVK.cpp), so both give a draw the same depths. `commit`: learn from the draw (its line, the frame's
+// order-tie count), as the GS's own draw does; a native draw shadowing a GS draw that already learned passes false and
+// the first order-tie triangle that draw used.
+PreciseDepthPlan PlanPreciseDepth(const PreciseDepthInput& in)
+{
+	PreciseDepthPlan plan;
+	PreciseDepthNewFrame();
+
+	plan.outcome = KM_DEPTH_NA;
+	if (!in.applies)
+		return plan;
+	const GSVertex* const verts = in.verts;
+	const u32 n = in.nverts;
 
 	// Ties. On the PS2 a decal, a shadow or a glow laid on a surface (depth test, no depth write) has the surface's own
 	// integer depth and passes GEQUAL on the tie. Against precise depths that tie is gone: the surface holds its exact
@@ -6019,52 +6011,22 @@ void GSRendererHW::ApplyPreciseDepth()
 	// fraction of a step under the surface's (the warehouse floor's light layer fell into stripes where the floor was
 	// far enough for a step to show, and came and went with the camera at +255/256; Oct 26). "Does not write depth"
 	// includes the alpha-test trick (ATE with ATST NEVER and AFAIL FB_ONLY / RGB_ONLY), not only ZMSK.
-	const bool tie = !m_cached_ctx.DepthWrite() && m_cached_ctx.TEST.ZTST == ZTST_GEQUAL;
-	const u8 km_tie = tie ? 0x80 : 0;
+	plan.tie = in.tie;
+	const u8 km_tie = plan.tie ? 0x80 : 0;
 
-	// Work on the draw's own copy of the vertices (m_vertex->buff keeps the game's, strips carry over from it).
-	const auto own_vertices = [this, n]() {
-		if (m_conf.verts == m_vertex->buff)
-		{
-			memcpy(m_draw_vertex.buff, m_vertex->buff, sizeof(GSVertex) * n);
-			memcpy(m_draw_index.buff, m_index->buff, sizeof(u16) * m_conf.nindices);
-			m_conf.verts = m_draw_vertex.buff;
-			m_conf.indices = m_draw_index.buff;
-		}
-		return const_cast<GSVertex*>(m_conf.verts);
-	};
-	const auto scaled = [this]() {
-		m_conf.cb_vs.depth_scale = 1.0f / 256.0f;
-		if (m_conf.cb_vs.max_depth != 0xFFFFFFFFu)
-			m_conf.cb_vs.max_depth = m_conf.cb_vs.max_depth * 256u + 255u;
-		m_conf.ps.zfloor = false; // the fractions are the point
-		// The alpha test's second pass (EmulateAlphaTestSecondPass, set up before this) copied the pixel shader
-		// with its depth flooring still on: it floored this draw's depths back to whole steps, so the pixels it
-		// draws (an alpha-tested light's glow, the soft edge of a shadow) lost the depth test against the surface
-		// they lie on wherever that surface's depth had a fraction, in bands along the depth: the cut-off lights on
-		// the casino front and in the town, the floor's shadow banding (K, Oct 26; draw dump 44798).
-		m_conf.alpha_second_pass.ps.zfloor = false;
-	};
 	// A draw that gets no line keeps its integer depth; a tie draw still gets the top of its step. Also when a vertex
 	// lies past the buffer's range: the batch's vertices include the ones its strips skip (ADC), and a camera-crossing
 	// triangle the game culls leaves wrapped depths near 2^24 there, so whether a decal kept its lift depended on the
 	// camera (Oct 26). A read-only draw is not clamped (GSRendererHW::SetupIA: clamping is for depth writes), so the
 	// scaled depth keeps the full value; 64-bit, as 0xFFFFFF * 256 + 256 is 2^32.
 	const auto integer_tie = [&](u8 km_reason) {
-		m_km_depth_outcome = static_cast<u8>(km_reason | km_tie);
-		if (!tie)
-			return;
-		GSVertex* verts = own_vertices();
-		for (u32 i = 0; i < n; i++)
-			verts[i].XYZ.Z = static_cast<u32>(std::min<u64>(static_cast<u64>(verts[i].XYZ.Z) * 256u + 256u, 0xFFFFFFFFull));
-		scaled();
+		plan.outcome = static_cast<u8>(km_reason | km_tie);
+		plan.kind = plan.tie ? PreciseDepthPlan::IntegerTie : PreciseDepthPlan::None;
+		return plan;
 	};
 
-	if (!PRIM->TME || PRIM->FST)
-	{
-		integer_tie(KM_DEPTH_NOTPERSP);
-		return;
-	}
+	if (!in.persp)
+		return integer_tie(KM_DEPTH_NOTPERSP);
 
 	// The alpha test's pass-then-fail emulation (EmulateAlphaTestSecondPass) draws the pixels that pass first, with
 	// their depth, and then the ones that fail, colour only, against that depth. On the PS2 the draw goes triangle by
@@ -6081,31 +6043,26 @@ void GSRendererHW::ApplyPreciseDepth()
 	// shadow is its own mesh, up to 17/256 of a step below the floor it lies on (the PS2 rounds both to the same
 	// step), so its first triangles, lifted by 0 and 2/256, lost to the floor in shards that changed every frame; and
 	// a second shadow layer drawn after the first must still come out above it. Capped at 224/256, under a step.
-	const bool pass_then_fail = m_conf.alpha_test == GSHWDrawConfig::AlphaTestMode::PASS_THEN_FAIL && !tie;
-	const u32 triangles = m_conf.nindices / 3;
-	const bool order_ties = pass_then_fail && m_conf.indices && triangles > 1 && triangles <= 128 &&
-							m_conf.nindices <= m_max_vertex_count;
+	const bool pass_then_fail = in.pass_then_fail && !plan.tie;
+	const u32 triangles = in.nindices / 3;
+	const bool order_ties = pass_then_fail && in.has_indices && triangles > 1 && triangles <= 128 &&
+							in.nindices <= in.max_vertex_count;
 	if (pass_then_fail && !order_ties)
 	{
-		m_km_depth_outcome = KM_DEPTH_PTF_STEP;
-		GSVertex* verts = own_vertices();
-		const u32 limit = std::min<u32>(m_conf.cb_vs.max_depth, 0xFFFFu); // 16-bit depth
-		for (u32 i = 0; i < n; i++)
-			verts[i].XYZ.Z = std::min<u32>(verts[i].XYZ.Z + 1u, limit);
-		return;
+		plan.outcome = KM_DEPTH_PTF_STEP;
+		plan.kind = PreciseDepthPlan::StepUp;
+		plan.step_limit = std::min<u32>(in.max_depth, 0xFFFFu); // 16-bit depth
+		return plan;
 	}
 
 	double sq = 0.0, sz = 0.0, sqq = 0.0, sqz = 0.0;
 	u32 zlo = 0xFFFFFFFFu, zhi = 0;
 	for (u32 i = 0; i < n; i++)
 	{
-		const GSVertex& v = m_conf.verts[i];
+		const GSVertex& v = verts[i];
 		const float q = v.RGBAQ.Q;
 		if (v.XYZ.Z > 0xFFFFu || !(q > 0.0f) || !std::isfinite(q))
-		{
-			integer_tie(KM_DEPTH_BADVERT);
-			return;
-		}
+			return integer_tie(KM_DEPTH_BADVERT);
 		sq += q;
 		sz += v.XYZ.Z;
 		sqq += static_cast<double>(q) * q;
@@ -6113,10 +6070,10 @@ void GSRendererHW::ApplyPreciseDepth()
 		zlo = std::min(zlo, v.XYZ.Z);
 		zhi = std::max(zhi, v.XYZ.Z);
 	}
-	const auto fits = [this, n](double a, double b) {
+	const auto fits = [verts, n](double a, double b) {
 		for (u32 i = 0; i < n; i++)
 		{
-			const GSVertex& v = m_conf.verts[i];
+			const GSVertex& v = verts[i];
 			if (std::abs(static_cast<double>(v.XYZ.Z) - (a + b * v.RGBAQ.Q)) > 1.0)
 				return false;
 		}
@@ -6138,64 +6095,157 @@ void GSRendererHW::ApplyPreciseDepth()
 	}
 	if (!line && own)
 	{
-		// A new line (a new camera or projection): start it from this draw.
-		for (DepthLine& candidate : s_depth_lines)
+		if (!in.commit)
 		{
-			if (!candidate.valid)
-			{
-				line = &candidate;
-				break;
-			}
+			// Only reached by a native draw whose GS draw did not learn this line first: its own line, nothing kept.
+			plan.a = own_a;
+			plan.b = own_b;
 		}
-		if (!line)
-			line = &s_depth_lines[3];
-		*line = DepthLine{};
-		line->a = own_a;
-		line->b = own_b;
-		line->valid = true;
+		else
+		{
+			// A new line (a new camera or projection): start it from this draw.
+			for (DepthLine& candidate : s_depth_lines)
+			{
+				if (!candidate.valid)
+				{
+					line = &candidate;
+					break;
+				}
+			}
+			if (!line)
+				line = &s_depth_lines[3];
+			*line = DepthLine{};
+			line->a = own_a;
+			line->b = own_b;
+			line->valid = true;
+		}
 	}
-	if (!line)
+	else if (!line)
+		return integer_tie(KM_DEPTH_NOLINE);
+	if (line)
 	{
-		integer_tie(KM_DEPTH_NOLINE);
-		return;
+		if (own && in.commit)
+		{
+			line->n += n;
+			line->sq += sq;
+			line->sz += sz;
+			line->sqq += sqq;
+			line->sqz += sqz;
+		}
+		if (in.commit)
+			line->idle = 0;
+		plan.a = line->a;
+		plan.b = line->b;
 	}
-	if (own)
-	{
-		line->n += n;
-		line->sq += sq;
-		line->sz += sz;
-		line->sqq += sqq;
-		line->sqz += sqz;
-	}
-	line->idle = 0;
 
-	m_km_depth_outcome = static_cast<u8>((order_ties ? KM_DEPTH_LINE_TIES : KM_DEPTH_LINE) | km_tie);
-	GSVertex* verts = own_vertices();
-	const double top = tie ? 256.0 : 0.0;
-	for (u32 i = 0; i < n; i++)
-	{
-		const double z = (line->a + line->b * verts[i].RGBAQ.Q) * 256.0 + top;
-		verts[i].XYZ.Z = static_cast<u32>(std::clamp(z + 0.5, 0.0, 16777215.0));
-	}
+	plan.outcome = static_cast<u8>((order_ties ? KM_DEPTH_LINE_TIES : KM_DEPTH_LINE) | km_tie);
+	plan.kind = order_ties ? PreciseDepthPlan::LineTies : PreciseDepthPlan::Line;
 	if (order_ties)
 	{
-		// Every triangle its own three vertices, 2/256 of a step above the one before, from 32/256 above the plane,
-		// counted through the frame (see above).
-		const std::vector<GSVertex> shared(verts, verts + n);
-		const std::vector<u16> order(m_conf.indices, m_conf.indices + m_conf.nindices);
-		const u32 first = s_order_tris;
-		s_order_tris += m_conf.nindices / 3u;
-		for (u32 i = 0; i < m_conf.nindices; i++)
-		{
-			GSVertex v = shared[order[i] < n ? order[i] : 0];
-			const u32 lift = std::min<u32>(32u + 2u * (first + i / 3u), 224u);
-			v.XYZ.Z = std::min<u32>(v.XYZ.Z + lift, 16777215u);
-			verts[i] = v;
-			const_cast<u16*>(m_conf.indices)[i] = static_cast<u16>(i);
-		}
-		m_conf.nverts = m_conf.nindices;
+		plan.order_first = in.commit ? s_order_tris : in.order_first;
+		if (in.commit)
+			s_order_tris += in.nindices / 3u;
 	}
-	scaled();
+	return plan;
+}
+
+// The plan's depths into `verts` (n of them). LineTies also writes every triangle as its own three vertices into
+// `out_verts` (nindices of them; it may be `verts`, the shared ones are copied first) and `out_indices` 0, 1, 2, ...
+void ApplyPreciseDepthPlan(const PreciseDepthPlan& plan, GSVertex* verts, u32 n, const u16* indices, u32 nindices,
+	GSVertex* out_verts, u16* out_indices)
+{
+	switch (plan.kind)
+	{
+		case PreciseDepthPlan::None:
+			return;
+		case PreciseDepthPlan::StepUp:
+			for (u32 i = 0; i < n; i++)
+				verts[i].XYZ.Z = std::min<u32>(verts[i].XYZ.Z + 1u, plan.step_limit);
+			return;
+		case PreciseDepthPlan::IntegerTie:
+			for (u32 i = 0; i < n; i++)
+				verts[i].XYZ.Z = static_cast<u32>(std::min<u64>(static_cast<u64>(verts[i].XYZ.Z) * 256u + 256u, 0xFFFFFFFFull));
+			return;
+		case PreciseDepthPlan::Line:
+		case PreciseDepthPlan::LineTies:
+		{
+			const double top = plan.tie ? 256.0 : 0.0;
+			for (u32 i = 0; i < n; i++)
+			{
+				const double z = (plan.a + plan.b * verts[i].RGBAQ.Q) * 256.0 + top;
+				verts[i].XYZ.Z = static_cast<u32>(std::clamp(z + 0.5, 0.0, 16777215.0));
+			}
+			if (plan.kind == PreciseDepthPlan::Line)
+				return;
+			// Every triangle its own three vertices, 2/256 of a step above the one before, from 32/256 above the plane,
+			// counted through the frame (see PlanPreciseDepth).
+			const std::vector<GSVertex> shared(verts, verts + n);
+			const std::vector<u16> order(indices, indices + nindices);
+			for (u32 i = 0; i < nindices; i++)
+			{
+				GSVertex v = shared[order[i] < n ? order[i] : 0];
+				const u32 lift = std::min<u32>(32u + 2u * (plan.order_first + i / 3u), 224u);
+				v.XYZ.Z = std::min<u32>(v.XYZ.Z + lift, 16777215u);
+				out_verts[i] = v;
+				out_indices[i] = static_cast<u16>(i);
+			}
+			return;
+		}
+	}
+}
+
+void GSRendererHW::ApplyPreciseDepth()
+{
+	m_km_depth_outcome = KM_DEPTH_OFF;
+	if (!pcsx2gs::g_preciseDepth.load(std::memory_order_relaxed))
+		return;
+
+	const u32 n = m_conf.nverts;
+	PreciseDepthInput in;
+	in.applies = m_vt.m_primclass == GS_TRIANGLE_CLASS && m_conf.ds && m_cached_ctx.DepthRead() &&
+				 GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].fmt == 2 && n >= 3 && m_conf.verts; // 16-bit depth only
+	in.verts = m_conf.verts;
+	in.nverts = n;
+	in.has_indices = m_conf.indices != nullptr;
+	in.nindices = m_conf.nindices;
+	in.max_vertex_count = m_max_vertex_count;
+	in.tie = !m_cached_ctx.DepthWrite() && m_cached_ctx.TEST.ZTST == ZTST_GEQUAL;
+	in.persp = PRIM->TME && !PRIM->FST;
+	in.pass_then_fail = m_conf.alpha_test == GSHWDrawConfig::AlphaTestMode::PASS_THEN_FAIL;
+	in.max_depth = m_conf.cb_vs.max_depth;
+	in.commit = true;
+	const PreciseDepthPlan plan = PlanPreciseDepth(in);
+	m_km_depth_outcome = plan.outcome;
+	m_km_order_first = plan.order_first;
+	if (plan.kind == PreciseDepthPlan::None)
+		return;
+
+	// Work on the draw's own copy of the vertices (m_vertex->buff keeps the game's, strips carry over from it).
+	if (m_conf.verts == m_vertex->buff)
+	{
+		memcpy(m_draw_vertex.buff, m_vertex->buff, sizeof(GSVertex) * n);
+		memcpy(m_draw_index.buff, m_index->buff, sizeof(u16) * m_conf.nindices);
+		m_conf.verts = m_draw_vertex.buff;
+		m_conf.indices = m_draw_index.buff;
+	}
+	GSVertex* const verts = const_cast<GSVertex*>(m_conf.verts);
+	u16* const indices = const_cast<u16*>(m_conf.indices);
+	ApplyPreciseDepthPlan(plan, verts, n, indices, m_conf.nindices, verts, indices);
+	if (plan.kind == PreciseDepthPlan::StepUp)
+		return;
+	if (plan.kind == PreciseDepthPlan::LineTies)
+		m_conf.nverts = m_conf.nindices;
+
+	m_conf.cb_vs.depth_scale = 1.0f / 256.0f;
+	if (m_conf.cb_vs.max_depth != 0xFFFFFFFFu)
+		m_conf.cb_vs.max_depth = m_conf.cb_vs.max_depth * 256u + 255u;
+	m_conf.ps.zfloor = false; // the fractions are the point
+	// The alpha test's second pass (EmulateAlphaTestSecondPass, set up before this) copied the pixel shader
+	// with its depth flooring still on: it floored this draw's depths back to whole steps, so the pixels it
+	// draws (an alpha-tested light's glow, the soft edge of a shadow) lost the depth test against the surface
+	// they lie on wherever that surface's depth had a fraction, in bands along the depth: the cut-off lights on
+	// the casino front and in the town, the floor's shadow banding (K, Oct 26; draw dump 44798).
+	m_conf.alpha_second_pass.ps.zfloor = false;
 }
 
 // pcsx2gs (Kamite): perspective shading. The GS interpolates vertex colour linearly across the screen (Gouraud) and
@@ -6318,6 +6368,58 @@ void GSRendererHW::KamiteNativeDecision()
 		static_cast<u32>(c.ps.region_rect), static_cast<u32>(c.ps.fog), static_cast<u32>(c.ps.dither),
 		static_cast<u32>(c.ps.date), alpha_max > 128 ? "> 0x80" : "<= 0x80");
 	pcsx2gs::NativeDecisionMet(key, c.alpha_test == GSHWDrawConfig::AlphaTestMode::PASS_THEN_FAIL);
+}
+
+// pcsx2gs (Kamite): rung 5 builds 1c / 1d (compat/NativeRenderVK.cpp): before RenderHW, the native draw of this
+// packet; after it, the diff. What the native draw borrows from this draw (step 1e makes them its own) and what it is
+// checked against: compat/NativeRender.h.
+void GSRendererHW::KamiteNativeShadow(bool after)
+{
+	if (after)
+	{
+		pcsx2gs::native::Compare();
+		return;
+	}
+	pcsx2gs::native::GsDraw d;
+	d.rt = m_conf.rt;
+	d.ds = m_conf.ds;
+	d.tex = m_conf.tex;
+	d.sampler = m_conf.sampler;
+	d.sw_aniso = m_conf.ps.sw_aniso;
+	d.automatic_lod = m_conf.ps.automatic_lod;
+	d.vertex_scale = m_conf.cb_vs.vertex_scale;
+	d.vertex_offset = m_conf.cb_vs.vertex_offset;
+	d.st_scale = m_conf.cb_ps.STScale;
+	d.scissor = m_conf.scissor;
+	d.drawarea = m_conf.drawarea;
+	d.rta_correction = m_conf.ps.rta_correction;
+	d.alpha_min = GetAlphaMinMax().min;
+	d.alpha_max = GetAlphaMinMax().max;
+	const GSHWDrawConfig::PSSelector& ps = m_conf.ps;
+	d.tex_path_plain = !ps.ltf && ps.aem_fmt == 0 && ps.pal_fmt == 0 && !ps.region_rect && ps.wms < 2 && ps.wmt < 2 &&
+					   !ps.adjs && !ps.adjt && !ps.tcoffsethack && !ps.tex_is_fb && ps.channel == 0 && !ps.shuffle &&
+					   !ps.rta_source_correction && !ps.point_sampler && !ps.manual_lod && ps.depth_fmt == 0 && !m_conf.pal &&
+					   !ps.urban_chaos_hle && !ps.tales_of_abyss_hle;
+	d.prim = *PRIM;
+	d.ctx = m_context;
+	d.env = m_draw_env;
+	d.scissor_cull = m_context->scissor.cull;
+	d.xyof = m_xyof;
+	d.nativeres = m_nativeres;
+	d.max_vertex_count = m_max_vertex_count;
+	d.conf = &m_conf;
+	d.gs_verts = m_vertex->next;
+	d.gs_indices = m_index->tail;
+	d.gs_depth_outcome = m_km_depth_outcome;
+	d.gs_order_first = m_km_order_first;
+	pcsx2gs::native::Draw(d);
+}
+
+// pcsx2gs (Kamite): a native draw's packet that made no GS draw (compat/Bridge.cpp, pcsx2gs_native_draw_end): whether
+// the native draw would have kept any of its triangles.
+void GSRendererHW::KamiteNativeNoDraw()
+{
+	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid);
 }
 
 void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
@@ -10264,11 +10366,21 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 		GSHWDrawConfig::DumpConfig(GetDrawDumpPath("%05d_hwconfig.txt", s_n), m_conf);
 	}
 
+	// pcsx2gs (Kamite): rung 5 (dev, shadow only): the decision census, then the native draw of the same packet into
+	// scratch copies of the targets (build 1c) and its diff against what RenderHW draws (build 1d).
 	if (pcsx2gs::g_nativePairOpen)
-		KamiteNativeDecision(); // pcsx2gs (Kamite): rung 5's decision census (dev, shadow only)
+	{
+		KamiteNativeDecision();
+		if (!m_channel_shuffle_width)
+			KamiteNativeShadow(false);
+	}
 
 	if (!m_channel_shuffle_width)
+	{
 		g_gs_device->RenderHW(m_conf);
+		if (pcsx2gs::g_nativePairOpen)
+			KamiteNativeShadow(true);
+	}
 	else
 		m_last_rt = rt;
 

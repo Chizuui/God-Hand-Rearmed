@@ -15,6 +15,7 @@ namespace kamite::render::native_render
         bool g_shadow = false;
 #if !defined(KAMITE_RELEASE)
         std::string g_reportPath;
+        std::string g_reportBase; // <case>.<rate>: build 1d's PNGs
 #endif
     }
 
@@ -34,7 +35,10 @@ namespace kamite::render::native_render
     void report(const char *outputBase)
     {
         if (outputBase && *outputBase)
-            g_reportPath = std::string(outputBase) + ".render.txt";
+        {
+            g_reportBase = outputBase;
+            g_reportPath = g_reportBase + ".render.txt";
+        }
     }
 
     void end()
@@ -52,6 +56,9 @@ namespace kamite::render::native_render
             std::fwrite(text.data(), 1, n < text.size() ? n : text.size() - 1u, file);
         else
             std::fputs("pcsx2gs: no native draw report\n", file);
+        // build 1d: the first native draws that differ from the GS's, as <case>.<rate>.render.<k>.{gs,native,diff}.png
+        if (const uint32_t pngs = gsPcsx2NativeEvidence(g_reportBase.c_str()); pngs != 0u)
+            std::fprintf(file, "evidence PNGs: %u (%s.render.<k>.gs / native / diff.png)\n", pngs, g_reportBase.c_str());
         std::fclose(file);
     }
 #endif

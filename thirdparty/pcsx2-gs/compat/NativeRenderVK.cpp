@@ -1,0 +1,1190 @@
+// Rung 5 builds 1c and 1d: the native rasterizer inside pcsx2gs's Vulkan device, and its diff against the GS (the tech
+// deck's claude/rung5-map.md; NativeRender.h says what is borrowed and what is the native draw's own). Dev builds only
+// send native draws (KAMITE_NATIVE_RENDER=shadow); in shadow the native draw renders into scratch copies of the targets
+// and nothing it draws reaches the screen.
+//
+// The SDL_GPU rule (K, Dec 3): the native draws use only what SDL_GPU also has: one colour output, fixed-function
+// blending with ordinary factors and a blend constant, push constants, a combined image sampler, depth output. The diff
+// (dev tooling) uses compute with a storage buffer, which SDL_GPU has too.
+#include "NativeRender.h"
+#include "pcsx2gs_api.h"
+
+#include "common/Console.h"
+#include "GS/GSLocalMemory.h"
+#include "GS/GSPng.h"
+#include "GS/Renderers/HW/GSRendererHW.h"
+#include "GS/Renderers/Vulkan/GSDeviceVK.h"
+#include "GS/Renderers/Vulkan/GSTextureVK.h"
+#include "GS/Renderers/Vulkan/VKBuilders.h"
+#include "GS/Renderers/Vulkan/VKShaderCache.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace pcsx2gs
+{
+	extern std::atomic<bool> g_preciseDepth;        // compat/Bridge.cpp: pcsx2gs_set_option("precise_depth")
+	extern std::atomic<bool> g_perspectiveShading; // compat/Bridge.cpp: pcsx2gs_set_option("perspective_shading")
+	extern std::atomic<uint32_t> g_frame;           // compat/Bridge.cpp: Vsync
+}
+
+// GSDeviceVK's friend (GSDeviceVK.h): what the native draw needs of the device that has no public door.
+struct KamiteNativeVK
+{
+	static VkBuffer IndexBuffer(GSDeviceVK* d) { return d->m_index_stream_buffer.GetBuffer(); }
+	static u32 VertexStart(GSDeviceVK* d) { return d->m_vertex.start; }
+	static u32 IndexStart(GSDeviceVK* d) { return d->m_index.start; }
+	static VkSampler Sampler(GSDeviceVK* d, GSHWDrawConfig::SamplerSelector sel) { return d->GetSampler(sel); }
+};
+
+namespace
+{
+	using pcsx2gs::native::GsDraw;
+
+	// The diff's results buffer (native_diff.glsl's Results): a header, the evidence slots' meta, their pixels.
+	constexpr u32 kSlots = 6, kSlotW = 1024, kSlotH = 1024, kSlotPixels = kSlotW * kSlotH;
+	constexpr u32 kHeaderWords = 16 + kSlots * 8;
+	constexpr VkDeviceSize kResultsBytes = (static_cast<VkDeviceSize>(kHeaderWords) + kSlots * 2ull * kSlotPixels) * 4ull;
+	constexpr u32 kTolerance = 2; // a channel more than 2/255 apart (K's grill, Dec 3: the starting value)
+
+	enum Decline : u32
+	{
+		D_NOT_VULKAN,
+		D_NO_PRIM,
+		D_TARGETS,
+		D_TEXTURE_PATH,
+		D_PRIM,
+		D_BLEND_1001,
+		D_BLEND_OTHER,
+		D_ALPHA_ONLY,
+		D_ALPHA_OVER,
+		D_ALPHA_TEST,
+		D_DEPTH,
+		D_FRAME,
+		D_ENV,
+		D_FLAT,
+		D_NOTHING,
+		D_SPLIT,
+		D_PIPELINE,
+		D_COUNT
+	};
+	const char* const kDeclineNames[D_COUNT] = {"not Vulkan", "no PRIM in the tag", "targets / texture formats",
+		"texture path", "not textured STQ triangles", "blend 1001", "other blend", "alpha-only", "alpha over 0x80",
+		"alpha test", "depth", "frame", "PABE / DTHE / COLCLAMP / FBA", "flat with different colours", "nothing to draw",
+		"packet split into 2+ GS draws", "pipeline failed"};
+
+	enum Check : u32
+	{
+		C_KEPT,
+		C_ALPHA_TEST,
+		C_DEPTH_WRITE,
+		C_BLEND,
+		C_PRECISE,
+		C_PERSP,
+		C_ZFLOOR,
+		C_COUNT
+	};
+	const char* const kCheckNames[C_COUNT] = {"kept vertices / triangles", "alpha test mode", "depth write", "blend on / off",
+		"Precise Depth outcome", "Perspective Shading", "zfloor / zclamp"};
+
+	enum Blend : u32
+	{
+		B_NONE,
+		B_MIX,  // 0101
+		B_ADD,  // 0201
+		B_MUL,  // 1201
+	};
+	enum AlphaMode : u32
+	{
+		A_NONE,
+		A_KEEP,
+		A_SIMPLE_FB_ONLY,
+		A_PASS_THEN_FAIL,
+	};
+
+	struct alignas(16) NativePC
+	{
+		float vertex_scale[2];
+		float vertex_offset[2];
+		float st_scale[2];
+		u32 max_depth;
+		float depth_scale;
+		float fog_aref[4];
+		float max_depth_ps;
+		float pad[3];
+	};
+	static_assert(sizeof(NativePC) == 64, "native_draw.glsl's NativePC");
+
+	struct DiffPC
+	{
+		s32 rect[4];
+		u32 serial;
+		u32 tol;
+	};
+	static_assert(sizeof(DiffPC) == 24, "native_diff.glsl's DiffPC");
+
+	// A pipeline: native_draw.glsl's macros and the fixed-function state, as one key.
+	union PipeKey
+	{
+		struct
+		{
+			u32 iip : 1;
+			u32 persp : 1;
+			u32 zfloor : 1;
+			u32 zclamp : 1;
+			u32 atst : 2;   // 0 none, 1 pass, 2 the failing pixels
+			u32 blend : 2;  // Blend
+			u32 rta : 1;
+			u32 fog : 1;
+			u32 af : 5;     // anisotropy (0 / 1 = none)
+			u32 lod : 1;    // automatic
+			u32 zwe : 1;
+			u32 ztst : 2;   // ZTST
+			u32 color : 1;  // colour written
+			u32 blend_const : 1; // the stored alpha through the blend constant (0101 without the RT alpha correction)
+		};
+		u32 key;
+	};
+
+	struct Kicked
+	{
+		std::vector<GSVertex> buf; // the GS's vertex buffer for the draw, [0, next)
+		std::vector<u16> idx;
+		u32 next = 0;
+	};
+
+	struct State
+	{
+		// the open pair's record
+		std::vector<Pcsx2GsNativeVertex> rec;
+		bool has_prim = false;
+		u32 program = 0;
+		bool open = false;
+		u32 hooks = 0;
+		u32 serial = 0;
+		u32 frame_last = 0xFFFFFFFFu;
+		u32 frame_draw = 0;
+
+		// counts
+		u64 pairs = 0, drawn = 0, passes = 0, issued = 0, nodraw_pairs = 0, nodraw_kept = 0, compare_dropped = 0;
+		u64 declined[D_COUNT] = {};
+		u64 checks[C_COUNT] = {};
+
+		// device objects
+		GSDeviceVK* dev = nullptr;
+		bool failed = false;
+		VkDescriptorSetLayout dsl = VK_NULL_HANDLE, diff_dsl = VK_NULL_HANDLE;
+		VkPipelineLayout layout = VK_NULL_HANDLE, diff_layout = VK_NULL_HANDLE;
+		std::unordered_map<u32, VkPipeline> pipes;
+		VkPipeline diff[3] = {};
+		VkBuffer results = VK_NULL_HANDLE;
+		VmaAllocation results_alloc = VK_NULL_HANDLE;
+		u32* results_map = nullptr;
+		std::vector<u32> results_copy; // kept when the device goes
+		std::string draw_src, diff_src;
+		GSTexture* scratch_rt = nullptr;
+		GSTexture* scratch_ds = nullptr;
+
+		// the draw waiting for its compare
+		bool pending = false;
+		GSVector4i rect;
+		GSTexture* rt = nullptr;
+		GSTexture* ds = nullptr;
+	};
+	State s;
+
+	// ---- the GS's vertex queue for the packet (GSState::VertexKick, triangle strips) ----
+
+	GSVertex ToGSVertex(const Pcsx2GsNativeVertex& r)
+	{
+		GSVertex v;
+		std::memset(&v, 0, sizeof(v));
+		v.ST.S = r.s;
+		v.ST.T = r.t;
+		v.RGBAQ.U32[0] = r.rgba;
+		u32 qbits;
+		std::memcpy(&qbits, &r.q, 4);
+		v.RGBAQ.Q = qbits == 0 ? FLT_MIN : r.q; // GSState::GIFPackedRegHandlerSTQRGBAXYZF2: Q 0 -> FLT_MIN
+		v.XYZ.X = r.x;
+		v.XYZ.Y = r.y;
+		v.XYZ.Z = r.z & 0x00FFFFFFu;
+		v.FOG = r.fog;
+		return v;
+	}
+
+	// The strip's triangles the GS keeps (off the scissor, no pixel centre, degenerate: culled) and its vertex buffer
+	// with the copy-down GSState::VertexKick does when culled triangles leave a gap.
+	void Kick(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, Kicked& out)
+	{
+		out.buf.assign(s.rec.size() + 3, GSVertex{});
+		out.idx.clear();
+		u32 head = 0, tail = 0, next = 0, xy_tail = 0;
+		s32 ring[4][2] = {};
+		const GSVector4i& cull = ctx.scissor.cull;
+		for (const Pcsx2GsNativeVertex& r : s.rec)
+		{
+			out.buf[tail] = ToGSVertex(r);
+			ring[xy_tail & 3][0] = static_cast<s32>(r.x) - xyof.x;
+			ring[xy_tail & 3][1] = static_cast<s32>(r.y) - xyof.y;
+			tail++;
+			xy_tail++;
+			if (tail - head < 3)
+				continue;
+			bool skip = r.adc != 0;
+			if (!skip)
+			{
+				const s32* v0 = ring[(xy_tail - 1) & 3];
+				const s32* v1 = ring[(xy_tail - 2) & 3];
+				const s32* v2 = ring[(xy_tail - 3) & 3];
+				s32 b[4] = {std::min({v0[0], v1[0], v2[0]}), std::min({v0[1], v1[1], v2[1]}),
+					std::max({v0[0], v1[0], v2[0]}), std::max({v0[1], v1[1], v2[1]})};
+				if (nativeres)
+				{
+					// the interior pixel centres
+					b[0] = (b[0] + 0xF) & ~0xF;
+					b[1] = (b[1] + 0xF) & ~0xF;
+					b[2] = ((b[2] - 1) & ~0xF) + 1;
+					b[3] = ((b[3] - 1) & ~0xF) + 1;
+				}
+				else
+				{
+					if ((b[2] & 0xF) == 0)
+						b[2] -= 1;
+					if ((b[3] & 0xF) == 0)
+						b[3] -= 1;
+				}
+				const s32 ex[4] = {b[0], b[1], b[2] + 1, b[3] + 1};
+				const s32 in[4] = {std::max(ex[0], cull.x), std::max(ex[1], cull.y), std::min(ex[2], cull.z), std::min(ex[3], cull.w)};
+				bool test = !(in[0] < in[2] && in[1] < in[3]);
+				test |= !(b[0] < b[2] && b[1] < b[3]);
+				const auto eq = [](const s32* a, const s32* c) { return a[0] == c[0] && a[1] == c[1]; };
+				test |= eq(v0, v1) || eq(v1, v2) || eq(v0, v2);
+				skip = test;
+			}
+			if (skip)
+			{
+				head++;
+				continue;
+			}
+			if (next < head)
+			{
+				out.buf[next + 0] = out.buf[head + 0];
+				out.buf[next + 1] = out.buf[head + 1];
+				out.buf[next + 2] = out.buf[head + 2];
+				head = next;
+				tail = next + 3;
+			}
+			out.idx.push_back(static_cast<u16>(head + 0));
+			out.idx.push_back(static_cast<u16>(head + 1));
+			out.idx.push_back(static_cast<u16>(head + 2));
+			head++;
+			next = head + 2;
+		}
+		out.next = next;
+		out.buf.resize(next);
+	}
+
+	// GSState::PrimitiveOverlap for triangles without AA1: 3 vertices, or two triangles making a quad
+	// (AreTrianglesQuadNonAA), cannot overlap.
+	bool NoOverlap(const Kicked& k)
+	{
+		if (k.next < 4)
+			return true;
+		if (k.idx.size() != 6)
+			return false;
+		const auto xy = [&k](u16 i) { return k.buf[i].XYZ.U32[0]; };
+		const u32 v0[3] = {xy(k.idx[0]), xy(k.idx[1]), xy(k.idx[2])};
+		const u32 v1[3] = {xy(k.idx[3]), xy(k.idx[4]), xy(k.idx[5])};
+		for (int i = 0; i < 3; i++)
+		{
+			for (int j = 0; j < 3; j++)
+			{
+				const u32 a0 = v0[i], a1 = v0[(i + 1) % 3], b0 = v1[j], b1 = v1[(j + 1) % 3];
+				if ((a0 == b0 && a1 == b1) || (a0 == b1 && a1 == b0))
+				{
+					const int xs0 = static_cast<int>(v0[(i + 0) % 3] & 0xFFFF), ys0 = static_cast<int>(v0[(i + 0) % 3] >> 16);
+					const int xs1 = static_cast<int>(v0[(i + 1) % 3] & 0xFFFF), ys1 = static_cast<int>(v0[(i + 1) % 3] >> 16);
+					const int xn0 = static_cast<int>(v0[(i + 2) % 3] & 0xFFFF), yn0 = static_cast<int>(v0[(i + 2) % 3] >> 16);
+					const int xn1 = static_cast<int>(v1[(j + 2) % 3] & 0xFFFF), yn1 = static_cast<int>(v1[(j + 2) % 3] >> 16);
+					const int dxs = xs1 - xs0, dys = ys1 - ys0;
+					const int cross0 = (xn0 - xs0) * dys - (yn0 - ys0) * dxs;
+					const int cross1 = (xn1 - xs0) * dys - (yn1 - ys0) * dxs;
+					return (cross0 < 0) != (cross1 < 0);
+				}
+			}
+		}
+		return false;
+	}
+
+	// ---- device objects ----
+
+	void DestroyObjects(VkDevice vd)
+	{
+		for (auto& [key, p] : s.pipes)
+			if (p != VK_NULL_HANDLE)
+				vkDestroyPipeline(vd, p, nullptr);
+		s.pipes.clear();
+		for (VkPipeline& p : s.diff)
+		{
+			if (p != VK_NULL_HANDLE)
+				vkDestroyPipeline(vd, p, nullptr);
+			p = VK_NULL_HANDLE;
+		}
+		if (s.layout != VK_NULL_HANDLE)
+			vkDestroyPipelineLayout(vd, s.layout, nullptr);
+		if (s.diff_layout != VK_NULL_HANDLE)
+			vkDestroyPipelineLayout(vd, s.diff_layout, nullptr);
+		if (s.dsl != VK_NULL_HANDLE)
+			vkDestroyDescriptorSetLayout(vd, s.dsl, nullptr);
+		if (s.diff_dsl != VK_NULL_HANDLE)
+			vkDestroyDescriptorSetLayout(vd, s.diff_dsl, nullptr);
+		s.layout = s.diff_layout = VK_NULL_HANDLE;
+		s.dsl = s.diff_dsl = VK_NULL_HANDLE;
+	}
+
+	std::string Header()
+	{
+		return "#version 460 core\n";
+	}
+
+	bool EnsureDevice(GSDeviceVK* dev)
+	{
+		if (s.dev == dev)
+			return !s.failed;
+		s.dev = dev;
+		s.failed = true;
+		const VkDevice vd = dev->GetDevice();
+
+		const std::optional<std::string> draw_src = GSDevice::ReadShaderSource("shaders/vulkan/native_draw.glsl");
+		const std::optional<std::string> diff_src = GSDevice::ReadShaderSource("shaders/vulkan/native_diff.glsl");
+		if (!draw_src || !diff_src)
+		{
+			Console.Error("pcsx2gs: native rasterizer: shaders/vulkan/native_draw.glsl or native_diff.glsl missing");
+			return false;
+		}
+		s.draw_src = *draw_src;
+		s.diff_src = *diff_src;
+
+		Vulkan::DescriptorSetLayoutBuilder dslb;
+		Vulkan::PipelineLayoutBuilder plb;
+		dslb.SetPushFlag();
+		dslb.AddBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT);
+		if ((s.dsl = dslb.Create(vd)) == VK_NULL_HANDLE)
+			return false;
+		plb.AddPushConstants(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(NativePC));
+		plb.AddDescriptorSet(s.dsl);
+		if ((s.layout = plb.Create(vd)) == VK_NULL_HANDLE)
+			return false;
+
+		dslb.SetPushFlag();
+		for (u32 b = 0; b < 4; b++)
+			dslb.AddBinding(b, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+		dslb.AddBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT);
+		if ((s.diff_dsl = dslb.Create(vd)) == VK_NULL_HANDLE)
+			return false;
+		plb.AddPushConstants(VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(DiffPC));
+		plb.AddDescriptorSet(s.diff_dsl);
+		if ((s.diff_layout = plb.Create(vd)) == VK_NULL_HANDLE)
+			return false;
+
+		static const char* const kDiffMacros[3] = {"DIFF_COMPARE", "DIFF_CLAIM", "DIFF_EVIDENCE"};
+		for (u32 i = 0; i < 3; i++)
+		{
+			const std::string src = Header() + "#define " + kDiffMacros[i] + " 1\n" + s.diff_src;
+			const VkShaderModule cs = g_vulkan_shader_cache->GetComputeShader(src);
+			if (cs == VK_NULL_HANDLE)
+				return false;
+			Vulkan::ComputePipelineBuilder cpb;
+			cpb.SetShader(cs, "main");
+			cpb.SetPipelineLayout(s.diff_layout);
+			s.diff[i] = cpb.Create(vd, g_vulkan_shader_cache->GetPipelineCache(true));
+			vkDestroyShaderModule(vd, cs, nullptr);
+			if (s.diff[i] == VK_NULL_HANDLE)
+				return false;
+		}
+
+		const VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, kResultsBytes,
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+		VmaAllocationCreateInfo aci = {};
+		aci.usage = VMA_MEMORY_USAGE_AUTO;
+		aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+		VmaAllocationInfo ai = {};
+		if (vmaCreateBuffer(dev->GetAllocator(), &bci, &aci, &s.results, &s.results_alloc, &ai) != VK_SUCCESS)
+			return false;
+		s.results_map = static_cast<u32*>(ai.pMappedData);
+		std::memset(s.results_map, 0, kHeaderWords * 4);
+		vmaFlushAllocation(dev->GetAllocator(), s.results_alloc, 0, kHeaderWords * 4);
+		s.results_copy.clear();
+
+		s.failed = false;
+		return true;
+	}
+
+	VkPipeline GetPipeline(PipeKey k)
+	{
+		if (const auto it = s.pipes.find(k.key); it != s.pipes.end())
+			return it->second;
+		GSDeviceVK* const dev = s.dev;
+		const VkDevice vd = dev->GetDevice();
+		char defs[512];
+		std::snprintf(defs, sizeof(defs),
+			"#define N_IIP %u\n#define N_PERSP_COLOR %u\n#define N_ZFLOOR %u\n#define N_ZCLAMP %u\n#define N_ATST %u\n"
+			"#define N_BLEND %u\n#define N_RTA %u\n#define N_FOG %u\n#define N_AF %u\n#define N_LOD %u\n",
+			k.iip, k.persp, k.zfloor, k.zclamp, k.atst, k.blend, k.rta, k.fog, k.af, k.lod);
+		const VkShaderModule vs = g_vulkan_shader_cache->GetVertexShader(Header() + "#define VERTEX_SHADER 1\n" + defs + s.draw_src);
+		const VkShaderModule fs = g_vulkan_shader_cache->GetFragmentShader(Header() + "#define FRAGMENT_SHADER 1\n" + defs + s.draw_src);
+		VkPipeline pipe = VK_NULL_HANDLE;
+		if (vs != VK_NULL_HANDLE && fs != VK_NULL_HANDLE)
+		{
+			Vulkan::GraphicsPipelineBuilder gpb;
+			gpb.SetPipelineLayout(s.layout);
+			gpb.SetRenderPass(dev->GetTFXRenderPass(true, true, false, false, false, false, VK_ATTACHMENT_LOAD_OP_LOAD,
+								  VK_ATTACHMENT_LOAD_OP_LOAD),
+				0);
+			gpb.SetPrimitiveTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+			gpb.SetRasterizationState(VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_CLOCKWISE);
+			gpb.SetDynamicViewportAndScissorState();
+			gpb.AddDynamicState(VK_DYNAMIC_STATE_BLEND_CONSTANTS);
+			gpb.SetVertexShader(vs);
+			gpb.SetFragmentShader(fs);
+			gpb.AddVertexBuffer(0, sizeof(GSVertex));
+			gpb.AddVertexAttribute(0, 0, VK_FORMAT_R32G32_SFLOAT, 0);   // ST
+			gpb.AddVertexAttribute(1, 0, VK_FORMAT_R8G8B8A8_UINT, 8);   // RGBA
+			gpb.AddVertexAttribute(2, 0, VK_FORMAT_R32_SFLOAT, 12);     // Q
+			gpb.AddVertexAttribute(3, 0, VK_FORMAT_R16G16_UINT, 16);    // XY
+			gpb.AddVertexAttribute(4, 0, VK_FORMAT_R32_UINT, 20);       // Z
+			gpb.AddVertexAttribute(6, 0, VK_FORMAT_R8G8B8A8_UNORM, 28); // FOG
+			static const VkCompareOp ztst[] = {
+				VK_COMPARE_OP_NEVER, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_GREATER};
+			gpb.SetDepthState(k.ztst != ZTST_ALWAYS || k.zwe, k.zwe, ztst[k.ztst]);
+			const VkColorComponentFlags mask = k.color ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+															 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT) :
+														 0;
+			switch (k.blend)
+			{
+				case B_MIX:
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
+						k.blend_const ? VK_BLEND_FACTOR_CONSTANT_COLOR : VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,
+						VK_BLEND_OP_ADD, mask);
+					break;
+				case B_ADD:
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
+						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+					break;
+				case B_MUL:
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
+						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+					break;
+				default:
+					gpb.SetBlendAttachment(0, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
+						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+					break;
+			}
+			pipe = gpb.Create(vd, g_vulkan_shader_cache->GetPipelineCache(true));
+		}
+		if (vs != VK_NULL_HANDLE)
+			vkDestroyShaderModule(vd, vs, nullptr);
+		if (fs != VK_NULL_HANDLE)
+			vkDestroyShaderModule(vd, fs, nullptr);
+		s.pipes.emplace(k.key, pipe);
+		return pipe;
+	}
+
+	bool EnsureScratch(GSTexture* rt, GSTexture* ds)
+	{
+		const auto fits = [](GSTexture* have, GSTexture* want) {
+			return have && have->GetWidth() == want->GetWidth() && have->GetHeight() == want->GetHeight() &&
+				   have->GetFormat() == want->GetFormat();
+		};
+		if (!fits(s.scratch_rt, rt))
+		{
+			if (s.scratch_rt)
+				g_gs_device->Recycle(s.scratch_rt);
+			s.scratch_rt = g_gs_device->CreateRenderTarget(rt->GetWidth(), rt->GetHeight(), rt->GetFormat(), false);
+		}
+		if (!fits(s.scratch_ds, ds))
+		{
+			if (s.scratch_ds)
+				g_gs_device->Recycle(s.scratch_ds);
+			s.scratch_ds = g_gs_device->CreateDepthStencil(ds->GetWidth(), ds->GetHeight(), false);
+		}
+		return s.scratch_rt && s.scratch_ds;
+	}
+
+	// GSState::TryAlphaTest's verdict on the alpha range (GREATER / GEQUAL, the ones the native shader has).
+	enum AlphaResult
+	{
+		R_UNKNOWN,
+		R_ALL_PASS,
+		R_ALL_FAIL
+	};
+	AlphaResult AlphaRange(u32 atst, int aref, int amin, int amax)
+	{
+		switch (atst)
+		{
+			case ATST_NEVER:
+				return R_ALL_FAIL;
+			case ATST_ALWAYS:
+				return R_ALL_PASS;
+			case ATST_GEQUAL:
+				return amin >= aref ? R_ALL_PASS : (amax < aref ? R_ALL_FAIL : R_UNKNOWN);
+			case ATST_GREATER:
+				return amin > aref ? R_ALL_PASS : (amax <= aref ? R_ALL_FAIL : R_UNKNOWN);
+			default:
+				return R_UNKNOWN;
+		}
+	}
+
+	GSHWDrawConfig::AlphaTestMode ToConf(AlphaMode m)
+	{
+		switch (m)
+		{
+			case A_KEEP: return GSHWDrawConfig::AlphaTestMode::KEEP;
+			case A_SIMPLE_FB_ONLY: return GSHWDrawConfig::AlphaTestMode::SIMPLE_FB_ONLY;
+			case A_PASS_THEN_FAIL: return GSHWDrawConfig::AlphaTestMode::PASS_THEN_FAIL;
+			default: return GSHWDrawConfig::AlphaTestMode::NONE;
+		}
+	}
+
+	void Declined(Decline why)
+	{
+		++s.declined[why];
+	}
+}
+
+void pcsx2gs::native::Begin(const Pcsx2GsNativeDraw& draw)
+{
+	s.rec.assign(draw.vertices, draw.vertices + draw.count);
+	s.has_prim = draw.has_prim != 0;
+	s.program = draw.program;
+	s.open = true;
+	s.hooks = 0;
+	s.pending = false;
+	++s.pairs;
+	const u32 frame = pcsx2gs::g_frame.load(std::memory_order_relaxed);
+	if (frame != s.frame_last)
+	{
+		s.frame_last = frame;
+		s.frame_draw = 0;
+	}
+	s.serial = (frame << 16) | (s.frame_draw++ & 0xFFFFu);
+}
+
+void pcsx2gs::native::Draw(const GsDraw& gs)
+{
+	if (!s.open)
+		return;
+	if (++s.hooks > 1)
+	{
+		Declined(D_SPLIT);
+		return;
+	}
+	if (g_gs_device->GetRenderAPI() != RenderAPI::Vulkan)
+	{
+		Declined(D_NOT_VULKAN);
+		return;
+	}
+	GSDeviceVK* const dev = GSDeviceVK::GetInstance();
+	if (!EnsureDevice(dev))
+	{
+		Declined(D_PIPELINE);
+		return;
+	}
+
+	// ---- what the native shader covers (census 1 and 2; anything else stays the GS's, counted) ----
+	const GSDrawingContext& ctx = *gs.ctx;
+	const GSDrawingEnvironment& env = *gs.env;
+	const GIFRegPRIM& prim = gs.prim;
+	if (!s.has_prim)
+		return Declined(D_NO_PRIM);
+	if (!gs.rt || !gs.ds || !gs.tex || gs.rt->GetFormat() != GSTexture::Format::Color ||
+		gs.ds->GetFormat() != GSTexture::Format::DepthStencil || gs.tex->GetFormat() != GSTexture::Format::Color)
+		return Declined(D_TARGETS);
+	if (!gs.tex_path_plain)
+		return Declined(D_TEXTURE_PATH);
+	if (prim.PRIM != GS_TRIANGLESTRIP || !prim.TME || prim.FST || prim.AA1)
+		return Declined(D_PRIM);
+	if (env.PABE.PABE || env.DTHE.DTHE || !env.COLCLAMP.CLAMP || ctx.FBA.FBA)
+		return Declined(D_ENV);
+	if (ctx.FRAME.PSM != PSMCT32 || ctx.FRAME.FBMSK != 0)
+		return Declined(D_FRAME);
+	if (GSLocalMemory::m_psm[ctx.ZBUF.PSM].fmt != 2 || !ctx.TEST.ZTE || ctx.TEST.ZTST == ZTST_NEVER)
+		return Declined(D_DEPTH);
+	if (ctx.TEX0.TFX != TFX_MODULATE || !ctx.TEX0.TCC)
+		return Declined(D_TEXTURE_PATH);
+	if (gs.alpha_max > 128)
+		return Declined(D_ALPHA_OVER);
+
+	Blend blend = B_NONE;
+	if (prim.ABE)
+	{
+		const GIFRegALPHA& a = ctx.ALPHA;
+		if (a.A == 0 && a.B == 1 && a.C == 0 && a.D == 1)
+		{
+			if (gs.alpha_max == 0)
+				return Declined(D_ALPHA_ONLY); // Cd unchanged: the GS writes alpha only
+			blend = (gs.alpha_min == 128 && gs.alpha_max == 128) ? B_NONE : B_MIX;
+		}
+		else if (a.A == 0 && a.B == 2 && a.C == 0 && a.D == 1)
+			blend = B_ADD;
+		else if (a.A == 1 && a.B == 2 && a.C == 0 && a.D == 1)
+			blend = B_MUL;
+		else if (a.A == 1 && a.B == 0 && a.C == 0 && a.D == 1)
+			return Declined(D_BLEND_1001);
+		else
+			return Declined(D_BLEND_OTHER);
+	}
+
+	// ---- the GS's alpha test simplifications (GSRendererHW::Draw: TryAlphaTest, EmulateAlphaTest) ----
+	const GIFRegTEST& test = ctx.TEST;
+	const u32 afail = test.GetAFAIL(ctx.FRAME.PSM);
+	if (test.ATE && test.ATST != ATST_ALWAYS && test.ATST != ATST_NEVER && test.ATST != ATST_GEQUAL && test.ATST != ATST_GREATER)
+		return Declined(D_ALPHA_TEST);
+	if (test.ATE && afail != AFAIL_KEEP && afail != AFAIL_FB_ONLY)
+		return Declined(D_ALPHA_TEST);
+	bool zm = ctx.ZBUF.ZMSK || !test.ZTE || (test.ATE && test.ATST == ATST_NEVER && test.AFAIL != AFAIL_ZB_ONLY);
+	bool fm_all = false;
+	bool ate = test.ATE != 0;
+	if (ate)
+	{
+		bool known = test.ATST == ATST_ALWAYS;
+		if (!known && afail == AFAIL_FB_ONLY && zm)
+			known = true;
+		if (!known)
+		{
+			const AlphaResult r = AlphaRange(test.ATST, test.AREF, gs.alpha_min, gs.alpha_max);
+			if (r == R_ALL_FAIL)
+			{
+				zm = true;
+				if (afail == AFAIL_KEEP)
+					fm_all = true;
+			}
+			known = r != R_UNKNOWN;
+		}
+		ate = !known;
+	}
+	if (fm_all && zm)
+		return Declined(D_NOTHING);
+	if (fm_all)
+		return Declined(D_ALPHA_TEST); // depth only: not a path the native shader has
+	const bool depth_write = !(ate && test.ATST == ATST_NEVER && test.AFAIL != AFAIL_ZB_ONLY) && !zm && test.ZTE;
+	const bool depth_read = test.ZTE && (test.ZTST == ZTST_GEQUAL || test.ZTST == ZTST_GREATER);
+
+	// ---- the vertices: the GS's queue, culling and vertex buffer for this packet ----
+	Kicked k;
+	Kick(ctx, gs.xyof, gs.nativeres, k);
+	if (k.next != gs.gs_verts || k.idx.size() != gs.gs_indices)
+		++s.checks[C_KEPT];
+	if (k.idx.empty())
+		return Declined(D_NOTHING);
+
+	// the draw's vertex trace (GSVertexTrace over the indexed vertices)
+	bool eq_z = true, eq_rgba = true;
+	float qmin = FLT_MAX, qmax = -FLT_MAX;
+	u32 zmax = 0;
+	{
+		const GSVertex& f = k.buf[k.idx[0]];
+		for (const u16 i : k.idx)
+		{
+			const GSVertex& v = k.buf[i];
+			eq_z &= v.XYZ.Z == f.XYZ.Z;
+			eq_rgba &= v.RGBAQ.U32[0] == f.RGBAQ.U32[0];
+			qmin = std::min(qmin, v.RGBAQ.Q);
+			qmax = std::max(qmax, v.RGBAQ.Q);
+			zmax = std::max(zmax, v.XYZ.Z);
+		}
+	}
+	if (!prim.IIP && !eq_rgba)
+		return Declined(D_FLAT);
+
+	// GSState::FlushPrim's texel rounding of flat-depth STQ draws
+	if (eq_z)
+	{
+		std::vector<bool> done(k.buf.size(), false);
+		const auto mask = [](int exp, int max_exp) { return (1u << std::min(9 + (max_exp - exp), 23)) - 1; };
+		for (size_t n = k.idx.size(); n-- > 0;)
+		{
+			GSVertex& v = k.buf[k.idx[n]];
+			if (done[k.idx[n]])
+				continue;
+			done[k.idx[n]] = true;
+			u32 S, T, Q;
+			std::memcpy(&S, &v.ST.S, 4);
+			std::memcpy(&T, &v.ST.T, 4);
+			std::memcpy(&Q, &v.RGBAQ.Q, 4);
+			const int expS = (S >> 23) & 0xff, expT = (T >> 23) & 0xff, expQ = (Q >> 23) & 0xff;
+			S &= ~mask(expS, std::max(expS, expQ));
+			T &= ~mask(expT, std::max(expT, expQ));
+			Q &= ~0xffu;
+			std::memcpy(&v.ST.S, &S, 4);
+			std::memcpy(&v.ST.T, &T, 4);
+			std::memcpy(&v.RGBAQ.Q, &Q, 4);
+		}
+	}
+
+	// the alpha test's mode
+	AlphaMode mode = A_NONE;
+	if (ate)
+	{
+		u32 atst = test.ATST;
+		u32 af = afail;
+		if (af == AFAIL_FB_ONLY && !depth_write)
+			atst = ATST_ALWAYS;
+		if (atst == ATST_ALWAYS)
+			mode = A_NONE;
+		else if (atst == ATST_NEVER)
+			return Declined(D_ALPHA_TEST);
+		else if (af == AFAIL_KEEP)
+			mode = A_KEEP;
+		else
+		{
+			const bool independent_z = (test.ZTST == ZTST_GEQUAL && eq_z) || test.ZTST == ZTST_ALWAYS || !depth_write ||
+									   NoOverlap(k);
+			mode = independent_z ? A_SIMPLE_FB_ONLY : A_PASS_THEN_FAIL;
+		}
+	}
+	if (ToConf(mode) != gs.conf->alpha_test)
+		++s.checks[C_ALPHA_TEST];
+	if (static_cast<bool>(gs.conf->blend.enable) != (blend != B_NONE))
+		++s.checks[C_BLEND];
+
+	// depth (GSRendererHW's depth clamp and floor)
+	const bool flat_z = eq_z;
+	const bool large_z = zmax > 0xFFFFu;
+	u32 max_depth = 0xFFFFFFFFu;
+	bool zclamp = false;
+	bool zfloor = !flat_z && (depth_write || (depth_read && test.ZTST == ZTST_GREATER));
+	if (depth_write && large_z)
+	{
+		if (flat_z)
+			max_depth = 0xFFFFu;
+		else
+			zclamp = true;
+	}
+	float depth_scale = 1.0f;
+
+	// Precise Depth: the GS's helper, reading the frame's lines its own draw learned
+	std::vector<GSVertex> verts(k.buf.begin(), k.buf.begin() + k.next);
+	std::vector<u16> idx = k.idx;
+	u8 outcome = KM_DEPTH_OFF;
+	if (pcsx2gs::g_preciseDepth.load(std::memory_order_relaxed))
+	{
+		PreciseDepthInput in;
+		in.applies = depth_read && k.next >= 3;
+		in.verts = verts.data();
+		in.nverts = k.next;
+		in.has_indices = true;
+		in.nindices = static_cast<u32>(idx.size());
+		in.max_vertex_count = gs.max_vertex_count;
+		in.tie = !depth_write && test.ZTST == ZTST_GEQUAL;
+		in.persp = true;
+		in.pass_then_fail = mode == A_PASS_THEN_FAIL;
+		in.max_depth = max_depth;
+		in.commit = false;
+		in.order_first = gs.gs_order_first;
+		const PreciseDepthPlan plan = PlanPreciseDepth(in);
+		outcome = plan.outcome;
+		if (plan.kind == PreciseDepthPlan::LineTies)
+		{
+			std::vector<GSVertex> out(idx.size());
+			std::vector<u16> out_idx(idx.size());
+			ApplyPreciseDepthPlan(plan, verts.data(), k.next, idx.data(), static_cast<u32>(idx.size()), out.data(), out_idx.data());
+			verts.swap(out);
+			idx.swap(out_idx);
+		}
+		else
+			ApplyPreciseDepthPlan(plan, verts.data(), k.next, idx.data(), static_cast<u32>(idx.size()), nullptr, nullptr);
+		if (plan.kind != PreciseDepthPlan::None && plan.kind != PreciseDepthPlan::StepUp)
+		{
+			depth_scale = 1.0f / 256.0f;
+			if (max_depth != 0xFFFFFFFFu)
+				max_depth = max_depth * 256u + 255u;
+			zfloor = false;
+		}
+	}
+	if (outcome != gs.gs_depth_outcome)
+		++s.checks[C_PRECISE];
+	if (zfloor != static_cast<bool>(gs.conf->ps.zfloor) || zclamp != static_cast<bool>(gs.conf->ps.zclamp))
+		++s.checks[C_ZFLOOR];
+
+	// Perspective Shading (GSRendererHW::ApplyPerspectiveShading)
+	const bool iip = prim.IIP && !eq_rgba;
+	const bool persp = pcsx2gs::g_perspectiveShading.load(std::memory_order_relaxed) && iip && qmin > 0.0f && std::isfinite(qmax);
+	if (persp != static_cast<bool>(gs.conf->ps.persp_color))
+		++s.checks[C_PERSP];
+	if (depth_write != (gs.conf->depth.zwe || (mode == A_SIMPLE_FB_ONLY && gs.conf->alpha_second_pass.depth.zwe)))
+		++s.checks[C_DEPTH_WRITE];
+
+	// ---- the passes ----
+	PipeKey base = {};
+	base.iip = iip;
+	base.persp = persp;
+	base.zfloor = zfloor;
+	base.zclamp = zclamp;
+	base.blend = blend;
+	base.rta = gs.rta_correction;
+	base.fog = prim.FGE;
+	base.af = gs.sw_aniso > 1 ? std::min<u32>(gs.sw_aniso, 31) : 0;
+	base.lod = gs.automatic_lod;
+	base.ztst = test.ZTST;
+	base.color = 1;
+	base.blend_const = blend == B_MIX && !gs.rta_correction;
+	PipeKey pass[2];
+	u32 npass = 1;
+	pass[0] = base;
+	pass[0].zwe = depth_write;
+	switch (mode)
+	{
+		case A_KEEP:
+			pass[0].atst = 1;
+			break;
+		case A_PASS_THEN_FAIL:
+			pass[0].atst = 1;
+			pass[1] = base;
+			pass[1].atst = 2;
+			pass[1].zwe = 0;
+			npass = 2;
+			break;
+		case A_SIMPLE_FB_ONLY:
+			pass[0].zwe = 0;
+			if (depth_write)
+			{
+				pass[1] = base;
+				pass[1].atst = 1;
+				pass[1].zwe = 1;
+				pass[1].color = 0;
+				pass[1].blend = B_NONE;
+				pass[1].blend_const = 0;
+				npass = 2;
+			}
+			break;
+		default:
+			break;
+	}
+	VkPipeline pipes[2] = {};
+	for (u32 i = 0; i < npass; i++)
+		if ((pipes[i] = GetPipeline(pass[i])) == VK_NULL_HANDLE)
+			return Declined(D_PIPELINE);
+
+	// the draw's rectangle in render-target pixels: its vertices through the GS's transform, with the GS's draw area
+	const GSVector2i rtsize = gs.rt->GetSize();
+	float bx0 = FLT_MAX, by0 = FLT_MAX, bx1 = -FLT_MAX, by1 = -FLT_MAX;
+	for (const u16 i : k.idx)
+	{
+		const GSVertex& v = k.buf[i];
+		const float nx = (static_cast<float>(v.XYZ.X) - 0.05f) * gs.vertex_scale.x - gs.vertex_offset.x;
+		const float ny = (static_cast<float>(v.XYZ.Y) - 0.05f) * gs.vertex_scale.y - gs.vertex_offset.y;
+		const float px = (nx + 1.0f) * 0.5f * static_cast<float>(rtsize.x);
+		const float py = (ny + 1.0f) * 0.5f * static_cast<float>(rtsize.y);
+		bx0 = std::min(bx0, px);
+		by0 = std::min(by0, py);
+		bx1 = std::max(bx1, px);
+		by1 = std::max(by1, py);
+	}
+	GSVector4i rect(static_cast<int>(std::floor(bx0)) - 1, static_cast<int>(std::floor(by0)) - 1,
+		static_cast<int>(std::ceil(bx1)) + 1, static_cast<int>(std::ceil(by1)) + 1);
+	rect = rect.runion(gs.drawarea).rintersect(gs.scissor).rintersect(GSVector4i(0, 0, rtsize.x, rtsize.y));
+	const GSVector2i dssize = gs.ds->GetSize();
+	rect = rect.rintersect(GSVector4i(0, 0, dssize.x, dssize.y));
+	if (rect.rempty())
+		return Declined(D_NOTHING);
+
+	if (!EnsureScratch(gs.rt, gs.ds))
+		return Declined(D_TARGETS);
+
+	// ---- render: copies of the targets' rectangle, then the native draw into them ----
+	dev->CopyRect(gs.rt, s.scratch_rt, rect, rect.left, rect.top);
+	dev->CopyRect(gs.ds, s.scratch_ds, rect, rect.left, rect.top);
+	dev->IASetVertexBuffer(verts.data(), sizeof(GSVertex), verts.size());
+	dev->IASetIndexBuffer(idx.data(), idx.size());
+
+	GSTextureVK* const tex = static_cast<GSTextureVK*>(gs.tex);
+	GSTextureVK* const srt = static_cast<GSTextureVK*>(s.scratch_rt);
+	GSTextureVK* const sds = static_cast<GSTextureVK*>(s.scratch_ds);
+	dev->EndRenderPass();
+	tex->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+	dev->OMSetRenderTargets(srt, sds, gs.scissor);
+	if (!dev->InRenderPass())
+		dev->BeginRenderPass(dev->GetTFXRenderPass(true, true, false, false, false, false, VK_ATTACHMENT_LOAD_OP_LOAD,
+								 VK_ATTACHMENT_LOAD_OP_LOAD),
+			GSVector4i(0, 0, srt->GetWidth(), srt->GetHeight()));
+
+	const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
+	const VkViewport vp = {0.0f, 0.0f, static_cast<float>(srt->GetWidth()), static_cast<float>(srt->GetHeight()), 0.0f, 1.0f};
+	vkCmdSetViewport(cmd, 0, 1, &vp);
+	const VkRect2D sc = {{gs.scissor.left, gs.scissor.top},
+		{static_cast<u32>(gs.scissor.width()), static_cast<u32>(gs.scissor.height())}};
+	vkCmdSetScissor(cmd, 0, 1, &sc);
+	const float constants[4] = {0.0f, 0.0f, 0.0f, 128.0f / 255.0f};
+	vkCmdSetBlendConstants(cmd, constants);
+	vkCmdBindIndexBuffer(cmd, KamiteNativeVK::IndexBuffer(dev), 0, VK_INDEX_TYPE_UINT16);
+
+	Vulkan::DescriptorSetUpdateBuilder dsub;
+	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex->GetView(), KamiteNativeVK::Sampler(dev, gs.sampler));
+	dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0);
+
+	NativePC pc = {};
+	pc.vertex_scale[0] = gs.vertex_scale.x;
+	pc.vertex_scale[1] = gs.vertex_scale.y;
+	pc.vertex_offset[0] = gs.vertex_offset.x;
+	pc.vertex_offset[1] = gs.vertex_offset.y;
+	pc.st_scale[0] = gs.st_scale.x;
+	pc.st_scale[1] = gs.st_scale.y;
+	pc.max_depth = max_depth;
+	pc.depth_scale = depth_scale;
+	pc.fog_aref[0] = static_cast<float>(env.FOGCOL.FCR);
+	pc.fog_aref[1] = static_cast<float>(env.FOGCOL.FCG);
+	pc.fog_aref[2] = static_cast<float>(env.FOGCOL.FCB);
+	// GSRendererHW::GetAlphaTestConfigPS: GREATER as GEQUAL on AREF + 1 - a hair, GEQUAL on AREF - a hair
+	constexpr float small_val = 0x100p-23f;
+	pc.fog_aref[3] = test.ATST == ATST_GREATER ? static_cast<float>(test.AREF) - small_val + 1.0f :
+												 static_cast<float>(test.AREF) - small_val;
+	pc.max_depth_ps = static_cast<float>(0xFFFFu) * 0x1p-32f;
+	vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+
+	for (u32 i = 0; i < npass; i++)
+	{
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[i]);
+		vkCmdDrawIndexed(cmd, static_cast<u32>(idx.size()), 1, KamiteNativeVK::IndexStart(dev),
+			static_cast<s32>(KamiteNativeVK::VertexStart(dev)), 0);
+	}
+	dev->EndRenderPass();
+	const u64 fence = dev->GetCurrentFenceCounter();
+	tex->SetUseFenceCounter(fence);
+	srt->SetUseFenceCounter(fence);
+	sds->SetUseFenceCounter(fence);
+	srt->SetState(GSTexture::State::Dirty);
+	sds->SetState(GSTexture::State::Dirty);
+	dev->InvalidateCachedState();
+
+	++s.drawn;
+	s.passes += npass;
+	s.pending = true;
+	s.rect = rect;
+	s.rt = gs.rt;
+	s.ds = gs.ds;
+}
+
+void pcsx2gs::native::Compare()
+{
+	if (!s.pending)
+		return;
+	s.pending = false;
+	GSDeviceVK* const dev = GSDeviceVK::GetInstance();
+	if (g_gs_device->GetRenderAPI() != RenderAPI::Vulkan || dev != s.dev || s.failed)
+		return;
+
+	GSTextureVK* const grt = static_cast<GSTextureVK*>(s.rt);
+	GSTextureVK* const gds = static_cast<GSTextureVK*>(s.ds);
+	GSTextureVK* const srt = static_cast<GSTextureVK*>(s.scratch_rt);
+	GSTextureVK* const sds = static_cast<GSTextureVK*>(s.scratch_ds);
+	dev->EndRenderPass();
+	grt->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+	gds->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+	srt->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+	sds->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+
+	const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
+	const auto barrier = [cmd](VkPipelineStageFlags src_stage, VkAccessFlags src, VkPipelineStageFlags dst_stage, VkAccessFlags dst) {
+		const VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, src, dst};
+		vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 1, &mb, 0, nullptr, 0, nullptr);
+	};
+	// the draw's own counters (cur_over, cur_depth, cur_slot, cur_worst) to zero
+	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	vkCmdFillBuffer(cmd, s.results, 8 * 4, 4 * 4, 0);
+	barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+
+	const VkSampler point = dev->GetPointSampler();
+	Vulkan::DescriptorSetUpdateBuilder dsub;
+	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, grt->GetView(), point);
+	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 1, srt->GetView(), point);
+	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 2, gds->GetView(), point);
+	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 3, sds->GetView(), point);
+	dsub.AddBufferDescriptorWrite(VK_NULL_HANDLE, 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, s.results, 0, static_cast<u32>(kResultsBytes));
+	dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.diff_layout, 0);
+	DiffPC pc = {{s.rect.left, s.rect.top, s.rect.width(), s.rect.height()}, s.serial, kTolerance};
+	vkCmdPushConstants(cmd, s.diff_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+
+	const u32 w = static_cast<u32>(s.rect.width()), h = static_cast<u32>(s.rect.height());
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.diff[0]);
+	vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
+	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.diff[1]);
+	vkCmdDispatch(cmd, 1, 1, 1);
+	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.diff[2]);
+	vkCmdDispatch(cmd, (std::min(w, kSlotW) + 7) / 8, (std::min(h, kSlotH) + 7) / 8, 1);
+	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+		VK_ACCESS_HOST_READ_BIT);
+
+	const u64 fence = dev->GetCurrentFenceCounter();
+	grt->SetUseFenceCounter(fence);
+	gds->SetUseFenceCounter(fence);
+	srt->SetUseFenceCounter(fence);
+	sds->SetUseFenceCounter(fence);
+	dev->InvalidateCachedState();
+	++s.issued;
+}
+
+void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
+	bool scissor_invalid)
+{
+	if (!s.open || s.hooks != 0)
+		return;
+	++s.nodraw_pairs;
+	if (!s.has_prim || prim.PRIM != GS_TRIANGLESTRIP || scissor_invalid)
+		return;
+	Kicked k;
+	Kick(ctx, xyof, nativeres, k);
+	if (!k.idx.empty())
+		++s.nodraw_kept;
+}
+
+void pcsx2gs::native::End()
+{
+	if (s.pending)
+	{
+		s.pending = false;
+		++s.compare_dropped;
+	}
+	s.open = false;
+}
+
+namespace
+{
+	// The results as the GPU left them (the live mapping, or the copy kept when the device went).
+	const u32* Results()
+	{
+		if (s.results_map && s.dev)
+		{
+			vmaInvalidateAllocation(s.dev->GetAllocator(), s.results_alloc, 0, VK_WHOLE_SIZE);
+			return s.results_map;
+		}
+		return s.results_copy.empty() ? nullptr : s.results_copy.data();
+	}
+}
+
+std::string pcsx2gs::native::Report()
+{
+	std::string text;
+	char line[512];
+	std::snprintf(line, sizeof(line),
+		"native rasterizer (1c): %llu pairs; drawn natively %llu (passes %llu); pairs with no GS draw %llu (native keeps "
+		"triangles in %llu of them)\n",
+		static_cast<unsigned long long>(s.pairs), static_cast<unsigned long long>(s.drawn), static_cast<unsigned long long>(s.passes),
+		static_cast<unsigned long long>(s.nodraw_pairs), static_cast<unsigned long long>(s.nodraw_kept));
+	text += line;
+	text += "  left to the GS:";
+	bool any = false;
+	for (u32 i = 0; i < D_COUNT; i++)
+	{
+		if (!s.declined[i])
+			continue;
+		std::snprintf(line, sizeof(line), "%s %s %llu", any ? "," : "", kDeclineNames[i], static_cast<unsigned long long>(s.declined[i]));
+		text += line;
+		any = true;
+	}
+	text += any ? "\n" : " none\n";
+	text += "  checks against the GS's draw (differ):";
+	for (u32 i = 0; i < C_COUNT; i++)
+	{
+		std::snprintf(line, sizeof(line), "%s %s %llu", i ? "," : "", kCheckNames[i], static_cast<unsigned long long>(s.checks[i]));
+		text += line;
+	}
+	text += "\n";
+	const u32* r = Results();
+	if (!r)
+	{
+		std::snprintf(line, sizeof(line), "diff (1d): issued %llu, no results (no Vulkan device)\n", static_cast<unsigned long long>(s.issued));
+		text += line;
+		return text;
+	}
+	std::snprintf(line, sizeof(line),
+		"diff (1d): compared %u of %llu issued (dropped %llu); over %u/255: %u draws, %u pixels, worst %u/255; depth "
+		"differs: %u draws, %u pixels, worst %.2f/256 of a step; evidence %u\n",
+		r[0], static_cast<unsigned long long>(s.issued), static_cast<unsigned long long>(s.compare_dropped), kTolerance, r[1], r[2],
+		r[3], r[4], r[5], static_cast<double>(r[6]), r[7]);
+	text += line;
+	for (u32 k = 0; k < std::min<u32>(r[7], kSlots); k++)
+	{
+		const u32* m = r + 16 + k * 8;
+		std::snprintf(line, sizeof(line), "  evidence %u: frame %u draw %u, rect %u,%u %ux%u, pixels over %u (worst %u), depth %u\n",
+			k + 1, m[0] >> 16, m[0] & 0xFFFFu, m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
+		text += line;
+	}
+	return text;
+}
+
+u32 pcsx2gs::native::Evidence(const char* base)
+{
+	const u32* r = Results();
+	if (!r || !base || !*base)
+		return 0;
+	const u32 n = std::min<u32>(r[7], kSlots);
+	std::vector<u8> gs, nat, diff;
+	for (u32 k = 0; k < n; k++)
+	{
+		const u32* m = r + 16 + k * 8;
+		const u32 w = std::min(m[3], kSlotW), h = std::min(m[4], kSlotH);
+		if (!w || !h)
+			continue;
+		const u32* px = r + kHeaderWords + static_cast<size_t>(k) * 2 * kSlotPixels;
+		gs.resize(static_cast<size_t>(w) * h * 4);
+		nat.resize(gs.size());
+		diff.resize(gs.size());
+		std::memcpy(gs.data(), px, gs.size());
+		std::memcpy(nat.data(), px + kSlotPixels, nat.size());
+		for (size_t i = 0; i < gs.size(); i += 4)
+		{
+			for (size_t c = 0; c < 3; c++)
+				diff[i + c] = static_cast<u8>(std::min(255, std::abs(static_cast<int>(gs[i + c]) - static_cast<int>(nat[i + c])) * 16));
+			diff[i + 3] = 255;
+		}
+		const std::string stem = std::string(base) + ".render." + std::to_string(k + 1);
+		GSPng::Save(GSPng::RGBA_PNG, stem + ".gs.png", gs.data(), static_cast<int>(w), static_cast<int>(h), static_cast<int>(w * 4), 0);
+		GSPng::Save(GSPng::RGBA_PNG, stem + ".native.png", nat.data(), static_cast<int>(w), static_cast<int>(h), static_cast<int>(w * 4), 0);
+		GSPng::Save(GSPng::RGBA_PNG, stem + ".diff.png", diff.data(), static_cast<int>(w), static_cast<int>(h), static_cast<int>(w * 4), 0);
+	}
+	return n;
+}
+
+void pcsx2gs::native::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
+{
+	if (dev != s.dev || !dev)
+		return;
+	if (!gpu_idle)
+	{
+		// before the texture pool goes: the scratch copies back to it
+		if (s.scratch_rt)
+			dev->Recycle(s.scratch_rt);
+		if (s.scratch_ds)
+			dev->Recycle(s.scratch_ds);
+		s.scratch_rt = s.scratch_ds = nullptr;
+		s.pending = false;
+		return;
+	}
+	if (s.results_map)
+	{
+		vmaInvalidateAllocation(dev->GetAllocator(), s.results_alloc, 0, VK_WHOLE_SIZE);
+		s.results_copy.assign(s.results_map, s.results_map + kResultsBytes / 4);
+	}
+	if (s.results != VK_NULL_HANDLE)
+		vmaDestroyBuffer(dev->GetAllocator(), s.results, s.results_alloc);
+	s.results = VK_NULL_HANDLE;
+	s.results_alloc = VK_NULL_HANDLE;
+	s.results_map = nullptr;
+	DestroyObjects(dev->GetDevice());
+	s.dev = nullptr;
+	s.failed = false;
+}

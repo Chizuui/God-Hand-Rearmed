@@ -26,8 +26,12 @@
 
 class VKSwapChain;
 
+struct KamiteNativeVK; // pcsx2gs (Kamite): rung 5's native rasterizer (compat/NativeRenderVK.cpp)
+
 class GSDeviceVK final : public GSDevice
 {
+	friend struct KamiteNativeVK; // pcsx2gs (Kamite): the index stream, the draw's vertex / index starts, GetSampler
+
 public:
 	enum : u32
 	{

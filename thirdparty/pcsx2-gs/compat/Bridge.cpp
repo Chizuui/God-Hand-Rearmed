@@ -15,6 +15,8 @@
 #endif
 #include "GS/Renderers/HW/GSTextureReplacements.h"
 #include "GS/Renderers/HW/GSTextureCache.h" // g_texture_cache (DllMain)
+#include "GS/Renderers/HW/GSRendererHW.h" // rung 5: KamiteNativeNoDraw
+#include "NativeRender.h"                 // rung 5: the native rasterizer (NativeRenderVK.cpp)
 
 #include <algorithm>
 #include <cctype>
@@ -1249,6 +1251,7 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     g_nativeOverlap = -1;
     g_nativePairDraws = 0;
     pcsx2gs::g_nativePairOpen = true;
+    pcsx2gs::native::Begin(*draw); // build 1c: the record the native draw is made from
 }
 
 PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
@@ -1260,8 +1263,20 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
         ++g_nativeStats.unpaired;
     g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
     if (pcsx2gs::g_nativePairOpen)
+    {
         ++g_nativeDrawsPerPair[g_nativePairDraws < 2u ? g_nativePairDraws : 2u];
+        if (g_nativePairDraws == 0u)
+            if (GSRendererHW *hw = dynamic_cast<GSRendererHW *>(g_gs_renderer.get()))
+                hw->KamiteNativeNoDraw(); // would the native draw have kept a triangle the GS culled?
+    }
+    pcsx2gs::native::End();
     pcsx2gs::g_nativePairOpen = false;
+}
+
+// Build 1d: the first native draws that differ from the GS's, as <base>.render.<k>.{gs,native,diff}.png; the count.
+PCSX2GS_EXPORT uint32_t pcsx2gs_native_evidence(const char *base)
+{
+    return pcsx2gs::native::Evidence(base);
 }
 
 PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
@@ -1302,6 +1317,7 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
         text += *key;
         text += '\n';
     }
+    text += pcsx2gs::native::Report(); // builds 1c / 1d
     const uint32_t len = static_cast<uint32_t>(text.size());
     if (dst && size)
     {

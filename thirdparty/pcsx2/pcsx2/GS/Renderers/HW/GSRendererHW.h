@@ -12,6 +12,58 @@
 
 class GSRendererHW;
 MULTI_ISA_DEF(class GSRendererHWFunctions;)
+
+// pcsx2gs (Kamite): Precise Depth's plan for one draw, shared by GSRendererHW::ApplyPreciseDepth and rung 5's native
+// rasterizer (compat/NativeRenderVK.cpp): GSRendererHW.cpp PlanPreciseDepth / ApplyPreciseDepthPlan.
+enum KmDepth : u8
+{
+	KM_DEPTH_OFF,       // Precise Depth off
+	KM_DEPTH_NA,        // not a draw it looks at (no triangles / depth read / 16-bit depth / 3 vertices)
+	KM_DEPTH_NOTPERSP,  // no TME or FST: integer depth
+	KM_DEPTH_BADVERT,   // a vertex past 0xFFFF or with Q <= 0: integer depth
+	KM_DEPTH_NOLINE,    // no line fits: integer depth
+	KM_DEPTH_PTF_STEP,  // pass-then-fail that can't order its ties: whole steps, one up
+	KM_DEPTH_LINE,      // a line's depth with 8 bits of fraction
+	KM_DEPTH_LINE_TIES, // a line's, triangle by triangle with the frame's lifts (order_ties)
+};
+
+struct PreciseDepthInput
+{
+	bool applies = false;        // triangles, a 16-bit depth buffer that is read, 3+ vertices
+	const GSVertex* verts = nullptr;
+	u32 nverts = 0;
+	bool has_indices = false;
+	u32 nindices = 0;
+	u32 max_vertex_count = 0;
+	bool tie = false;            // no depth write, ZTST GEQUAL
+	bool persp = false;          // TME and not FST
+	bool pass_then_fail = false; // the alpha test's pass-then-fail emulation
+	u32 max_depth = 0xFFFFFFFFu; // the vertex shader's depth clamp
+	bool commit = true;          // learn from the draw (the GS's own draw)
+	u32 order_first = 0;         // when not committing: the first order-tie triangle the GS's draw used
+};
+
+struct PreciseDepthPlan
+{
+	enum Kind : u8
+	{
+		None,       // depths unchanged
+		StepUp,     // integer depth one step up (pass-then-fail that can't order its ties)
+		IntegerTie, // integer depth, scaled, one step up (a tie draw that gets no line)
+		Line,       // the line's depth, scaled
+		LineTies,   // the line's depth, scaled, every triangle its own vertices with its lift
+	};
+	Kind kind = None;
+	u8 outcome = KM_DEPTH_OFF; // KmDepth, | 0x80 for a tie draw
+	bool tie = false;
+	double a = 0.0, b = 0.0;
+	u32 step_limit = 0xFFFFu;
+	u32 order_first = 0;
+};
+
+PreciseDepthPlan PlanPreciseDepth(const PreciseDepthInput& in);
+void ApplyPreciseDepthPlan(const PreciseDepthPlan& plan, GSVertex* verts, u32 n, const u16* indices, u32 nindices,
+	GSVertex* out_verts, u16* out_indices);
 MULTI_ISA_DEF(void GSRendererHWPopulateFunctions(GSRendererHW& renderer);)
 
 class GSHwHack;
@@ -239,7 +291,14 @@ private:
 	// pcsx2gs (Kamite), rung 5's decision census (dev, shadow only): what ApplyPreciseDepth did to this draw (KmDepth),
 	// and the decisions of a draw whose PATH1 packet a native draw stands for, sent to compat/Bridge.cpp.
 	u8 m_km_depth_outcome = 0;
+	u32 m_km_order_first = 0; // ApplyPreciseDepth: the first order-tie triangle this draw used
 	void KamiteNativeDecision();
+	void KamiteNativeShadow(bool after); // rung 5 build 1c / 1d: the native draw and its diff (compat/NativeRenderVK.cpp)
+
+public:
+	void KamiteNativeNoDraw(); // pcsx2gs (Kamite): compat/Bridge.cpp, a native draw's packet that made no GS draw
+
+private:
 	void EmulateAA1();
 	static void GetAlphaTestConfigPS(const u32 atst, const u8 aref, const bool invert_test, PS_ATST& ps_atst_out, float& aref_out);
 	void EmulateAlphaTest(DATEOptions& date_options);

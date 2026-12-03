@@ -75,6 +75,7 @@ namespace
     void(__cdecl *g_nativeDraw)(const Pcsx2GsNativeDraw *) = nullptr; // pcsx2gs_native_draw (rung 5)
     void(__cdecl *g_nativeDrawEnd)() = nullptr;                      // pcsx2gs_native_draw_end
     uint32_t(__cdecl *g_nativeReport)(char *, uint32_t) = nullptr;   // pcsx2gs_native_report
+    uint32_t(__cdecl *g_nativeEvidence)(const char *) = nullptr;     // pcsx2gs_native_evidence
     const std::chrono::steady_clock::time_point g_processStart = std::chrono::steady_clock::now();
     NativeWindow g_parent = nullptr;
     NativeWindow g_child = nullptr;
@@ -551,6 +552,7 @@ bool GSPcsx2Backend::Requested()
         g_nativeDraw = reinterpret_cast<void(__cdecl *)(const Pcsx2GsNativeDraw *)>(GetProcAddress(module, "pcsx2gs_native_draw"));
         g_nativeDrawEnd = reinterpret_cast<void(__cdecl *)()>(GetProcAddress(module, "pcsx2gs_native_draw_end"));
         g_nativeReport = reinterpret_cast<uint32_t(__cdecl *)(char *, uint32_t)>(GetProcAddress(module, "pcsx2gs_native_report"));
+        g_nativeEvidence = reinterpret_cast<uint32_t(__cdecl *)(const char *)>(GetProcAddress(module, "pcsx2gs_native_evidence"));
         if (!g_api)
         {
             std::fprintf(stderr, "[gs] pcsx2gs.dll has no matching pcsx2gs_get_api (version %u); using the built-in GS\n",
@@ -1106,6 +1108,7 @@ void GSPcsx2Backend::NativeDrawEnd()
 }
 
 uint32_t gsPcsx2NativeReport(char *dst, uint32_t size) { return g_nativeReport ? g_nativeReport(dst, size) : 0u; }
+uint32_t gsPcsx2NativeEvidence(const char *base) { return g_nativeEvidence ? g_nativeEvidence(base) : 0u; }
 
 void GSPcsx2Backend::BeginTransfer(const GSTransferCommand &command)
 {
@@ -1321,6 +1324,7 @@ void GSPcsx2Backend::GsReset() {}
 void GSPcsx2Backend::NativeDrawBegin(const NativeDraw &) {}
 void GSPcsx2Backend::NativeDrawEnd() {}
 uint32_t gsPcsx2NativeReport(char *, uint32_t) { return 0u; }
+uint32_t gsPcsx2NativeEvidence(const char *) { return 0u; }
 void GSPcsx2Backend::BeginTransfer(const GSTransferCommand &) {}
 uint32_t GSPcsx2Backend::ConsumeLocalToHostBytes(uint8_t *, uint32_t) { return 0u; }
 void GSPcsx2Backend::SnapshotVram(std::vector<uint8_t> &out) const { out.clear(); }
