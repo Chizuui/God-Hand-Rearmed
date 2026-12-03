@@ -2912,6 +2912,8 @@ void GSRendererHW::RoundSpriteOffset()
 void GSRendererHW::Draw()
 {
 	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
+	m_km_ate_seen = false;
+	m_km_skip_no_output = false;
 	static u32 num_skipped_channel_shuffle_draws = 0;
 	GSVertexBuff& vtx_buff = *m_vertex;
 	GSIndexBuff& idx_buff = *m_index;
@@ -3117,6 +3119,7 @@ void GSRendererHW::Draw()
 	m_km_ate_alpha_min = GetAlphaMinMax().min;
 	m_km_ate_alpha_max = GetAlphaMinMax().max;
 	m_km_ate2_valid = false;
+	m_km_ate_seen = true;
 
 	// Need to fix the alpha test, since the alpha will be fixed to 1.0 if ABE is disabled and AA1 is enabled
 	// So if it doesn't meet the condition, always fail, if it does, always pass (turn off the test).
@@ -3185,6 +3188,7 @@ void GSRendererHW::Draw()
 	if (no_rt && no_ds)
 	{
 		GL_CACHE("HW: Skipping draw with no color nor depth output.");
+		m_km_skip_no_output = true; // pcsx2gs (Kamite): rung 5's diff
 		return;
 	}
 	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
@@ -6437,7 +6441,8 @@ void GSRendererHW::KamiteNativeShadow(bool after)
 // the native draw would have kept any of its triangles.
 void GSRendererHW::KamiteNativeNoDraw()
 {
-	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid, m_km_flush_indices, m_km_draw_line);
+	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid, m_km_flush_indices, m_km_draw_line,
+		m_km_skip_no_output, m_km_ate_seen, m_km_ate_alpha_min, m_km_ate_alpha_max);
 }
 
 void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)

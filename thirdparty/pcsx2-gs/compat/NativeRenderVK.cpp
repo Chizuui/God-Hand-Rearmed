@@ -161,6 +161,7 @@ namespace
 		std::vector<GSVertex> buf; // the GS's vertex buffer for the draw, [0, next)
 		std::vector<u16> idx;
 		u32 next = 0;
+		bool z_bits_const = true; // GSVertexTrace::CorrectDepthTrace's test over the whole buffer, [0, tail)
 	};
 
 	// What the native draw decided, kept per serial for the evidence lines.
@@ -193,7 +194,7 @@ namespace
 
 		// counts
 		u64 pairs = 0, drawn = 0, passes = 0, issued = 0, nodraw_pairs = 0, nodraw_kept = 0, nodraw_kept_rect_empty = 0,
-			nodraw_kept_gs_had_triangles = 0,
+			nodraw_kept_gs_had_triangles = 0, nooutput_gs = 0, nooutput_both = 0, nooutput_native_only = 0,
 			compare_dropped = 0, rt_cleared = 0, ds_cleared = 0;
 		std::unordered_map<u32, Info> info;
 		std::map<u32, u64> nodraw_lines;
@@ -311,6 +312,17 @@ namespace
 			next = head + 2;
 		}
 		out.next = next;
+		// GSVertexTrace::CorrectDepthTrace (triangles): every vertex in the buffer at FlushPrim, [0, tail), including
+		// the ones of culled triangles and the strip's last two, must carry vertex 0's set bits (Z odd) or no others
+		// (Z even)
+		if (tail > 0)
+		{
+			const u32 z0 = out.buf[0].XYZ.Z;
+			u32 z = z0;
+			for (u32 i = 0; i < tail; i++)
+				z = (z0 & 1) ? (z & out.buf[i].XYZ.Z) : (z | out.buf[i].XYZ.Z);
+			out.z_bits_const = z == z0;
+		}
 		out.buf.resize(next);
 	}
 
@@ -576,6 +588,64 @@ namespace
 		}
 	}
 
+	// GSRendererHW::Draw up to its "no color nor depth output" skip: the depth / frame masks after GSState::TryAlphaTest
+	// (first try, the vertex / palette range), then no_rt && no_ds (with no RT, no_ds is zm).
+	bool NothingWritten(const GSDrawingContext& ctx, const GIFRegPRIM& prim, int amin, int amax)
+	{
+		const GIFRegTEST& test = ctx.TEST;
+		u32 fm = ctx.FRAME.FBMSK;
+		u32 zm = (ctx.ZBUF.ZMSK || !test.ZTE || (test.ATE && test.ATST == ATST_NEVER && test.AFAIL != AFAIL_ZB_ONLY)) ? 0xFFFFFFFFu : 0;
+		const u32 fmsk = GSLocalMemory::m_psm[ctx.FRAME.PSM].fmsk;
+		if (test.ATE && test.ATST != ATST_ALWAYS)
+		{
+			const u32 afail = test.GetAFAIL(ctx.FRAME.PSM);
+			bool shortcut = false;
+			switch (afail)
+			{
+				case AFAIL_FB_ONLY: shortcut = zm == 0xFFFFFFFFu; break;
+				case AFAIL_ZB_ONLY: shortcut = (fm & fmsk) == fmsk; break;
+				case AFAIL_RGB_ONLY: shortcut = zm == 0xFFFFFFFFu && (fm & fmsk & 0xFF000000u) == (fmsk & 0xFF000000u); break;
+				default: break;
+			}
+			if (!shortcut)
+			{
+				const int aref = test.AREF;
+				int r = 0; // 0 unknown, 1 all pass, 2 all fail
+				switch (test.ATST)
+				{
+					case ATST_NEVER: r = 2; break;
+					case ATST_LESS: r = amax < aref ? 1 : (amin >= aref ? 2 : 0); break;
+					case ATST_LEQUAL: r = amax <= aref ? 1 : (amin > aref ? 2 : 0); break;
+					case ATST_EQUAL: r = (amin == aref && amax == aref) ? 1 : ((amin > aref || amax < aref) ? 2 : 0); break;
+					case ATST_GEQUAL: r = amin >= aref ? 1 : (amax < aref ? 2 : 0); break;
+					case ATST_GREATER: r = amin > aref ? 1 : (amax <= aref ? 2 : 0); break;
+					case ATST_NOTEQUAL: r = (amin == aref && amax == aref) ? 2 : ((amin > aref || amax < aref) ? 1 : 0); break;
+					default: break;
+				}
+				// without AA1 the depth range is the same range
+				const u32 fail = r == 2 ? 0xFFFFFFFFu : 0;
+				switch (afail)
+				{
+					case AFAIL_KEEP: fm |= fail; zm |= fail; break;
+					case AFAIL_FB_ONLY: zm |= fail; break;
+					case AFAIL_ZB_ONLY: fm |= fail; break;
+					case AFAIL_RGB_ONLY: fm |= fail & 0xFF000000u; zm |= fail; break;
+					default: break;
+				}
+			}
+		}
+		if (!zm || test.DATE)
+			return false;
+		// GSRendererHW::IsRTWritten (the test that only writes Z is gone by now: TryAlphaTest settles ATST NEVER)
+		const u32 written = ~fm & fmsk;
+		const GIFRegALPHA& a = ctx.ALPHA;
+		const bool rt_written = (written & 0xFF000000u) != 0 ||
+								((written & 0x00FFFFFFu) != 0 &&
+									(!prim.ABE || a.D != 1 ||
+										(a.A != a.B && (a.C == 1 || (a.C == 2 && a.FIX != 0) || (a.C == 0 && amax != 0)))));
+		return !rt_written;
+	}
+
 	void Declined(Decline why)
 	{
 		++s.declined[why];
@@ -717,7 +787,8 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 	if (k.idx.empty())
 		return Declined(D_NOTHING);
 
-	// the draw's vertex trace (GSVertexTrace over the indexed vertices)
+	// the draw's vertex trace (GSVertexTrace::Update at FlushPrim: min / max over the indexed vertices, then, with a
+	// depth test on, CorrectDepthTrace over the whole buffer)
 	bool eq_z = true, eq_rgba = true;
 	float qmin = FLT_MAX, qmax = -FLT_MAX;
 	u32 zmax = 0;
@@ -732,6 +803,8 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 			qmax = std::max(qmax, v.RGBAQ.Q);
 			zmax = std::max(zmax, v.XYZ.Z);
 		}
+		if (eq_z && ctx.TEST.ZTE && ctx.TEST.ZTST > ZTST_ALWAYS)
+			eq_z = k.z_bits_const;
 	}
 	if (!prim.IIP && !eq_rgba)
 		return Declined(D_FLAT);
@@ -1161,7 +1234,8 @@ void pcsx2gs::native::Compare()
 }
 
 void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
-	bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line)
+	bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line, bool gs_skip_no_output, bool ate_seen, int ate_alpha_min,
+	int ate_alpha_max)
 {
 	if (!s.open || s.hooks != 0)
 		return;
@@ -1177,6 +1251,14 @@ void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim
 	{
 		++s.nodraw_kept_gs_had_triangles; // the GS kept triangles too: its Draw skipped the draw later
 		++s.nodraw_lines[gs_draw_line];    // the last checkpoint it reached (GSRendererHW.cpp line)
+		// Draw's skip for no colour nor depth output, and the native reasoning on the same inputs
+		if (ate_seen && !(ctx.TEST.ZTE && ctx.TEST.ZTST == ZTST_NEVER) && !prim.AA1)
+		{
+			const bool native = NothingWritten(ctx, prim, ate_alpha_min, ate_alpha_max);
+			s.nooutput_gs += gs_skip_no_output;
+			s.nooutput_both += gs_skip_no_output && native;
+			s.nooutput_native_only += !gs_skip_no_output && native;
+		}
 	}
 	// GSRendererHW::Draw skips a draw whose rectangle (the vertex trace's bounds in pixels, + 0.4, rounded to nearest
 	// even; a zero-size side + 1) is empty inside scissor.in
@@ -1249,6 +1331,11 @@ std::string pcsx2gs::native::Report()
 			text += line;
 		}
 		text += "\n";
+		std::snprintf(line, sizeof(line),
+			"  of those, Draw's skip for no colour nor depth output: GS %llu, the native reasoning agrees in %llu; native alone %llu\n",
+			static_cast<unsigned long long>(s.nooutput_gs), static_cast<unsigned long long>(s.nooutput_both),
+			static_cast<unsigned long long>(s.nooutput_native_only));
+		text += line;
 	}
 	text += "  left to the GS:";
 	bool any = false;

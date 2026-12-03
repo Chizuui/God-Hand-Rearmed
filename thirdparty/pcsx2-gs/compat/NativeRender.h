@@ -58,7 +58,8 @@ namespace pcsx2gs::native
 	void Draw(const GsDraw& gs);                // before the GS's RenderHW: the native draw, into scratch copies
 	void Compare();                             // after the GS's RenderHW: build 1d's diff
 	void NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
-		bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line);    // pcsx2gs_native_draw_end: the packet made no GS draw
+		bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line, bool gs_skip_no_output, bool ate_seen, int ate_alpha_min,
+		int ate_alpha_max);                     // pcsx2gs_native_draw_end: the packet made no GS draw
 	void End();                                 // pcsx2gs_native_draw_end
 	std::string Report();                       // render.txt's native rasterizer and diff lines
 	u32 Evidence(const char* base);             // the first differing draws as PNGs: <base>.render.<k>.{gs,native,diff}.png
