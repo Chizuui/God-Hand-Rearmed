@@ -299,11 +299,15 @@ private:
 	bool m_km_skip_no_output = false; // rung 5's diff: Draw skipped the draw for no colour nor depth output
 	bool m_km_skip_empty_rect = false; // rung 5's diff: Draw skipped the draw for an empty rectangle (m_r_no_scissor is its)
 	u32 m_km_draw_line = 0; // rung 5's diff: the last checkpoint Draw / DrawPrims reached
+	u16 m_km_path[160] = {}; // rung 5's census 3: the branches Draw took (source lines; KM_PATH in GSRendererHW.cpp)
+	u32 m_km_path_n = 0;
 	void KamiteNativeDecision();
 	void KamiteNativeShadow(bool after); // rung 5 build 1c / 1d: the native draw and its diff (compat/NativeRenderVK.cpp)
 
 public:
 	void KamiteNativeNoDraw(); // pcsx2gs (Kamite): compat/Bridge.cpp, a native draw's packet that made no GS draw
+	const u16* KamiteNativePath(u32& n) const { n = m_km_path_n; return m_km_path; } // census 3: the last Draw's branches
+	void KamiteNativePathReset() { m_km_path_n = 0; } // census 3: at a native draw's pair start
 
 private:
 	void EmulateAA1();

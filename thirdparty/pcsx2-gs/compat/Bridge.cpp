@@ -1233,6 +1233,33 @@ namespace pcsx2gs
     }
 }
 
+// Census 3 (1e's map, K's grill Dec 3): the branches GSRendererHW::Draw took past its early skips for the pair's packet
+// (KM_PATH: their source lines), per line and per whole path; what 1e's own lookups have to mirror (the rest declined).
+namespace
+{
+    std::map<uint16_t, uint64_t> g_nativePathLines;
+    std::map<std::string, uint64_t> g_nativePaths;
+    uint64_t g_nativePathPairs = 0;
+
+    void nativePathMet(const GSRendererHW &hw)
+    {
+        uint32_t n = 0;
+        const u16 *lines = hw.KamiteNativePath(n);
+        if (n == 0)
+            return;
+        ++g_nativePathPairs;
+        std::string key;
+        char num[8];
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            ++g_nativePathLines[lines[i]];
+            std::snprintf(num, sizeof(num), i ? " %u" : "%u", static_cast<unsigned>(lines[i]));
+            key += num;
+        }
+        ++g_nativePaths[key];
+    }
+}
+
 PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
 {
     if (!draw || !g_open || !g_gs_renderer)
@@ -1250,6 +1277,8 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
         g_nativeXY[i] = {draw->vertices[i].x, draw->vertices[i].y, draw->vertices[i].adc != 0};
     g_nativeOverlap = -1;
     g_nativePairDraws = 0;
+    if (GSRendererHW *hw = dynamic_cast<GSRendererHW *>(g_gs_renderer.get()))
+        hw->KamiteNativePathReset(); // census 3: only this pair's Draw is tallied
     pcsx2gs::g_nativePairOpen = true;
     pcsx2gs::native::Begin(*draw); // build 1c: the record the native draw is made from
 }
@@ -1265,9 +1294,12 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
     if (pcsx2gs::g_nativePairOpen)
     {
         ++g_nativeDrawsPerPair[g_nativePairDraws < 2u ? g_nativePairDraws : 2u];
-        if (g_nativePairDraws == 0u)
-            if (GSRendererHW *hw = dynamic_cast<GSRendererHW *>(g_gs_renderer.get()))
+        if (GSRendererHW *hw = dynamic_cast<GSRendererHW *>(g_gs_renderer.get()))
+        {
+            if (g_nativePairDraws == 0u)
                 hw->KamiteNativeNoDraw(); // would the native draw have kept a triangle the GS culled?
+            nativePathMet(*hw);
+        }
     }
     pcsx2gs::native::End();
     pcsx2gs::g_nativePairOpen = false;
@@ -1315,6 +1347,29 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
         std::snprintf(line, sizeof(line), "  %10llu  ", static_cast<unsigned long long>(n));
         text += line;
         text += *key;
+        text += '\n';
+    }
+    // census 3: Draw's branches (GSRendererHW.cpp lines) for the pairs whose Draw got past its early skips
+    std::snprintf(line, sizeof(line), "Draw's branches past its early skips (census 3; GSRendererHW.cpp lines), %llu pairs:",
+                  static_cast<unsigned long long>(g_nativePathPairs));
+    text += line;
+    for (const auto &[ln, n] : g_nativePathLines)
+    {
+        std::snprintf(line, sizeof(line), " %u:%llu", static_cast<unsigned>(ln), static_cast<unsigned long long>(n));
+        text += line;
+    }
+    text += '\n';
+    keys.clear();
+    for (const auto &[key, n] : g_nativePaths)
+        keys.emplace_back(n, &key);
+    std::sort(keys.begin(), keys.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    std::snprintf(line, sizeof(line), "Draw's paths (%zu, the 40 most frequent):\n", keys.size());
+    text += line;
+    for (size_t i = 0; i < keys.size() && i < 40; ++i)
+    {
+        std::snprintf(line, sizeof(line), "  %10llu  ", static_cast<unsigned long long>(keys[i].first));
+        text += line;
+        text += *keys[i].second;
         text += '\n';
     }
     text += pcsx2gs::native::Report(); // builds 1c / 1d
