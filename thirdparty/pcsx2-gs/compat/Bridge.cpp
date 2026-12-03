@@ -1,5 +1,6 @@
 // pcsx2gs.dll: the C interface of include/pcsx2gs_api.h over PCSX2's GS (docs/GS_PCSX2.md, phase 2).
 #include <atomic>
+#include <map>
 #include <cstring>
 #include <mutex>
 #include "pcsx2gs_api.h"
@@ -1114,6 +1115,34 @@ namespace
         uint64_t byProgram[8] = {};
     } g_nativeStats;
     bool g_nativeOpen = false; // a native draw whose packet has not ended yet
+
+    // Build 1c's census: the GS state each native draw meets (what the native shader has to reproduce), by key.
+    std::map<std::string, uint64_t> g_nativeCensus;
+
+    void nativeCensus(const Pcsx2GsNativeDraw &draw)
+    {
+        const GSDrawingEnvironment &env = g_gs_renderer->m_env;
+        GIFRegPRIM prim = env.PRIM;
+        if (draw.has_prim)
+            prim.U64 = draw.prim;
+        // AC = 0: the attributes come from PRMODE (the primitive type from PRIM)
+        const bool ac = env.PRMODECONT.AC != 0;
+        const u32 iip = ac ? prim.IIP : env.PRMODE.IIP, tme = ac ? prim.TME : env.PRMODE.TME, fge = ac ? prim.FGE : env.PRMODE.FGE,
+                  abe = ac ? prim.ABE : env.PRMODE.ABE, aa1 = ac ? prim.AA1 : env.PRMODE.AA1, fst = ac ? prim.FST : env.PRMODE.FST,
+                  ctxt = ac ? prim.CTXT : env.PRMODE.CTXT;
+        const GSDrawingContext &c = env.CTXT[ctxt];
+        char key[320];
+        std::snprintf(key, sizeof(key),
+                      "prim %u iip %u tme %u fge %u abe %u aa1 %u fst %u ctxt %u | tex psm %02x tcc %u tfx %u cpsm %u csm %u | "
+                      "tex1 lcm %u mxl %u mmag %u mmin %u | clamp %u %u | alpha %u%u%u%u | test ate %u atst %u afail %u date %u "
+                      "zte %u ztst %u | fba %u pabe %u dthe %u colclamp %u | frame psm %02x fbmsk %s | zbuf psm %02x zmsk %u",
+                      prim.PRIM, iip, tme, fge, abe, aa1, fst, ctxt, c.TEX0.PSM, c.TEX0.TCC, c.TEX0.TFX, c.TEX0.CPSM, c.TEX0.CSM,
+                      c.TEX1.LCM, c.TEX1.MXL, c.TEX1.MMAG, c.TEX1.MMIN, c.CLAMP.WMS, c.CLAMP.WMT, c.ALPHA.A, c.ALPHA.B,
+                      c.ALPHA.C, c.ALPHA.D, c.TEST.ATE, c.TEST.ATST, c.TEST.AFAIL, c.TEST.DATE, c.TEST.ZTE, c.TEST.ZTST,
+                      c.FBA.FBA, env.PABE.PABE, env.DTHE.DTHE, env.COLCLAMP.CLAMP, c.FRAME.PSM, c.FRAME.FBMSK ? "set" : "0",
+                      c.ZBUF.PSM, c.ZBUF.ZMSK);
+        ++g_nativeCensus[key];
+    }
 }
 
 PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
@@ -1127,6 +1156,7 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     ++g_nativeStats.draws;
     g_nativeStats.vertices += draw->count;
     ++g_nativeStats.byProgram[draw->program & 7u];
+    nativeCensus(*draw);
     g_nativeOpen = true;
 }
 
@@ -1143,17 +1173,29 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
 
 PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
 {
-    char text[256];
-    const int n = std::snprintf(text, sizeof(text), "native draws %llu (vertices %llu; scenery %llu), unpaired %llu\n",
-                                static_cast<unsigned long long>(g_nativeStats.draws),
-                                static_cast<unsigned long long>(g_nativeStats.vertices),
-                                static_cast<unsigned long long>(g_nativeStats.byProgram[1]),
-                                static_cast<unsigned long long>(g_nativeStats.unpaired));
-    const uint32_t len = n > 0 ? static_cast<uint32_t>(n) : 0u;
+    std::string text;
+    char line[512];
+    std::snprintf(line, sizeof(line), "native draws %llu (vertices %llu; scenery %llu), unpaired %llu\n",
+                  static_cast<unsigned long long>(g_nativeStats.draws), static_cast<unsigned long long>(g_nativeStats.vertices),
+                  static_cast<unsigned long long>(g_nativeStats.byProgram[1]), static_cast<unsigned long long>(g_nativeStats.unpaired));
+    text += line;
+    // the census, most frequent first
+    std::vector<std::pair<uint64_t, const std::string *>> keys;
+    for (const auto &[key, n] : g_nativeCensus)
+        keys.emplace_back(n, &key);
+    std::sort(keys.begin(), keys.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    std::snprintf(line, sizeof(line), "GS states met (%zu):\n", keys.size());
+    text += line;
+    for (const auto &[n, key] : keys)
+    {
+        std::snprintf(line, sizeof(line), "  %10llu  %s\n", static_cast<unsigned long long>(n), key->c_str());
+        text += line;
+    }
+    const uint32_t len = static_cast<uint32_t>(text.size());
     if (dst && size)
     {
         const uint32_t k = len < size - 1u ? len : size - 1u;
-        std::memcpy(dst, text, k);
+        std::memcpy(dst, text.data(), k);
         dst[k] = '\0';
     }
     return len;

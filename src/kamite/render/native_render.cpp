@@ -47,9 +47,9 @@ namespace kamite::render::native_render
         std::fprintf(file, "sent %llu, cut by the near-geometry filter %llu\n",
                      static_cast<unsigned long long>(ps2x::vu1hooks::nativeDrawsSent()),
                      static_cast<unsigned long long>(ps2x::vu1hooks::nativeDrawsCut()));
-        char text[1024];
-        if (gsPcsx2NativeReport(text, sizeof(text)) != 0u)
-            std::fputs(text, file);
+        std::string text(size_t(1) << 20, '\0'); // the census can be long
+        if (const uint32_t n = gsPcsx2NativeReport(text.data(), static_cast<uint32_t>(text.size())); n != 0u)
+            std::fwrite(text.data(), 1, n < text.size() ? n : text.size() - 1u, file);
         else
             std::fputs("pcsx2gs: no native draw report\n", file);
         std::fclose(file);
