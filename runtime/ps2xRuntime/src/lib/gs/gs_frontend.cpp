@@ -1,4 +1,5 @@
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/ps2_native_draw.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_recording.h"
 #include "runtime/gs/gs_threaded_backend.h"
@@ -895,6 +896,21 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
         if (g_stall.active && !t_stallReplaying)
         {
             g_stall.queue.emplace_back(data, data + sizeBytes);
+            return;
+        }
+    }
+
+    // Rung 5: a native draw's side packet in front of its own packet (runtime/ps2_native_draw.h): the back end gets the
+    // draw, then the packet as usual, then the end of the pair; nothing else sees the side packet.
+    {
+        NativeDraw draw;
+        thread_local std::vector<NativeDrawVertex> vertices;
+        if (const uint32_t side = nativeDrawPacketSize(data, sizeBytes, &draw, &vertices))
+        {
+            m_backend->NativeDrawBegin(draw);
+            if (sizeBytes > side)
+                processGIFPacket(data + side, sizeBytes - side);
+            m_backend->NativeDrawEnd();
             return;
         }
     }

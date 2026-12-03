@@ -109,6 +109,8 @@ public:
     void RawGif(const uint8_t *data, uint32_t sizeBytes) override;
     void VSync(const GSVSyncRegs &regs) override;
     void GsReset() override;
+    void NativeDrawBegin(const NativeDraw &draw) override;
+    void NativeDrawEnd() override;
 
 private:
     bool EnsureOpen();
@@ -126,3 +128,6 @@ private:
     uint64_t m_gifBytesAtPresent = 0u;
     std::chrono::steady_clock::time_point m_lastPresent{};
 };
+
+// Rung 5 (dev replays' render.txt): pcsx2gs's native draw counts as text; 0 = none (no DLL / an older one).
+uint32_t gsPcsx2NativeReport(char *dst, uint32_t size);

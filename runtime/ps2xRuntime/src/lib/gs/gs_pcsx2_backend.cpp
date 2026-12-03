@@ -9,6 +9,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -71,6 +72,9 @@ namespace
     int(__cdecl *g_setApi)(const char *, void *, uint32_t, uint32_t) = nullptr; // pcsx2gs_set_api, when the DLL has it
     int(__cdecl *g_getPresentRect)(float *) = nullptr; // pcsx2gs_get_present_rect
     int(__cdecl *g_getScreenItemRect)(uint32_t, float *) = nullptr; // pcsx2gs_get_screen_item_rect
+    void(__cdecl *g_nativeDraw)(const Pcsx2GsNativeDraw *) = nullptr; // pcsx2gs_native_draw (rung 5)
+    void(__cdecl *g_nativeDrawEnd)() = nullptr;                      // pcsx2gs_native_draw_end
+    uint32_t(__cdecl *g_nativeReport)(char *, uint32_t) = nullptr;   // pcsx2gs_native_report
     const std::chrono::steady_clock::time_point g_processStart = std::chrono::steady_clock::now();
     NativeWindow g_parent = nullptr;
     NativeWindow g_child = nullptr;
@@ -544,6 +548,9 @@ bool GSPcsx2Backend::Requested()
         g_setApi = reinterpret_cast<int(__cdecl *)(const char *, void *, uint32_t, uint32_t)>(GetProcAddress(module, "pcsx2gs_set_api"));
         g_getPresentRect = reinterpret_cast<int(__cdecl *)(float *)>(GetProcAddress(module, "pcsx2gs_get_present_rect"));
         g_getScreenItemRect = reinterpret_cast<int(__cdecl *)(uint32_t, float *)>(GetProcAddress(module, "pcsx2gs_get_screen_item_rect"));
+        g_nativeDraw = reinterpret_cast<void(__cdecl *)(const Pcsx2GsNativeDraw *)>(GetProcAddress(module, "pcsx2gs_native_draw"));
+        g_nativeDrawEnd = reinterpret_cast<void(__cdecl *)()>(GetProcAddress(module, "pcsx2gs_native_draw_end"));
+        g_nativeReport = reinterpret_cast<uint32_t(__cdecl *)(char *, uint32_t)>(GetProcAddress(module, "pcsx2gs_native_report"));
         if (!g_api)
         {
             std::fprintf(stderr, "[gs] pcsx2gs.dll has no matching pcsx2gs_get_api (version %u); using the built-in GS\n",
@@ -1073,6 +1080,33 @@ void GSPcsx2Backend::GsReset()
     Reset();
 }
 
+// Rung 5: the same layout on both sides of the DLL boundary (runtime/ps2_native_draw.h, pcsx2gs_api.h).
+static_assert(sizeof(NativeDrawVertex) == sizeof(Pcsx2GsNativeVertex) && offsetof(NativeDrawVertex, z) == offsetof(Pcsx2GsNativeVertex, z) &&
+                  offsetof(NativeDrawVertex, fog) == offsetof(Pcsx2GsNativeVertex, fog),
+              "native draw vertex layout");
+
+void GSPcsx2Backend::NativeDrawBegin(const NativeDraw &draw)
+{
+    if (!g_nativeDraw || !EnsureOpen())
+        return;
+    Pcsx2GsNativeDraw d{};
+    d.program = draw.program;
+    d.kick_pc = draw.kickPc;
+    d.count = draw.count;
+    d.has_prim = draw.hasPrim ? 1u : 0u;
+    d.prim = draw.prim;
+    d.vertices = reinterpret_cast<const Pcsx2GsNativeVertex *>(draw.vertices);
+    g_nativeDraw(&d);
+}
+
+void GSPcsx2Backend::NativeDrawEnd()
+{
+    if (g_nativeDrawEnd && EnsureOpen())
+        g_nativeDrawEnd();
+}
+
+uint32_t gsPcsx2NativeReport(char *dst, uint32_t size) { return g_nativeReport ? g_nativeReport(dst, size) : 0u; }
+
 void GSPcsx2Backend::BeginTransfer(const GSTransferCommand &command)
 {
     if (command.direction != 1u)
@@ -1284,6 +1318,9 @@ bool GSPcsx2Backend::EnsureOpen() { return false; }
 void GSPcsx2Backend::Initialize(uint8_t *, uint32_t) {}
 void GSPcsx2Backend::Reset() {}
 void GSPcsx2Backend::GsReset() {}
+void GSPcsx2Backend::NativeDrawBegin(const NativeDraw &) {}
+void GSPcsx2Backend::NativeDrawEnd() {}
+uint32_t gsPcsx2NativeReport(char *, uint32_t) { return 0u; }
 void GSPcsx2Backend::BeginTransfer(const GSTransferCommand &) {}
 uint32_t GSPcsx2Backend::ConsumeLocalToHostBytes(uint8_t *, uint32_t) { return 0u; }
 void GSPcsx2Backend::SnapshotVram(std::vector<uint8_t> &out) const { out.clear(); }

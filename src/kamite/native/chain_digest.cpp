@@ -5,6 +5,7 @@
 #include "kamite/test_mode.h"
 #include "runtime/ps2_async_vif.h"
 #include "runtime/ps2_dma_chain.h"
+#include "runtime/ps2_native_draw.h"
 
 #define XXH_INLINE_ALL
 #include "../../../thirdparty/pcsx2/3rdparty/include/xxhash.h"
@@ -129,6 +130,15 @@ namespace kamite::native::chain_digest
         uint32_t gsJobTag() { return test_mode::replayFrame(); }
         void gsPacket(const uint8_t *data, uint32_t size, int path)
         {
+            // Rung 5: a native draw's side packet is not GS input (runtime/ps2_native_draw.h): the digest stays the same
+            // with KAMITE_NATIVE_RENDER=shadow.
+            if (const uint32_t side = nativeDrawPacketSize(data, size))
+            {
+                data += side;
+                size -= side;
+                if (size == 0u)
+                    return;
+            }
             if (g_gsPackets++ == 0u)
                 XXH3_64bits_reset(&g_gsState);
             const uint32_t head[2] = {size, static_cast<uint32_t>(path)};

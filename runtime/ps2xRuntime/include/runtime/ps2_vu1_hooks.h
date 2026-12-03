@@ -30,4 +30,10 @@ namespace ps2x::vu1hooks
 
     // Native draws (rung 5): the sink every native VU1 program run gets (Vu1NativeRun::draw); nullptr = none.
     void setNativeDrawSink(NativeDrawSink sink, void *user);
+    // Native draws to the GS (rung 5 build 1, KAMITE_NATIVE_RENDER): each record a native program hands over goes in
+    // front of its own packet as the side packet (runtime/ps2_native_draw.h), unless the PATH1 filter changed that packet
+    // (counted: nativeDrawsCut). Takes precedence over setNativeDrawSink.
+    void setNativeDrawTransport(bool on);
+    [[nodiscard]] uint64_t nativeDrawsSent();
+    [[nodiscard]] uint64_t nativeDrawsCut();
 }

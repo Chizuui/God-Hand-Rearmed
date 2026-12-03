@@ -4,6 +4,7 @@
 #include "kamite/native/shadow.h"
 #include "kamite/native/chain_digest.h"
 #include "kamite/native/draw_list.h"
+#include "kamite/render/native_render.h"
 #include "kamite/native/dead_frames.h"
 
 #include "kamite/frame_patches.h"
@@ -259,6 +260,8 @@ namespace kamite::native
         cloth::registerFunctions();
         // Rung 3 step b's draw list (draw_list.h): live in every build unless KAMITE_NATIVE_DRAWLIST=0.
         draw_list::begin(runtime.memory().getRDRAM());
+        // Rung 5's native draws (kamite/render/native_render.h): KAMITE_NATIVE_RENDER.
+        render::native_render::begin();
 
 #if !defined(KAMITE_RELEASE)
         const bool replaying = replayCase() != nullptr;
@@ -273,6 +276,7 @@ namespace kamite::native
             chain_digest::begin(shadowOutput().c_str());
             // Rung 3 step b's draw list report (draw_list.h): every replay, live or shadow.
             draw_list::report(shadowOutput().c_str(), shadowHeader());
+            render::native_render::report(shadowOutput().c_str());
         }
 #endif
 #if !defined(KAMITE_RELEASE)
@@ -378,6 +382,7 @@ namespace kamite::native
 #if !defined(KAMITE_RELEASE)
         chain_digest::end();
         draw_list::end();
+        render::native_render::end();
         if (g_shadowing)
             shadow::writeSummary();
         if (g_fillFilled != 0u || g_fillNoBounds != 0u || g_fillArgIn != 0u)

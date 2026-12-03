@@ -1697,8 +1697,24 @@ bool VU1InterpreterAccess::runNative(VU1Interpreter &vu, Vu1NativeProgram progra
     run.budget = maxCycles;
     run.kick = &nativeVu1Kick;
     run.user = &vu;
-    run.draw = ps2x::vu1hooks::g_nativeDrawSink.load(std::memory_order_acquire);
-    run.drawUser = ps2x::vu1hooks::g_nativeDrawUser.load(std::memory_order_relaxed);
+    if (g_nativeDrawTransport.load(std::memory_order_relaxed))
+    {
+        // rung 5: keep the record for the kick it stands for (finishXgkick sends it in front of the packet)
+        run.draw = [](void *, const NativeDraw &d)
+        {
+            PendingNativeDraw &p = t_pendingNativeDraw;
+            p.vertices.assign(d.vertices, d.vertices + d.count);
+            p.draw = d;
+            p.draw.vertices = p.vertices.data();
+            p.valid = true;
+        };
+        run.drawUser = nullptr;
+    }
+    else
+    {
+        run.draw = ps2x::vu1hooks::g_nativeDrawSink.load(std::memory_order_acquire);
+        run.drawUser = ps2x::vu1hooks::g_nativeDrawUser.load(std::memory_order_relaxed);
+    }
     if (!program(run))
         return false;
     vu.m_cycle += run.cycles;
@@ -2175,6 +2191,10 @@ namespace ps2x::vu1hooks
         g_nativeDrawUser.store(user, std::memory_order_relaxed);
         g_nativeDrawSink.store(sink, std::memory_order_release);
     }
+
+    void setNativeDrawTransport(bool on) { g_nativeDrawTransport.store(on, std::memory_order_relaxed); }
+    uint64_t nativeDrawsSent() { return g_nativeDrawsSent.load(std::memory_order_relaxed); }
+    uint64_t nativeDrawsCut() { return g_nativeDrawsCut.load(std::memory_order_relaxed); }
 
     void setUploadHook(UploadHook hook) { g_uploadHook.store(hook, std::memory_order_release); }
 

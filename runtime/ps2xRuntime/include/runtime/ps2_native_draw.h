@@ -6,6 +6,8 @@
 // the CPU (K, Dec 3), the GPU only rasterizes. The GS context (TEX0, ALPHA, TEST, FRAME, ZBUF, ...) is not in the record:
 // it is the GS's state at the point the packet would have reached the GS, which the consumer reads where it runs.
 #include <cstdint>
+#include <cstring>
+#include <vector>
 
 struct NativeDrawVertex
 {
@@ -36,3 +38,72 @@ enum : uint32_t
 
 // Called by a native VU1 program for each packet it kicks, before the kick (shadow: the GS still draws the packet).
 using NativeDrawSink = void (*)(void *user, const NativeDraw &draw);
+
+// The side packet (rung 5 build 1): a native draw travels to the GS frontend in front of its own GIF packet, in the same
+// submit, so every queue and the PATH arbitration keep the two together and in the GS's order. It is a GIF packet the GS
+// would ignore (REGLIST, one register: NOP; EOP clear, so the path keeps the bus), its words: kNativeDrawMagic, then
+// program | kickPc << 32, then prim | hasPrim << 63, then count, then the vertices (28 bytes each). The GS frontend takes
+// it out before anything else sees the stream (GS::processGIFPacket); dev digests skip it (nativeDrawPacketSize).
+constexpr uint64_t kNativeDrawMagic = 0x3157415244564E4Bull; // "KNVDRAW1"
+
+inline uint32_t nativeDrawPacketBytes(uint32_t count)
+{
+    const uint32_t words = 4u + (28u * count + 7u) / 8u;
+    return 16u + (words * 8u + 15u) / 16u * 16u;
+}
+
+// Appends draw's side packet to out.
+inline void appendNativeDrawPacket(std::vector<uint8_t> &out, const NativeDraw &draw)
+{
+    const uint32_t words = 4u + (28u * draw.count + 7u) / 8u;
+    const size_t at = out.size();
+    out.resize(at + nativeDrawPacketBytes(draw.count), 0u);
+    uint8_t *p = out.data() + at;
+    const uint64_t lo = static_cast<uint64_t>(words) | (1ull << 58) | (1ull << 60); // NLOOP, FLG REGLIST, NREG 1
+    const uint64_t hi = 0xFull;                                                      // NOP
+    const uint64_t head[4] = {kNativeDrawMagic, static_cast<uint64_t>(draw.program) | static_cast<uint64_t>(draw.kickPc) << 32,
+                              (draw.prim & 0x7FFull) | (draw.hasPrim ? 1ull << 63 : 0ull), draw.count};
+    std::memcpy(p, &lo, 8);
+    std::memcpy(p + 8, &hi, 8);
+    std::memcpy(p + 16, head, sizeof(head));
+    if (draw.count)
+        std::memcpy(p + 48, draw.vertices, 28u * draw.count);
+}
+
+// The side packet at data, if there is one: its size in bytes (0: none); draw and vertices filled when not null.
+inline uint32_t nativeDrawPacketSize(const uint8_t *data, uint32_t size, NativeDraw *draw = nullptr,
+                                     std::vector<NativeDrawVertex> *vertices = nullptr)
+{
+    if (!data || size < 48u)
+        return 0u;
+    uint64_t lo, hi, magic, word1, word2, count;
+    std::memcpy(&lo, data, 8);
+    std::memcpy(&hi, data + 8, 8);
+    std::memcpy(&magic, data + 16, 8);
+    if (magic != kNativeDrawMagic || ((lo >> 58) & 3u) != 1u || ((lo >> 60) & 0xFu) != 1u || (hi & 0xFu) != 0xFu ||
+        ((lo >> 15) & 1u) != 0u)
+        return 0u;
+    std::memcpy(&word1, data + 24, 8);
+    std::memcpy(&word2, data + 32, 8);
+    std::memcpy(&count, data + 40, 8);
+    if (count > 0xFFFFu || nativeDrawPacketBytes(static_cast<uint32_t>(count)) > size ||
+        (lo & 0x7FFFu) != 4u + (28u * count + 7u) / 8u)
+        return 0u;
+    if (draw)
+    {
+        draw->program = static_cast<uint32_t>(word1);
+        draw->kickPc = static_cast<uint32_t>(word1 >> 32);
+        draw->prim = word2 & 0x7FFull;
+        draw->hasPrim = (word2 >> 63) != 0u;
+        draw->count = static_cast<uint32_t>(count);
+        draw->vertices = nullptr;
+        if (vertices)
+        {
+            vertices->resize(static_cast<size_t>(count));
+            if (count)
+                std::memcpy(vertices->data(), data + 48, 28u * static_cast<size_t>(count));
+            draw->vertices = vertices->data();
+        }
+    }
+    return nativeDrawPacketBytes(static_cast<uint32_t>(count));
+}

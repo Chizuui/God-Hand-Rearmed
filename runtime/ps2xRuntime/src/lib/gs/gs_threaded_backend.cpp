@@ -439,6 +439,17 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
         case Op::GsReset:
             m_inner->GsReset();
             break;
+        case Op::NativeDrawBegin:
+        {
+            NativeDraw draw;
+            static thread_local std::vector<NativeDrawVertex> vertices;
+            if (nativeDrawPacketSize(static_cast<const uint8_t *>(payload), length, &draw, &vertices))
+                m_inner->NativeDrawBegin(draw);
+            break;
+        }
+        case Op::NativeDrawEnd:
+            m_inner->NativeDrawEnd();
+            break;
         }
     }
 }
@@ -593,6 +604,19 @@ void GSThreadedBackend::VSync(const GSVSyncRegs &regs)
 void GSThreadedBackend::GsReset()
 {
     Enqueue(Op::GsReset, nullptr, 0u);
+}
+
+void GSThreadedBackend::NativeDrawBegin(const NativeDraw &draw)
+{
+    thread_local std::vector<uint8_t> packet;
+    packet.clear();
+    appendNativeDrawPacket(packet, draw);
+    Enqueue(Op::NativeDrawBegin, packet.data(), static_cast<uint32_t>(packet.size()));
+}
+
+void GSThreadedBackend::NativeDrawEnd()
+{
+    Enqueue(Op::NativeDrawEnd, nullptr, 0u);
 }
 
 void GSThreadedBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)

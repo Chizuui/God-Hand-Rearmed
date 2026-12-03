@@ -200,6 +200,32 @@ typedef struct Pcsx2GsApi
 
 typedef const Pcsx2GsApi *(*Pcsx2GsGetApiFn)(uint32_t version);
 
+// Rung 5 (the native renderer; the port's runtime/ps2_native_draw.h has the same layout): a draw a native program hands
+// over, in the GS's own encodings. Exported by name (optional, like pcsx2gs_set_option), on the GS thread:
+//   void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)  before the GIF packet it stands for (through gif())
+//   void pcsx2gs_native_draw_end(void)                       after that packet
+//   uint32_t pcsx2gs_native_report(char *dst, uint32_t size) the counts so far as text (dev replays' render.txt)
+typedef struct Pcsx2GsNativeVertex
+{
+    float s, t, q;
+    uint32_t rgba;  // R | G << 8 | B << 16 | A << 24
+    uint16_t x, y;  // 12.4, XYOFFSET not removed
+    uint32_t z;     // 24 bits
+    uint8_t fog;
+    uint8_t adc;    // 1: kicks no primitive
+    uint16_t pad;
+} Pcsx2GsNativeVertex;
+
+typedef struct Pcsx2GsNativeDraw
+{
+    uint32_t program; // 1: the scenery strip
+    uint32_t kick_pc;
+    uint32_t count;
+    uint32_t has_prim;
+    uint64_t prim;
+    const Pcsx2GsNativeVertex *vertices;
+} Pcsx2GsNativeDraw;
+
 #ifdef __cplusplus
 }
 #endif

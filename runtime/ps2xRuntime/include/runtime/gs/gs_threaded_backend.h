@@ -48,6 +48,8 @@ public:
     void RawGif(const uint8_t *data, uint32_t sizeBytes) override;
     void VSync(const GSVSyncRegs &regs) override;
     void GsReset() override;
+    void NativeDrawBegin(const NativeDraw &draw) override;
+    void NativeDrawEnd() override;
 
     bool ExportState(GSBackendState &out) override;
     bool ImportState(const GSBackendState &state) override;
@@ -72,6 +74,8 @@ private:
         RawGif,
         VSync,
         GsReset,
+        NativeDrawBegin, // payload: the side packet (runtime/ps2_native_draw.h)
+        NativeDrawEnd,
     };
 
     void Enqueue(Op op, const void *payload, uint32_t size);

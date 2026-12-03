@@ -1101,3 +1101,60 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID reserved)
     return TRUE;
 }
 #endif
+
+// ---- Rung 5: native draws (the tech deck's claude/rung5-map.md; build 1b: the hand-off, counted) ------------------------
+// The port sends each native draw just before the GIF packet it stands for and ends the pair after it (one GS thread).
+// Shadow (build 1): the GS draws the packet as always; each end of the pair flushes, so the packet's draw is submitted on
+// its own and earlier draws are done before a native draw looks at the targets (build 1c renders, 1d compares).
+namespace
+{
+    struct NativeDrawStats
+    {
+        uint64_t draws = 0, vertices = 0, unpaired = 0;
+        uint64_t byProgram[8] = {};
+    } g_nativeStats;
+    bool g_nativeOpen = false; // a native draw whose packet has not ended yet
+}
+
+PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
+{
+    if (!draw || !g_open || !g_gs_renderer)
+        return;
+    const HostFpuMode fpu;
+    if (g_nativeOpen)
+        ++g_nativeStats.unpaired;
+    g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
+    ++g_nativeStats.draws;
+    g_nativeStats.vertices += draw->count;
+    ++g_nativeStats.byProgram[draw->program & 7u];
+    g_nativeOpen = true;
+}
+
+PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
+{
+    if (!g_open || !g_gs_renderer)
+        return;
+    const HostFpuMode fpu;
+    if (!g_nativeOpen)
+        ++g_nativeStats.unpaired;
+    g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
+    g_nativeOpen = false;
+}
+
+PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
+{
+    char text[256];
+    const int n = std::snprintf(text, sizeof(text), "native draws %llu (vertices %llu; scenery %llu), unpaired %llu\n",
+                                static_cast<unsigned long long>(g_nativeStats.draws),
+                                static_cast<unsigned long long>(g_nativeStats.vertices),
+                                static_cast<unsigned long long>(g_nativeStats.byProgram[1]),
+                                static_cast<unsigned long long>(g_nativeStats.unpaired));
+    const uint32_t len = n > 0 ? static_cast<uint32_t>(n) : 0u;
+    if (dst && size)
+    {
+        const uint32_t k = len < size - 1u ? len : size - 1u;
+        std::memcpy(dst, text, k);
+        dst[k] = '\0';
+    }
+    return len;
+}

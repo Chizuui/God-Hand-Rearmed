@@ -88,6 +88,7 @@ set(KAMITE_HOST_SOURCES
     kamite/near_geometry.cpp
     kamite/render/character_skin.cpp
     kamite/render/clip_scenery.cpp
+    kamite/render/native_render.cpp
     kamite/render/scenery_strip.cpp
     kamite/render/vu1_programs.cpp
     kamite/native/native.cpp
