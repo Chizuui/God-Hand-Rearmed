@@ -3930,7 +3930,6 @@ void GSRendererHW::Draw()
 			// Keep it to small targets of 256 or lower.
 			if (scale_draw == -1 && src && (!src->m_from_target || (src->m_from_target && src->m_from_target->m_downscaled)) && ((static_cast<int>(m_cached_ctx.FRAME.FBW * 64) <= (PCRTCDisplays.GetResolution().x >> 1) &&
 				(GSVector4i(m_vt.m_min.p).xyxy() == GSVector4i(m_vt.m_min.t).xyxy()).alltrue() && (GSVector4i(m_vt.m_max.p).xyxy() == GSVector4i(m_vt.m_max.t).xyxy()).alltrue()) || possible_shuffle))
-				KM_PATH();
 			{
 				KM_PATH();
 				target_scale = src->m_from_target ? src->m_from_target->GetScale() : 1.0f;
@@ -4236,7 +4235,6 @@ void GSRendererHW::Draw()
 			// This is just for overlap detection, it doesn't matter which direction we do this in
 			if (GSLocalMemory::m_psm[FRAME_TEX0.PSM].bpp == 32 && src && src->m_from_target)
 			{
-				KM_PATH();
 				KM_PATH();
 				// Shuffling with a double width (Sonic Unleashed for example which does a wierd shuffle/not shuffle green backup/restore).
 				if (std::abs((lookup_rect.width() / 2) - src->m_from_target->m_unscaled_size.x) <= 8)
