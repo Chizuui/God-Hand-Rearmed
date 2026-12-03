@@ -10,6 +10,7 @@
 #include "ps2_runtime_macros.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 namespace kamite::native::cloth
@@ -18,9 +19,12 @@ namespace kamite::native::cloth
     // x - 0.0 or x * 1.0 to x, which the game thread's flush of denormals (DAZ) does not (shadow_test, Dec 1: Adjust_theta
     // of a denormal on the t1 == 0 path), and folds constants with its own rounding, not the game thread's chop. Every
     // operand of the cloth's float ops passes through it. GCC / clang (the sandbox, the Linux builds): an empty asm that
-    // owns the register (free); MSVC (no inline asm on x64): a volatile copy, the __m128 one as two volatile doublewords
-    // (MSVC's __m128 is a union: no volatile copy of it; K's build, Dec 1; K2, Dec 2: two halves, not four words).
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(KAMITE_OPAQUE_VOLATILE) // the sandbox: the MSVC path on GCC
+    // owns the register (free). MSVC (no inline asm on x64; the sweep's (3), Dec 3): an AND with an all-ones mask read at
+    // startup through a volatile, so no optimizer (LTCG included) knows it: the bits pass unchanged (bitwise: DAZ and
+    // NaNs untouched) and the operand is unknown, so nothing folds; one andps per operand. Until Dec 3 it was a volatile
+    // copy (a store and a load on each op's path); dev builds keep it as KAMITE_OPAQUE=volatile for the A/B (to be
+    // removed once read). The sandbox builds the MSVC path with GCC: -DKAMITE_OPAQUE_MASK.
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(KAMITE_OPAQUE_VOLATILE) && !defined(KAMITE_OPAQUE_MASK)
     KM_NATIVE_INLINE float opaque(float v)
     {
         __asm__ volatile("" : "+x"(v));
@@ -31,7 +35,7 @@ namespace kamite::native::cloth
         __asm__ volatile("" : "+x"(v));
         return v;
     }
-#else
+#elif defined(KAMITE_OPAQUE_VOLATILE) // the old MSVC path on GCC (the sandbox)
     KM_NATIVE_INLINE float opaque(float v)
     {
         volatile float t = v;
@@ -42,6 +46,42 @@ namespace kamite::native::cloth
         const __m128i i = _mm_castps_si128(v);
         volatile int64_t lo = _mm_cvtsi128_si64(i), hi = _mm_extract_epi64(i, 1);
         return _mm_castsi128_ps(_mm_set_epi64x(hi, lo));
+    }
+#else
+    inline __m128 opaqueMaskInit()
+    {
+        volatile uint32_t ones = 0xFFFFFFFFu;
+        return _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(ones)));
+    }
+    inline const __m128 g_opaqueMask = opaqueMaskInit();
+#if !defined(KAMITE_RELEASE)
+    inline const bool g_opaqueVolatile = [] {
+        const char *v = std::getenv("KAMITE_OPAQUE");
+        return v && std::strcmp(v, "volatile") == 0;
+    }();
+#endif
+    KM_NATIVE_INLINE float opaque(float v)
+    {
+#if !defined(KAMITE_RELEASE)
+        if (g_opaqueVolatile)
+        {
+            volatile float t = v;
+            return t;
+        }
+#endif
+        return _mm_cvtss_f32(_mm_and_ps(_mm_set_ss(v), g_opaqueMask));
+    }
+    KM_NATIVE_INLINE __m128 opaque(__m128 v)
+    {
+#if !defined(KAMITE_RELEASE)
+        if (g_opaqueVolatile)
+        {
+            const __m128i i = _mm_castps_si128(v);
+            volatile int64_t lo = _mm_cvtsi128_si64(i), hi = _mm_extract_epi64(i, 1);
+            return _mm_castsi128_ps(_mm_set_epi64x(hi, lo));
+        }
+#endif
+        return _mm_and_ps(v, g_opaqueMask);
     }
 #endif
     // The recompiled code's FPU / VU ops on operands the compiler can't see through

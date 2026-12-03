@@ -533,3 +533,11 @@ old bytes (an entry and one copy; the common sizes as fixed-size copies); a decl
 newest first, through the env's raw RAM (JournalEnv::rawAt: a rollback inside a logging env never logs); the log empties
 when the outermost layer closes; a full log declines the native. GridMem's where() takes Journal::span's fast plain-RAM
 path. K's A/B (Dec 3): the layers' share of the host thread 0.40% -> 0.19%; in play the log peaks at 5,645 entries.
+
+## The sweep (3): the cheaper MSVC opaque() (Dec 3)
+
+cloth_core.h opaque() on MSVC: an AND with g_opaqueMask (all ones, read at startup through a volatile: no optimizer,
+LTCG included, knows it) instead of a volatile copy; bitwise, so the bits (denormals, NaNs) pass unchanged and nothing
+folds. GCC / clang keep the empty asm. Sandbox: -DKAMITE_OPAQUE_MASK builds the MSVC path with GCC,
+-DKAMITE_OPAQUE_VOLATILE the old one. Dev builds: KAMITE_OPAQUE=volatile runs the old copy (the A/B; removed once read).
+
