@@ -39,6 +39,7 @@
 #include "kamite/log.h"
 #include "kamite/game_layout.h"
 #include "kamite/function_hooks.h"
+#include "kamite/test_mode.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h" // GPR_U32
 #include "runtime/gs/gs_pcsx2_backend.h"
@@ -556,6 +557,14 @@ namespace kamite
                 hitbox_overlay::noteScreenMatrix(reinterpret_cast<const float *>(rdram + camera)); // any camera: the last built wins
             if (camera != g_playerCamera.load(std::memory_order_relaxed))
                 return;
+            // Off in case replays until the native renderer is done (K, Dec 4: its wall-clock fades and cross-thread
+            // oval made every replay's picture differ; reimplemented natively once rendering is). The game's own wall
+            // hiding stays as See Through leaves it (keep_walls above), so the game's RAM and the GS's input don't change.
+            if (test_mode::replayFrame() != test_mode::kReplayIdle)
+            {
+                seeThroughOff();
+                return;
+            }
             const auto valid = [](uint32_t p) { return p >= 0x100000u && p < PS2_RDRAM_SIZE - 0x1000u; };
             if (!g_seeThrough.load(std::memory_order_relaxed) || !valid(camera) ||
                 steadyMs() - g_playerCameraMs.load(std::memory_order_relaxed) > 100)
