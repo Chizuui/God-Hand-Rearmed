@@ -1385,6 +1385,9 @@ void pcsx2gs::native::Compare()
 		const VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, src, dst};
 		vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 1, &mb, 0, nullptr, 0, nullptr);
 	};
+	// both draws and the layout transitions (which wait at the fragment stage only) done before the compute reads them
+	barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		VK_ACCESS_SHADER_READ_BIT);
 	// the draw's own counters (cur_over, cur_depth, cur_slot, cur_worst, cur_any) and its depth sample to zero
 	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
 		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -1505,30 +1508,23 @@ namespace
 		std::mutex m;
 		u32 frame = 0;           // VSyncs so far
 		bool dispatched = false; // this frame's picture went to the GPU
-		std::deque<u32> pending; // frames on the GPU, in order
-		std::vector<std::array<u32, 4>> rec; // per frame: frame, kind (0 not known yet), sum 1, sum 2
+		std::deque<std::pair<u32, u64>> pending; // frames on the GPU, in order, with their command buffer's fence
+		std::atomic<u64> completed{0};           // the device's completed fence counter, as the GS thread last saw it
+		std::vector<std::array<u32, 4>> rec;     // per frame: frame, kind (0 not known yet), sum 1, sum 2
 	};
 	PicLog g_pic;
 
-	// Takes the finished slots off the GPU, in frame order; wait: up to 3 s for each (the caller holds g_pic.m).
-	void PicCollect(bool wait)
+	// Takes the slots whose command buffer has completed (its fence: the host may read them only then) off the GPU, in
+	// frame order (the caller holds g_pic.m). A slot without its frame's stamp is a lost frame (kind 3).
+	void PicCollect(u64 completed)
 	{
-		while (!g_pic.pending.empty() && s.pic_map && s.dev)
+		while (!g_pic.pending.empty() && s.pic_map && s.dev && g_pic.pending.front().second <= completed)
 		{
-			const u32 f = g_pic.pending.front();
+			const u32 f = g_pic.pending.front().first;
 			const u32 slot = f % kPicSlots;
-			bool done = false;
-			for (int i = 0;; i++)
-			{
-				vmaInvalidateAllocation(s.dev->GetAllocator(), s.pic_alloc, slot * 16ull, 16);
-				done = s.pic_map[slot * 4] == f + 1;
-				if (done || !wait || i >= 300)
-					break;
-				std::this_thread::sleep_for(std::chrono::milliseconds(10));
-			}
-			if (!done)
-				return;
-			g_pic.rec[f] = {f, 2u, s.pic_map[slot * 4 + 1], s.pic_map[slot * 4 + 2]};
+			vmaInvalidateAllocation(s.dev->GetAllocator(), s.pic_alloc, slot * 16ull, 16);
+			g_pic.rec[f] = s.pic_map[slot * 4] == f + 1 ? std::array<u32, 4>{f, 2u, s.pic_map[slot * 4 + 1], s.pic_map[slot * 4 + 2]} :
+														  std::array<u32, 4>{f, 3u, 0u, 0u};
 			g_pic.pending.pop_front();
 		}
 	}
@@ -1544,10 +1540,13 @@ void pcsx2gs::native::Picture(GSTexture* current)
 	if (g_pic.dispatched || !EnsureDevice(dev) || !s.pic_map)
 		return;
 	const u32 f = g_pic.frame, slot = f % kPicSlots;
-	if (!g_pic.pending.empty() && g_pic.pending.front() + kPicSlots <= f)
+	if (!g_pic.pending.empty() && g_pic.pending.front().first + kPicSlots <= f)
 	{
-		PicCollect(true); // the slot's last frame (64 frames ago) is long submitted
-		if (!g_pic.pending.empty() && g_pic.pending.front() + kPicSlots <= f)
+		// the slot's last frame (64 frames ago): its command buffer was submitted long since; wait for it
+		if (g_pic.pending.front().second < dev->GetCurrentFenceCounter())
+			dev->WaitForFenceCounter(g_pic.pending.front().second);
+		PicCollect(dev->GetCompletedFenceCounter());
+		if (!g_pic.pending.empty() && g_pic.pending.front().first + kPicSlots <= f)
 			return; // never seen; the frame stays unknown (kind 0 ends the file there)
 	}
 	if (g_pic.rec.size() <= f)
@@ -1562,9 +1561,10 @@ void pcsx2gs::native::Picture(GSTexture* current)
 		const VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, src, dst};
 		vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 1, &mb, 0, nullptr, 0, nullptr);
 	};
-	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
-		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-		VK_ACCESS_TRANSFER_WRITE_BIT);
+	// everything before (the frame's own rendering, whose layout transition only waits at the fragment stage) done and
+	// visible before the hash reads it; the slot's last use done before it is cleared
+	barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT);
 	vkCmdFillBuffer(cmd, s.pic_buf, slot * 16ull, 16, 0);
 	barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -1584,7 +1584,7 @@ void pcsx2gs::native::Picture(GSTexture* current)
 	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
 	tex->SetUseFenceCounter(dev->GetCurrentFenceCounter());
 	dev->InvalidateCachedState();
-	g_pic.pending.push_back(f);
+	g_pic.pending.emplace_back(f, dev->GetCurrentFenceCounter());
 	g_pic.dispatched = true;
 }
 
@@ -1600,15 +1600,30 @@ void pcsx2gs::native::PictureVSync()
 		g_pic.rec[f] = {f, 1u, 0u, 0u}; // no picture this frame (Merge had nothing to show)
 	g_pic.dispatched = false;
 	g_pic.frame = f + 1;
-	PicCollect(false);
+	if (s.dev && g_gs_device->GetRenderAPI() == RenderAPI::Vulkan)
+	{
+		const u64 completed = s.dev->GetCompletedFenceCounter();
+		g_pic.completed.store(completed, std::memory_order_relaxed);
+		PicCollect(completed);
+	}
 }
 
 u32 pcsx2gs::native::Pictures(const char* base)
 {
 	if (!base || !*base)
 		return 0;
+	// the last frames: up to 3 s for the GS thread to see their command buffers complete
+	for (int i = 0; i < 300; i++)
+	{
+		{
+			std::lock_guard<std::mutex> lock(g_pic.m);
+			PicCollect(g_pic.completed.load(std::memory_order_relaxed));
+			if (g_pic.pending.empty())
+				break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
 	std::lock_guard<std::mutex> lock(g_pic.m);
-	PicCollect(true);
 	std::FILE* file = std::fopen((std::string(base) + ".pic.bin").c_str(), "wb");
 	if (!file)
 		return 0;
@@ -1848,7 +1863,7 @@ void pcsx2gs::native::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 	{
 		// the pictures still on the GPU (idle now: all done), then the slots go
 		std::lock_guard<std::mutex> lock(g_pic.m);
-		PicCollect(false);
+		PicCollect(~0ull); // the GPU is idle: every slot is done
 		g_pic.pending.clear();
 		if (s.pic_buf != VK_NULL_HANDLE)
 			vmaDestroyBuffer(dev->GetAllocator(), s.pic_buf, s.pic_alloc);
