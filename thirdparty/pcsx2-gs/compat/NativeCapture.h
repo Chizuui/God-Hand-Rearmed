@@ -206,5 +206,21 @@ namespace pcsx2gs::native
 		static void InvalZb(GSRendererHW& r, u32 zm);
 
 		static void Own(GSRendererHW& r); // the pair's end: the native derivation and its comparison (shadow)
+
+		// The live grill's census (Q9, shadow): the renderer's bytes at Draw's entry and exit, compared at the pair's end
+		// for a draw the native side derived whole (what Draw leaves behind that a live native draw must leave too).
+		static void CensusBegin(GSRendererHW& r);
+		static void CensusEnd(GSRendererHW& r);
+	};
+
+	// GSRendererHW::Draw's first line: CensusBegin / CensusEnd around every way out of Draw (shadow pairs only).
+	struct CensusGuard
+	{
+		GSRendererHW& r;
+		bool on;
+		explicit CensusGuard(GSRendererHW& renderer);
+		~CensusGuard();
+		CensusGuard(const CensusGuard&) = delete;
+		CensusGuard& operator=(const CensusGuard&) = delete;
 	};
 }

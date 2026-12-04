@@ -15,7 +15,10 @@ a build is accepted; without it the previous build's .prev files and fingerprint
               how many jobs differ from which test frame on; "-" while the reference has none (promote a batch that
               wrote gs.bin first). Live, chain.bin hashes the chain with the listed packets' bytes put back, so both
               chain and gs must stay "=".
-  runs        this build's run 1 = run 2 (ram, csv, chain, gs); only with RUNS=2
+  pic         the picture digest (pic.bin, rung 5's live grill: each frame's output, written by replays that send native
+              draws), by the same rule over the frames both runs have: "=" or how many frames differ from which on;
+              "+N" / "-N": frames one side has and the other hasn't; "-" when either side has none
+  runs        this build's run 1 = run 2 (ram, csv, chain, gs, pic); only with RUNS=2
   settings    (one block under the header) every GHR.ini setting whose value differs from the reference batch's
               (<case>.<rate>.settings.txt, cases/ref/ref-settings.txt): render settings are no case setting (Nov 28)
   snap        snap_compare.py's verdict against the previous build (fingerprints.txt), when it ran
@@ -36,8 +39,8 @@ CASES = "cases"
 REF = os.path.join(CASES, "ref")
 
 
-MAGIC = {"chain": b"GHRCHN1\0", "gs": b"GHRGSD1\0"}
-UNIT = {"chain": "chains", "gs": "jobs"}
+MAGIC = {"chain": b"GHRCHN1\0", "gs": b"GHRGSD1\0", "pic": b"GHRPIC1\0"}
+UNIT = {"chain": "chains", "gs": "jobs", "pic": "frames"}
 
 
 def chain_records(path, kind="chain"):
@@ -64,6 +67,22 @@ def chain_verdict(cur, cur1, ref, ref1, kind="chain"):
     if not diff:
         return f"{kind} ="
     return f"{kind} != {len(diff)} from frame {diff[0]} to {diff[-1]}"
+
+
+def pic_verdict(cur, cur1, ref, ref1):
+    """pic.bin (frame, kind, sum 1, sum 2) over the frames both sides have; a frame counts only where run 1 = run 2 in
+    both builds (as chain_verdict)."""
+    a, b = chain_records(ref, "pic"), chain_records(cur, "pic")
+    if a is None or b is None:
+        return "pic -"
+    a1, b1 = chain_records(ref1, "pic") or a, chain_records(cur1, "pic") or b
+    n = min(len(a), len(b))
+    diff = [b[i][0] for i in range(n) if a[i] != b[i]
+            and (i >= len(a1) or a1[i] == a[i]) and (i >= len(b1) or b1[i] == b[i])]
+    extra = f" ({len(b) - len(a):+d} frames)" if len(a) != len(b) else ""
+    if not diff:
+        return f"pic ={extra}"
+    return f"pic != {len(diff)} from frame {diff[0]} to {diff[-1]}{extra}"
 
 
 def drawlist_totals(paths):
@@ -226,7 +245,7 @@ def main():
         kept = {"ref-fingerprints.txt"}
         for case in cases:
             for rate in ("30", "60"):
-                for suffix in ("chain.bin", "chain.run1.bin", "gs.bin", "gs.run1.bin"):
+                for suffix in ("chain.bin", "chain.run1.bin", "gs.bin", "gs.run1.bin", "pic.bin", "pic.run1.bin"):
                     p = os.path.join(CASES, f"{case}.{rate}.{suffix}")
                     if os.path.exists(p):
                         shutil.copy2(p, REF)
@@ -301,8 +320,14 @@ def main():
                                          "gs"))
             else:
                 out.append(chain_verdict(base + ".gs.bin", base + ".gs.run1.bin", base + ".gs.prev.bin", "", "gs"))
+            if os.path.exists(base + ".pic.bin"):
+                if os.path.exists(os.path.join(REF, f"{case}.{rate}.pic.bin")):
+                    rbase = os.path.join(REF, f"{case}.{rate}")
+                    out.append(pic_verdict(base + ".pic.bin", base + ".pic.run1.bin", rbase + ".pic.bin", rbase + ".pic.run1.bin"))
+                else:
+                    out.append(pic_verdict(base + ".pic.bin", base + ".pic.run1.bin", base + ".pic.prev.bin", ""))
             if run1 and cur and run1 is not cur:
-                fields = [f for f in ("ram.bin", "csv", "chain.bin", "gs.bin") if f"{rate}.{f}" in run1]
+                fields = [f for f in ("ram.bin", "csv", "chain.bin", "gs.bin", "pic.bin") if f"{rate}.{f}" in run1]
                 same = [f for f in fields if run1.get(f"{rate}.{f}") == cur.get(f"{rate}.{f}")]
                 out.append("runs " + ("=" if len(same) == len(fields) else "differ: " + ",".join(
                     f for f in fields if f not in same)))
@@ -310,7 +335,7 @@ def main():
             if v:
                 out.append("snap " + ("=" if v.startswith("same") else v.split("(")[0].replace("DIFFERS from the previous build in ", "!= ").strip()))
             line = "  ".join(out)
-            if any(o.startswith(("ram !=", "csv !=", "chain !=", "gs !=")) for o in out):
+            if any(o.startswith(("ram !=", "csv !=", "chain !=", "gs !=", "pic !=")) for o in out):
                 moved += 1
             print(f"{case[:48]:48} {rate}  {line}")
     print()

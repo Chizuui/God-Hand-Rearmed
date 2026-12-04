@@ -16,6 +16,7 @@
 #include "GS/Renderers/HW/GSRendererHW.h"
 #include "GS/Renderers/HW/GSTextureCache.h"
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cfloat>
@@ -24,11 +25,13 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace pcsx2gs
 {
 	extern std::atomic<int> g_crunchy; // compat/Bridge.cpp: Texture Filtering's crunchy modes
+	extern bool g_nativePairOpen;      // compat/Bridge.cpp: a native draw's packet is on its way (GS thread)
 }
 
 namespace
@@ -1022,9 +1025,9 @@ namespace
 
 	// ---- the comparison ----
 
-	enum Group : u8 { G_PATH, G_TRACE, G_EARLY, G_MAIN, G_ALPHA2, G_SIZE, G_DS, G_RT, G_TARGETS, G_CONF, G_AFTER, G_COUNT };
+	enum Group : u8 { G_PATH, G_TRACE, G_EARLY, G_MAIN, G_ALPHA2, G_SIZE, G_DS, G_RT, G_TARGETS, G_CONF, G_AFTER, G_STATE, G_COUNT };
 	const char* const kGroupNames[G_COUNT] = {"path", "trace", "early", "source inputs", "alpha 2", "size / scale",
-		"depth lookup", "colour lookup", "target updates", "draw config", "after the draw"};
+		"depth lookup", "colour lookup", "target updates", "draw config", "after the draw", "renderer after Draw"};
 
 	struct Stats
 	{
@@ -2083,6 +2086,117 @@ namespace
 	}
 }
 
+// ---- the live grill's census and the renderer after Draw (Q5 (a), Q9; shadow) ----
+// GSRendererHW's bytes at Draw's entry and at every way out of it; for a pair the native side derives whole, every byte
+// Draw changed is counted (render.txt: by member, "the census"), and what a live native draw has to leave behind is
+// compared with what the GS's Draw left ("renderer after Draw").
+namespace
+{
+	struct Member
+	{
+		const char* name;
+		size_t off, size;
+	};
+	std::vector<Member> g_members; // GSRendererHW's data members, by offset (CensusNames)
+	std::vector<u8> g_census_before, g_census_after;
+	u64 g_census_pair = 0;              // the pair the two images belong to (0: none)
+	std::vector<u64> g_census_changed;  // per byte: derived-whole pairs whose Draw changed it
+	u64 g_census_pairs = 0;
+	std::vector<u8> g_pd_before;        // Precise Depth's state at the GS Draw's entry (the learning check)
+
+	std::string CensusLabel(size_t off)
+	{
+		const Member* in = nullptr;
+		const Member* prev = nullptr;
+		for (const Member& m : g_members)
+		{
+			if (m.off <= off && off < m.off + m.size && (!in || m.size < in->size))
+				in = &m;
+			if (m.off <= off && (!prev || m.off >= prev->off))
+				prev = &m;
+		}
+		if (in)
+			return in->name;
+		return prev ? std::string("after ") + prev->name : std::string("(the object's head)");
+	}
+}
+
+const std::vector<u8>& pcsx2gs::native::PreciseDepthBefore()
+{
+	return g_pd_before;
+}
+
+pcsx2gs::native::CensusGuard::CensusGuard(GSRendererHW& renderer)
+	: r(renderer)
+	, on(pcsx2gs::g_nativePairOpen)
+{
+	if (on)
+		HW::CensusBegin(r);
+}
+
+pcsx2gs::native::CensusGuard::~CensusGuard()
+{
+	if (on)
+		HW::CensusEnd(r);
+}
+
+void pcsx2gs::native::HW::CensusBegin(GSRendererHW& r)
+{
+	if (g_members.empty())
+	{
+		const char* const base = reinterpret_cast<const char*>(&r);
+#define KM_MEMBER(m) g_members.push_back({#m, static_cast<size_t>(reinterpret_cast<const char*>(&r.m) - base), sizeof(r.m)})
+		// GSState
+		KM_MEMBER(m_fpGIFPackedRegHandlers); KM_MEMBER(m_fpGIFPackedRegHandlerXYZ); KM_MEMBER(m_fpGIFRegHandlers);
+		KM_MEMBER(m_fpGIFRegHandlerXYZ); KM_MEMBER(m_fpGIFPackedRegHandlersC); KM_MEMBER(m_fpGIFPackedRegHandlerSTQRGBAXYZF2);
+		KM_MEMBER(m_fpGIFPackedRegHandlerSTQRGBAXYZ2); KM_MEMBER(m_tr); KM_MEMBER(m_v); KM_MEMBER(m_q); KM_MEMBER(m_xyof);
+		KM_MEMBER(m_used_buffers_idx); KM_MEMBER(m_current_buffer_idx); KM_MEMBER(m_recent_buffer_switch);
+		KM_MEMBER(m_max_vertex_count); KM_MEMBER(m_vertex_buffers); KM_MEMBER(m_vertex); KM_MEMBER(m_index_buffers);
+		KM_MEMBER(m_index); KM_MEMBER(m_draw_vertex); KM_MEMBER(m_draw_index); KM_MEMBER(m_env_buffers); KM_MEMBER(m_vt);
+		KM_MEMBER(m_path); KM_MEMBER(PRIM); KM_MEMBER(m_regs); KM_MEMBER(m_mem); KM_MEMBER(m_env); KM_MEMBER(m_prev_env);
+		KM_MEMBER(m_temp_env); KM_MEMBER(m_draw_env); KM_MEMBER(m_context); KM_MEMBER(temp_draw_rect); KM_MEMBER(m_dump);
+		KM_MEMBER(m_scissor_invalid); KM_MEMBER(m_quad_check_valid); KM_MEMBER(m_quad_check_valid_shuffle);
+		KM_MEMBER(m_are_quads); KM_MEMBER(m_are_quads_shuffle); KM_MEMBER(m_nativeres); KM_MEMBER(m_mipmap);
+		KM_MEMBER(m_texflush_flag); KM_MEMBER(m_isPackedUV_HackFlag); KM_MEMBER(m_channel_shuffle); KM_MEMBER(m_km_draw_class);
+		KM_MEMBER(m_km_flush_indices); KM_MEMBER(m_using_temp_z); KM_MEMBER(m_temp_z_full_copy); KM_MEMBER(m_in_target_draw);
+		KM_MEMBER(m_channel_shuffle_finish); KM_MEMBER(m_target_offset); KM_MEMBER(m_scanmask_used); KM_MEMBER(m_dirty_gs_regs);
+		KM_MEMBER(m_backed_up_ctx); KM_MEMBER(m_draw_transfers); KM_MEMBER(m_primitive_covers_without_gaps); KM_MEMBER(m_r);
+		KM_MEMBER(m_r_no_scissor); KM_MEMBER(m_perfmon_frame); KM_MEMBER(m_perfmon_draw); KM_MEMBER(m_state_flush_reason);
+		KM_MEMBER(m_prim_overlap); KM_MEMBER(m_drawlist); KM_MEMBER(m_drawlist_bbox); KM_MEMBER(PCRTCDisplays);
+		// GSRenderer
+		KM_MEMBER(m_shader_time_start); KM_MEMBER(m_snapshot); KM_MEMBER(m_dump_frames); KM_MEMBER(m_skipped_duplicate_frames);
+		KM_MEMBER(m_saving_metrics); KM_MEMBER(m_last_draw_n); KM_MEMBER(m_last_transfer_n); KM_MEMBER(m_real_size);
+		// GSRendererHW
+		KM_MEMBER(m_km_depth_outcome); KM_MEMBER(m_km_order_first); KM_MEMBER(m_km_ate_alpha_min); KM_MEMBER(m_km_ate_alpha_max);
+		KM_MEMBER(m_km_ate2_valid); KM_MEMBER(m_km_ate2_alpha_min); KM_MEMBER(m_km_ate2_alpha_max); KM_MEMBER(m_km_ate_seen);
+		KM_MEMBER(m_km_skip_no_output); KM_MEMBER(m_km_skip_empty_rect); KM_MEMBER(m_km_draw_line); KM_MEMBER(m_km_cap);
+		KM_MEMBER(m_km_path); KM_MEMBER(m_km_path_n); KM_MEMBER(m_gsc); KM_MEMBER(m_oi); KM_MEMBER(m_mv); KM_MEMBER(m_skip);
+		KM_MEMBER(m_skip_offset); KM_MEMBER(m_process_texture); KM_MEMBER(m_downscale_source); KM_MEMBER(m_texture_shuffle);
+		KM_MEMBER(m_split_texture_shuffle_pages); KM_MEMBER(m_split_texture_shuffle_pages_high);
+		KM_MEMBER(m_split_texture_shuffle_start_FBP); KM_MEMBER(m_split_texture_shuffle_start_TBP);
+		KM_MEMBER(m_split_texture_shuffle_fbw); KM_MEMBER(m_last_channel_shuffle_fbmsk); KM_MEMBER(m_last_channel_shuffle_fbp);
+		KM_MEMBER(m_last_channel_shuffle_tbp); KM_MEMBER(m_last_channel_shuffle_end_block); KM_MEMBER(m_channel_shuffle_width);
+		KM_MEMBER(m_channel_shuffle_src_valid); KM_MEMBER(m_full_screen_shuffle); KM_MEMBER(m_last_rt);
+		KM_MEMBER(m_split_clear_start); KM_MEMBER(m_split_clear_start_Z); KM_MEMBER(m_split_clear_pages);
+		KM_MEMBER(m_split_clear_color); KM_MEMBER(m_userhacks_tcoffset); KM_MEMBER(m_userhacks_tcoffset_x);
+		KM_MEMBER(m_userhacks_tcoffset_y); KM_MEMBER(m_lod); KM_MEMBER(m_optimized_blend); KM_MEMBER(m_conf);
+		KM_MEMBER(m_cached_ctx); KM_MEMBER(m_sw_vertex_buffer); KM_MEMBER(m_sw_texture); KM_MEMBER(m_sw_rasterizer);
+#undef KM_MEMBER
+		std::sort(g_members.begin(), g_members.end(), [](const Member& a, const Member& b) { return a.off < b.off; });
+	}
+	const u8* const bytes = reinterpret_cast<const u8*>(&r);
+	g_census_before.assign(bytes, bytes + sizeof(GSRendererHW));
+	g_census_pair = 0;
+	PreciseDepthStateSave(g_pd_before);
+}
+
+void pcsx2gs::native::HW::CensusEnd(GSRendererHW& r)
+{
+	const u8* const bytes = reinterpret_cast<const u8*>(&r);
+	g_census_after.assign(bytes, bytes + sizeof(GSRendererHW));
+	g_census_pair = g_pair;
+}
+
 void pcsx2gs::native::HW::Own(GSRendererHW& r)
 {
 	const Capture& c = r.m_km_cap;
@@ -2117,7 +2231,75 @@ void pcsx2gs::native::HW::Own(GSRendererHW& r)
 	const Decline why = Derive(d, n);
 	++g_st.declined[why];
 	Compare(c, n, why, rs);
+	if (why == X_NONE && g_census_pair == g_pair && g_census_before.size() == g_census_after.size())
+	{
+		// the census: every byte Draw changed
+		if (g_census_changed.size() != g_census_after.size())
+			g_census_changed.assign(g_census_after.size(), 0);
+		for (size_t i = 0; i < g_census_after.size(); i++)
+			if (g_census_before[i] != g_census_after[i])
+				++g_census_changed[i];
+		++g_census_pairs;
+		// what a live native draw leaves behind (the inventory, rung5-map.md "Live grilled" Q9) against what the GS's
+		// Draw left (its image at Draw's exit)
+		const Cached& cc = d.cc;
+		Cmp k{g_pair};
+		const char* const base = reinterpret_cast<const char*>(&r);
+		const auto off = [base](const void* m) { return static_cast<size_t>(reinterpret_cast<const char*>(m) - base); };
+		const auto after = [&](const void* m) { return g_census_after.data() + off(m); };
+		const auto before = [&](const void* m) { return g_census_before.data() + off(m); };
+		// a value Draw sets (the predicted one) / one it leaves as it was
+#define KM_EXPECT(m, value) do { const auto v_ = static_cast<std::remove_cv_t<std::remove_reference_t<decltype(r.m)>>>(value); \
+			k.Field(G_STATE, #m, after(&r.m), &v_, sizeof(v_)); } while (0)
+#define KM_SAME(m) k.Field(G_STATE, #m, after(&r.m), before(&r.m), sizeof(r.m))
+		// Draw's start for a draw that is no channel shuffle (GSRendererHW.cpp 3071-3081)
+		KM_EXPECT(m_last_channel_shuffle_fbp, 0xffffu);
+		KM_EXPECT(m_last_channel_shuffle_tbp, 0xffffu);
+		KM_EXPECT(m_last_channel_shuffle_end_block, 0xffffu);
+		KM_SAME(m_last_channel_shuffle_fbmsk);
+		KM_EXPECT(m_last_rt, nullptr);
+		KM_EXPECT(m_channel_shuffle_width, 0u);
+		KM_EXPECT(m_full_screen_shuffle, false);
+		KM_EXPECT(m_channel_shuffle_finish, false);
+		KM_EXPECT(m_channel_shuffle_src_valid, GSVector4i::zero());
+		KM_EXPECT(m_channel_shuffle, false);
+		// DetectTextureShuffle: none (field by field: the struct's padding says nothing)
+		KM_EXPECT(m_texture_shuffle.type, GSRendererHW::TextureShuffleType::None);
+		KM_EXPECT(m_texture_shuffle.channels, GSRendererHW::TextureShuffleChannels_None);
+		KM_EXPECT(m_texture_shuffle.real_16_bit_source, false);
+		// the main path
+		KM_EXPECT(m_process_texture, n.process_texture);
+		KM_EXPECT(m_downscale_source, false);
+		KM_EXPECT(m_in_target_draw, false);
+		KM_EXPECT(m_target_offset, 0u);
+		KM_EXPECT(m_using_temp_z, false);
+		KM_SAME(m_temp_z_full_copy);
+		KM_EXPECT(m_primitive_covers_without_gaps, static_cast<GSState::NoGapsType>(n.covers));
+		KM_EXPECT(m_r, n.r_clamped);
+		KM_EXPECT(m_r_no_scissor, n.r_ns);
+		KM_EXPECT(m_lod, GSVector2i(0, 0));
+		KM_EXPECT(m_cached_ctx.TEX0.U64, cc.TEX0.U64);
+		KM_EXPECT(m_cached_ctx.TEXA.U64, cc.TEXA.U64);
+		KM_EXPECT(m_cached_ctx.CLAMP.U64, cc.CLAMP.U64);
+		KM_EXPECT(m_cached_ctx.TEST.U64, cc.TEST.U64);
+		KM_EXPECT(m_cached_ctx.FRAME.U64, cc.FRAME.U64);
+		KM_EXPECT(m_cached_ctx.ZBUF.U64, cc.ZBUF.U64);
+		KM_SAME(m_skip);
+		KM_SAME(m_skip_offset);
+		KM_SAME(m_split_clear_pages);
+		KM_SAME(m_split_texture_shuffle_pages);
+		// CleanupDraw(false): the context's scissor and offsets as Draw found them (the drawing context is m_prev_env's)
+		KM_SAME(m_prev_env);
+		KM_SAME(m_env);
+#undef KM_EXPECT
+#undef KM_SAME
+		++g_st.compared[G_STATE];
+		if (k.group_diff[G_STATE])
+			++g_st.differ[G_STATE];
+	}
 }
+
+
 
 std::string pcsx2gs::native::Report1e()
 {
@@ -2142,5 +2324,44 @@ std::string pcsx2gs::native::Report1e()
 	text += "\n";
 	for (const std::string& e : g_st.evidence)
 		text += e;
+	// the census (rung5-map.md "Live grilled" Q9): GSRendererHW's bytes Draw changed on the derived-whole pairs, by member
+	std::snprintf(line, sizeof(line), "census (what Draw leaves behind): %llu derived-whole pairs; changed (member: bytes, pairs):\n",
+		static_cast<unsigned long long>(g_census_pairs));
+	text += line;
+	for (size_t i = 0; i < g_census_changed.size();)
+	{
+		if (!g_census_changed[i])
+		{
+			i++;
+			continue;
+		}
+		const std::string label = CensusLabel(i);
+		size_t j = i;
+		u64 most = 0;
+		while (j < g_census_changed.size() && (g_census_changed[j] == 0 || CensusLabel(j) == label))
+		{
+			most = std::max(most, g_census_changed[j]);
+			// stop at the member's end or a run of unchanged bytes past it
+			if (g_census_changed[j] == 0)
+			{
+				size_t k = j;
+				while (k < g_census_changed.size() && g_census_changed[k] == 0)
+					k++;
+				if (k >= g_census_changed.size() || CensusLabel(k) != label)
+					break;
+				j = k;
+				continue;
+			}
+			j++;
+		}
+		size_t first = i;
+		for (const Member& m : g_members)
+			if (m.off <= i && i < m.off + m.size && label == m.name)
+				first = m.off;
+		std::snprintf(line, sizeof(line), "  %s (+%zu..%zu): %llu\n", label.c_str(), i - first, j - first,
+			static_cast<unsigned long long>(most));
+		text += line;
+		i = j;
+	}
 	return text;
 }

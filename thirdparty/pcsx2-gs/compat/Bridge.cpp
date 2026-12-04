@@ -871,6 +871,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_display(void *display)
 //   crunchy=0/1/2, fxaa=0/1, trilinear=-1/2, anisotropy=0..16, brightness_percent=50..150, vsync=0/1/2
 //                      the GRAPHICS options (claude/graphics-options.md); all but crunchy at the next Vsync
 //   precise_depth=0/1  depth from Q for perspective-textured draws (1, the default; GSRendererHW::ApplyPreciseDepth)
+//   native_picture=0/1 rung 5's picture digest (dev replays; compat/NativeRenderVK.cpp Picture): each frame's output
+//                      hashed, written by pcsx2gs_native_pictures
 //   perspective_shading=0/1  vertex colour interpolated with perspective (1, the default;
 //                      GSRendererHW::ApplyPerspectiveShading)
 //   see_through=0 | "cx cy rx ry start ramp strength soft ex ey ez mid m00 m01 .. m33"   the see-through oval round
@@ -889,6 +891,7 @@ namespace pcsx2gs
         return !((dof && *dof == '0') || (skip && *skip == '1'));
     }()};
     std::atomic<uint32_t> g_frame{0}; // fields presented (Vsync), for GSRendererHW::ApplyPreciseDepth's per-frame lines
+    std::atomic<bool> g_nativePicture{false}; // rung 5's picture digest (native_picture=1)
     // Precise depth (GSRendererHW::ApplyPreciseDepth): PS2X_PCSX2_PRECISE_DEPTH=0 turns it off.
     std::atomic<bool> g_preciseDepth{[]
     {
@@ -1022,6 +1025,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::g_drawDof.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "precise_depth") == 0)
         pcsx2gs::g_preciseDepth.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "native_picture") == 0)
+        pcsx2gs::g_nativePicture.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "perspective_shading") == 0)
         pcsx2gs::g_perspectiveShading.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "draw_dump") == 0 && *value && pcsx2gs::g_drawDumpState.load(std::memory_order_relaxed) == 0)
@@ -1310,6 +1315,12 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
 PCSX2GS_EXPORT uint32_t pcsx2gs_native_evidence(const char *base)
 {
     return pcsx2gs::native::Evidence(base);
+}
+
+// The live grill's picture digest: <base>.pic.bin (compat/NativeRenderVK.cpp Pictures); the frames written.
+PCSX2GS_EXPORT uint32_t pcsx2gs_native_pictures(const char *base)
+{
+    return pcsx2gs::native::Pictures(base);
 }
 
 PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)

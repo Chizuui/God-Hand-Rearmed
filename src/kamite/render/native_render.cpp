@@ -38,6 +38,10 @@ namespace kamite::render::native_render
         {
             g_reportBase = outputBase;
             g_reportPath = g_reportBase + ".render.txt";
+            // The live grill's picture digest (rung5-map.md "Live grilled" Q5 (c)): every frame's output hashed in a
+            // replay that sends native draws, written as <case>.<rate>.pic.bin (end())
+            if (g_shadow && GSPcsx2Backend::Requested())
+                GSPcsx2Backend::SetOption("native_picture", "1");
         }
     }
 
@@ -59,6 +63,8 @@ namespace kamite::render::native_render
         // build 1d: the first native draws that differ from the GS's, as <case>.<rate>.render.<k>.{gs,native,diff}.png
         if (const uint32_t pngs = gsPcsx2NativeEvidence(g_reportBase.c_str()); pngs != 0u)
             std::fprintf(file, "evidence PNGs: %u (%s.render.<k>.gs / native / diff.png)\n", pngs, g_reportBase.c_str());
+        std::fprintf(file, "picture digest: %u frames (%s.pic.bin)\n", gsPcsx2NativePictures(g_reportBase.c_str()),
+                     g_reportBase.c_str());
         std::fclose(file);
     }
 #endif

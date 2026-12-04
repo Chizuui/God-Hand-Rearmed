@@ -66,6 +66,14 @@ namespace pcsx2gs::native
 	u32 Evidence(const char* base);             // the first differing draws as PNGs: <base>.render.<k>.{gs,native,diff}.png
 	void ReleaseDevice(GSDeviceVK* dev, bool gpu_idle); // GSDeviceVK::Destroy: before (false) and after (true) the GPU is idle
 
+	// The picture digest (the live grill's Q5 (c); dev replays, pcsx2gs_set_option("native_picture", "1")).
+	void Picture(GSTexture* current);           // GSRenderer::Merge, before Shade Boost / FXAA: hash this frame's output
+	void PictureVSync();                         // GSRenderer::VSync, after Merge: the frame ends
+	u32 Pictures(const char* base);              // <base>.pic.bin; the frames written
+
+	// The live grill's learning check (Q5 (a)): Precise Depth's state as the GS's Draw of the pair found it (shadow).
+	const std::vector<u8>& PreciseDepthBefore();
+
 	// Build 1e (compat/NativeRender.cpp, compat/NativeCapture.h): the native draw's own derivation.
 	void Begin1e();                             // Begin: a new pair
 	std::string Report1e();                     // render.txt's "own lookups (1e)" lines

@@ -2920,6 +2920,7 @@ void GSRendererHW::RoundSpriteOffset()
 
 void GSRendererHW::Draw()
 {
+	pcsx2gs::native::CensusGuard km_census(*this); // pcsx2gs (Kamite): the live grill's census (shadow pairs; NativeCapture.h)
 	m_km_path_n = 0;
 	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 	m_km_ate_seen = false;
@@ -6425,6 +6426,44 @@ void ApplyPreciseDepthPlan(const PreciseDepthPlan& plan, GSVertex* verts, u32 n,
 			return;
 		}
 	}
+}
+
+void PreciseDepthStateSave(std::vector<u8>& out)
+{
+	out.resize(sizeof(s_depth_lines) + sizeof(s_depth_frame) + sizeof(s_order_tris));
+	u8* p = out.data();
+	std::memcpy(p, s_depth_lines, sizeof(s_depth_lines));
+	std::memcpy(p + sizeof(s_depth_lines), &s_depth_frame, sizeof(s_depth_frame));
+	std::memcpy(p + sizeof(s_depth_lines) + sizeof(s_depth_frame), &s_order_tris, sizeof(s_order_tris));
+}
+
+void PreciseDepthStateLoad(const std::vector<u8>& in)
+{
+	if (in.size() != sizeof(s_depth_lines) + sizeof(s_depth_frame) + sizeof(s_order_tris))
+		return;
+	const u8* p = in.data();
+	std::memcpy(s_depth_lines, p, sizeof(s_depth_lines));
+	std::memcpy(&s_depth_frame, p + sizeof(s_depth_lines), sizeof(s_depth_frame));
+	std::memcpy(&s_order_tris, p + sizeof(s_depth_lines) + sizeof(s_depth_frame), sizeof(s_order_tris));
+}
+
+bool PreciseDepthStateEqual(const std::vector<u8>& a, const std::vector<u8>& b)
+{
+	constexpr size_t size = sizeof(s_depth_lines) + sizeof(s_depth_frame) + sizeof(s_order_tris);
+	if (a.size() != size || b.size() != size)
+		return false;
+	DepthLine la[4], lb[4];
+	std::memcpy(la, a.data(), sizeof(la));
+	std::memcpy(lb, b.data(), sizeof(lb));
+	for (int i = 0; i < 4; i++) // field by field (the struct's padding says nothing)
+	{
+		const DepthLine &x = la[i], &y = lb[i];
+		if (std::memcmp(&x.a, &y.a, 8) || std::memcmp(&x.b, &y.b, 8) || x.valid != y.valid || std::memcmp(&x.n, &y.n, 8) ||
+			std::memcmp(&x.sq, &y.sq, 8) || std::memcmp(&x.sz, &y.sz, 8) || std::memcmp(&x.sqq, &y.sqq, 8) ||
+			std::memcmp(&x.sqz, &y.sqz, 8) || x.idle != y.idle)
+			return false;
+	}
+	return std::memcmp(a.data() + sizeof(la), b.data() + sizeof(lb), size - sizeof(la)) == 0;
 }
 
 void GSRendererHW::ApplyPreciseDepth()

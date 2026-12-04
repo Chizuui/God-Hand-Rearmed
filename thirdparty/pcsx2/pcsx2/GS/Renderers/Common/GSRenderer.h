@@ -9,6 +9,8 @@
 
 class GSRenderer : public GSState
 {
+	friend struct pcsx2gs::native::HW; // pcsx2gs (Kamite): rung 5's census names every member (compat/NativeRender.cpp)
+
 private:
 	bool Merge(int field);
 	bool BeginPresentFrame(bool frame_skip);

@@ -65,6 +65,11 @@ struct PreciseDepthPlan
 PreciseDepthPlan PlanPreciseDepth(const PreciseDepthInput& in);
 void ApplyPreciseDepthPlan(const PreciseDepthPlan& plan, GSVertex* verts, u32 n, const u16* indices, u32 nindices,
 	GSVertex* out_verts, u16* out_indices);
+// pcsx2gs (Kamite): rung 5's learning check (shadow): Precise Depth's per-frame state (its lines, the frame, the
+// order-tie count) saved, put back and compared field by field (GSRendererHW.cpp)
+void PreciseDepthStateSave(std::vector<u8>& out);
+void PreciseDepthStateLoad(const std::vector<u8>& in);
+bool PreciseDepthStateEqual(const std::vector<u8>& a, const std::vector<u8>& b);
 MULTI_ISA_DEF(void GSRendererHWPopulateFunctions(GSRendererHW& renderer);)
 
 class GSHwHack;

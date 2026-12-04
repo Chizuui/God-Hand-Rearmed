@@ -14,6 +14,7 @@
 #include "PerformanceMetrics.h"
 #include "pcsx2/Config.h"
 #include "VMManager.h"
+#include "NativeRender.h" // pcsx2gs (Kamite): rung 5's picture digest (compat/)
 
 #include "common/FileSystem.h"
 #include "common/Image.h"
@@ -247,6 +248,9 @@ bool GSRenderer::Merge(int field)
 
 		g_gs_device->Interlace(fs, field ^ field2, mode, offset);
 	}
+
+	// pcsx2gs (Kamite): rung 5's picture digest (dev replays): the frame's output before Shade Boost / FXAA
+	pcsx2gs::native::Picture(g_gs_device->GetCurrent());
 
 	if (GSConfig.ShadeBoost)
 		g_gs_device->ShadeBoost();
@@ -637,6 +641,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 	}
 
 	const bool blank_frame = !Merge(field);
+	pcsx2gs::native::PictureVSync(); // pcsx2gs (Kamite): rung 5's picture digest, the frame ends
 
 	m_last_draw_n = s_n;
 	m_last_transfer_n = s_transfer_n;

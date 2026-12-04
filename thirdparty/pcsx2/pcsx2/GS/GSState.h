@@ -15,9 +15,12 @@
 #include "GSAlignedClass.h"
 
 class GSDumpBase;
+namespace pcsx2gs::native { struct HW; } // pcsx2gs (Kamite): rung 5's friend (compat/NativeCapture.h)
 
 class GSState : public GSAlignedClass<32>
 {
+	friend struct pcsx2gs::native::HW; // pcsx2gs (Kamite): rung 5's census names every member (compat/NativeRender.cpp)
+
 public:
 	GSState();
 	virtual ~GSState();

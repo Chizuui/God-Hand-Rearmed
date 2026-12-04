@@ -19,7 +19,10 @@
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <deque>
+#include <mutex>
 #include <chrono>
 #include <thread>
 #include <cfloat>
@@ -33,6 +36,7 @@
 
 namespace pcsx2gs
 {
+	extern std::atomic<bool> g_nativePicture;       // compat/Bridge.cpp: pcsx2gs_set_option("native_picture")
 	extern std::atomic<bool> g_preciseDepth;        // compat/Bridge.cpp: pcsx2gs_set_option("precise_depth")
 	extern std::atomic<bool> g_perspectiveShading; // compat/Bridge.cpp: pcsx2gs_set_option("perspective_shading")
 	extern std::atomic<uint32_t> g_frame;           // compat/Bridge.cpp: Vsync
@@ -54,9 +58,11 @@ namespace
 	// The diff's results buffer (native_diff.glsl's Results): a header, the evidence slots' meta, their pixels.
 	constexpr u32 kSlots = 6, kSlotW = 1024, kSlotH = 1024, kSlotPixels = kSlotW * kSlotH;
 	constexpr u32 kMetaWords = 12;
-	constexpr u32 kHeaderWords = 16 + kSlots * kMetaWords;
+	constexpr u32 kMetaAt = 20; // the header's counters (native_diff.glsl's Results up to cur_any)
+	constexpr u32 kHeaderWords = kMetaAt + kSlots * kMetaWords;
 	constexpr VkDeviceSize kResultsBytes = (static_cast<VkDeviceSize>(kHeaderWords) + kSlots * 2ull * kSlotPixels) * 4ull;
 	constexpr u32 kTolerance = 2; // a channel more than 2/255 apart (K's grill, Dec 3: the starting value)
+	constexpr u32 kPicSlots = 64;  // the picture digest's ring (frames on the GPU at once, at most)
 
 	enum Decline : u32
 	{
@@ -98,10 +104,11 @@ namespace
 		C_PRECISE,
 		C_PERSP,
 		C_ZFLOOR,
+		C_LEARN, // the live grill's Q5 (a): the native draw's commit leaves Precise Depth's state as the GS's did
 		C_COUNT
 	};
 	const char* const kCheckNames[C_COUNT] = {"vertices / indices drawn", "kept vertices / triangles", "alpha test mode", "depth write", "blend on / off",
-		"Precise Depth outcome", "Perspective Shading", "zfloor / zclamp"};
+		"Precise Depth outcome", "Perspective Shading", "zfloor / zclamp", "Precise Depth learning"};
 
 	enum Blend : u32
 	{
@@ -176,7 +183,7 @@ namespace
 	{
 		u8 mode, blend, outcome, npass;
 		bool zwe, persp, iip, rt_cleared, ds_cleared;
-		u8 checks; // bit per Check that differed
+		u16 checks; // bit per Check that differed
 		u16 tris;
 		u8 gs_mode;       // GSHWDrawConfig::AlphaTestMode
 		u8 test_ate, test_atst, test_afail, test_aref;
@@ -219,6 +226,10 @@ namespace
 		VkPipelineLayout layout = VK_NULL_HANDLE, diff_layout = VK_NULL_HANDLE;
 		std::unordered_map<u32, VkPipeline> pipes;
 		VkPipeline diff[3] = {};
+		VkPipeline pic[2] = {}; // the picture digest: PIC_HASH, PIC_CLAIM
+		VkBuffer pic_buf = VK_NULL_HANDLE;
+		VmaAllocation pic_alloc = VK_NULL_HANDLE;
+		u32* pic_map = nullptr;
 		VkBuffer results = VK_NULL_HANDLE;
 		VmaAllocation results_alloc = VK_NULL_HANDLE;
 		u32* results_map = nullptr;
@@ -385,6 +396,12 @@ namespace
 				vkDestroyPipeline(vd, p, nullptr);
 			p = VK_NULL_HANDLE;
 		}
+		for (VkPipeline& p : s.pic)
+		{
+			if (p != VK_NULL_HANDLE)
+				vkDestroyPipeline(vd, p, nullptr);
+			p = VK_NULL_HANDLE;
+		}
 		if (s.layout != VK_NULL_HANDLE)
 			vkDestroyPipelineLayout(vd, s.layout, nullptr);
 		if (s.diff_layout != VK_NULL_HANDLE)
@@ -442,8 +459,8 @@ namespace
 		if ((s.diff_layout = plb.Create(vd)) == VK_NULL_HANDLE)
 			return false;
 
-		static const char* const kDiffMacros[3] = {"DIFF_COMPARE", "DIFF_CLAIM", "DIFF_EVIDENCE"};
-		for (u32 i = 0; i < 3; i++)
+		static const char* const kDiffMacros[5] = {"DIFF_COMPARE", "DIFF_CLAIM", "DIFF_EVIDENCE", "PIC_HASH", "PIC_CLAIM"};
+		for (u32 i = 0; i < 5; i++)
 		{
 			const std::string src = Header() + "#define " + kDiffMacros[i] + " 1\n" + s.diff_src;
 			const VkShaderModule cs = g_vulkan_shader_cache->GetComputeShader(src);
@@ -452,10 +469,25 @@ namespace
 			Vulkan::ComputePipelineBuilder cpb;
 			cpb.SetShader(cs, "main");
 			cpb.SetPipelineLayout(s.diff_layout);
-			s.diff[i] = cpb.Create(vd, g_vulkan_shader_cache->GetPipelineCache(true));
+			VkPipeline& pipe = i < 3 ? s.diff[i] : s.pic[i - 3];
+			pipe = cpb.Create(vd, g_vulkan_shader_cache->GetPipelineCache(true));
 			vkDestroyShaderModule(vd, cs, nullptr);
-			if (s.diff[i] == VK_NULL_HANDLE)
+			if (pipe == VK_NULL_HANDLE)
 				return false;
+		}
+		{
+			// the picture digest's slots: frame + 1, sum 1, sum 2, size (native_diff.glsl's Pictures)
+			const VkBufferCreateInfo pbci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, kPicSlots * 16ull,
+				VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+			VmaAllocationCreateInfo paci = {};
+			paci.usage = VMA_MEMORY_USAGE_AUTO;
+			paci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+			VmaAllocationInfo pai = {};
+			if (vmaCreateBuffer(dev->GetAllocator(), &pbci, &paci, &s.pic_buf, &s.pic_alloc, &pai) != VK_SUCCESS)
+				return false;
+			s.pic_map = static_cast<u32*>(pai.pMappedData);
+			std::memset(s.pic_map, 0, kPicSlots * 16);
+			vmaFlushAllocation(dev->GetAllocator(), s.pic_alloc, 0, kPicSlots * 16);
 		}
 
 		const VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, kResultsBytes,
@@ -809,10 +841,10 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 	// ---- the vertices: the GS's queue, culling and vertex buffer for this packet ----
 	Kicked k;
 	Kick(ctx, gs.xyof, gs.nativeres, k);
-	u8 differ = 0;
+	u16 differ = 0;
 	const auto check = [&differ](Check c) {
 		++s.checks[c];
-		differ |= static_cast<u8>(1u << c);
+		differ |= static_cast<u16>(1u << c);
 	};
 	if (k.next != gs.gs_verts || k.idx.size() != gs.gs_indices)
 		check(C_KEPT);
@@ -926,6 +958,21 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		in.max_depth = max_depth;
 		in.commit = false;
 		in.order_first = gs.gs_order_first;
+		// the live grill's learning check (live, the native draw commits itself): its commit, tried on the state the GS's
+		// Draw started from (saved at its entry), must leave Precise Depth's state as the GS's own commit left it
+		if (const std::vector<u8>& before = PreciseDepthBefore(); !before.empty())
+		{
+			std::vector<u8> gs_after, native_after;
+			PreciseDepthStateSave(gs_after);
+			PreciseDepthStateLoad(before);
+			PreciseDepthInput tried = in;
+			tried.commit = true;
+			(void)PlanPreciseDepth(tried);
+			PreciseDepthStateSave(native_after);
+			PreciseDepthStateLoad(gs_after);
+			if (!PreciseDepthStateEqual(gs_after, native_after))
+				check(C_LEARN);
+		}
 		const PreciseDepthPlan plan = PlanPreciseDepth(in);
 		outcome = plan.outcome;
 		if (plan.kind == PreciseDepthPlan::LineTies)
@@ -1224,10 +1271,11 @@ void pcsx2gs::native::Compare()
 		const VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, src, dst};
 		vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 1, &mb, 0, nullptr, 0, nullptr);
 	};
-	// the draw's own counters (cur_over, cur_depth, cur_slot, cur_worst) and its depth sample to zero
+	// the draw's own counters (cur_over, cur_depth, cur_slot, cur_worst, cur_any) and its depth sample to zero
 	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
 		VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
 	vkCmdFillBuffer(cmd, s.results, 8 * 4, 8 * 4, 0);
+	vkCmdFillBuffer(cmd, s.results, 19 * 4, 4, 0);
 	barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
@@ -1329,6 +1377,138 @@ void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim
 			in.x, in.y, in.z, in.w, static_cast<u32>(k.idx.size()), gs_flush_indices);
 		s.nodraw_evidence.emplace_back(line);
 	}
+}
+
+// ---- the picture digest (the live grill's Q5 (c); dev replays: native_picture=1) ----
+// Each frame's display output as GSRenderer::Merge left it (before Shade Boost / FXAA) hashed on the GPU into a ring
+// slot; collected in frame order as the GPU finishes; written per case as <base>.pic.bin (magic GHRPIC1, 16-byte
+// records: frame, kind (1 no picture: a blank frame; 2 hashed), sum 1, sum 2). The shadow run writes the reference
+// (its picture is the GS's own); a live run must match it frame for frame.
+namespace
+{
+	struct PicLog
+	{
+		std::mutex m;
+		u32 frame = 0;           // VSyncs so far
+		bool dispatched = false; // this frame's picture went to the GPU
+		std::deque<u32> pending; // frames on the GPU, in order
+		std::vector<std::array<u32, 4>> rec; // per frame: frame, kind (0 not known yet), sum 1, sum 2
+	};
+	PicLog g_pic;
+
+	// Takes the finished slots off the GPU, in frame order; wait: up to 3 s for each (the caller holds g_pic.m).
+	void PicCollect(bool wait)
+	{
+		while (!g_pic.pending.empty() && s.pic_map && s.dev)
+		{
+			const u32 f = g_pic.pending.front();
+			const u32 slot = f % kPicSlots;
+			bool done = false;
+			for (int i = 0;; i++)
+			{
+				vmaInvalidateAllocation(s.dev->GetAllocator(), s.pic_alloc, slot * 16ull, 16);
+				done = s.pic_map[slot * 4] == f + 1;
+				if (done || !wait || i >= 300)
+					break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			}
+			if (!done)
+				return;
+			g_pic.rec[f] = {f, 2u, s.pic_map[slot * 4 + 1], s.pic_map[slot * 4 + 2]};
+			g_pic.pending.pop_front();
+		}
+	}
+}
+
+void pcsx2gs::native::Picture(GSTexture* current)
+{
+	if (!pcsx2gs::g_nativePicture.load(std::memory_order_relaxed) || !current ||
+		g_gs_device->GetRenderAPI() != RenderAPI::Vulkan)
+		return;
+	GSDeviceVK* const dev = GSDeviceVK::GetInstance();
+	std::lock_guard<std::mutex> lock(g_pic.m);
+	if (g_pic.dispatched || !EnsureDevice(dev) || !s.pic_map)
+		return;
+	const u32 f = g_pic.frame, slot = f % kPicSlots;
+	if (!g_pic.pending.empty() && g_pic.pending.front() + kPicSlots <= f)
+	{
+		PicCollect(true); // the slot's last frame (64 frames ago) is long submitted
+		if (!g_pic.pending.empty() && g_pic.pending.front() + kPicSlots <= f)
+			return; // never seen; the frame stays unknown (kind 0 ends the file there)
+	}
+	if (g_pic.rec.size() <= f)
+		g_pic.rec.resize(f + 1, {0u, 0u, 0u, 0u});
+	g_pic.rec[f] = {f, 0u, 0u, 0u};
+
+	GSTextureVK* const tex = static_cast<GSTextureVK*>(current);
+	dev->EndRenderPass();
+	tex->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+	const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
+	const auto barrier = [cmd](VkPipelineStageFlags src_stage, VkAccessFlags src, VkPipelineStageFlags dst_stage, VkAccessFlags dst) {
+		const VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, src, dst};
+		vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 1, &mb, 0, nullptr, 0, nullptr);
+	};
+	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+		VK_ACCESS_TRANSFER_WRITE_BIT);
+	vkCmdFillBuffer(cmd, s.pic_buf, slot * 16ull, 16, 0);
+	barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+	Vulkan::DescriptorSetUpdateBuilder dsub;
+	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex->GetView(), dev->GetPointSampler());
+	dsub.AddBufferDescriptorWrite(VK_NULL_HANDLE, 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, s.pic_buf, 0, kPicSlots * 16);
+	dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.diff_layout, 0);
+	const u32 w = static_cast<u32>(tex->GetWidth()), h = static_cast<u32>(tex->GetHeight());
+	DiffPC pc = {{0, 0, static_cast<int>(w), static_cast<int>(h)}, slot, f + 1};
+	vkCmdPushConstants(cmd, s.diff_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.pic[0]);
+	vkCmdDispatch(cmd, (w + 15) / 16, (h + 15) / 16, 1);
+	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.pic[1]);
+	vkCmdDispatch(cmd, 1, 1, 1);
+	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+	tex->SetUseFenceCounter(dev->GetCurrentFenceCounter());
+	dev->InvalidateCachedState();
+	g_pic.pending.push_back(f);
+	g_pic.dispatched = true;
+}
+
+void pcsx2gs::native::PictureVSync()
+{
+	if (!pcsx2gs::g_nativePicture.load(std::memory_order_relaxed))
+		return;
+	std::lock_guard<std::mutex> lock(g_pic.m);
+	const u32 f = g_pic.frame;
+	if (g_pic.rec.size() <= f)
+		g_pic.rec.resize(f + 1, {0u, 0u, 0u, 0u});
+	if (!g_pic.dispatched)
+		g_pic.rec[f] = {f, 1u, 0u, 0u}; // no picture this frame (Merge had nothing to show)
+	g_pic.dispatched = false;
+	g_pic.frame = f + 1;
+	PicCollect(false);
+}
+
+u32 pcsx2gs::native::Pictures(const char* base)
+{
+	if (!base || !*base)
+		return 0;
+	std::lock_guard<std::mutex> lock(g_pic.m);
+	PicCollect(true);
+	std::FILE* file = std::fopen((std::string(base) + ".pic.bin").c_str(), "wb");
+	if (!file)
+		return 0;
+	std::fwrite("GHRPIC1\0", 1, 8, file);
+	u32 n = 0;
+	for (const std::array<u32, 4>& r : g_pic.rec)
+	{
+		if (r[1] == 0u)
+			break; // the first frame not known: the file ends there (both runs compare up to the shorter one)
+		std::fwrite(r.data(), 4, 4, file);
+		++n;
+	}
+	std::fclose(file);
+	return n;
 }
 
 void pcsx2gs::native::End()
@@ -1455,6 +1635,9 @@ static std::string ReportVK()
 		r[0], static_cast<unsigned long long>(s.issued), static_cast<unsigned long long>(s.compare_dropped), kTolerance, r[1], r[2],
 		r[3], r[4], r[5], static_cast<double>(r[6]), r[7]);
 	text += line;
+	// the live grill's Q5 (b): colour that differs at all (0 = bit-exact)
+	std::snprintf(line, sizeof(line), "diff (1d) at tolerance 0: %u draws, %u pixels, worst %u/255\n", r[17], r[16], r[18]);
+	text += line;
 	static const char* const kModes[4] = {"none", "keep", "simple_fb_only", "pass_then_fail"};
 	static const char* const kBlends[4] = {"none", "0101", "0201", "1201"};
 	static const char* const kVertDiff[16] = {"equal", "count", "XY", "Z", "Q", "ST", "RGBA", "FOG", "indices", "?", "?", "?",
@@ -1462,7 +1645,7 @@ static std::string ReportVK()
 	static const char* const kDepths[8] = {"off", "n/a", "notpersp", "badvert", "noline", "ptf_step", "line", "line_ties"};
 	for (u32 k = 0; k < std::min<u32>(r[7], kSlots); k++)
 	{
-		const u32* m = r + 16 + k * kMetaWords;
+		const u32* m = r + kMetaAt + k * kMetaWords;
 		float gz, nz;
 		std::memcpy(&gz, &m[8], 4);
 		std::memcpy(&nz, &m[9], 4);
@@ -1477,7 +1660,7 @@ static std::string ReportVK()
 			const Info& i = it->second;
 			std::snprintf(line, sizeof(line),
 				"; %u tris, alpha %s (GS mode %u; TEST ate %u atst %u afail %u aref %u, alpha range %d-%d at the test, %d-%d "
-				"final), blend %s, depth %s%s, zwe %u, persp %u, iip %u, passes %u%s%s, checks differ 0x%02x, vertices %s",
+				"final), blend %s, depth %s%s, zwe %u, persp %u, iip %u, passes %u%s%s, checks differ 0x%03x, vertices %s",
 				i.tris, kModes[i.mode & 3], i.gs_mode, i.test_ate, i.test_atst, i.test_afail, i.test_aref, i.ate_amin, i.ate_amax,
 				i.amin, i.amax, kBlends[i.blend & 3], kDepths[i.outcome & 7], (i.outcome & 0x80) ? "+tie" : "", i.zwe, i.persp,
 				i.iip, i.npass, i.rt_cleared ? ", colour cleared" : "", i.ds_cleared ? ", depth cleared" : "", i.checks,
@@ -1504,7 +1687,7 @@ u32 pcsx2gs::native::Evidence(const char* base)
 	std::vector<u8> gs, nat, diff;
 	for (u32 k = 0; k < n; k++)
 	{
-		const u32* m = r + 16 + k * kMetaWords;
+		const u32* m = r + kMetaAt + k * kMetaWords;
 		const u32 w = std::min(m[3], kSlotW), h = std::min(m[4], kSlotH);
 		if (!w || !h)
 			continue;
@@ -1547,6 +1730,17 @@ void pcsx2gs::native::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 	{
 		vmaInvalidateAllocation(dev->GetAllocator(), s.results_alloc, 0, VK_WHOLE_SIZE);
 		s.results_copy.assign(s.results_map, s.results_map + kResultsBytes / 4);
+	}
+	{
+		// the pictures still on the GPU (idle now: all done), then the slots go
+		std::lock_guard<std::mutex> lock(g_pic.m);
+		PicCollect(false);
+		g_pic.pending.clear();
+		if (s.pic_buf != VK_NULL_HANDLE)
+			vmaDestroyBuffer(dev->GetAllocator(), s.pic_buf, s.pic_alloc);
+		s.pic_buf = VK_NULL_HANDLE;
+		s.pic_alloc = VK_NULL_HANDLE;
+		s.pic_map = nullptr;
 	}
 	if (s.results != VK_NULL_HANDLE)
 		vmaDestroyBuffer(dev->GetAllocator(), s.results, s.results_alloc);
