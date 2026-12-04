@@ -31,10 +31,10 @@
 namespace pcsx2gs
 {
 	extern std::atomic<int> g_crunchy; // compat/Bridge.cpp: Texture Filtering's crunchy modes
-	extern bool g_nativePairOpen;      // compat/Bridge.cpp: a native draw's packet is on its way (GS thread)
-	extern bool g_nativeShadowPair;    // ... shadowed (the GS draws it; compared)
+	extern bool g_nativeShadowPair;    // compat/Bridge.cpp: the open batch is shadowed (the GS draws it; compared)
 	extern bool g_nativeLivePair;      // ... live (GSRendererHW::Draw asks HW::Live first)
 	extern bool g_nativeCap;           // ... Draw's capture points record
+	extern std::atomic<bool> g_nativeChecks; // compat/Bridge.cpp native_checks=1: live's per-draw dev checks (dev replays)
 }
 
 namespace
@@ -464,6 +464,7 @@ namespace
 	{
 		X_NONE,           // derived the whole draw
 		X_NO_RECORD,      // no native vertices (not a strip record)
+		X_BATCH,          // the batch's records are not the GS's pending draw (a flush inside a record's packet)
 		X_STATE,          // renderer state outside the path: channel shuffle, split clear / shuffle, skip hacks, colclip
 		X_PRIM,           // not a textured STQ triangle strip without AA1
 		X_FRAME,          // a 16-bit frame (texture shuffles), a frame mask, DATE
@@ -500,7 +501,7 @@ namespace
 		X_GS_ELSEWHERE,   // the GS stopped before the point the native derivation reached (a path difference)
 		X_COUNT
 	};
-	const char* const kDeclineNames[X_COUNT] = {"derived", "no record", "state", "prim", "frame", "config", "no output",
+	const char* const kDeclineNames[X_COUNT] = {"derived", "no record", "batch vertices", "state", "prim", "frame", "config", "no output",
 		"empty rect", "no targets", "quad test", "mipmap", "region repeat", "page copy", "scaling", "depth source",
 		"no texture used", "source failed", "source from target", "late cancel", "depth target created", "depth alpha",
 		"colour target created", "target offset", "temporary Z", "depth scale", "clamp rewritten", "width change", "preload",
@@ -2595,6 +2596,12 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 		++g_live.declined[X_NO_RECORD];
 		return false;
 	}
+	// batching: the batch's records are exactly the GS's pending draw (a flush inside a record's packet splits it)
+	if (g_nt.idx.size() != r.m_index->tail || g_nt.buf.size() != r.m_vertex->tail)
+	{
+		++g_live.declined[X_BATCH];
+		return false;
+	}
 	g_nt.vt->m_alpha.valid = false;
 
 	// the renderer state the derivation reads (what HW::Entry captures in shadow)
@@ -2646,6 +2653,8 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 		}
 		++g_live.handbacks;
 		++g_live.hb_by[reason];
+		if (!pcsx2gs::g_nativeChecks.load(std::memory_order_relaxed))
+			return false; // play: no snapshot (K, Dec 4: the per-draw dev checks run in dev replays only)
 		// dev check: armed at the GS's capture site after the same call (rung5-map.md "Live grilled" Q8)
 		g_hb.armed = true;
 		g_hb.site = o.last;
@@ -2767,7 +2776,8 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	r.m_cached_ctx.FRAME = cc.FRAME;
 	r.m_cached_ctx.ZBUF = cc.ZBUF;
 	r.CleanupDraw(false);
-	// dev: the targets as the bookkeeping left them = the derivation's (but the texture the resize made)
+	// dev: the targets as the bookkeeping left them = the derivation's (but the texture the resize made); dev replays only
+	if (pcsx2gs::g_nativeChecks.load(std::memory_order_relaxed))
 	{
 		TargetView now;
 		SnapTarget(rt, now);

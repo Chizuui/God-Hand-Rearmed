@@ -64,14 +64,19 @@ namespace pcsx2gs::native
 		Planned,  // live: Draw kept the plan; Submit draws it
 		Drawn,
 	};
-	void Begin(const Pcsx2GsNativeDraw& draw);  // pcsx2gs_native_draw: the record
+	// Batching (K, Dec 4; rung5-map.md "Batching"): a native draw is the GS's own draw of a run of records, as the GS
+	// merges their packets; a record joins the open batch when its packet has ended (a flush at its start is the batch's).
+	void BatchBegin();                          // a new batch (pcsx2gs_native_draw, or a flush inside a record's packet)
+	void RecordBegin(const Pcsx2GsNativeDraw& draw); // pcsx2gs_native_draw: the record, kept aside until its packet ends
+	void RecordEnd();                           // pcsx2gs_native_draw_end: the record joins the open batch
+	u32 BatchRecords();                         // the open batch's records
 	DrawResult Draw(const GsDraw& gs);          // shadow: before the GS's RenderHW, into scratch copies; live: HW::Live's plan
 	DrawResult Submit(const GsDraw& gs);        // live: the plan into the real targets (gs: the targets after the resize)
 	void Compare();                             // after the GS's RenderHW: build 1d's diff
 	void NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
 		bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line, bool gs_skip_no_output, bool gs_skip_empty_rect,
 		const GSVector4i& gs_rect, bool ate_seen, int ate_alpha_min, int ate_alpha_max); // pcsx2gs_native_draw_end: the packet made no GS draw
-	void End();                                 // pcsx2gs_native_draw_end
+	void End();                                 // the batch closes (the GS flushed it, or it kept no triangle)
 	std::string Report();                       // render.txt's native rasterizer and diff lines
 	u32 Evidence(const char* base);             // the first differing draws as PNGs: <base>.render.<k>.{gs,native,diff}.png
 	void ReleaseDevice(GSDeviceVK* dev, bool gpu_idle); // GSDeviceVK::Destroy: before (false) and after (true) the GPU is idle
@@ -89,8 +94,8 @@ namespace pcsx2gs::native
 	void Begin1e();                             // Begin: a new pair
 	void LiveEnd();                             // pcsx2gs_native_draw_end of a live pair: a hand-back check never reached
 	std::string Report1e();                     // render.txt's "own lookups (1e)" lines
-	// The open pair's record as the GS's vertex queue would hold it at FlushPrim: the buffer up to its tail (culled
-	// triangles' vertices and the strip's last two included) and the kept triangles' indices. False: no record.
+	// The open batch's records as the GS's vertex queue would hold them at FlushPrim: the buffer up to its tail (culled
+	// triangles' vertices and the last strip's last two included) and the kept triangles' indices. False: no record.
 	bool Vertices(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, std::vector<GSVertex>& buf,
 		std::vector<u16>& idx);
 }

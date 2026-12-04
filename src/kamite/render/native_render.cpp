@@ -48,10 +48,13 @@ namespace kamite::render::native_render
             g_reportBase = outputBase;
             g_reportPath = g_reportBase + ".render.txt";
             // The live grill's picture digest (rung5-map.md "Live grilled" Q5 (c)): every frame's output hashed in a
-            // replay that sends native draws, written as <case>.<rate>.pic.bin (end())
-            if ((g_shadow || g_live) && GSPcsx2Backend::Requested())
+            // replay, written as <case>.<rate>.pic.bin (end()); GS-only replays too (K, Dec 4: =0 is batching's picture
+            // reference and its GS-thread baseline, paying the same digest)
+            if (GSPcsx2Backend::Requested())
             {
                 GSPcsx2Backend::SetOption("native_picture", "1");
+                // live's per-draw dev checks: dev replays only (K, Dec 4); play never pays them
+                GSPcsx2Backend::SetOption("native_checks", g_live ? "1" : "0");
                 // The picture dump (rung5-map.md "The picture dump"; Replay-Picture-Dump.cmd): KAMITE_PIC_DUMP names a
                 // list file of "<case file>.<rate>: frames" lines; this replay's frames are saved as
                 // <case>.<rate>.pic.<frame>.png
@@ -85,7 +88,7 @@ namespace kamite::render::native_render
 
     void end()
     {
-        if (g_reportPath.empty() || !(g_shadow || g_live))
+        if (g_reportPath.empty())
             return;
         std::FILE *file = std::fopen(g_reportPath.c_str(), "w");
         if (!file)

@@ -886,6 +886,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_display(void *display)
 //                      native one when it derives whole (GSRendererHW::Draw -> HW::Live), else the GS's
 //   native_picture=0/1 rung 5's picture digest (dev replays; compat/NativeRenderVK.cpp Picture): each frame's output
 //                      hashed, written by pcsx2gs_native_pictures
+//   native_checks=0/1  live's per-draw dev checks (the hand-back cache snapshots, the targets after the bookkeeping):
+//                      on in dev replays only (KAMITE_NATIVE_RENDER's report), off in play
 //   native_picture_dump=<frames>  dev: those frames' output also saved as <base>.pic.<frame>.png ("566,600-610";
 //                      Replay-Picture-Dump.cmd via the port's KAMITE_PIC_DUMP)
 //   perspective_shading=0/1  vertex colour interpolated with perspective (1, the default;
@@ -908,6 +910,7 @@ namespace pcsx2gs
     std::atomic<uint32_t> g_frame{0}; // fields presented (Vsync), for GSRendererHW::ApplyPreciseDepth's per-frame lines
     std::atomic<bool> g_nativePicture{false}; // rung 5's picture digest (native_picture=1)
     std::atomic<int> g_nativeMode{0};          // rung 5: 0 none, 1 shadow, 2 live (native_render=)
+    std::atomic<bool> g_nativeChecks{false};   // rung 5: live's per-draw dev checks (native_checks=1: dev replays)
     // Precise depth (GSRendererHW::ApplyPreciseDepth): PS2X_PCSX2_PRECISE_DEPTH=0 turns it off.
     std::atomic<bool> g_preciseDepth{[]
     {
@@ -1048,6 +1051,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::g_nativePicture.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "native_picture_dump") == 0)
         pcsx2gs::native::PictureDump(value);
+    else if (std::strcmp(key, "native_checks") == 0)
+        pcsx2gs::g_nativeChecks.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "perspective_shading") == 0)
         pcsx2gs::g_perspectiveShading.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "draw_dump") == 0 && *value && pcsx2gs::g_drawDumpState.load(std::memory_order_relaxed) == 0)
@@ -1182,7 +1187,8 @@ namespace
         int32_t x, y;
         bool adc;
     };
-    std::vector<NativeXY> g_nativeXY; // the open pair's vertices
+    std::vector<NativeXY> g_nativeXY; // the open batch's vertices
+    size_t g_nativeXYRecord = 0;      // where the open record's begin in it
     int g_nativeOverlap = -1;          // -1: not worked out yet for the open pair
 
     // The packet's triangles (strip: each non-ADC vertex from the third on kicks the last three) overlap with
@@ -1243,9 +1249,11 @@ namespace
 
 namespace pcsx2gs
 {
-    bool g_nativePairOpen = false;   // a native draw whose packet has not ended yet (GS thread)
-    bool g_nativeShadowPair = false; // ... and it is shadowed: the GS draws it, the native side is compared (dev)
+    bool g_nativeRecordOpen = false; // a native record whose packet has not ended yet (GS thread)
+    bool g_nativeBatchOpen = false;  // native records wait in the GS's pending draw (batching; GSState::Transfer / FlushDraw)
+    bool g_nativeShadowPair = false; // ... and the batch is shadowed: the GS draws it, the native side is compared (dev)
     bool g_nativeLivePair = false;   // ... and it is live: GSRendererHW::Draw hands it to HW::Live first
+    void NativeFlushed(GSState &gs, bool prim_flushed); // GSState::FlushDraw (below)
     bool g_nativeCap = false;        // GSRendererHW::Draw's capture points record (KM_CAP): a shadow pair, or a live
                                      // hand-back whose check is armed (NativeRender.cpp HW::Live)
 
@@ -1290,38 +1298,109 @@ namespace
     }
 }
 
+namespace
+{
+    // Batching (K, Dec 4; rung5-map.md "Batching"): without the GS's draw buffering hack (off in pcsx2gs) the GS's
+    // pending draw is one run of packets; a native batch is that run's records, closed where the GS flushes it.
+    bool nativeBatching() { return !GSConfig.UserHacks_DrawBuffering; }
+
+    void nativeBatchOpen()
+    {
+        const int mode = pcsx2gs::g_nativeMode.load(std::memory_order_relaxed);
+        pcsx2gs::g_nativeLivePair = mode == 2 && g_gs_device && g_gs_device->GetRenderAPI() == RenderAPI::Vulkan;
+        pcsx2gs::g_nativeShadowPair = !pcsx2gs::g_nativeLivePair;
+        pcsx2gs::g_nativeCap = pcsx2gs::g_nativeShadowPair;
+        if (pcsx2gs::g_nativeShadowPair)
+        {
+            g_nativeXY.clear();
+            g_nativeOverlap = -1;
+            g_nativePairDraws = 0;
+            if (GSRendererHW *hw = dynamic_cast<GSRendererHW *>(g_gs_renderer.get()))
+                hw->KamiteNativePathReset(); // census 3: only this batch's Draw is tallied
+        }
+        pcsx2gs::g_nativeBatchOpen = true;
+        pcsx2gs::native::BatchBegin(); // build 1c: the records the native draw is made from
+    }
+
+    // The batch's end: its GS draw went (prim_flushed: FlushPrim ran, inside FlushDraw with the draw's context) or it
+    // kept no triangle.
+    void nativeBatchClose(bool prim_flushed)
+    {
+        if (pcsx2gs::g_nativeShadowPair && pcsx2gs::native::BatchRecords() != 0u)
+        {
+            ++g_nativeDrawsPerPair[g_nativePairDraws < 2u ? g_nativePairDraws : 2u];
+            if (GSRendererHW *hw = dynamic_cast<GSRendererHW *>(g_gs_renderer.get()))
+            {
+                if (g_nativePairDraws == 0u)
+                    hw->KamiteNativeNoDraw(prim_flushed); // would the native draw have kept a triangle the GS culled?
+                nativePathMet(*hw);
+                pcsx2gs::native::HW::Own(*hw); // build 1e: the native derivation against what the GS's Draw computed
+            }
+        }
+        if (pcsx2gs::g_nativeLivePair)
+            pcsx2gs::native::LiveEnd();
+        pcsx2gs::native::End();
+        pcsx2gs::g_nativeBatchOpen = false;
+        pcsx2gs::g_nativeShadowPair = false;
+        pcsx2gs::g_nativeLivePair = false;
+        pcsx2gs::g_nativeCap = false;
+    }
+}
+
+// GSState::FlushDraw (GS thread): the GS's pending draw went, or held no triangle; a record whose packet is on its way
+// starts the next batch.
+void pcsx2gs::NativeFlushed(GSState &, bool prim_flushed)
+{
+    // the open record's vertices move to the next batch's overlap test
+    std::vector<NativeXY> record;
+    if (pcsx2gs::g_nativeRecordOpen && pcsx2gs::g_nativeShadowPair && g_nativeXYRecord <= g_nativeXY.size())
+        record.assign(g_nativeXY.begin() + static_cast<std::ptrdiff_t>(g_nativeXYRecord), g_nativeXY.end());
+    nativeBatchClose(prim_flushed);
+    if (pcsx2gs::g_nativeRecordOpen)
+    {
+        nativeBatchOpen();
+        if (pcsx2gs::g_nativeShadowPair)
+        {
+            g_nativeXY = std::move(record);
+            g_nativeXYRecord = 0;
+        }
+    }
+}
+
 PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
 {
     if (!draw || !g_open || !g_gs_renderer)
         return;
     const HostFpuMode fpu;
-    if (pcsx2gs::g_nativePairOpen)
+    if (pcsx2gs::g_nativeRecordOpen)
         ++g_nativeStats.unpaired;
-    g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
+    if (!nativeBatching() || g_gs_renderer->KamitePendingIndices() == 0u)
+    {
+        // no batching: every record alone (as before); or no triangle kept since the last flush: nothing to join
+        if (pcsx2gs::g_nativeBatchOpen)
+            nativeBatchClose(false);
+        g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
+    }
+    else if (!pcsx2gs::g_nativeBatchOpen)
+        g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN); // the GS's own pending triangles go first
     ++g_nativeStats.draws;
     g_nativeStats.vertices += draw->count;
     ++g_nativeStats.byProgram[draw->program & 7u];
-    const int mode = pcsx2gs::g_nativeMode.load(std::memory_order_relaxed);
-    pcsx2gs::g_nativeLivePair = mode == 2 && g_gs_device && g_gs_device->GetRenderAPI() == RenderAPI::Vulkan;
-    pcsx2gs::g_nativeShadowPair = !pcsx2gs::g_nativeLivePair;
-    pcsx2gs::g_nativeCap = pcsx2gs::g_nativeShadowPair;
-    if (pcsx2gs::g_nativeLivePair)
+    if (!pcsx2gs::g_nativeBatchOpen)
+        nativeBatchOpen();
+    if (pcsx2gs::g_nativeShadowPair)
     {
-        // live: only the record (the shadow's censuses and tallies are dev diagnostics)
-        pcsx2gs::g_nativePairOpen = true;
-        pcsx2gs::native::Begin(*draw);
-        return;
+        nativeCensus(*draw);
+        // the batch's vertices for the overlap test, each record's strip restarting (its first two make no triangle)
+        const size_t at = g_nativeXY.size();
+        g_nativeXYRecord = at;
+        g_nativeXY.resize(at + draw->count);
+        for (uint32_t i = 0; i < draw->count; ++i)
+            g_nativeXY[at + i] = {draw->vertices[i].x, draw->vertices[i].y, i < 2u || draw->vertices[i].adc != 0};
+        g_nativeOverlap = -1;
     }
-    nativeCensus(*draw);
-    g_nativeXY.resize(draw->count);
-    for (uint32_t i = 0; i < draw->count; ++i)
-        g_nativeXY[i] = {draw->vertices[i].x, draw->vertices[i].y, draw->vertices[i].adc != 0};
-    g_nativeOverlap = -1;
-    g_nativePairDraws = 0;
-    if (GSRendererHW *hw = dynamic_cast<GSRendererHW *>(g_gs_renderer.get()))
-        hw->KamiteNativePathReset(); // census 3: only this pair's Draw is tallied
-    pcsx2gs::g_nativePairOpen = true;
-    pcsx2gs::native::Begin(*draw); // build 1c: the record the native draw is made from
+    pcsx2gs::g_nativeRecordOpen = true;
+    pcsx2gs::native::RecordBegin(*draw);
 }
 
 PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
@@ -1329,27 +1408,12 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
     if (!g_open || !g_gs_renderer)
         return;
     const HostFpuMode fpu;
-    if (!pcsx2gs::g_nativePairOpen)
+    if (!pcsx2gs::g_nativeRecordOpen)
         ++g_nativeStats.unpaired;
-    g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
-    if (pcsx2gs::g_nativePairOpen && pcsx2gs::g_nativeShadowPair)
-    {
-        ++g_nativeDrawsPerPair[g_nativePairDraws < 2u ? g_nativePairDraws : 2u];
-        if (GSRendererHW *hw = dynamic_cast<GSRendererHW *>(g_gs_renderer.get()))
-        {
-            if (g_nativePairDraws == 0u)
-                hw->KamiteNativeNoDraw(); // would the native draw have kept a triangle the GS culled?
-            nativePathMet(*hw);
-            pcsx2gs::native::HW::Own(*hw); // build 1e: the native derivation against what the GS's Draw computed
-        }
-    }
-    if (pcsx2gs::g_nativeLivePair)
-        pcsx2gs::native::LiveEnd();
-    pcsx2gs::native::End();
-    pcsx2gs::g_nativePairOpen = false;
-    pcsx2gs::g_nativeShadowPair = false;
-    pcsx2gs::g_nativeLivePair = false;
-    pcsx2gs::g_nativeCap = false;
+    pcsx2gs::native::RecordEnd();
+    pcsx2gs::g_nativeRecordOpen = false;
+    if (!nativeBatching())
+        g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN); // FlushDraw closes the batch
 }
 
 // Build 1d: the first native draws that differ from the GS's, as <base>.render.<k>.{gs,native,diff}.png; the count.
@@ -1371,6 +1435,10 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
     std::snprintf(line, sizeof(line), "native draws %llu (vertices %llu; scenery %llu), unpaired %llu\n",
                   static_cast<unsigned long long>(g_nativeStats.draws), static_cast<unsigned long long>(g_nativeStats.vertices),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[1]), static_cast<unsigned long long>(g_nativeStats.unpaired));
+    text += line;
+    // batching's check (K, Dec 4): the GS's draws (FlushPrim with triangles) since the start, any mode; live draws as
+    // many as =0 but where a native run meets a GS-drawn packet
+    std::snprintf(line, sizeof(line), "GS draws %llu\n", static_cast<unsigned long long>(GSState::s_n));
     text += line;
     // the census, most frequent first
     std::vector<std::pair<uint64_t, const std::string *>> keys;

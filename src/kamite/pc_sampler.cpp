@@ -712,8 +712,14 @@ namespace kamite::pcsampler
                             t.samples = t.busy = 0;
                             continue;
                         }
-                        for (size_t i = 0; i < top.size() && i < 12u; ++i)
+                        // the busy samples' functions (waits are the idle share above), 25 (rung 5's live cost: K, Dec 4)
+                        for (size_t i = 0, listed = 0; i < top.size() && listed < 25u; ++i)
+                        {
+                            if (isWait(top[i].first))
+                                continue;
+                            ++listed;
                             out << "\n      " << (1000 * top[i].second / std::max(1u, t.samples)) / 10.0 << "%  " << top[i].first;
+                        }
                         t.rips.clear();
                         t.samples = t.busy = 0;
                     }

@@ -19,6 +19,15 @@
 #include <iomanip>
 #include <bit>
 
+// pcsx2gs (Kamite): rung 5's batching (compat/Bridge.cpp; the tech deck's rung5-map.md "Batching"): the native records
+// of one GS draw, closed where the GS flushes
+namespace pcsx2gs
+{
+	extern bool g_nativeBatchOpen;  // native records wait in the GS's pending draw
+	extern bool g_nativeRecordOpen; // a native record's packet is on its way
+	void NativeFlushed(GSState& gs, bool prim_flushed); // FlushDraw: the pending draw went (or had no indices)
+}
+
 u64 GSState::s_n = 0;
 u64 GSState::s_last_transfer_draw_n = 0;
 u64 GSState::s_transfer_n = 0;
@@ -2383,6 +2392,8 @@ void GSState::FlushDraw(GSFlushReason reason)
 		UpdateContext();
 
 		FlushPrim();
+		if (pcsx2gs::g_nativeBatchOpen) // pcsx2gs (Kamite): the batch's records, still with the draw's context
+			pcsx2gs::NativeFlushed(*this, true);
 
 		m_draw_env = &m_env;
 		PRIM = &m_env.PRIM;
@@ -2393,6 +2404,8 @@ void GSState::FlushDraw(GSFlushReason reason)
 		m_dirty_gs_regs = 0;
 		temp_draw_rect = GSVector4i::zero();
 	}
+	else if (pcsx2gs::g_nativeBatchOpen) // pcsx2gs (Kamite): a batch whose records kept no triangle
+		pcsx2gs::NativeFlushed(*this, false);
 
 	m_state_flush_reason = GSFlushReason::UNKNOWN;
 }
@@ -3370,6 +3383,11 @@ template void GSState::Transfer<3>(const u8* mem, u32 size);
 template <int index>
 void GSState::Transfer(const u8* mem, u32 size)
 {
+	// pcsx2gs (Kamite): rung 5's batching: a GS draw holding native records takes nothing else (K, Dec 4: flush only
+	// where the packet kind changes)
+	if (pcsx2gs::g_nativeBatchOpen && !pcsx2gs::g_nativeRecordOpen)
+		Flush(GSFlushReason::UNKNOWN);
+
 	const u8* start = mem;
 
 	GIFPath& path = m_path[index];

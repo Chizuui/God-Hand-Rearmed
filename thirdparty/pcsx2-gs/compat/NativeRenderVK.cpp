@@ -209,11 +209,18 @@ namespace
 
 	struct State
 	{
-		// the open pair's record
+		// the open batch's records (batching, K Dec 4: the GS's own draw of their packets), one after another
 		std::vector<Pcsx2GsNativeVertex> rec;
-		bool has_prim = false;
+		std::vector<u32> rec_starts; // where each record begins in rec
+		bool has_prim = false;       // every record's packet writes PRIM (the GS's queue restarts at each)
 		u32 program = 0;
 		bool open = false;
+		// the record whose packet is on its way (joins the batch at RecordEnd: a flush at its start is the batch's)
+		std::vector<Pcsx2GsNativeVertex> cur;
+		bool cur_prim = false;
+		bool cur_open = false;
+		u64 records = 0;
+		u64 batch_sizes[7] = {}; // batches by records: 1, 2, 3-4, 5-8, 9-16, 17-32, 33+
 		u32 hooks = 0;
 		u32 serial = 0;
 		u32 frame_last = 0xFFFFFFFFu;
@@ -292,6 +299,8 @@ namespace
 
 	// The strip's triangles the GS keeps (off the scissor, no pixel centre, degenerate: culled) and its vertex buffer
 	// with the copy-down GSState::VertexKick does when culled triangles leave a gap.
+	// Batching: the records one after another, each packet's PRIM write restarting the queue as GSState::ApplyPRIM does
+	// (no indices yet: from 0; else after the last kept vertex, the earlier strip's last two dropped).
 	void Kick(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, Kicked& out, bool keep_full = false)
 	{
 		out.buf.assign(s.rec.size() + 3, GSVertex{});
@@ -299,8 +308,20 @@ namespace
 		u32 head = 0, tail = 0, next = 0, xy_tail = 0;
 		s32 ring[4][2] = {};
 		const GSVector4i& cull = ctx.scissor.cull;
-		for (const Pcsx2GsNativeVertex& r : s.rec)
+		size_t record = 0;
+		const auto restart = [&](size_t i) {
+			// every record starting here (an empty one too), as each packet's PRIM write does
+			for (; record < s.rec_starts.size() && s.rec_starts[record] == i; record++)
+			{
+				if (out.idx.empty())
+					next = 0;
+				head = tail = next;
+			}
+		};
+		for (size_t i = 0; i < s.rec.size(); i++)
 		{
+			restart(i);
+			const Pcsx2GsNativeVertex& r = s.rec[i];
 			out.buf[tail] = ToGSVertex(r);
 			ring[xy_tail & 3][0] = static_cast<s32>(r.x) - xyof.x;
 			ring[xy_tail & 3][1] = static_cast<s32>(r.y) - xyof.y;
@@ -358,6 +379,7 @@ namespace
 			head++;
 			next = head + 2;
 		}
+		restart(s.rec.size()); // records with no vertex at the end
 		out.next = next;
 		// GSVertexTrace::CorrectDepthTrace (triangles): every vertex in the buffer at FlushPrim, [0, tail), including
 		// the ones of culled triangles and the strip's last two, must carry vertex 0's set bits (Z odd) or no others
@@ -724,15 +746,14 @@ namespace
 	}
 }
 
-void pcsx2gs::native::Begin(const Pcsx2GsNativeDraw& draw)
+void pcsx2gs::native::BatchBegin()
 {
-	s.rec.assign(draw.vertices, draw.vertices + draw.count);
-	s.has_prim = draw.has_prim != 0;
-	s.program = draw.program;
+	s.rec.clear();
+	s.rec_starts.clear();
+	s.has_prim = true;
 	s.open = true;
 	s.hooks = 0;
 	s.pending = false;
-	++s.pairs;
 	const u32 frame = pcsx2gs::g_frame.load(std::memory_order_relaxed);
 	if (frame != s.frame_last)
 	{
@@ -741,6 +762,32 @@ void pcsx2gs::native::Begin(const Pcsx2GsNativeDraw& draw)
 	}
 	s.serial = (frame << 16) | (s.frame_draw++ & 0xFFFFu);
 	Begin1e(); // build 1e: a new pair for the capture
+}
+
+void pcsx2gs::native::RecordBegin(const Pcsx2GsNativeDraw& draw)
+{
+	s.cur.assign(draw.vertices, draw.vertices + draw.count);
+	s.cur_prim = draw.has_prim != 0;
+	s.cur_open = true;
+	s.program = draw.program;
+}
+
+void pcsx2gs::native::RecordEnd()
+{
+	if (!s.cur_open)
+		return;
+	s.cur_open = false;
+	++s.records;
+	if (!s.open)
+		return;
+	s.rec_starts.push_back(static_cast<u32>(s.rec.size()));
+	s.rec.insert(s.rec.end(), s.cur.begin(), s.cur.end());
+	s.has_prim = s.has_prim && s.cur_prim;
+}
+
+u32 pcsx2gs::native::BatchRecords()
+{
+	return s.open ? static_cast<u32>(s.rec_starts.size()) : 0u;
 }
 
 bool pcsx2gs::native::Vertices(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, std::vector<GSVertex>& buf,
@@ -1803,7 +1850,15 @@ void pcsx2gs::native::End()
 		s.pending = false;
 		++s.compare_dropped;
 	}
+	if (s.open && !s.rec_starts.empty())
+	{
+		++s.pairs;
+		const size_t n = s.rec_starts.size();
+		++s.batch_sizes[n <= 1 ? 0 : n == 2 ? 1 : n <= 4 ? 2 : n <= 8 ? 3 : n <= 16 ? 4 : n <= 32 ? 5 : 6];
+	}
 	s.open = false;
+	s.rec.clear();
+	s.rec_starts.clear();
 }
 
 namespace
@@ -1853,6 +1908,15 @@ static std::string ReportVK()
 		static_cast<unsigned long long>(s.rt_cleared), static_cast<unsigned long long>(s.ds_cleared),
 		static_cast<unsigned long long>(s.nodraw_pairs), static_cast<unsigned long long>(s.nodraw_kept),
 		static_cast<unsigned long long>(s.nodraw_kept_gs_had_triangles), static_cast<unsigned long long>(s.nodraw_idx_differ));
+	text += line;
+	// batching (K, Dec 4: the merge factor): a pair is a batch, the GS's own draw of a run of records
+	std::snprintf(line, sizeof(line),
+		"batching: %llu records in %llu batches; batches by records: 1 %llu, 2 %llu, 3-4 %llu, 5-8 %llu, 9-16 %llu, 17-32 %llu, 33+ %llu\n",
+		static_cast<unsigned long long>(s.records), static_cast<unsigned long long>(s.pairs),
+		static_cast<unsigned long long>(s.batch_sizes[0]), static_cast<unsigned long long>(s.batch_sizes[1]),
+		static_cast<unsigned long long>(s.batch_sizes[2]), static_cast<unsigned long long>(s.batch_sizes[3]),
+		static_cast<unsigned long long>(s.batch_sizes[4]), static_cast<unsigned long long>(s.batch_sizes[5]),
+		static_cast<unsigned long long>(s.batch_sizes[6]));
 	text += line;
 	if (!s.nodraw_lines.empty())
 	{

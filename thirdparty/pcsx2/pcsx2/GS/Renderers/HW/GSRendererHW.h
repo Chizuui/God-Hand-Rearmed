@@ -313,7 +313,7 @@ private:
 	void KamiteNativeShadow(bool after); // rung 5 build 1c / 1d: the native draw and its diff (compat/NativeRenderVK.cpp)
 
 public:
-	void KamiteNativeNoDraw(); // pcsx2gs (Kamite): compat/Bridge.cpp, a native draw's packet that made no GS draw
+	void KamiteNativeNoDraw(bool prim_flushed); // pcsx2gs (Kamite): compat/Bridge.cpp, a native batch that made no GS draw
 	const u16* KamiteNativePath(u32& n) const { n = m_km_path_n; return m_km_path; } // census 3: the last Draw's branches
 	void KamiteNativePathReset() { m_km_path_n = 0; } // census 3: at a native draw's pair start
 

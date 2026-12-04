@@ -35,7 +35,6 @@ namespace pcsx2gs
 	};
 	bool GetSeeThrough(SeeThroughParams& out); // compat/Bridge.cpp: pcsx2gs_set_option("see_through")
 	// compat/Bridge.cpp, rung 5: a native draw's PATH1 packet is being drawn (GS thread); its draws' decisions go there.
-	extern bool g_nativePairOpen;
 	extern bool g_nativeShadowPair; // compat/Bridge.cpp: the open pair is shadowed (the GS draws it, compared)
 	extern bool g_nativeLivePair;   // ... it is live (Draw asks HW::Live first)
 	extern bool g_nativeCap;        // ... the capture points record (a shadow pair or an armed live hand-back check)
@@ -6703,9 +6702,10 @@ void GSRendererHW::KamiteNativeShadow(bool after)
 
 // pcsx2gs (Kamite): a native draw's packet that made no GS draw (compat/Bridge.cpp, pcsx2gs_native_draw_end): whether
 // the native draw would have kept any of its triangles.
-void GSRendererHW::KamiteNativeNoDraw()
+void GSRendererHW::KamiteNativeNoDraw(bool prim_flushed)
 {
-	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid, m_km_flush_indices, m_km_draw_line,
+	// FlushPrim did not run for a batch whose records kept no triangle: its indices were 0, not the last draw's
+	pcsx2gs::native::NoDraw(*m_context, *PRIM, m_xyof, m_nativeres, m_scissor_invalid, prim_flushed ? m_km_flush_indices : 0u, m_km_draw_line,
 		m_km_skip_no_output, m_km_skip_empty_rect, m_r_no_scissor, m_km_ate_seen, m_km_ate_alpha_min, m_km_ate_alpha_max);
 }
 
