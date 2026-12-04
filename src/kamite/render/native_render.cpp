@@ -45,7 +45,7 @@ namespace kamite::render::native_render
         if (g_live && check && *check == '1' && GSPcsx2Backend::Requested())
         {
             GSPcsx2Backend::SetOption("native_vertex_check", "1");
-            std::fprintf(stderr, "[native] render: B's vertex check on (KAMITE_NATIVE_VERTEX_CHECK=1)\n");
+            std::fprintf(stderr, "[native] vertex check: on (KAMITE_NATIVE_VERTEX_CHECK=1)\n"); // not "render:": gs_busy.py reads that word as the mode
         }
 #endif
     }
