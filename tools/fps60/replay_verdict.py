@@ -446,7 +446,7 @@ def main():
     if stale_natives:
         print(f"  ({stale_natives} older .native.txt left out: an earlier batch's)")
     print()
-    print(f"{moved} case/rate lines with ram, csv, chain or gs != the reference")
+    print(f"{moved} case/rate lines with ram, csv, chain, gs or pic != the reference (pic: or the previous replay, without one)")
     print("(csv ~ = differs but this build's own two runs differ too: host-timing columns; a few snap words per case")
     print(" and single noisy chains are usual; a block of ~1000 words or chains from a frame on is not)")
 
