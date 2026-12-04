@@ -11,6 +11,7 @@
 #include "GS/GSDrawingEnvironment.h"
 
 #include <cstdint>
+#include <string>
 
 class GSRendererHW;
 
@@ -161,6 +162,7 @@ namespace pcsx2gs::native
 		u32 sw_aniso = 0;
 		bool automatic_lod = false, rta_correction = false, ltf = false, adjs = false, adjt = false, tex_is_fb = false;
 		bool region_rect = false, point_sampler = false, manual_lod = false, tcoffsethack = false, pal = false;
+		bool gen_mips = false; // EmulateTextureSampler's GenerateMipmapsIfNeeded (trilinear_auto; live calls it, not compared)
 		int alpha_min = 0, alpha_max = 0;
 		GSTexture* conf_tex = nullptr;
 		GSTexture* conf_rt = nullptr;
@@ -206,6 +208,13 @@ namespace pcsx2gs::native
 		static void InvalZb(GSRendererHW& r, u32 zm);
 
 		static void Own(GSRendererHW& r); // the pair's end: the native derivation and its comparison (shadow)
+		// Live (GSRendererHW::Draw's entry, a live pair): the native derivation with the real cache calls, the draw's
+		// bookkeeping and the native draw. false: declined, the GS's Draw goes on (after a cache call, a dev check that
+		// its repeated calls change nothing is armed at its capture site after the same call).
+		static bool Live(GSRendererHW& r);
+		static std::string CacheState(); // the texture cache as bytes: every list in order, every object (dev check)
+		// The GS's Draw at a capture site after a cache call: an armed hand-back check compares there.
+		static void Handback(u8 site, const void* a, const void* b, const GSVector2i* size);
 
 		// The live grill's census (Q9, shadow): the renderer's bytes at Draw's entry and exit, compared at the pair's end
 		// for a draw the native side derived whole (what Draw leaves behind that a live native draw must leave too).

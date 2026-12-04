@@ -32,6 +32,9 @@ namespace pcsx2gs
 {
 	extern std::atomic<int> g_crunchy; // compat/Bridge.cpp: Texture Filtering's crunchy modes
 	extern bool g_nativePairOpen;      // compat/Bridge.cpp: a native draw's packet is on its way (GS thread)
+	extern bool g_nativeShadowPair;    // ... shadowed (the GS draws it; compared)
+	extern bool g_nativeLivePair;      // ... live (GSRendererHW::Draw asks HW::Live first)
+	extern bool g_nativeCap;           // ... Draw's capture points record
 }
 
 namespace
@@ -191,6 +194,7 @@ void pcsx2gs::native::HW::SrcIn(GSRendererHW& r, const GIFRegTEX0& TEX0, const G
 
 void pcsx2gs::native::HW::SrcOut(GSRendererHW& r, const GSTextureCache::Source* src)
 {
+	Handback(S_SRC_OUT, src, nullptr, nullptr);
 	r.m_km_cap.site = S_SRC_OUT;
 	SnapSource(src, r.m_km_cap.src);
 }
@@ -217,6 +221,7 @@ void pcsx2gs::native::HW::Size(GSRendererHW& r, const GSVector2i& valid_size, bo
 
 void pcsx2gs::native::HW::Scale(GSRendererHW& r, const GSVector2i& t_size, float target_scale, int scale_draw, bool scaled_copy)
 {
+	Handback(S_SCALE, nullptr, nullptr, &t_size);
 	Capture& c = r.m_km_cap;
 	c.site = S_SCALE;
 	c.t_size = t_size;
@@ -247,6 +252,7 @@ void pcsx2gs::native::HW::DsIn(GSRendererHW& r, const GIFRegTEX0& TEX0, const GS
 
 void pcsx2gs::native::HW::DsOut(GSRendererHW& r, const GSTextureCache::Target* ds)
 {
+	Handback(S_DS_OUT, ds, nullptr, nullptr);
 	r.m_km_cap.site = S_DS_OUT;
 	SnapTarget(ds, r.m_km_cap.ds_pre);
 }
@@ -275,6 +281,7 @@ void pcsx2gs::native::HW::RtIn(GSRendererHW& r, const GIFRegTEX0& TEX0, const GS
 
 void pcsx2gs::native::HW::RtOut(GSRendererHW& r, const GSTextureCache::Target* rt, const GSTextureCache::Target* ds)
 {
+	Handback(S_RT_OUT, rt, ds, nullptr);
 	Capture& c = r.m_km_cap;
 	c.site = S_RT_OUT;
 	SnapTarget(rt, c.rt_pre);
@@ -294,6 +301,8 @@ void pcsx2gs::native::HW::Post(GSRendererHW& r, float target_scale, bool preserv
 
 void pcsx2gs::native::HW::Mid(GSRendererHW& r, const GSTextureCache::Target* rt, const GSTextureCache::Target* ds, bool after)
 {
+	if (after)
+		Handback(S_MID, rt, ds, nullptr);
 	Capture& c = r.m_km_cap;
 	c.site = after ? S_MID : S_MID_PRE;
 	SnapTarget(rt, after ? c.rt_mid : c.rt_mid_pre);
@@ -1010,15 +1019,15 @@ namespace
 		v.valid_alpha_high |= (p.trbpp == 32 && (fbmsk & 0xF0000000) != 0xF0000000) || (p.trbpp == 16);
 		v.valid_rgb |= (p.trbpp >= 24 && (fbmsk & 0x00FFFFFF) != 0x00FFFFFF) || (p.trbpp == 16);
 	}
-	// Target::ResizeTexture's fields: a new texture (the cache's, read back from its target live; the GS's here) and
-	// the unscaled size, unless the scaled size is the same.
-	void ResizeTexture(TargetView& v, int w, int h, const TargetView& cache_after)
+	// Target::ResizeTexture's fields: a new texture (the GS's in shadow; live, the one the real resize makes after the
+	// derivation, the view keeping the old one meanwhile) and the unscaled size, unless the scaled size is the same.
+	void ResizeTexture(TargetView& v, int w, int h, GSTexture* texture_after)
 	{
 		const GSVector2i new_size(static_cast<int>(std::ceil(static_cast<float>(w) * v.scale)),
 			static_cast<int>(std::ceil(static_cast<float>(h) * v.scale)));
 		if (v.tex_size.x == new_size.x && v.tex_size.y == new_size.y)
 			return;
-		v.texture = cache_after.texture;
+		v.texture = texture_after;
 		v.tex_size = new_size;
 		v.unscaled = GSVector2i(w, h);
 	}
@@ -1112,9 +1121,67 @@ namespace
 
 namespace
 {
+	// Where Derive's cache answers come from (rung5-map.md "L2's design"): in shadow the GS's own, captured in its Draw;
+	// live (HW::Live) the real calls, made with the inputs Derive put in `n`. false: the GS's Draw stopped before that
+	// point (shadow only: X_GS_ELSEWHERE).
+	struct Oracle
+	{
+		virtual void Clut(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA) = 0; // GSClut::Read32 (Draw's, before TryAlphaTest)
+		virtual bool Source(Capture& n, SourceView& src) = 0;                 // LookupSource
+		virtual bool Size(Capture& n, GSVector2i& t_size) = 0;                // GSTextureCache::GetTargetSize
+		virtual bool Depth(Capture& n, TargetView& ds) = 0;                   // LookupDrawTarget (ZBUF)
+		virtual bool Colour(Capture& n, TargetView& rt, TargetView& ds) = 0;  // LookupDrawTarget (FRAME); ds as it left it
+		virtual bool Combine(Capture& n, TargetView& rt, TargetView& ds) = 0; // CombineAlignedInsideTargets x2 (n.*_mid_pre)
+		virtual GSTexture* Resized(bool depth, const TargetView& v) = 0;     // the texture after ResizeTexture
+		virtual void SourceDraw(SourceView& srd) = 0;                        // the source as the target lookups left it
+
+	protected:
+		~Oracle() = default;
+	};
+
+	// Shadow: the GS's answers, as its Draw captured them.
+	struct CaptureOracle final : Oracle
+	{
+		const Capture& c;
+		explicit CaptureOracle(const Capture& capture)
+			: c(capture)
+		{
+		}
+		void Clut(const GIFRegTEX0&, const GIFRegTEXA&) override {} // the GS's Draw read it
+		bool Source(Capture&, SourceView& src) override
+		{
+			src = c.src;
+			return c.site >= S_SRC_OUT;
+		}
+		bool Size(Capture&, GSVector2i& t_size) override
+		{
+			t_size = c.t_size;
+			return c.site >= S_SCALE;
+		}
+		bool Depth(Capture&, TargetView& ds) override
+		{
+			ds = c.ds_pre;
+			return c.site >= S_DS_OUT;
+		}
+		bool Colour(Capture&, TargetView& rt, TargetView& ds) override
+		{
+			rt = c.rt_pre;
+			ds = c.ds_rt;
+			return c.site >= S_RT_OUT;
+		}
+		bool Combine(Capture&, TargetView& rt, TargetView& ds) override
+		{
+			rt = c.rt_mid;
+			ds = c.ds_mid;
+			return c.site >= S_MID;
+		}
+		GSTexture* Resized(bool depth, const TargetView&) override { return depth ? c.ds_draw.texture : c.rt_draw.texture; }
+		void SourceDraw(SourceView& srd) override { srd = c.src_draw; }
+	};
+
 	// GSRendererHW::Draw's main path for the pair's draw, from Draw's entry, with the native draw's own vertices and
-	// trace; `n` gets every value the GS's capture has, at the same sites. The cache's answers are the GS's (c).
-	Decline Derive(Der& d, Capture& n)
+	// trace; `n` gets every value the GS's capture has, at the same sites. The cache's answers come from `o`.
+	Decline Derive(Der& d, Capture& n, Oracle& o)
 	{
 		const Capture& c = d.c;
 		const RendererState& r = d.r;
@@ -1144,7 +1211,8 @@ namespace
 		const GSLocalMemory::psm_t& tex_psm = GSLocalMemory::m_psm[cc.TEX0.PSM];
 		if (prim.TME && tex_psm.pal > 0)
 		{
-			// GSClut::Read32(TEX0, TEXA): the cache's (live: called here); the palette is the one it loaded
+			// GSClut::Read32(TEX0, TEXA): the palette Draw loads here (live: the oracle's call; a repeat does nothing)
+			o.Clut(cc.TEX0, cc.TEXA);
 			if (r.clut->GetGPUTexture())
 				d.CalcAlpha(0, 255);
 		}
@@ -1258,9 +1326,9 @@ namespace
 		n.src_FRAME = cc.FRAME;
 
 		// ---- the source: the cache's answer ----
-		if (c.site < S_SRC_OUT)
+		SourceView src;
+		if (!o.Source(n, src))
 			return X_GS_ELSEWHERE;
-		const SourceView& src = c.src;
 		if (!src.id)
 			return X_SRC_FAILED;
 		n.site = S_SRC_OUT;
@@ -1338,9 +1406,9 @@ namespace
 			n.valid_size = GSVector2i(width, height);
 			n.can_expand = can_expand;
 		}
-		if (c.site < S_SCALE)
+		GSVector2i t_size; // the height cache's answer (GSTextureCache::GetTargetSize)
+		if (!o.Size(n, t_size))
 			return X_GS_ELSEWHERE;
-		const GSVector2i t_size = c.t_size; // the height cache's answer (GSTextureCache::GetTargetSize)
 		const GSVector4i t_size_rect = GSVector4i::loadh(t_size);
 		const GSVector4i unclamped_draw_rect = m_r;
 		float target_scale = r.upscale;
@@ -1410,9 +1478,9 @@ namespace
 		n.ds_clear = false;
 		n.ds_preserve_scale = !no_rt;
 		n.ds_src = src.id;
-		if (c.site < S_DS_OUT)
+		TargetView ds;
+		if (!o.Depth(n, ds))
 			return X_GS_ELSEWHERE;
-		TargetView ds = c.ds_pre;
 		if (!ds.id)
 			return X_DS_CREATE;
 		n.site = S_DS_OUT;
@@ -1447,13 +1515,12 @@ namespace
 		n.rt_src = src.id;
 		n.rt_ds = ds.id;
 		n.rt_offset = static_cast<int>(cc.ZBUF.Block() - ds.TEX0.TBP0);
-		if (c.site < S_RT_OUT)
+		TargetView rt;
+		if (!o.Colour(n, rt, ds)) // ds: the depth target as the colour lookup left it (it is given the depth target)
 			return X_GS_ELSEWHERE;
-		TargetView rt = c.rt_pre;
 		if (!rt.id)
 			return X_RT_CREATE;
 		n.site = S_RT_OUT;
-		ds = c.ds_rt; // the depth target as the colour lookup left it (it is given the depth target)
 		if (rt.TEX0.TBP0 != cc.FRAME.Block())
 			return X_OFFSET;
 		if ((cc.ZBUF.Block() - ds.TEX0.TBP0) != (cc.FRAME.Block() - rt.TEX0.TBP0) || (c.tempz && c.tempz_zbp == ds.TEX0.TBP0))
@@ -1504,10 +1571,8 @@ namespace
 		n.rt_mid_pre = rt;
 		n.ds_mid_pre = ds;
 		// CombineAlignedInsideTargets(rt, src), (ds, src): the cache's; the targets as it left them
-		if (c.site < S_MID)
+		if (!o.Combine(n, rt, ds))
 			return X_GS_ELSEWHERE;
-		rt = c.rt_mid;
-		ds = c.ds_mid;
 		n.site = S_MID;
 		UpdateValidChannels(rt, rt.TEX0.PSM, fm);
 		UpdateValidChannels(ds, ZBUF_TEX0.PSM, zm);
@@ -1527,7 +1592,7 @@ namespace
 			n.new_w = new_w;
 			n.new_h = new_h;
 			n.merge_targets = merge_targets;
-			ResizeTexture(rt, new_w, new_h, c.rt_draw);
+			ResizeTexture(rt, new_w, new_h, o.Resized(false, rt));
 			if (rt.drawn.rempty() && rt.dirty.size() > 0 && new_height && (preserve_rt_color || preserve_rt_alpha))
 				return X_PRELOAD;
 			ResizeValidity(rt, rt.valid.rintersect(UnscaledRect(rt)));
@@ -1545,7 +1610,7 @@ namespace
 			const u32 old_end_block = ds.end_block;
 			const bool new_rect = ds.valid.rempty();
 			const bool new_height = new_h > ds.unscaled.y;
-			ResizeTexture(ds, new_w, new_h, c.ds_draw);
+			ResizeTexture(ds, new_w, new_h, o.Resized(true, ds));
 			ResizeValidity(ds, UnscaledRect(ds));
 			ds.drawn = ds.drawn.rintersect(UnscaledRect(ds));
 			const bool z_update = !cc.ZBUF.ZMSK;
@@ -1569,7 +1634,8 @@ namespace
 		const GSVector4i real_rect = m_r;
 
 		// ---- DrawPrims: what 1c borrows (the source as the target lookups left it: they are given it) ----
-		const SourceView& srd = c.src_draw;
+		SourceView srd;
+		o.SourceDraw(srd);
 		if (cc.TEST.DATE)
 			return X_FRAME;
 		if (cc.FRAME.FBMSK != 0)
@@ -1646,7 +1712,7 @@ namespace
 		sampler.key = 0;
 		u8 wms_out = 0, wmt_out = 0, tfx = 0;
 		u32 sw_aniso = 0;
-		bool ltf = false, adjs = false, adjt = false, point_sampler = false, manual_lod = false, automatic_lod = false;
+		bool ltf = false, adjs = false, adjt = false, point_sampler = false, manual_lod = false, automatic_lod = false, gen_mips = false;
 		GSVector2 st_scale;
 		{
 			const GSTextureCache::SourceRegion source_region{srd.region};
@@ -1724,7 +1790,10 @@ namespace
 			if (trilinear_manual)
 				manual_lod = true;
 			else if (trilinear_auto)
-				automatic_lod = true; // tex->m_texture->GenerateMipmapsIfNeeded(): the cache's texture (live: called here)
+			{
+				automatic_lod = true;
+				gen_mips = true; // tex->m_texture->GenerateMipmapsIfNeeded(): the cache's texture (live: HW::Live calls it)
+			}
 			sampler.tau = (wms == CLAMP_REPEAT);
 			sampler.tav = (wmt == CLAMP_REPEAT);
 			if (shader_emulated_sampler)
@@ -1815,6 +1884,7 @@ namespace
 		n.sampler = sampler.key;
 		n.sw_aniso = sw_aniso;
 		n.automatic_lod = automatic_lod;
+		n.gen_mips = gen_mips;
 		n.rta_correction = new_scale_rt_alpha;
 		n.tfx = tfx;
 		n.ltf = ltf;
@@ -2128,7 +2198,7 @@ const std::vector<u8>& pcsx2gs::native::PreciseDepthBefore()
 
 pcsx2gs::native::CensusGuard::CensusGuard(GSRendererHW& renderer)
 	: r(renderer)
-	, on(pcsx2gs::g_nativePairOpen)
+	, on(pcsx2gs::g_nativeShadowPair)
 {
 	if (on)
 		HW::CensusBegin(r);
@@ -2228,7 +2298,8 @@ void pcsx2gs::native::HW::Own(GSRendererHW& r)
 	d.cc.FRAME = d.ctx.FRAME;
 	d.cc.ZBUF = d.ctx.ZBUF;
 	Capture n;
-	const Decline why = Derive(d, n);
+	CaptureOracle oracle(c);
+	const Decline why = Derive(d, n, oracle);
 	++g_st.declined[why];
 	Compare(c, n, why, rs);
 	if (why == X_NONE && g_census_pair == g_pair && g_census_before.size() == g_census_after.size())
@@ -2301,6 +2372,432 @@ void pcsx2gs::native::HW::Own(GSRendererHW& r)
 
 
 
+
+// ---- live (rung5-map.md "Live grilled", "L2's design") ----
+namespace
+{
+	struct LiveStats
+	{
+		u64 pairs = 0, drawn = 0, nothing = 0, split = 0, vk_declined = 0, apply_differ = 0, blend_1001 = 0;
+		u64 declined[X_COUNT] = {};
+		u64 handbacks = 0, hb_clean = 0, hb_checked = 0, hb_differ = 0, hb_unreached = 0;
+		u64 hb_by[X_COUNT + 1] = {}; // by reason (X_COUNT: the native shader's own declines)
+		std::vector<std::string> evidence;
+	};
+	LiveStats g_live;
+	u64 g_live_pair = 0; // the pair Live already ran for (a second Draw in one pair: declined)
+
+	// The armed hand-back check: the cache after the native side's calls, and what they returned.
+	struct Handback
+	{
+		bool armed = false;
+		u8 site = 0;
+		u8 reason = 0;
+		u64 pair = 0;
+		std::string state;
+		const void* a = nullptr;
+		const void* b = nullptr;
+		GSVector2i size = {};
+	};
+	Handback g_hb;
+
+	void LiveNote(const std::string& line)
+	{
+		if (g_live.evidence.size() < 16)
+			g_live.evidence.push_back("  live: " + line + "\n");
+	}
+
+	// A view's fields written back into the cache's target (the derivation proved them equal to what the GS's Draw
+	// leaves there at the same point: 1e's target groups).
+	void ApplyView(GSTextureCache::Target* t, const TargetView& v)
+	{
+		if (!t)
+			return;
+		t->m_TEX0 = v.TEX0;
+		t->m_32_bits_fmt = v.b32;
+		t->m_age = v.age;
+		t->m_end_block = v.end_block;
+		t->m_alpha_max = v.alpha_max;
+		t->m_alpha_min = v.alpha_min;
+		t->m_alpha_range = v.alpha_range;
+		t->m_valid_alpha_low = v.valid_alpha_low;
+		t->m_valid_alpha_high = v.valid_alpha_high;
+		t->m_valid_rgb = v.valid_rgb;
+		t->m_rt_alpha_scale = v.rt_alpha_scale;
+		t->m_last_draw = v.last_draw;
+		t->m_valid = v.valid;
+		t->m_drawn_since_read = v.drawn;
+	}
+
+	// The live oracle: the real cache calls, with the inputs the derivation put in `n` (GSRendererHW::Draw's own calls,
+	// line by line: rung5-map.md "L2's design").
+	struct LiveOracle final : Oracle
+	{
+		Capture& c;
+		GSTextureCache::Source* src = nullptr;
+		GSTextureCache::Target* rt = nullptr;
+		GSTextureCache::Target* ds = nullptr;
+		GSVector2i t_size = {};
+		u8 last = S_NONE; // the capture site right after the last call made (S_NONE: none)
+		explicit LiveOracle(Capture& capture, GSClut& clut)
+			: c(capture)
+			, clut(clut)
+		{
+		}
+		GSClut& clut;
+		void Clut(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA) override { clut.Read32(TEX0, TEXA); }
+		bool Source(Capture& n, SourceView& v) override
+		{
+			GSVector2i range = n.hash_lod_range;
+			src = g_texture_cache->LookupSource(true, n.src_TEX0, n.src_TEXA, n.src_CLAMP, n.coverage, n.hash_lod ? &range : nullptr,
+				n.possible_shuffle, n.linear, n.src_FRAME, n.req_color, n.req_alpha);
+			last = S_SRC_OUT;
+			SnapSource(src, v);
+			return true;
+		}
+		bool Size(Capture& n, GSVector2i& t) override
+		{
+			t = g_texture_cache->GetTargetSize(n.src_FRAME.Block(), n.src_FRAME.FBW, n.src_FRAME.PSM, n.valid_size.x, n.valid_size.y,
+				n.can_expand);
+			t_size = t;
+			last = S_SCALE;
+			return true;
+		}
+		bool Depth(Capture& n, TargetView& v) override
+		{
+			ds = g_texture_cache->LookupDrawTarget(n.ds_TEX0, n.ds_size, n.ds_scale, GSTextureCache::DepthStencil, n.ds_used, 0,
+				n.ds_force_preload, n.ds_preserve, n.ds_preserve, n.ds_rect, n.ds_shuffle, n.ds_clear, n.ds_preserve_scale, src,
+				nullptr, -1);
+			last = S_DS_OUT;
+			SnapTarget(ds, v);
+			return true;
+		}
+		bool Colour(Capture& n, TargetView& vrt, TargetView& vds) override
+		{
+			rt = g_texture_cache->LookupDrawTarget(n.rt_TEX0, n.rt_size, n.rt_scale, GSTextureCache::RenderTarget, true, n.rt_fm,
+				n.rt_force_preload, n.rt_preserve_rgb, n.rt_preserve_alpha, n.rt_rect, n.rt_possible_shuffle, n.rt_clear,
+				n.rt_preserve_scale, src, ds, ds ? n.rt_offset : -1);
+			last = S_RT_OUT;
+			SnapTarget(rt, vrt);
+			SnapTarget(ds, vds);
+			c.tempz = g_texture_cache->GetTemporaryZ() != nullptr;
+			c.tempz_zbp = c.tempz ? g_texture_cache->GetTemporaryZInfo().ZBP : 0;
+			return true;
+		}
+		bool Combine(Capture& n, TargetView& vrt, TargetView& vds) override
+		{
+			// what the GS's Draw writes into the targets between the colour lookup and CombineAlignedInsideTargets
+			ApplyView(rt, n.rt_mid_pre);
+			ApplyView(ds, n.ds_mid_pre);
+			g_texture_cache->CombineAlignedInsideTargets(rt, src);
+			g_texture_cache->CombineAlignedInsideTargets(ds, src);
+			last = S_MID;
+			SnapTarget(rt, vrt);
+			SnapTarget(ds, vds);
+			return true;
+		}
+		GSTexture* Resized(bool, const TargetView& v) override { return v.texture; } // the real resize comes after
+		void SourceDraw(SourceView& v) override { SnapSource(src, v); }
+	};
+
+	template <class T>
+	void Bytes(std::string& out, const T& v)
+	{
+		out.append(reinterpret_cast<const char*>(&v), sizeof(T));
+	}
+}
+
+std::string pcsx2gs::native::HW::CacheState()
+{
+	std::string out;
+	const GSTextureCache& tc = *g_texture_cache;
+	for (int type = 0; type < 2; type++)
+	{
+		Bytes(out, static_cast<u32>(tc.m_dst[type].size()));
+		for (const GSTextureCache::Target* t : tc.m_dst[type])
+		{
+			Bytes(out, t);
+			out.append(reinterpret_cast<const char*>(t), sizeof(GSTextureCache::Target));
+			for (const GSDirtyRect& d : t->m_dirty)
+				Bytes(out, d);
+		}
+	}
+	std::vector<const GSTextureCache::Source*> sources(tc.m_src.m_surfaces.begin(), tc.m_src.m_surfaces.end());
+	std::sort(sources.begin(), sources.end());
+	Bytes(out, static_cast<u32>(sources.size()));
+	for (const GSTextureCache::Source* src : sources)
+	{
+		Bytes(out, src);
+		out.append(reinterpret_cast<const char*>(src), sizeof(GSTextureCache::Source));
+	}
+	for (u32 page = 0; page < GS_MAX_PAGES; page++)
+	{
+		if (tc.m_src.m_map[page].empty())
+			continue;
+		Bytes(out, page);
+		for (const GSTextureCache::Source* src : tc.m_src.m_map[page])
+			Bytes(out, src);
+	}
+	for (const GSTextureCache::TargetHeightElem& h : tc.m_target_heights)
+		Bytes(out, h);
+	std::vector<std::string> hashes;
+	for (const auto& [key, entry] : tc.m_hash_cache)
+	{
+		std::string e;
+		Bytes(e, key);
+		Bytes(e, entry);
+		hashes.push_back(std::move(e));
+	}
+	std::sort(hashes.begin(), hashes.end());
+	for (const std::string& e : hashes)
+		out += e;
+	Bytes(out, tc.m_source_memory_usage);
+	Bytes(out, tc.m_hash_cache_memory_usage);
+	Bytes(out, tc.m_hash_cache_replacement_memory_usage);
+	Bytes(out, tc.m_target_memory_usage);
+	Bytes(out, tc.m_expected_src_bp);
+	Bytes(out, tc.m_remembered_src_bp);
+	Bytes(out, tc.m_expected_dst_bp);
+	Bytes(out, tc.m_remembered_dst_bp);
+	Bytes(out, tc.m_temporary_source);
+	Bytes(out, tc.m_temporary_z);
+	Bytes(out, tc.m_temporary_z_info);
+	return out;
+}
+
+void pcsx2gs::native::HW::Handback(u8 site, const void* a, const void* b, const GSVector2i* size)
+{
+	if (!g_hb.armed || g_hb.site != site || g_hb.pair != g_pair)
+		return;
+	g_hb.armed = false;
+	pcsx2gs::g_nativeCap = false; // the check is done: the rest of the GS's Draw records nothing
+	++g_live.hb_checked;
+	const bool returns = (site == S_SCALE) ? (size && size->x == g_hb.size.x && size->y == g_hb.size.y) : (a == g_hb.a && b == g_hb.b);
+	if (CacheState() == g_hb.state && returns)
+		return;
+	++g_live.hb_differ;
+	LiveNote(std::string("hand-back after ") + (g_hb.reason < X_COUNT ? kDeclineNames[g_hb.reason] : "the native shader") + ": the GS's repeated calls " +
+		(returns ? "changed the cache" : "returned something else") + " (site " + std::to_string(site) + ", pair " + std::to_string(g_pair) + ")");
+}
+
+bool pcsx2gs::native::HW::Live(GSRendererHW& r)
+{
+	++g_live.pairs;
+	if (g_live_pair == g_pair)
+	{
+		++g_live.split; // a second Draw in one pair: the GS's
+		return false;
+	}
+	g_live_pair = g_pair;
+	NativeTrace(&r, r.PRIM, *r.m_context, r.m_xyof, r.m_nativeres, r.m_vt.m_accurate_stq);
+	if (!g_nt.ok)
+	{
+		++g_live.declined[X_NO_RECORD];
+		return false;
+	}
+	g_nt.vt->m_alpha.valid = false;
+
+	// the renderer state the derivation reads (what HW::Entry captures in shadow)
+	Capture c;
+	c.pair = g_pair;
+	c.site = S_ENTRY;
+	c.s_n = GSState::s_n;
+	c.channel_shuffle = r.m_channel_shuffle;
+	c.split_clear = r.m_split_clear_pages != 0;
+	c.split_texture_shuffle = r.m_split_texture_shuffle_pages != 0;
+	c.gsc = r.m_gsc != nullptr;
+	c.oi = r.m_oi != nullptr;
+	c.colclip = g_gs_device->GetColorClipTexture() != nullptr;
+	c.skip = r.m_skip;
+	std::memcpy(static_cast<void*>(&c.draw_env), r.m_draw_env, sizeof(c.draw_env));
+	std::memcpy(static_cast<void*>(&c.env), &r.m_env, sizeof(c.env));
+	c.flush_reason = static_cast<u8>(r.m_state_flush_reason);
+	c.backed_up_ctx = r.m_backed_up_ctx;
+	RendererState rs;
+	rs.clut = &r.m_mem.m_clut;
+	rs.mipmap = r.m_mipmap;
+	rs.coverage_alpha_supported = r.IsCoverageAlphaSupported();
+	rs.upscale = r.GetUpscaleMultiplier();
+	rs.resolution = r.PCRTCDisplays.GetResolution();
+	rs.tcoffset = r.m_userhacks_tcoffset;
+	const GIFRegPRIM& prim = c.draw_env.PRIM;
+	Der d{rs, c, c.draw_env, c.env, prim, c.draw_env.CTXT[prim.CTXT], *g_nt.vt, g_nt.buf, g_nt.idx, {}};
+	d.cc.TEX0 = d.ctx.TEX0;
+	d.cc.TEXA = c.draw_env.TEXA;
+	d.cc.CLAMP = d.ctx.CLAMP;
+	d.cc.TEST = d.ctx.TEST;
+	d.cc.FRAME = d.ctx.FRAME;
+	d.cc.ZBUF = d.ctx.ZBUF;
+	// the blend the native shader has no way to draw ((Cd - Cs) As + Cd), by its registers before any cache call (Q3)
+	if (prim.ABE && d.ctx.ALPHA.A == 1 && d.ctx.ALPHA.B == 0 && d.ctx.ALPHA.C == 0 && d.ctx.ALPHA.D == 1)
+	{
+		++g_live.blend_1001;
+		++g_live.hb_clean;
+		return false;
+	}
+	Capture n;
+	LiveOracle o(c, r.m_mem.m_clut); // its Read32 repeated in a hand-back does nothing (GSClut.cpp 364)
+	const Decline why = Derive(d, n, o);
+	const auto hand_back = [&](u8 reason) {
+		if (o.last == S_NONE)
+		{
+			++g_live.hb_clean;
+			return false;
+		}
+		++g_live.handbacks;
+		++g_live.hb_by[reason];
+		// dev check: armed at the GS's capture site after the same call (rung5-map.md "Live grilled" Q8)
+		g_hb.armed = true;
+		g_hb.site = o.last;
+		g_hb.reason = reason;
+		g_hb.pair = g_pair;
+		g_hb.state = CacheState();
+		g_hb.a = o.last == S_SRC_OUT ? static_cast<const void*>(o.src) : o.last == S_DS_OUT ? static_cast<const void*>(o.ds) :
+				 (o.last == S_RT_OUT || o.last == S_MID) ? static_cast<const void*>(o.rt) : nullptr;
+		g_hb.b = (o.last == S_RT_OUT || o.last == S_MID) ? static_cast<const void*>(o.ds) : nullptr;
+		g_hb.size = o.t_size;
+		pcsx2gs::g_nativeCap = true;
+		return false;
+	};
+	if (why != X_NONE)
+	{
+		++g_live.declined[why];
+		return hand_back(why);
+	}
+
+	// the native shader's own decisions, on the derivation's values (its dry run: nothing submitted)
+	GsDraw g;
+	g.rt = o.rt->m_texture;
+	g.ds = o.ds->m_texture;
+	g.tex = o.src->m_texture;
+	g.sampler.key = n.sampler;
+	g.sw_aniso = n.sw_aniso;
+	g.automatic_lod = n.automatic_lod;
+	g.vertex_scale = n.vertex_scale;
+	g.vertex_offset = n.vertex_offset;
+	g.st_scale = n.st_scale;
+	g.scissor = n.scissor;
+	g.drawarea = n.drawarea;
+	g.rta_correction = n.rta_correction;
+	g.alpha_min = n.alpha_min;
+	g.alpha_max = n.alpha_max;
+	g.ate_alpha_min = n.ate_amin;
+	g.ate_alpha_max = n.ate_amax;
+	g.ate2_valid = n.ate2_valid;
+	g.ate2_alpha_min = n.ate2_amin;
+	g.ate2_alpha_max = n.ate2_amax;
+	g.tex_path_plain = !n.ltf && n.aem_fmt == 0 && n.pal_fmt == 0 && !n.region_rect && n.wms < 2 && n.wmt < 2 && !n.adjs &&
+					   !n.adjt && !n.tcoffsethack && !n.tex_is_fb && !n.point_sampler && !n.manual_lod && n.depth_fmt == 0 && !n.pal;
+	g.prim = *r.PRIM;
+	g.ctx = r.m_context;
+	g.env = r.m_draw_env;
+	g.scissor_cull = r.m_context->scissor.cull;
+	g.xyof = r.m_xyof;
+	g.nativeres = r.m_nativeres;
+	g.max_vertex_count = r.m_max_vertex_count;
+	g.rt_size = n.rt_conf.tex_size;
+	g.ds_size = n.ds_conf.tex_size;
+	g.live = true;
+	g.dry = true;
+	const DrawResult plan = pcsx2gs::native::Draw(g);
+	if (plan == DrawResult::Declined)
+	{
+		++g_live.vk_declined;
+		return hand_back(X_COUNT);
+	}
+
+	// ---- phase 3: the draw's bookkeeping, then the draw (nothing declines from here on) ----
+	GSTextureCache::Target* const rt = o.rt;
+	GSTextureCache::Target* const ds = o.ds;
+	rt->ResizeTexture(n.new_w, n.new_h);
+	ds->ResizeTexture(n.new_w, n.new_h);
+	if (n.gen_mips && o.src->m_texture)
+		o.src->m_texture->GenerateMipmapsIfNeeded();
+	ApplyView(rt, n.rt_post);
+	ApplyView(ds, n.ds_post);
+	{
+		// the submit (also when there is nothing to draw: Precise Depth still learns from the draw, as the GS's does)
+		g.rt = rt->m_texture;
+		g.ds = ds->m_texture;
+		g.tex = o.src->m_texture;
+		g.dry = false;
+		const DrawResult done = pcsx2gs::native::Draw(g);
+		if (done != (plan == DrawResult::Planned ? DrawResult::Drawn : DrawResult::Nothing))
+			LiveNote("the native draw's submit and its dry run disagree (pair " + std::to_string(g_pair) + ")");
+		++(done == DrawResult::Drawn ? g_live.drawn : g_live.nothing);
+	}
+	// after the draw (GSRendererHW::Draw's end): the CLUT, the invalidations
+	const Cached& cc = d.cc;
+	if (n.inval_fb)
+	{
+		if (r.m_mem.m_clut.GetGPUTexture() && r.m_mem.m_clut.GetGPUTexture() == rt->m_texture)
+			r.m_mem.m_clut.SetGPUTextureDirty(rt->m_last_draw, rt->m_texture);
+		g_texture_cache->InvalidateVideoMem(r.m_context->offset.fb, n.real_rect, false);
+		g_texture_cache->InvalidateVideoMemType(GSTextureCache::DepthStencil, cc.FRAME.Block(), cc.FRAME.PSM, n.inval_fb_mask);
+	}
+	if (n.inval_zb)
+	{
+		g_texture_cache->InvalidateVideoMem(r.m_context->offset.zb, n.real_rect, false);
+		g_texture_cache->InvalidateVideoMemType(GSTextureCache::RenderTarget, cc.ZBUF.Block(), cc.ZBUF.PSM, n.inval_zb_mask);
+	}
+	// what Draw leaves behind (the inventory, rung5-map.md "Live grilled" Q9; the census of K's run 1 checks it)
+	r.m_last_channel_shuffle_fbp = 0xffff;
+	r.m_last_channel_shuffle_tbp = 0xffff;
+	r.m_last_channel_shuffle_end_block = 0xffff;
+	r.m_last_rt = nullptr;
+	r.m_channel_shuffle_width = 0;
+	r.m_full_screen_shuffle = false;
+	r.m_channel_shuffle_finish = false;
+	r.m_channel_shuffle_src_valid = GSVector4i::zero();
+	r.m_channel_shuffle = false;
+	r.m_texture_shuffle = GSRendererHW::TextureShuffleInfo();
+	r.m_process_texture = n.process_texture;
+	r.m_downscale_source = false;
+	r.m_in_target_draw = false;
+	r.m_target_offset = 0;
+	r.m_using_temp_z = false;
+	r.m_primitive_covers_without_gaps = static_cast<GSState::NoGapsType>(n.covers);
+	r.m_r = n.r_clamped;
+	r.m_r_no_scissor = n.r_ns;
+	r.m_lod = GSVector2i(0, 0);
+	r.m_cached_ctx.TEX0 = cc.TEX0;
+	r.m_cached_ctx.TEXA = cc.TEXA;
+	r.m_cached_ctx.CLAMP = cc.CLAMP;
+	r.m_cached_ctx.TEST = cc.TEST;
+	r.m_cached_ctx.FRAME = cc.FRAME;
+	r.m_cached_ctx.ZBUF = cc.ZBUF;
+	r.CleanupDraw(false);
+	// dev: the targets as the bookkeeping left them = the derivation's (but the texture the resize made)
+	{
+		TargetView now;
+		SnapTarget(rt, now);
+		TargetView want = n.rt_post;
+		want.texture = now.texture;
+		want.tex_size = now.tex_size;
+		Cmp k{g_pair};
+		k.View(G_STATE, "live rt", want, now);
+		SnapTarget(ds, now);
+		want = n.ds_post;
+		want.texture = now.texture;
+		want.tex_size = now.tex_size;
+		k.View(G_STATE, "live ds", want, now);
+		if (k.any)
+			++g_live.apply_differ;
+	}
+	return true;
+}
+
+void pcsx2gs::native::LiveEnd()
+{
+	if (g_hb.armed && g_hb.pair == g_pair)
+	{
+		g_hb.armed = false;
+		++g_live.hb_unreached;
+		LiveNote(std::string("hand-back after ") + (g_hb.reason < X_COUNT ? kDeclineNames[g_hb.reason] : "the native shader") +
+				 ": the GS's Draw never reached the check's site " + std::to_string(g_hb.site) + " (pair " + std::to_string(g_pair) + ")");
+	}
+}
+
 std::string pcsx2gs::native::Report1e()
 {
 	std::string text;
@@ -2324,6 +2821,38 @@ std::string pcsx2gs::native::Report1e()
 	text += "\n";
 	for (const std::string& e : g_st.evidence)
 		text += e;
+	if (g_live.pairs)
+	{
+		// live (rung5-map.md "Live grilled"): what Live did, and the hand-back check (Q8)
+		std::snprintf(line, sizeof(line), "live: %llu pairs; drawn %llu, nothing to draw %llu; declined:",
+			static_cast<unsigned long long>(g_live.pairs), static_cast<unsigned long long>(g_live.drawn),
+			static_cast<unsigned long long>(g_live.nothing));
+		text += line;
+		for (u32 i = 1; i < X_COUNT; i++)
+			if (g_live.declined[i])
+			{
+				std::snprintf(line, sizeof(line), " %s %llu;", kDeclineNames[i], static_cast<unsigned long long>(g_live.declined[i]));
+				text += line;
+			}
+		std::snprintf(line, sizeof(line),
+			" blend 1001 %llu; native shader %llu; second Draw in a pair %llu\n  hand-backs: %llu clean (no cache call), %llu after one (checked %llu, "
+			"the GS's repeat changed something %llu, check never reached %llu); applied targets != derived %llu\n",
+			static_cast<unsigned long long>(g_live.blend_1001), static_cast<unsigned long long>(g_live.vk_declined),
+			static_cast<unsigned long long>(g_live.split),
+			static_cast<unsigned long long>(g_live.hb_clean), static_cast<unsigned long long>(g_live.handbacks),
+			static_cast<unsigned long long>(g_live.hb_checked), static_cast<unsigned long long>(g_live.hb_differ),
+			static_cast<unsigned long long>(g_live.hb_unreached), static_cast<unsigned long long>(g_live.apply_differ));
+		text += line;
+		for (u32 i = 0; i <= X_COUNT; i++)
+			if (g_live.hb_by[i])
+			{
+				std::snprintf(line, sizeof(line), "    hand-back after %s: %llu\n", i < X_COUNT ? kDeclineNames[i] : "the native shader",
+					static_cast<unsigned long long>(g_live.hb_by[i]));
+				text += line;
+			}
+		for (const std::string& e : g_live.evidence)
+			text += e;
+	}
 	// the census (rung5-map.md "Live grilled" Q9): GSRendererHW's bytes Draw changed on the derived-whole pairs, by member
 	std::snprintf(line, sizeof(line), "census (what Draw leaves behind): %llu derived-whole pairs; changed (member: bytes, pairs):\n",
 		static_cast<unsigned long long>(g_census_pairs));

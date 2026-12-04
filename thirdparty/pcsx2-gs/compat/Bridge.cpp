@@ -871,6 +871,9 @@ PCSX2GS_EXPORT void pcsx2gs_set_display(void *display)
 //   crunchy=0/1/2, fxaa=0/1, trilinear=-1/2, anisotropy=0..16, brightness_percent=50..150, vsync=0/1/2
 //                      the GRAPHICS options (claude/graphics-options.md); all but crunchy at the next Vsync
 //   precise_depth=0/1  depth from Q for perspective-textured draws (1, the default; GSRendererHW::ApplyPreciseDepth)
+//   native_render=shadow/live/0  rung 5's native draws (the port's KAMITE_NATIVE_RENDER as it resolved it): shadow =
+//                      the GS draws every pair and the native side is compared (dev); live = a pair's draw is the
+//                      native one when it derives whole (GSRendererHW::Draw -> HW::Live), else the GS's
 //   native_picture=0/1 rung 5's picture digest (dev replays; compat/NativeRenderVK.cpp Picture): each frame's output
 //                      hashed, written by pcsx2gs_native_pictures
 //   perspective_shading=0/1  vertex colour interpolated with perspective (1, the default;
@@ -892,6 +895,7 @@ namespace pcsx2gs
     }()};
     std::atomic<uint32_t> g_frame{0}; // fields presented (Vsync), for GSRendererHW::ApplyPreciseDepth's per-frame lines
     std::atomic<bool> g_nativePicture{false}; // rung 5's picture digest (native_picture=1)
+    std::atomic<int> g_nativeMode{0};          // rung 5: 0 none, 1 shadow, 2 live (native_render=)
     // Precise depth (GSRendererHW::ApplyPreciseDepth): PS2X_PCSX2_PRECISE_DEPTH=0 turns it off.
     std::atomic<bool> g_preciseDepth{[]
     {
@@ -1025,6 +1029,9 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::g_drawDof.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "precise_depth") == 0)
         pcsx2gs::g_preciseDepth.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "native_render") == 0)
+        pcsx2gs::g_nativeMode.store(std::strcmp(value, "shadow") == 0 ? 1 : std::strcmp(value, "live") == 0 ? 2 : 0,
+            std::memory_order_relaxed);
     else if (std::strcmp(key, "native_picture") == 0)
         pcsx2gs::g_nativePicture.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "perspective_shading") == 0)
@@ -1222,7 +1229,11 @@ namespace
 
 namespace pcsx2gs
 {
-    bool g_nativePairOpen = false; // a native draw whose packet has not ended yet (GS thread)
+    bool g_nativePairOpen = false;   // a native draw whose packet has not ended yet (GS thread)
+    bool g_nativeShadowPair = false; // ... and it is shadowed: the GS draws it, the native side is compared (dev)
+    bool g_nativeLivePair = false;   // ... and it is live: GSRendererHW::Draw hands it to HW::Live first
+    bool g_nativeCap = false;        // GSRendererHW::Draw's capture points record (KM_CAP): a shadow pair, or a live
+                                     // hand-back whose check is armed (NativeRender.cpp HW::Live)
 
     void NativeDecisionMet(const char *key, bool pass_then_fail)
     {
@@ -1276,6 +1287,17 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     ++g_nativeStats.draws;
     g_nativeStats.vertices += draw->count;
     ++g_nativeStats.byProgram[draw->program & 7u];
+    const int mode = pcsx2gs::g_nativeMode.load(std::memory_order_relaxed);
+    pcsx2gs::g_nativeLivePair = mode == 2 && g_gs_device && g_gs_device->GetRenderAPI() == RenderAPI::Vulkan;
+    pcsx2gs::g_nativeShadowPair = !pcsx2gs::g_nativeLivePair;
+    pcsx2gs::g_nativeCap = pcsx2gs::g_nativeShadowPair;
+    if (pcsx2gs::g_nativeLivePair)
+    {
+        // live: only the record (the shadow's censuses and tallies are dev diagnostics)
+        pcsx2gs::g_nativePairOpen = true;
+        pcsx2gs::native::Begin(*draw);
+        return;
+    }
     nativeCensus(*draw);
     g_nativeXY.resize(draw->count);
     for (uint32_t i = 0; i < draw->count; ++i)
@@ -1296,7 +1318,7 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
     if (!pcsx2gs::g_nativePairOpen)
         ++g_nativeStats.unpaired;
     g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
-    if (pcsx2gs::g_nativePairOpen)
+    if (pcsx2gs::g_nativePairOpen && pcsx2gs::g_nativeShadowPair)
     {
         ++g_nativeDrawsPerPair[g_nativePairDraws < 2u ? g_nativePairDraws : 2u];
         if (GSRendererHW *hw = dynamic_cast<GSRendererHW *>(g_gs_renderer.get()))
@@ -1307,8 +1329,13 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
             pcsx2gs::native::HW::Own(*hw); // build 1e: the native derivation against what the GS's Draw computed
         }
     }
+    if (pcsx2gs::g_nativeLivePair)
+        pcsx2gs::native::LiveEnd();
     pcsx2gs::native::End();
     pcsx2gs::g_nativePairOpen = false;
+    pcsx2gs::g_nativeShadowPair = false;
+    pcsx2gs::g_nativeLivePair = false;
+    pcsx2gs::g_nativeCap = false;
 }
 
 // Build 1d: the first native draws that differ from the GS's, as <base>.render.<k>.{gs,native,diff}.png; the count.

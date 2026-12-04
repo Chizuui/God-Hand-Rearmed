@@ -1,9 +1,10 @@
 #pragma once
 
 // Rung 5, the native renderer (claude/native-next.md item 5, claude/rung5-map.md in the tech deck). Build 1: the native
-// VU1 programs' draws travel to pcsx2gs beside their packets (runtime/ps2_native_draw.h); the GS still draws everything.
-// KAMITE_NATIVE_RENDER (hidden, GHR.ini [Runtime]): unset = the checked classes live (none yet); shadow = every native
-// draw sent beside its packet to be compared (dev builds; ignored in releases); 0 = none.
+// VU1 programs' draws travel to pcsx2gs beside their packets (runtime/ps2_native_draw.h).
+// KAMITE_NATIVE_RENDER (hidden, GHR.ini [Runtime]; the live grill's Q10): live = the checked classes live everywhere
+// (release builds too); shadow = every native draw sent beside its packet to be compared (dev builds; ignored in
+// releases); 0 or unset = GS-only (unset becomes live in dev replays once the scenery strip is proven live).
 namespace kamite::render::native_render
 {
     // native.cpp installFromEnvironment, every build: reads KAMITE_NATIVE_RENDER.

@@ -49,6 +49,19 @@ struct KamiteNativeVK
 	static u32 VertexStart(GSDeviceVK* d) { return d->m_vertex.start; }
 	static u32 IndexStart(GSDeviceVK* d) { return d->m_index.start; }
 	static VkSampler Sampler(GSDeviceVK* d, GSHWDrawConfig::SamplerSelector sel) { return d->GetSampler(sel); }
+	// Live: what GSDeviceVK::InvalidateCachedState resets, but the framebuffer and its targets, so the GS's next draw
+	// on the same targets goes on in the render pass the native draw used (the live grill's Q7).
+	static void InvalidateBindings(GSDeviceVK* d)
+	{
+		d->m_dirty_flags = GSDeviceVK::ALL_DIRTY_STATE;
+		for (u32 i = 0; i < GSDeviceVK::NUM_TFX_TEXTURES; i++)
+			d->m_tfx_textures[i] = d->m_null_texture.get();
+		d->m_utility_texture = d->m_null_texture.get();
+		d->m_current_pipeline_layout = GSDeviceVK::PipelineLayout::Undefined;
+		d->m_tfx_texture_descriptor_set = VK_NULL_HANDLE;
+		d->m_tfx_rt_descriptor_set = VK_NULL_HANDLE;
+		d->m_utility_descriptor_set = VK_NULL_HANDLE;
+	}
 };
 
 namespace
@@ -217,6 +230,7 @@ namespace
 		std::unordered_map<u32, Info> info;
 		std::map<u32, u64> nodraw_lines;
 		u64 declined[D_COUNT] = {};
+		u64 live_drawn = 0; // live: native draws submitted into the real targets
 		u64 checks[C_COUNT] = {};
 
 		// device objects
@@ -691,9 +705,11 @@ namespace
 		return !rt_written;
 	}
 
-	void Declined(Decline why)
+	pcsx2gs::native::DrawResult Declined(Decline why)
 	{
 		++s.declined[why];
+		// nothing to draw is no decline live: the draw's bookkeeping still applies (HW::Live)
+		return why == D_NOTHING ? pcsx2gs::native::DrawResult::Nothing : pcsx2gs::native::DrawResult::Declined;
 	}
 }
 
@@ -728,26 +744,112 @@ bool pcsx2gs::native::Vertices(const GSDrawingContext& ctx, const GSVector4i& xy
 	return true;
 }
 
-void pcsx2gs::native::Draw(const GsDraw& gs)
+namespace
+{
+	// GSDeviceVK's GetLoadOpForTexture (GSDeviceVK.cpp, file-local there): a pending clear is the pass's clear.
+	VkAttachmentLoadOp LoadOp(GSTextureVK* tex)
+	{
+		switch (tex->GetState())
+		{
+			case GSTexture::State::Cleared: tex->SetState(GSTexture::State::Dirty); return VK_ATTACHMENT_LOAD_OP_CLEAR;
+			case GSTexture::State::Invalidated: tex->SetState(GSTexture::State::Dirty); return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+			default: return VK_ATTACHMENT_LOAD_OP_LOAD;
+		}
+	}
+
+	// Live (the live grill's Q7): the native draw into the real targets through the GS's own target binding; a render
+	// pass already open on them goes on (OMSetRenderTargets ends it when they change and applies a clear still
+	// pending inside it), else one is begun with the targets' load ops. The pass stays open for the GS's next draw.
+	void SubmitLive(GSDeviceVK* dev, const pcsx2gs::native::GsDraw& gs, const std::vector<GSVertex>& verts,
+		const std::vector<u16>& idx, const VkPipeline* pipes, u32 npass, u32 max_depth, float depth_scale)
+	{
+		GSTextureVK* const rt = static_cast<GSTextureVK*>(gs.rt);
+		GSTextureVK* const ds = static_cast<GSTextureVK*>(gs.ds);
+		GSTextureVK* const tex = static_cast<GSTextureVK*>(gs.tex);
+		const GSDrawingContext& ctx = *gs.ctx;
+		const GSDrawingEnvironment& env = *gs.env;
+		dev->IASetVertexBuffer(verts.data(), sizeof(GSVertex), verts.size());
+		dev->IASetIndexBuffer(idx.data(), idx.size());
+		// the source is sampled: its clear and layout settle outside a render pass (GSDeviceVK::PSSetShaderResource)
+		tex->CommitClear();
+		if (tex->GetLayout() != GSTextureVK::Layout::ShaderReadOnly)
+		{
+			dev->EndRenderPass();
+			tex->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+		}
+		dev->OMSetRenderTargets(rt, ds, gs.scissor);
+		if (!dev->InRenderPass())
+		{
+			const VkAttachmentLoadOp rt_op = LoadOp(rt);
+			const VkAttachmentLoadOp ds_op = LoadOp(ds);
+			const VkRenderPass rp = dev->GetTFXRenderPass(true, true, false, false, false, false, rt_op, ds_op);
+			const GSVector4i area = GSVector4i::loadh(rt->GetSize());
+			if (rt_op == VK_ATTACHMENT_LOAD_OP_CLEAR || ds_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
+			{
+				alignas(16) VkClearValue cvs[2];
+				GSVector4::store<true>(&cvs[0].color, rt->GetClearForFormat());
+				cvs[1].depthStencil = {ds->GetClearDepth(), 0};
+				dev->BeginClearRenderPass(rp, area, cvs, 2);
+			}
+			else
+				dev->BeginRenderPass(rp, area);
+		}
+		const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
+		const VkViewport vp = {0.0f, 0.0f, static_cast<float>(rt->GetWidth()), static_cast<float>(rt->GetHeight()), 0.0f, 1.0f};
+		vkCmdSetViewport(cmd, 0, 1, &vp);
+		const VkRect2D sc = {{gs.scissor.left, gs.scissor.top},
+			{static_cast<u32>(gs.scissor.width()), static_cast<u32>(gs.scissor.height())}};
+		vkCmdSetScissor(cmd, 0, 1, &sc);
+		const float constants[4] = {0.0f, 0.0f, 0.0f, 128.0f / 255.0f};
+		vkCmdSetBlendConstants(cmd, constants);
+		vkCmdBindIndexBuffer(cmd, KamiteNativeVK::IndexBuffer(dev), 0, VK_INDEX_TYPE_UINT16);
+		Vulkan::DescriptorSetUpdateBuilder dsub;
+		dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex->GetView(), KamiteNativeVK::Sampler(dev, gs.sampler));
+		dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0);
+		NativePC pc = {};
+		pc.vertex_scale[0] = gs.vertex_scale.x;
+		pc.vertex_scale[1] = gs.vertex_scale.y;
+		pc.vertex_offset[0] = gs.vertex_offset.x;
+		pc.vertex_offset[1] = gs.vertex_offset.y;
+		pc.st_scale[0] = gs.st_scale.x;
+		pc.st_scale[1] = gs.st_scale.y;
+		pc.max_depth = max_depth;
+		pc.depth_scale = depth_scale;
+		pc.fog_aref[0] = static_cast<float>(env.FOGCOL.FCR);
+		pc.fog_aref[1] = static_cast<float>(env.FOGCOL.FCG);
+		pc.fog_aref[2] = static_cast<float>(env.FOGCOL.FCB);
+		constexpr float small_val = 0x100p-23f; // GSRendererHW::GetAlphaTestConfigPS (as the shadow's)
+		pc.fog_aref[3] = ctx.TEST.ATST == ATST_GREATER ? static_cast<float>(ctx.TEST.AREF) - small_val + 1.0f :
+														  static_cast<float>(ctx.TEST.AREF) - small_val;
+		pc.max_depth_ps = static_cast<float>(0xFFFFu) * 0x1p-32f;
+		vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+		for (u32 i = 0; i < npass; i++)
+		{
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[i]);
+			vkCmdDrawIndexed(cmd, static_cast<u32>(idx.size()), 1, KamiteNativeVK::IndexStart(dev),
+				static_cast<s32>(KamiteNativeVK::VertexStart(dev)), 0);
+		}
+		const u64 fence = dev->GetCurrentFenceCounter();
+		tex->SetUseFenceCounter(fence);
+		rt->SetUseFenceCounter(fence);
+		ds->SetUseFenceCounter(fence);
+		rt->SetState(GSTexture::State::Dirty);
+		ds->SetState(GSTexture::State::Dirty);
+		KamiteNativeVK::InvalidateBindings(dev);
+	}
+}
+
+pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 {
 	if (!s.open)
-		return;
-	if (++s.hooks > 1)
-	{
-		Declined(D_SPLIT);
-		return;
-	}
+		return DrawResult::Declined;
+	if (!gs.live && ++s.hooks > 1)
+		return Declined(D_SPLIT);
 	if (g_gs_device->GetRenderAPI() != RenderAPI::Vulkan)
-	{
-		Declined(D_NOT_VULKAN);
-		return;
-	}
+		return Declined(D_NOT_VULKAN);
 	GSDeviceVK* const dev = GSDeviceVK::GetInstance();
 	if (!EnsureDevice(dev))
-	{
-		Declined(D_PIPELINE);
-		return;
-	}
+		return Declined(D_PIPELINE);
 
 	// ---- what the native shader covers (census 1 and 2; anything else stays the GS's, counted) ----
 	const GSDrawingContext& ctx = *gs.ctx;
@@ -846,7 +948,7 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		++s.checks[c];
 		differ |= static_cast<u16>(1u << c);
 	};
-	if (k.next != gs.gs_verts || k.idx.size() != gs.gs_indices)
+	if (gs.conf && (k.next != gs.gs_verts || k.idx.size() != gs.gs_indices))
 		check(C_KEPT);
 	if (k.idx.empty())
 		return Declined(D_NOTHING);
@@ -919,9 +1021,9 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 			mode = independent_z ? A_SIMPLE_FB_ONLY : A_PASS_THEN_FAIL;
 		}
 	}
-	if (ToConf(mode) != gs.conf->alpha_test)
+	if (gs.conf && ToConf(mode) != gs.conf->alpha_test)
 		check(C_ALPHA_TEST);
-	if (static_cast<bool>(gs.conf->blend.enable) != (blend != B_NONE))
+	if (gs.conf && static_cast<bool>(gs.conf->blend.enable) != (blend != B_NONE))
 		check(C_BLEND);
 
 	// depth (GSRendererHW's depth clamp and floor)
@@ -956,11 +1058,12 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 		in.persp = true;
 		in.pass_then_fail = mode == A_PASS_THEN_FAIL;
 		in.max_depth = max_depth;
-		in.commit = false;
+		// live, the native draw learns itself (the GS never sees it): its submit commits; its dry run and the shadow don't
+		in.commit = gs.live && !gs.dry;
 		in.order_first = gs.gs_order_first;
 		// the live grill's learning check (live, the native draw commits itself): its commit, tried on the state the GS's
 		// Draw started from (saved at its entry), must leave Precise Depth's state as the GS's own commit left it
-		if (const std::vector<u8>& before = PreciseDepthBefore(); !before.empty())
+		if (const std::vector<u8>& before = PreciseDepthBefore(); gs.conf && !before.empty())
 		{
 			std::vector<u8> gs_after, native_after;
 			PreciseDepthStateSave(gs_after);
@@ -993,12 +1096,14 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 			zfloor = false;
 		}
 	}
-	if (outcome != gs.gs_depth_outcome)
+	if (gs.conf && outcome != gs.gs_depth_outcome)
 		check(C_PRECISE);
 	// the vertices and indices the GS draws (after Precise Depth) against the native draw's
 	u8 vert_diff = 0;
 	size_t vert_at = 0;
-	if (gs.conf->nverts != verts.size() || gs.conf->nindices != idx.size() || !gs.conf->verts || !gs.conf->indices)
+	if (!gs.conf)
+		; // live: no GS draw to compare with
+	else if (gs.conf->nverts != verts.size() || gs.conf->nindices != idx.size() || !gs.conf->verts || !gs.conf->indices)
 		vert_diff = 1;
 	else
 	{
@@ -1025,15 +1130,15 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 	}
 	if (vert_diff)
 		check(C_VERTS);
-	if (zfloor != static_cast<bool>(gs.conf->ps.zfloor) || zclamp != static_cast<bool>(gs.conf->ps.zclamp))
+	if (gs.conf && (zfloor != static_cast<bool>(gs.conf->ps.zfloor) || zclamp != static_cast<bool>(gs.conf->ps.zclamp)))
 		check(C_ZFLOOR);
 
 	// Perspective Shading (GSRendererHW::ApplyPerspectiveShading)
 	const bool iip = prim.IIP && !eq_rgba;
 	const bool persp = pcsx2gs::g_perspectiveShading.load(std::memory_order_relaxed) && iip && qmin > 0.0f && std::isfinite(qmax);
-	if (persp != static_cast<bool>(gs.conf->ps.persp_color))
+	if (gs.conf && persp != static_cast<bool>(gs.conf->ps.persp_color))
 		check(C_PERSP);
-	if (depth_write != (gs.conf->depth.zwe || (mode == A_SIMPLE_FB_ONLY && gs.conf->alpha_second_pass.depth.zwe)))
+	if (gs.conf && depth_write != (gs.conf->depth.zwe || (mode == A_SIMPLE_FB_ONLY && gs.conf->alpha_second_pass.depth.zwe)))
 		check(C_DEPTH_WRITE);
 
 	// ---- the passes ----
@@ -1088,7 +1193,7 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 			return Declined(D_PIPELINE);
 
 	// the draw's rectangle in render-target pixels: its vertices through the GS's transform, with the GS's draw area
-	const GSVector2i rtsize = gs.rt->GetSize();
+	const GSVector2i rtsize = gs.rt_size; // live: the size after the resize the derivation planned
 	float bx0 = FLT_MAX, by0 = FLT_MAX, bx1 = -FLT_MAX, by1 = -FLT_MAX;
 	for (const u16 i : k.idx)
 	{
@@ -1105,10 +1210,18 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 	GSVector4i rect(static_cast<int>(std::floor(bx0)) - 1, static_cast<int>(std::floor(by0)) - 1,
 		static_cast<int>(std::ceil(bx1)) + 1, static_cast<int>(std::ceil(by1)) + 1);
 	rect = rect.runion(gs.drawarea).rintersect(gs.scissor).rintersect(GSVector4i(0, 0, rtsize.x, rtsize.y));
-	const GSVector2i dssize = gs.ds->GetSize();
+	const GSVector2i dssize = gs.ds_size;
 	rect = rect.rintersect(GSVector4i(0, 0, dssize.x, dssize.y));
 	if (rect.rempty())
 		return Declined(D_NOTHING);
+	if (gs.dry)
+		return DrawResult::Planned; // live: every decline is behind it; the targets get the draw's bookkeeping next
+	if (gs.live)
+	{
+		SubmitLive(dev, gs, verts, idx, pipes, npass, max_depth, depth_scale);
+		++s.live_drawn;
+		return DrawResult::Drawn;
+	}
 
 	if (!EnsureScratch(gs.rt, gs.ds))
 		return Declined(D_SCRATCH);
@@ -1245,6 +1358,7 @@ void pcsx2gs::native::Draw(const GsDraw& gs)
 	s.rect = rect;
 	s.rt = gs.rt;
 	s.ds = gs.ds;
+	return DrawResult::Drawn;
 }
 
 void pcsx2gs::native::Compare()

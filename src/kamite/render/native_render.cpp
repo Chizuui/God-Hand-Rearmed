@@ -12,7 +12,8 @@ namespace kamite::render::native_render
 {
     namespace
     {
-        bool g_shadow = false;
+        bool g_shadow = false; // the diff (dev builds)
+        bool g_live = false;   // the checked classes drawn natively (rung5-map.md "Live grilled" Q10)
 #if !defined(KAMITE_RELEASE)
         std::string g_reportPath;
         std::string g_reportBase; // <case>.<rate>: build 1d's PNGs
@@ -21,14 +22,21 @@ namespace kamite::render::native_render
 
     void begin()
     {
+        // KAMITE_NATIVE_RENDER (the live grill's Q10): live = live everywhere (release builds too); shadow = the diff
+        // (dev builds); 0 or unset = GS-only. Once the scenery strip is proven live (runs 2-3), unset becomes live in dev
+        // replays (Q10). pcsx2gs draws natively only on Vulkan (DX11: the GS draws everything).
         const char *value = std::getenv("KAMITE_NATIVE_RENDER");
         const std::string mode = value ? value : "";
+        g_live = mode == "live";
 #if !defined(KAMITE_RELEASE)
         g_shadow = mode == "shadow";
 #endif
-        ps2x::vu1hooks::setNativeDrawTransport(g_shadow);
-        if (!mode.empty())
-            std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n", g_shadow ? "shadow" : "off", mode.c_str());
+        ps2x::vu1hooks::setNativeDrawTransport(g_shadow || g_live);
+        if ((g_shadow || g_live) && GSPcsx2Backend::Requested())
+            GSPcsx2Backend::SetOption("native_render", g_shadow ? "shadow" : "live");
+        if (!mode.empty() || g_live)
+            std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
+                         g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());
     }
 
 #if !defined(KAMITE_RELEASE)
@@ -40,14 +48,14 @@ namespace kamite::render::native_render
             g_reportPath = g_reportBase + ".render.txt";
             // The live grill's picture digest (rung5-map.md "Live grilled" Q5 (c)): every frame's output hashed in a
             // replay that sends native draws, written as <case>.<rate>.pic.bin (end())
-            if (g_shadow && GSPcsx2Backend::Requested())
+            if ((g_shadow || g_live) && GSPcsx2Backend::Requested())
                 GSPcsx2Backend::SetOption("native_picture", "1");
         }
     }
 
     void end()
     {
-        if (g_reportPath.empty() || !g_shadow)
+        if (g_reportPath.empty() || !(g_shadow || g_live))
             return;
         std::FILE *file = std::fopen(g_reportPath.c_str(), "w");
         if (!file)

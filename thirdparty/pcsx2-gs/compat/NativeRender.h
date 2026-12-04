@@ -41,6 +41,9 @@ namespace pcsx2gs::native
 		bool ate2_valid = false;                    // its second try on the source's range ran (when the first could not tell)
 		int ate2_alpha_min = 0, ate2_alpha_max = 255;
 		bool tex_path_plain = false;        // the texture path native_draw.glsl has (else declined)
+		GSVector2i rt_size, ds_size;        // the targets' sizes (live: after the resize the derivation planned)
+		bool live = false;                  // live (HW::Live): no GS draw to compare; the real targets, no scratch
+		bool dry = false;                   // live's first call: every decision and decline, nothing submitted
 		// the registers and the GS state the native draw works from
 		GIFRegPRIM prim;
 		const GSDrawingContext* ctx = nullptr;
@@ -55,8 +58,15 @@ namespace pcsx2gs::native
 		u32 gs_order_first = 0;
 	};
 
+	enum class DrawResult : u8
+	{
+		Declined, // the native shader can't draw it (counted; live: the GS draws it)
+		Nothing,  // nothing to draw (live: the draw's bookkeeping still applies)
+		Planned,  // live's dry run: it will draw
+		Drawn,
+	};
 	void Begin(const Pcsx2GsNativeDraw& draw);  // pcsx2gs_native_draw: the record
-	void Draw(const GsDraw& gs);                // before the GS's RenderHW: the native draw, into scratch copies
+	DrawResult Draw(const GsDraw& gs);          // shadow: before the GS's RenderHW, into scratch copies; live: HW::Live
 	void Compare();                             // after the GS's RenderHW: build 1d's diff
 	void NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
 		bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line, bool gs_skip_no_output, bool gs_skip_empty_rect,
@@ -76,6 +86,7 @@ namespace pcsx2gs::native
 
 	// Build 1e (compat/NativeRender.cpp, compat/NativeCapture.h): the native draw's own derivation.
 	void Begin1e();                             // Begin: a new pair
+	void LiveEnd();                             // pcsx2gs_native_draw_end of a live pair: a hand-back check never reached
 	std::string Report1e();                     // render.txt's "own lookups (1e)" lines
 	// The open pair's record as the GS's vertex queue would hold it at FlushPrim: the buffer up to its tail (culled
 	// triangles' vertices and the strip's last two included) and the kept triangles' indices. False: no record.

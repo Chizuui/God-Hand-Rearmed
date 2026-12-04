@@ -36,6 +36,9 @@ namespace pcsx2gs
 	bool GetSeeThrough(SeeThroughParams& out); // compat/Bridge.cpp: pcsx2gs_set_option("see_through")
 	// compat/Bridge.cpp, rung 5: a native draw's PATH1 packet is being drawn (GS thread); its draws' decisions go there.
 	extern bool g_nativePairOpen;
+	extern bool g_nativeShadowPair; // compat/Bridge.cpp: the open pair is shadowed (the GS draws it, compared)
+	extern bool g_nativeLivePair;   // ... it is live (Draw asks HW::Live first)
+	extern bool g_nativeCap;        // ... the capture points record (a shadow pair or an armed live hand-back check)
 	void NativeDecisionMet(const char* key, bool pass_then_fail);
 	void SetSceneOffset(float ox, float oy);   // compat/HostStubs.cpp: the overlay's GS -> frame mapping
 	extern std::atomic<int> g_drawDumpState;   // compat/Bridge.cpp: pcsx2gs_set_option("draw_dump"); 2 = recording
@@ -62,7 +65,7 @@ namespace pcsx2gs
 
 // pcsx2gs (Kamite): rung 5 build 1e's capture points (compat/NativeCapture.h): what Draw computed and what the texture
 // cache returned, for the native derivation to be compared with at the pair's end. Dev diagnostics, shadow only.
-#define KM_CAP(call) do { if (pcsx2gs::g_nativePairOpen) pcsx2gs::native::HW::call; } while (0)
+#define KM_CAP(call) do { if (pcsx2gs::g_nativeCap) pcsx2gs::native::HW::call; } while (0)
 		if (s_ddRt)
 			s_ddRt->Save(g_drawDumpBase + "_rt.png");
 		if (s_ddDs)
@@ -2938,6 +2941,10 @@ void GSRendererHW::Draw()
 	m_cached_ctx.FRAME = context->FRAME;
 	m_cached_ctx.ZBUF = context->ZBUF;
 	KM_CAP(Entry(*this)); // pcsx2gs (Kamite): rung 5 build 1e
+	// pcsx2gs (Kamite): rung 5 live (the tech deck's rung5-map.md "Live grilled"): a native draw's packet is drawn natively
+	// when its derivation goes through whole (compat/NativeRender.cpp HW::Live); else this Draw goes on as always.
+	if (pcsx2gs::g_nativeLivePair && pcsx2gs::native::HW::Live(*this))
+		return;
 
 	if (IsBadFrame())
 	{
@@ -6689,7 +6696,9 @@ void GSRendererHW::KamiteNativeShadow(bool after)
 	d.gs_indices = m_index->tail;
 	d.gs_depth_outcome = m_km_depth_outcome;
 	d.gs_order_first = m_km_order_first;
-	pcsx2gs::native::Draw(d);
+	d.rt_size = m_conf.rt ? m_conf.rt->GetSize() : GSVector2i(0, 0);
+	d.ds_size = m_conf.ds ? m_conf.ds->GetSize() : GSVector2i(0, 0);
+	(void)pcsx2gs::native::Draw(d);
 }
 
 // pcsx2gs (Kamite): a native draw's packet that made no GS draw (compat/Bridge.cpp, pcsx2gs_native_draw_end): whether
@@ -10649,7 +10658,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	// scratch copies of the targets (build 1c) and its diff against what RenderHW draws (build 1d).
 	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 	KM_CAP(Conf(*this, rt, ds)); // pcsx2gs (Kamite): rung 5 build 1e
-	if (pcsx2gs::g_nativePairOpen)
+	if (pcsx2gs::g_nativeShadowPair)
 	{
 		KamiteNativeDecision();
 		if (!m_channel_shuffle_width)
@@ -10659,7 +10668,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	if (!m_channel_shuffle_width)
 	{
 		g_gs_device->RenderHW(m_conf);
-		if (pcsx2gs::g_nativePairOpen)
+		if (pcsx2gs::g_nativeShadowPair)
 			KamiteNativeShadow(true);
 	}
 	else
