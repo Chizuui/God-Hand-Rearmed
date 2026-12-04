@@ -2944,6 +2944,14 @@ void GSRendererHW::Draw()
 	// when its derivation goes through whole (compat/NativeRender.cpp HW::Live); else this Draw goes on as always.
 	if (pcsx2gs::g_nativeLivePair && pcsx2gs::native::HW::Live(*this))
 		return;
+	// pcsx2gs (Kamite): rung 5's B: a hand-back: FlushPrim skipped the GS's own vertex trace and texel rounding for the
+	// live draw; computed now, before anything of the GS's Draw reads them
+	if (m_km_trace_skipped)
+	{
+		m_km_trace_skipped = false;
+		KamiteTraceVertices();
+		pcsx2gs::native::HW::TraceHandback();
+	}
 
 	if (IsBadFrame())
 	{

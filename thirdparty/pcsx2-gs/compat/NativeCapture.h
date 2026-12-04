@@ -214,6 +214,19 @@ namespace pcsx2gs::native
 		// bookkeeping and the native draw. false: declined, the GS's Draw goes on (after a cache call, a dev check that
 		// its repeated calls change nothing is armed at its capture site after the same call).
 		static bool Live(GSRendererHW& r);
+		// B (GSState::GIFPackedRegHandlerSTQRGBAXYZF2, the open record's packet): true = the GS's queue took the record
+		// from the batch's running queue, exactly as the handler's loop would leave it (the loop is skipped); false = the
+		// GS parses it (the check: KickRecord ran beside it, TakeCheck compares after the loop)
+		static bool Take(GSState& s, u32 count, bool check);
+		static void TakeCheck(GSState& s);
+		// B's FlushPrim: the GS's own vertex trace and texel rounding skipped for a live draw (TraceSkip; not with the
+		// check on); computed at a hand-back (GSRendererHW::Draw, TraceHandback counts it); a draw that stays native
+		// carries the native trace's float-overflow flag into the GS's, what its own trace would have left (TraceDone);
+		// the check compares the two flags (TraceCheck)
+		static bool TraceSkip();
+		static void TraceDone(GSState& s);
+		static void TraceHandback();
+		static void TraceCheck(GSState& s);
 		static std::string CacheState(); // the texture cache as bytes: every list in order, every object (dev check)
 		// The GS's Draw at a capture site after a cache call: an armed hand-back check compares there.
 		static void Handback(u8 site, const void* a, const void* b, const GSVector2i* size);

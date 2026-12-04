@@ -888,6 +888,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_display(void *display)
 //                      hashed, written by pcsx2gs_native_pictures
 //   native_checks=0/1  live's per-draw dev checks (the hand-back cache snapshots, the targets after the bookkeeping):
 //                      on in dev replays only (KAMITE_NATIVE_RENDER's report), off in play
+//   native_vertex_check=0/1  rung 5's B check (dev; the port's KAMITE_NATIVE_VERTEX_CHECK=1): the GS parses every
+//                      record's packet as without B, B's take is built beside it and compared byte for byte (render.txt)
 //   native_picture_dump=<frames>  dev: those frames' output also saved as <base>.pic.<frame>.png ("566,600-610";
 //                      Replay-Picture-Dump.cmd via the port's KAMITE_PIC_DUMP)
 //   perspective_shading=0/1  vertex colour interpolated with perspective (1, the default;
@@ -911,6 +913,7 @@ namespace pcsx2gs
     std::atomic<bool> g_nativePicture{false}; // rung 5's picture digest (native_picture=1)
     std::atomic<int> g_nativeMode{0};          // rung 5: 0 none, 1 shadow, 2 live (native_render=)
     std::atomic<bool> g_nativeChecks{false};   // rung 5: live's per-draw dev checks (native_checks=1: dev replays)
+    std::atomic<bool> g_nativeVertexCheck{false}; // rung 5's B check (native_vertex_check=1: dev replays)
     // Precise depth (GSRendererHW::ApplyPreciseDepth): PS2X_PCSX2_PRECISE_DEPTH=0 turns it off.
     std::atomic<bool> g_preciseDepth{[]
     {
@@ -1053,6 +1056,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::native::PictureDump(value);
     else if (std::strcmp(key, "native_checks") == 0)
         pcsx2gs::g_nativeChecks.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "native_vertex_check") == 0)
+        pcsx2gs::g_nativeVertexCheck.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "perspective_shading") == 0)
         pcsx2gs::g_perspectiveShading.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "draw_dump") == 0 && *value && pcsx2gs::g_drawDumpState.load(std::memory_order_relaxed) == 0)
@@ -1256,8 +1261,16 @@ namespace pcsx2gs
     bool g_nativeLivePair = false;   // ... and it is live: GSRendererHW::Draw hands it to HW::Live first
     void NativeFlushed(GSState &gs, bool prim_flushed); // GSState::FlushDraw (below)
     void NativeDrawGate(GSState &gs);                    // GSState::FlushPrim (below)
+    bool NativeTake(GSState &gs, u32 count);             // B: GSState::GIFPackedRegHandlerSTQRGBAXYZF2 (below)
+    void NativeTakeCheck(GSState &gs);
+    bool NativeTraceSkip();                              // B: GSState::FlushPrim (below)
+    void NativeTraceDone(GSState &gs);
+    void NativeTraceCheck(GSState &gs);
     bool g_nativeCap = false;        // GSRendererHW::Draw's capture points record (KM_CAP): a shadow pair, or a live
                                      // hand-back whose check is armed (NativeRender.cpp HW::Live)
+    // B (rung5-map.md "B grill"): a live record's packet may be taken from the native queue (GSState's handler)
+    bool g_nativeTake = false;
+    bool g_nativeTakeCheck = false; // B's check armed: compared after the handler's loop (HW::TakeCheck)
 
     void NativeDecisionMet(const char *key, bool pass_then_fail)
     {
@@ -1364,6 +1377,21 @@ void pcsx2gs::NativeDrawGate(GSState &gs)
     pcsx2gs::g_nativeCap = false;
 }
 
+// B (GS thread; rung5-map.md "B grill"): GSState::GIFPackedRegHandlerSTQRGBAXYZF2 at a live record's packet, after its
+// CheckFlushes: the GS takes the record's vertices from the native queue (true), or parses the packet (false; the check
+// compares the parse with B's take at the loop's end).
+bool pcsx2gs::NativeTake(GSState &gs, u32 count)
+{
+    if (!pcsx2gs::g_nativeLivePair)
+        return false;
+    return pcsx2gs::native::HW::Take(gs, count, pcsx2gs::g_nativeVertexCheck.load(std::memory_order_relaxed));
+}
+
+void pcsx2gs::NativeTakeCheck(GSState &gs) { pcsx2gs::native::HW::TakeCheck(gs); }
+bool pcsx2gs::NativeTraceSkip() { return pcsx2gs::native::HW::TraceSkip(); }
+void pcsx2gs::NativeTraceDone(GSState &gs) { pcsx2gs::native::HW::TraceDone(gs); }
+void pcsx2gs::NativeTraceCheck(GSState &gs) { pcsx2gs::native::HW::TraceCheck(gs); }
+
 // GSState::FlushDraw (GS thread): the GS's pending draw went, or held no triangle; a record whose packet is on its way
 // starts the next batch.
 void pcsx2gs::NativeFlushed(GSState &, bool prim_flushed)
@@ -1420,6 +1448,7 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     }
     pcsx2gs::g_nativeRecordOpen = true;
     pcsx2gs::native::RecordBegin(*draw);
+    pcsx2gs::g_nativeTake = pcsx2gs::native::QueueOn(); // B: a live batch's record
 }
 
 PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
@@ -1431,6 +1460,7 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
         ++g_nativeStats.unpaired;
     pcsx2gs::native::RecordEnd();
     pcsx2gs::g_nativeRecordOpen = false;
+    pcsx2gs::g_nativeTake = false;
     if (!nativeBatching())
         g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN); // FlushDraw closes the batch
 }
@@ -1460,6 +1490,20 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
     std::snprintf(line, sizeof(line), "GS draws %llu; batches the GS drew with other packets' triangles %llu\n",
                   static_cast<unsigned long long>(GSState::s_n), static_cast<unsigned long long>(g_nativeStats.foreign));
     text += line;
+    // B (rung5-map.md "B grill" Q4): our records' share of the vertices the GS gets (taken from the native queue, or
+    // kicked by the GS's own VertexKick), any mode
+    {
+        const uint64_t taken = pcsx2gs::native::TakenVertices();
+        const uint64_t all = taken + GSState::s_km_vertices;
+        std::snprintf(line, sizeof(line),
+                      "vertices the GS got %llu: taken from native records %llu (%.1f%%), kicked by the GS %llu (native records' "
+                      "%llu of them)\n",
+                      static_cast<unsigned long long>(all), static_cast<unsigned long long>(taken),
+                      all ? 100.0 * static_cast<double>(taken) / static_cast<double>(all) : 0.0,
+                      static_cast<unsigned long long>(GSState::s_km_vertices),
+                      static_cast<unsigned long long>(g_nativeStats.vertices > taken ? g_nativeStats.vertices - taken : 0u));
+        text += line;
+    }
     // the census, most frequent first
     std::vector<std::pair<uint64_t, const std::string *>> keys;
     for (const auto &[key, n] : g_nativeCensus)

@@ -307,6 +307,11 @@ public:
 	u32 m_km_draw_class = 1; // pcsx2gs (Kamite): what the current PATH1 packets draw (GIFRegHandlerNOP); 1 until told
 	u32 m_km_flush_indices = 0; // pcsx2gs (Kamite), rung 5's diff: the indices the last FlushPrim had (0: no draw)
 	u32 KamitePendingIndices() const { return m_index->tail; } // pcsx2gs (Kamite): rung 5's batching (compat/Bridge.cpp)
+	// pcsx2gs (Kamite): rung 5's B (compat/NativeRender.cpp): FlushPrim skipped its vertex trace and texel rounding for a
+	// live native draw (computed at a hand-back, KamiteTraceVertices); the vertices the GS kicked itself
+	bool m_km_trace_skipped = false;
+	static u64 s_km_vertices;
+	void KamiteTraceVertices(); // FlushPrim's vertex trace and texel rounding
 	bool m_using_temp_z = false;
 	bool m_temp_z_full_copy = false;
 	bool m_in_target_draw = false;

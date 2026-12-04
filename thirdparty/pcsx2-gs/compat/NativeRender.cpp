@@ -9,6 +9,7 @@
 
 #include "NativeRender.h"
 #include "NativeCapture.h"
+#include "pcsx2gs_api.h"
 
 #include "GS/GSState.h"
 #include "GS/GSUtil.h"
@@ -35,6 +36,8 @@ namespace pcsx2gs
 	extern bool g_nativeLivePair;      // ... live (GSRendererHW::Draw asks HW::Live first)
 	extern bool g_nativeCap;           // ... Draw's capture points record
 	extern std::atomic<bool> g_nativeChecks; // compat/Bridge.cpp native_checks=1: live's per-draw dev checks (dev replays)
+	extern bool g_nativeTakeCheck;           // compat/Bridge.cpp: B's check is armed for the handler's end (TakeCheck)
+	extern std::atomic<bool> g_nativeVertexCheck; // compat/Bridge.cpp native_vertex_check=1: B's check (dev replays)
 }
 
 namespace
@@ -2278,6 +2281,244 @@ bool pcsx2gs::native::HW::Gate(GSState& s)
 	return g_nt.ok && g_nt.idx.size() == s.m_index->tail && g_nt.buf.size() == s.m_vertex->tail;
 }
 
+// ---- B (rung5-map.md "B grill" rounds 1-2, "B's build notes"): the GS takes the records' vertices ----
+
+namespace
+{
+	// B's check (KAMITE_NATIVE_VERTEX_CHECK): the record kicked beside the GS's parse, and what the parse must leave
+	struct TakeCheckState
+	{
+		QueueKicked k;
+		u32 xy_tail0 = 0, max0 = 0, dirty0 = 0;
+		int backed0 = 0;
+		GSVector4i xy0[4];
+		GSDrawingEnvironment prev0;
+	};
+	TakeCheckState g_tc;
+
+	enum TakeField : u8 { F_QUEUE, F_VERTS, F_INDICES, F_XY, F_LAST, F_ENV, F_GROW, F_COUNT };
+	constexpr const char* kTakeFields[F_COUNT] = {"queue (head / tail / next / index tail)", "vertices", "indices", "xy ring",
+		"m_v / m_q", "env backup", "buffer growth"};
+
+	struct TakeStats
+	{
+		u64 taken = 0, vertices = 0; // live: records the GS took, their vertices
+		u64 compared = 0, equal = 0, differ[F_COUNT] = {};
+		u64 trace_skipped = 0, trace_handback = 0;  // FlushPrim's own trace: skipped (native draws); computed at a hand-back
+		u64 stq_compared = 0, stq_differ = 0;       // the check: the native trace's float-overflow flag vs the GS's
+		std::vector<std::string> evidence;
+	} g_take;
+
+	void TakeNote(const std::string& s)
+	{
+		if (g_take.evidence.size() < 8)
+			g_take.evidence.push_back("  B check: " + s + "\n");
+	}
+
+	// GSState::VertexKick's backup of the draw's environment at a pending draw's first kept triangle (m_prev_env is
+	// what FlushPrim draws with); env: where it goes
+	void BackupEnv(const GSState& s, GSDrawingEnvironment& env)
+	{
+		const int ctx = s.m_env.PRIM.CTXT;
+		std::memcpy(static_cast<void*>(&env), &s.m_env, 88);
+		std::memcpy(static_cast<void*>(&env.CTXT[ctx]), &s.m_env.CTXT[ctx], 96);
+		std::memcpy(static_cast<void*>(&env.CTXT[ctx].offset), &s.m_env.CTXT[ctx].offset, sizeof(s.m_env.CTXT[ctx].offset));
+		std::memcpy(static_cast<void*>(&env.CTXT[ctx].scissor), &s.m_env.CTXT[ctx].scissor, sizeof(s.m_env.CTXT[ctx].scissor));
+	}
+
+	// The xy ring entry GSState::VertexKick keeps for a vertex (its XY minus XYOFFSET, each lane pair)
+	GSVector4i RingXY(const GSVector4i& xyof, const Pcsx2GsNativeVertex& r)
+	{
+		const u32 xy = static_cast<u32>(r.x) | static_cast<u32>(r.y) << 16;
+		return GSVector4i::load(static_cast<int>(xy)).xxxx().u16to32().sub32(xyof);
+	}
+
+	// GSState::GrowVertexBuffer's count after growth checks up to grow_tail
+	u32 GrownMax(u32 max, u32 grow_tail)
+	{
+		while (grow_tail != 0 && grow_tail >= max)
+			max = std::max<u32>(max * 3 / 2, 10000) - 3;
+		return max;
+	}
+}
+
+bool pcsx2gs::native::HW::Take(GSState& s, u32 count, bool check)
+{
+	GSState::GSVertexBuff& vb = *s.m_vertex;
+	GSState::GSIndexBuff& ib = *s.m_index;
+	QueueAt at;
+	at.head = vb.head;
+	at.tail = vb.tail;
+	at.next = vb.next;
+	at.idx = ib.tail;
+	at.count = count;
+	at.uv = s.m_v.UV;
+	at.xyof = s.m_xyof;
+	at.cull = s.m_context->scissor.cull;
+	at.nativeres = s.m_nativeres;
+	// what VertexKick<GS_TRIANGLESTRIP, false> does beyond the queue's own steps: the draw buffering hack's overlap
+	// flush, the 24-bit depth hack, AA1's widened bounds, an invalid scissor culling everything
+	at.gs_state = (GSConfig.UserHacks_DrawBuffering || GSConfig.UserHacks_Limit24BitDepth != GSLimit24BitDepth::Disabled ||
+					  s.m_scissor_invalid || s.PRIM->AA1) ? T_GS_STATE : T_NONE;
+	QueueKicked k;
+	if (KickRecord(at, k) != T_NONE)
+		return false;
+	if (check)
+	{
+		// the GS parses the packet as always; TakeCheck compares what it left with k
+		g_tc.k = k;
+		g_tc.xy_tail0 = vb.xy_tail;
+		for (int i = 0; i < 4; i++)
+			g_tc.xy0[i] = vb.xy[i];
+		g_tc.max0 = s.m_max_vertex_count;
+		g_tc.dirty0 = s.m_dirty_gs_regs;
+		g_tc.backed0 = s.m_backed_up_ctx;
+		std::memcpy(static_cast<void*>(&g_tc.prev0), &s.m_prev_env, sizeof(g_tc.prev0));
+		pcsx2gs::g_nativeTakeCheck = true;
+		return false;
+	}
+	// the buffers grow where VertexKick's checks would have grown them (GrowBuffer keeps [0, tail): the record's part is
+	// copied after)
+	while (k.grow_tail != 0 && k.grow_tail >= s.m_max_vertex_count)
+		s.GrowVertexBuffer();
+	if (k.tail > k.start)
+		std::memcpy(static_cast<void*>(&vb.buff[k.start]), &k.buf[k.start], (k.tail - k.start) * sizeof(GSVertex));
+	if (k.idx1 > k.idx0)
+	{
+		std::memcpy(&ib.buff[k.idx0], &k.idx[k.idx0], (k.idx1 - k.idx0) * sizeof(u16));
+		if (k.idx0 == 0)
+		{
+			BackupEnv(s, s.m_prev_env);
+			s.m_dirty_gs_regs = 0;
+			s.m_backed_up_ctx = s.m_env.PRIM.CTXT;
+		}
+	}
+	vb.head = k.head;
+	vb.tail = k.tail;
+	vb.next = k.next;
+	ib.tail = k.idx1;
+	for (u32 i = count > 4 ? count - 4 : 0; i < count; i++)
+		vb.xy[(vb.xy_tail + i) & 3] = RingXY(s.m_xyof, k.rec[i]);
+	vb.xy_tail += count;
+	s.m_v = k.last;
+	s.m_q = k.last_q;
+	++g_take.taken;
+	g_take.vertices += count;
+	return true;
+}
+
+void pcsx2gs::native::HW::TakeCheck(GSState& s)
+{
+	pcsx2gs::g_nativeTakeCheck = false;
+	const QueueKicked& k = g_tc.k;
+	const GSState::GSVertexBuff& vb = *s.m_vertex;
+	const GSState::GSIndexBuff& ib = *s.m_index;
+	bool differ[F_COUNT] = {};
+	char line[320];
+	differ[F_QUEUE] = vb.head != k.head || vb.tail != k.tail || vb.next != k.next || ib.tail != k.idx1;
+	if (differ[F_QUEUE])
+	{
+		std::snprintf(line, sizeof(line), "queue head %u / %u, tail %u / %u, next %u / %u, indices %u / %u (GS / B)", vb.head,
+			k.head, vb.tail, k.tail, vb.next, k.next, ib.tail, k.idx1);
+		TakeNote(line);
+	}
+	else
+	{
+		for (u32 i = k.start; i < k.tail && !differ[F_VERTS]; i++)
+		{
+			if (std::memcmp(&vb.buff[i], &k.buf[i], sizeof(GSVertex)) == 0)
+				continue;
+			differ[F_VERTS] = true;
+			const GSVertex &g = vb.buff[i], &b = k.buf[i];
+			std::snprintf(line, sizeof(line),
+				"vertex %u: ST %08x %08x / %08x %08x, RGBAQ %08x %08x / %08x %08x, XYZ %08x %08x / %08x %08x, UV %08x / %08x, "
+				"FOG %08x / %08x (GS / B)", i, g.ST.U32[0], g.ST.U32[1], b.ST.U32[0], b.ST.U32[1], g.RGBAQ.U32[0], g.RGBAQ.U32[1],
+				b.RGBAQ.U32[0], b.RGBAQ.U32[1], g.XYZ.U32[0], g.XYZ.U32[1], b.XYZ.U32[0], b.XYZ.U32[1], g.UV, b.UV, g.FOG, b.FOG);
+			TakeNote(line);
+		}
+		if (k.idx1 > k.idx0 && std::memcmp(&ib.buff[k.idx0], &k.idx[k.idx0], (k.idx1 - k.idx0) * sizeof(u16)) != 0)
+		{
+			differ[F_INDICES] = true;
+			TakeNote("indices from " + std::to_string(k.idx0));
+		}
+	}
+	GSVector4i xy[4];
+	for (int i = 0; i < 4; i++)
+		xy[i] = g_tc.xy0[i];
+	for (u32 i = k.count > 4 ? k.count - 4 : 0; i < k.count; i++)
+		xy[(g_tc.xy_tail0 + i) & 3] = RingXY(s.m_xyof, k.rec[i]);
+	differ[F_XY] = vb.xy_tail != g_tc.xy_tail0 + k.count;
+	for (int i = 0; i < 4; i++)
+		differ[F_XY] |= !vb.xy[i].eq(xy[i]);
+	if (differ[F_XY])
+		TakeNote("xy ring");
+	u32 q_gs, q_b;
+	std::memcpy(&q_gs, &s.m_q, 4);
+	std::memcpy(&q_b, &k.last_q, 4);
+	differ[F_LAST] = std::memcmp(&s.m_v, &k.last, sizeof(GSVertex)) != 0 || q_gs != q_b;
+	if (differ[F_LAST])
+		TakeNote("m_v / m_q");
+	const bool backup = k.idx0 == 0 && k.idx1 > 0;
+	if (backup)
+		BackupEnv(s, g_tc.prev0);
+	differ[F_ENV] = std::memcmp(&g_tc.prev0, &s.m_prev_env, sizeof(g_tc.prev0)) != 0 ||
+					s.m_dirty_gs_regs != (backup ? 0u : g_tc.dirty0) ||
+					s.m_backed_up_ctx != (backup ? static_cast<int>(s.m_env.PRIM.CTXT) : g_tc.backed0);
+	if (differ[F_ENV])
+		TakeNote(backup ? "env backup (first kept triangle)" : "env (no backup expected)");
+	differ[F_GROW] = s.m_max_vertex_count != GrownMax(g_tc.max0, k.grow_tail);
+	if (differ[F_GROW])
+	{
+		std::snprintf(line, sizeof(line), "growth: max vertices %u / %u (GS / B)", s.m_max_vertex_count, GrownMax(g_tc.max0, k.grow_tail));
+		TakeNote(line);
+	}
+	++g_take.compared;
+	bool any = false;
+	for (u32 f = 0; f < F_COUNT; f++)
+	{
+		g_take.differ[f] += differ[f] ? 1 : 0;
+		any |= differ[f];
+	}
+	g_take.equal += any ? 0 : 1;
+}
+
+u64 pcsx2gs::native::TakenVertices()
+{
+	return g_take.vertices;
+}
+
+bool pcsx2gs::native::HW::TraceSkip()
+{
+	if (!pcsx2gs::g_nativeLivePair || pcsx2gs::g_nativeVertexCheck.load(std::memory_order_relaxed))
+		return false;
+	++g_take.trace_skipped;
+	return true;
+}
+
+void pcsx2gs::native::HW::TraceDone(GSState& s)
+{
+	if (g_nt.pair == g_pair && g_nt.ok && g_nt.vt)
+		s.m_vt.m_accurate_stq = g_nt.vt->m_accurate_stq;
+}
+
+void pcsx2gs::native::HW::TraceHandback()
+{
+	++g_take.trace_handback;
+}
+
+void pcsx2gs::native::HW::TraceCheck(GSState& s)
+{
+	if (g_nt.pair != g_pair || !g_nt.ok || !g_nt.vt)
+		return;
+	++g_take.stq_compared;
+	if (s.m_vt.m_accurate_stq != g_nt.vt->m_accurate_stq)
+	{
+		++g_take.stq_differ;
+		TakeNote("float-overflow flag: GS " + std::to_string(s.m_vt.m_accurate_stq) + ", native " +
+				 std::to_string(g_nt.vt->m_accurate_stq) + " (pair " + std::to_string(g_pair) + ")");
+	}
+}
+
 void pcsx2gs::native::HW::Own(GSRendererHW& r)
 {
 	const Capture& c = r.m_km_cap;
@@ -2804,6 +3045,8 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 		if (k.any)
 			++g_live.apply_differ;
 	}
+	if (r.m_km_trace_skipped)
+		TraceDone(r); // B: FlushPrim skipped the GS's own trace for this draw
 	return true;
 }
 
@@ -2841,6 +3084,31 @@ std::string pcsx2gs::native::Report1e()
 	text += "\n";
 	for (const std::string& e : g_st.evidence)
 		text += e;
+	if (g_take.taken || g_take.compared || g_take.trace_skipped || g_take.stq_compared)
+	{
+		// B (rung5-map.md "B grill"): the records the GS took, the check, FlushPrim's own trace
+		std::snprintf(line, sizeof(line), "B: records the GS took from the native queue %llu (vertices %llu); FlushPrim's own trace "
+			"skipped %llu draws, computed at a hand-back %llu\n", static_cast<unsigned long long>(g_take.taken),
+			static_cast<unsigned long long>(g_take.vertices), static_cast<unsigned long long>(g_take.trace_skipped),
+			static_cast<unsigned long long>(g_take.trace_handback));
+		text += line;
+		if (g_take.compared || g_take.stq_compared)
+		{
+			std::snprintf(line, sizeof(line), "B check: records parsed by the GS and kicked by B %llu, equal byte for byte %llu; differ:",
+				static_cast<unsigned long long>(g_take.compared), static_cast<unsigned long long>(g_take.equal));
+			text += line;
+			for (u32 f = 0; f < F_COUNT; f++)
+			{
+				std::snprintf(line, sizeof(line), "%s %s %llu", f ? "," : "", kTakeFields[f], static_cast<unsigned long long>(g_take.differ[f]));
+				text += line;
+			}
+			std::snprintf(line, sizeof(line), "; float-overflow flag native vs GS %llu / %llu differ\n",
+				static_cast<unsigned long long>(g_take.stq_compared), static_cast<unsigned long long>(g_take.stq_differ));
+			text += line;
+		}
+		for (const std::string& e : g_take.evidence)
+			text += e;
+	}
 	if (g_live.pairs)
 	{
 		// live (rung5-map.md "Live grilled"): what Live did, and the hand-back check (Q8)

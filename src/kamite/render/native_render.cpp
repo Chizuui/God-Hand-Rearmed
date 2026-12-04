@@ -38,6 +38,16 @@ namespace kamite::render::native_render
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());
+#if !defined(KAMITE_RELEASE)
+        // B's check (rung5-map.md "B grill" round 2, Q6; a GHR.ini [Runtime] line): the GS parses every live record's
+        // packet as without B, B's take is built beside it and compared byte for byte (render.txt "B check")
+        const char *check = std::getenv("KAMITE_NATIVE_VERTEX_CHECK");
+        if (g_live && check && *check == '1' && GSPcsx2Backend::Requested())
+        {
+            GSPcsx2Backend::SetOption("native_vertex_check", "1");
+            std::fprintf(stderr, "[native] render: B's vertex check on (KAMITE_NATIVE_VERTEX_CHECK=1)\n");
+        }
+#endif
     }
 
 #if !defined(KAMITE_RELEASE)

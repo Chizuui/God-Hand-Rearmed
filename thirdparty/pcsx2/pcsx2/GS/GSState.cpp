@@ -24,12 +24,22 @@
 namespace pcsx2gs
 {
 	extern bool g_nativeBatchOpen;  // native records wait in the GS's pending draw
+	extern bool g_nativeLivePair;   // ... and the batch is live (GSRendererHW::Draw asks HW::Live first)
 	extern bool g_nativeRecordOpen; // a native record's packet is on its way
 	void NativeDrawGate(GSState& gs);                    // FlushPrim: the pending draw holds only the batch's triangles?
 	void NativeFlushed(GSState& gs, bool prim_flushed); // FlushDraw: the pending draw went (or had no indices)
+	// B (the tech deck's rung5-map.md "B grill"): a live record's packet: the GS takes its vertices from the native queue
+	extern bool g_nativeTake;      // a live record's packet is on its way
+	extern bool g_nativeTakeCheck; // B's check is armed: compare after the handler's loop
+	bool NativeTake(GSState& gs, u32 count); // true: taken (the handler's loop is skipped)
+	void NativeTakeCheck(GSState& gs);
+	bool NativeTraceSkip();                   // FlushPrim: skip the GS's own vertex trace (a live native draw)?
+	void NativeTraceDone(GSState& gs);        // ... its draw skipped (ZTST NEVER): the native trace's flag carried over
+	void NativeTraceCheck(GSState& gs);       // the check: the GS's own trace's flag against the native trace's
 }
 
 u64 GSState::s_n = 0;
+u64 GSState::s_km_vertices = 0;
 u64 GSState::s_last_transfer_draw_n = 0;
 u64 GSState::s_transfer_n = 0;
 
@@ -1502,6 +1512,15 @@ void GSState::GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u3
 
 	CheckFlushes();
 
+	// pcsx2gs (Kamite): rung 5's B (the tech deck's rung5-map.md "B grill"): a live native record's packet: the GS takes
+	// its vertices from the native queue, its own queue left exactly as the loop below would leave it (compat/
+	// NativeRender.cpp HW::Take); else (the check, or the queue isn't where the batch expects) the loop parses it
+	if constexpr (prim == GS_TRIANGLESTRIP && !auto_flush)
+	{
+		if (pcsx2gs::g_nativeTake && pcsx2gs::NativeTake(*this, size / 3))
+			return;
+	}
+
 	const GIFPackedReg* RESTRICT r_end = r + size;
 
 	while (r < r_end)
@@ -1527,6 +1546,12 @@ void GSState::GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u3
 	}
 
 	m_q = r[-3].STQ.Q; // remember the last one, STQ outputs this to the temp Q each time
+
+	if constexpr (prim == GS_TRIANGLESTRIP && !auto_flush)
+	{
+		if (pcsx2gs::g_nativeTakeCheck) // pcsx2gs (Kamite): B's check: the parse against the native queue's record
+			pcsx2gs::NativeTakeCheck(*this);
+	}
 }
 
 template <u32 prim, bool auto_flush>
@@ -2537,6 +2562,60 @@ void GSState::IncDraw()
 	s_n++;
 }
 
+// FlushPrim's vertex trace and texel rounding of the pending draw (pcsx2gs (Kamite): its own function for rung 5's B,
+// which skips it for a live native draw and computes it at a hand-back, GSRendererHW::Draw)
+void GSState::KamiteTraceVertices()
+{
+	GSVertexBuff& vtx_buff = *m_vertex;
+	GSIndexBuff& idx_buff = *m_index;
+
+	m_vt.Update(vtx_buff.buff, idx_buff.buff, vtx_buff.tail, idx_buff.tail, GSUtil::GetPrimClass(PRIM->PRIM));
+
+	// Texel coordinate rounding
+	// Helps Manhunt (lights shining through objects).
+	// Can help with some alignment issues when upscaling too, and is for both Software and Hardware renderers.
+	// Sometimes hardware doesn't get affected, likely due to the difference in how GPU's handle textures (Persona minimap).
+	if (PRIM->TME && (GSUtil::GetPrimClass(PRIM->PRIM) == GS_PRIM_CLASS::GS_SPRITE_CLASS || m_vt.m_eq.z))
+	{
+		if (!PRIM->FST) // STQ's
+		{
+			const bool is_sprite = GSUtil::GetPrimClass(PRIM->PRIM) == GS_PRIM_CLASS::GS_SPRITE_CLASS;
+			// ST's have the lowest 9 bits (or greater depending on exponent difference) rounding down (from hardware tests).
+			for (int i = idx_buff.tail - 1; i >= 0; i--)
+			{
+				GSVertex* v = &vtx_buff.buff[idx_buff.buff[i]];
+
+				// Only Q on the second vertex is valid
+				if (!(i & 1) && is_sprite)
+					v->RGBAQ.Q = vtx_buff.buff[idx_buff.buff[i + 1]].RGBAQ.Q;
+
+				int T = std::bit_cast<int>(v->ST.T);
+				int Q = std::bit_cast<int>(v->RGBAQ.Q);
+				int S = std::bit_cast<int>(v->ST.S);
+				const int expS = (S >> 23) & 0xff;
+				const int expT = (T >> 23) & 0xff;
+				const int expQ = (Q >> 23) & 0xff;
+				int max_exp = std::max(expS, expQ);
+
+				u32 mask = CalcMask(expS, max_exp);
+				S &= ~mask;
+				v->ST.S = std::bit_cast<float>(S);
+				max_exp = std::max(expT, expQ);
+				mask = CalcMask(expT, max_exp);
+				T &= ~mask;
+				v->ST.T = std::bit_cast<float>(T);
+				Q &= ~0xff;
+
+				if (!is_sprite || (i & 1))
+					v->RGBAQ.Q = std::bit_cast<float>(Q);
+
+				m_vt.m_min.t.x = std::min(m_vt.m_min.t.x, (v->ST.S / v->RGBAQ.Q) * (1 << m_context->TEX0.TW));
+				m_vt.m_min.t.y = std::min(m_vt.m_min.t.y, (v->ST.T / v->RGBAQ.Q) * (1 << m_context->TEX0.TH));
+			}
+		}
+	}
+}
+
 void GSState::FlushPrim()
 {
 	m_km_flush_indices = m_index->tail; // pcsx2gs (Kamite): rung 5's diff, whether a native draw's packet reached Draw
@@ -2619,50 +2698,14 @@ void GSState::FlushPrim()
 #endif
 		// Update scissor, it may have been modified by a previous draw
 		m_env.CTXT[PRIM->CTXT].UpdateScissor();
-		m_vt.Update(vtx_buff.buff, idx_buff.buff, vtx_buff.tail, idx_buff.tail, GSUtil::GetPrimClass(PRIM->PRIM));
-
-		// Texel coordinate rounding
-		// Helps Manhunt (lights shining through objects).
-		// Can help with some alignment issues when upscaling too, and is for both Software and Hardware renderers.
-		// Sometimes hardware doesn't get affected, likely due to the difference in how GPU's handle textures (Persona minimap).
-		if (PRIM->TME && (GSUtil::GetPrimClass(PRIM->PRIM) == GS_PRIM_CLASS::GS_SPRITE_CLASS || m_vt.m_eq.z))
+		// pcsx2gs (Kamite): rung 5's B: a live native draw skips the GS's own vertex trace and texel rounding (the native
+		// draw makes its own); a hand-back computes them before the GS's Draw goes on (GSRendererHW::Draw)
+		m_km_trace_skipped = pcsx2gs::g_nativeLivePair && pcsx2gs::NativeTraceSkip();
+		if (!m_km_trace_skipped)
 		{
-			if (!PRIM->FST) // STQ's
-			{
-				const bool is_sprite = GSUtil::GetPrimClass(PRIM->PRIM) == GS_PRIM_CLASS::GS_SPRITE_CLASS;
-				// ST's have the lowest 9 bits (or greater depending on exponent difference) rounding down (from hardware tests).
-				for (int i = idx_buff.tail - 1; i >= 0; i--)
-				{
-					GSVertex* v = &vtx_buff.buff[idx_buff.buff[i]];
-
-					// Only Q on the second vertex is valid
-					if (!(i & 1) && is_sprite)
-						v->RGBAQ.Q = vtx_buff.buff[idx_buff.buff[i + 1]].RGBAQ.Q;
-
-					int T = std::bit_cast<int>(v->ST.T);
-					int Q = std::bit_cast<int>(v->RGBAQ.Q);
-					int S = std::bit_cast<int>(v->ST.S);
-					const int expS = (S >> 23) & 0xff;
-					const int expT = (T >> 23) & 0xff;
-					const int expQ = (Q >> 23) & 0xff;
-					int max_exp = std::max(expS, expQ);
-
-					u32 mask = CalcMask(expS, max_exp);
-					S &= ~mask;
-					v->ST.S = std::bit_cast<float>(S);
-					max_exp = std::max(expT, expQ);
-					mask = CalcMask(expT, max_exp);
-					T &= ~mask;
-					v->ST.T = std::bit_cast<float>(T);
-					Q &= ~0xff;
-
-					if (!is_sprite || (i & 1))
-						v->RGBAQ.Q = std::bit_cast<float>(Q);
-
-					m_vt.m_min.t.x = std::min(m_vt.m_min.t.x, (v->ST.S / v->RGBAQ.Q) * (1 << m_context->TEX0.TW));
-					m_vt.m_min.t.y = std::min(m_vt.m_min.t.y, (v->ST.T / v->RGBAQ.Q) * (1 << m_context->TEX0.TH));
-				}
-			}
+			KamiteTraceVertices();
+			if (pcsx2gs::g_nativeLivePair) // B's check: the GS's own trace kept; its flag against the native trace's
+				pcsx2gs::NativeTraceCheck(*this);
 		}
 
 		// Skip draw if Z test is enabled, but set to fail all pixels.
@@ -2688,6 +2731,8 @@ void GSState::FlushPrim()
 
 		if (!skip_draw)
 			Draw();
+		else if (m_km_trace_skipped) // pcsx2gs (Kamite): B: no Draw, so the float-overflow flag the GS's own trace would have left
+			pcsx2gs::NativeTraceDone(*this);
 
 		g_perfmon.Put(GSPerfMon::Draw, 1);
 		g_perfmon.Put(GSPerfMon::Prim, idx_buff.tail / GSUtil::GetVertexCount(PRIM->PRIM));
@@ -5878,6 +5923,7 @@ __forceinline void GSState::VertexKick(u32 skip)
 	GSIndexBuff& idx_buff = *m_index;
 	static_assert(n > 0);
 	pxAssert(vtx_buff.tail < m_max_vertex_count + 3);
+	s_km_vertices++; // pcsx2gs (Kamite): rung 5's B: the vertices the GS kicks itself (render.txt)
 
 	if constexpr (prim == GS_INVALID)
 	{

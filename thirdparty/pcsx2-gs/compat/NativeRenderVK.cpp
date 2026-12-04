@@ -40,6 +40,7 @@ namespace pcsx2gs
 	extern std::atomic<bool> g_preciseDepth;        // compat/Bridge.cpp: pcsx2gs_set_option("precise_depth")
 	extern std::atomic<bool> g_perspectiveShading; // compat/Bridge.cpp: pcsx2gs_set_option("perspective_shading")
 	extern std::atomic<uint32_t> g_frame;           // compat/Bridge.cpp: Vsync
+	extern bool g_nativeLivePair;                   // compat/Bridge.cpp: the open batch is live
 }
 
 // GSDeviceVK's friend (GSDeviceVK.h): what the native draw needs of the device that has no public door.
@@ -229,6 +230,19 @@ namespace
 		std::vector<GSVertex> work_verts, pd_verts; // Draw's vertices and Precise Depth's line-tie output (kept storage)
 		std::vector<u16> work_idx, pd_idx;
 		std::vector<u8> work_done;
+		// B (rung5-map.md "B grill"): a live batch's running queue, a record at a time at its packet (KickRecord); the GS
+		// takes each record's part instead of parsing the packet, KickCached draws from it when it holds the whole batch
+		bool q_on = false;    // the batch keeps one (live)
+		bool q_valid = false; // it holds every record kicked so far, as the GS's queue does
+		bool q_inputs = false, q_nativeres = false; // the inputs its records were kicked with (the same for all)
+		GSVector4i q_xyof, q_cull;
+		u32 q_head = 0, q_tail = 0, q_next = 0, q_records = 0;
+		std::vector<GSVertex> q_buf; // kept storage: no allocation per batch
+		std::vector<u16> q_idx;
+		bool cur_tried = false, cur_kicked = false; // the open record's packet reached the handler / was kicked
+		u32 cur_kick_serial = 0;                    // ... into the queue of this batch
+		u64 take_records = 0, take_vertices = 0, q_used = 0, q_rebuilt = 0;
+		u64 take_refused[pcsx2gs::native::T_COUNT_REASONS] = {};
 		u32 hooks = 0;
 		u32 serial = 0;
 		u32 frame_last = 0xFFFFFFFFu;
@@ -306,16 +320,99 @@ namespace
 		return v;
 	}
 
-	// The strip's triangles the GS keeps (off the scissor, no pixel centre, degenerate: culled) and its vertex buffer
-	// with the copy-down GSState::VertexKick does when culled triangles leave a gap.
-	// Batching: the records one after another, each packet's PRIM write restarting the queue as GSState::ApplyPRIM does
-	// (no indices yet: from 0; else after the last kept vertex, the earlier strip's last two dropped).
+	// One vertex into a strip queue, as GSState::VertexKick<GS_TRIANGLESTRIP> does: the strip's triangles the GS keeps
+	// (off the scissor, no pixel centre, degenerate: culled; the vertex's ADC bit: no triangle) and its vertex buffer
+	// with the copy-down VertexKick does when culled triangles leave a gap. x / y: the vertex's 12.4 XY minus XYOFFSET.
+	struct StripQueue
+	{
+		u32 head = 0, tail = 0, next = 0, xy_tail = 0;
+		u32 grow = 0; // the highest tail at VertexKick's growth checks (0: none reached)
+		s32 ring[4][2] = {};
+	};
+
+	inline void KickOne(StripQueue& q, GSVertex* buf, std::vector<u16>& idx, const GSVertex& v, bool adc, s32 x, s32 y,
+		const GSVector4i& cull, bool nativeres)
+	{
+		buf[q.tail] = v;
+		q.ring[q.xy_tail & 3][0] = x;
+		q.ring[q.xy_tail & 3][1] = y;
+		q.tail++;
+		q.xy_tail++;
+		if (q.tail - q.head < 3)
+			return;
+		q.grow = std::max(q.grow, q.tail);
+		bool skip = adc;
+		if (!skip)
+		{
+			const s32* v0 = q.ring[(q.xy_tail - 1) & 3];
+			const s32* v1 = q.ring[(q.xy_tail - 2) & 3];
+			const s32* v2 = q.ring[(q.xy_tail - 3) & 3];
+			s32 b[4] = {std::min({v0[0], v1[0], v2[0]}), std::min({v0[1], v1[1], v2[1]}),
+				std::max({v0[0], v1[0], v2[0]}), std::max({v0[1], v1[1], v2[1]})};
+			if (nativeres)
+			{
+				// the interior pixel centres
+				b[0] = (b[0] + 0xF) & ~0xF;
+				b[1] = (b[1] + 0xF) & ~0xF;
+				b[2] = ((b[2] - 1) & ~0xF) + 1;
+				b[3] = ((b[3] - 1) & ~0xF) + 1;
+			}
+			else
+			{
+				if ((b[2] & 0xF) == 0)
+					b[2] -= 1;
+				if ((b[3] & 0xF) == 0)
+					b[3] -= 1;
+			}
+			const s32 ex[4] = {b[0], b[1], b[2] + 1, b[3] + 1};
+			const s32 in[4] = {std::max(ex[0], cull.x), std::max(ex[1], cull.y), std::min(ex[2], cull.z), std::min(ex[3], cull.w)};
+			bool test = !(in[0] < in[2] && in[1] < in[3]);
+			test |= !(b[0] < b[2] && b[1] < b[3]);
+			const auto eq = [](const s32* a, const s32* c) { return a[0] == c[0] && a[1] == c[1]; };
+			test |= eq(v0, v1) || eq(v1, v2) || eq(v0, v2);
+			skip = test;
+		}
+		if (skip)
+		{
+			q.head++;
+			return;
+		}
+		if (q.next < q.head)
+		{
+			buf[q.next + 0] = buf[q.head + 0];
+			buf[q.next + 1] = buf[q.head + 1];
+			buf[q.next + 2] = buf[q.head + 2];
+			q.head = q.next;
+			q.tail = q.next + 3;
+		}
+		idx.push_back(static_cast<u16>(q.head + 0));
+		idx.push_back(static_cast<u16>(q.head + 1));
+		idx.push_back(static_cast<u16>(q.head + 2));
+		q.head++;
+		q.next = q.head + 2;
+	}
+
+	// GSVertexTrace::CorrectDepthTrace (triangles): every vertex in the buffer at FlushPrim, [0, tail), including the ones
+	// of culled triangles and the strip's last two, must carry vertex 0's set bits (Z odd) or no others (Z even)
+	bool ZBitsConst(const GSVertex* buf, u32 tail)
+	{
+		if (tail == 0)
+			return true;
+		const u32 z0 = buf[0].XYZ.Z;
+		u32 z = z0;
+		for (u32 i = 0; i < tail; i++)
+			z = (z0 & 1) ? (z & buf[i].XYZ.Z) : (z | buf[i].XYZ.Z);
+		return z == z0;
+	}
+
+	// The batch's queue rebuilt from its records (KickOne each), each packet's PRIM write restarting the queue as
+	// GSState::ApplyPRIM does (no indices yet: from 0; else after the last kept vertex, the earlier strip's last two
+	// dropped).
 	void Kick(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, Kicked& out, bool keep_full = false)
 	{
 		out.buf.assign(s.rec.size() + 3, GSVertex{});
 		out.idx.clear();
-		u32 head = 0, tail = 0, next = 0, xy_tail = 0;
-		s32 ring[4][2] = {};
+		StripQueue q;
 		const GSVector4i& cull = ctx.scissor.cull;
 		size_t record = 0;
 		const auto restart = [&](size_t i) {
@@ -323,97 +420,49 @@ namespace
 			for (; record < s.rec_starts.size() && s.rec_starts[record] == i; record++)
 			{
 				if (out.idx.empty())
-					next = 0;
-				head = tail = next;
+					q.next = 0;
+				q.head = q.tail = q.next;
 			}
 		};
 		for (size_t i = 0; i < s.rec.size(); i++)
 		{
 			restart(i);
 			const Pcsx2GsNativeVertex& r = s.rec[i];
-			out.buf[tail] = ToGSVertex(r);
-			ring[xy_tail & 3][0] = static_cast<s32>(r.x) - xyof.x;
-			ring[xy_tail & 3][1] = static_cast<s32>(r.y) - xyof.y;
-			tail++;
-			xy_tail++;
-			if (tail - head < 3)
-				continue;
-			bool skip = r.adc != 0;
-			if (!skip)
-			{
-				const s32* v0 = ring[(xy_tail - 1) & 3];
-				const s32* v1 = ring[(xy_tail - 2) & 3];
-				const s32* v2 = ring[(xy_tail - 3) & 3];
-				s32 b[4] = {std::min({v0[0], v1[0], v2[0]}), std::min({v0[1], v1[1], v2[1]}),
-					std::max({v0[0], v1[0], v2[0]}), std::max({v0[1], v1[1], v2[1]})};
-				if (nativeres)
-				{
-					// the interior pixel centres
-					b[0] = (b[0] + 0xF) & ~0xF;
-					b[1] = (b[1] + 0xF) & ~0xF;
-					b[2] = ((b[2] - 1) & ~0xF) + 1;
-					b[3] = ((b[3] - 1) & ~0xF) + 1;
-				}
-				else
-				{
-					if ((b[2] & 0xF) == 0)
-						b[2] -= 1;
-					if ((b[3] & 0xF) == 0)
-						b[3] -= 1;
-				}
-				const s32 ex[4] = {b[0], b[1], b[2] + 1, b[3] + 1};
-				const s32 in[4] = {std::max(ex[0], cull.x), std::max(ex[1], cull.y), std::min(ex[2], cull.z), std::min(ex[3], cull.w)};
-				bool test = !(in[0] < in[2] && in[1] < in[3]);
-				test |= !(b[0] < b[2] && b[1] < b[3]);
-				const auto eq = [](const s32* a, const s32* c) { return a[0] == c[0] && a[1] == c[1]; };
-				test |= eq(v0, v1) || eq(v1, v2) || eq(v0, v2);
-				skip = test;
-			}
-			if (skip)
-			{
-				head++;
-				continue;
-			}
-			if (next < head)
-			{
-				out.buf[next + 0] = out.buf[head + 0];
-				out.buf[next + 1] = out.buf[head + 1];
-				out.buf[next + 2] = out.buf[head + 2];
-				head = next;
-				tail = next + 3;
-			}
-			out.idx.push_back(static_cast<u16>(head + 0));
-			out.idx.push_back(static_cast<u16>(head + 1));
-			out.idx.push_back(static_cast<u16>(head + 2));
-			head++;
-			next = head + 2;
+			KickOne(q, out.buf.data(), out.idx, ToGSVertex(r), r.adc != 0, static_cast<s32>(r.x) - xyof.x,
+				static_cast<s32>(r.y) - xyof.y, cull, nativeres);
 		}
 		restart(s.rec.size()); // records with no vertex at the end
-		out.next = next;
-		// GSVertexTrace::CorrectDepthTrace (triangles): every vertex in the buffer at FlushPrim, [0, tail), including
-		// the ones of culled triangles and the strip's last two, must carry vertex 0's set bits (Z odd) or no others
-		// (Z even)
-		if (tail > 0)
-		{
-			const u32 z0 = out.buf[0].XYZ.Z;
-			u32 z = z0;
-			for (u32 i = 0; i < tail; i++)
-				z = (z0 & 1) ? (z & out.buf[i].XYZ.Z) : (z | out.buf[i].XYZ.Z);
-			out.z_bits_const = z == z0;
-		}
+		out.next = q.next;
+		out.z_bits_const = ZBitsConst(out.buf.data(), q.tail);
 		if (keep_full)
-			out.full.assign(out.buf.begin(), out.buf.begin() + tail);
-		out.buf.resize(next);
+			out.full.assign(out.buf.begin(), out.buf.begin() + q.tail);
+		out.buf.resize(q.next);
 	}
 
-	// The open batch's queue, once per batch and inputs (keep_full: [0, tail) kept too).
+	// The open batch's queue, once per batch and inputs (keep_full: [0, tail) kept too). B: a live batch's running
+	// queue when it holds every record of the batch, kicked with these inputs; else rebuilt from the records.
 	const Kicked& KickCached(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres)
 	{
 		const GSVector4i& cull = ctx.scissor.cull;
 		if (!s.kick_valid || s.kick_serial != s.serial || s.kick_nativeres != nativeres || !s.kick_xyof.eq(xyof) ||
 			!s.kick_cull.eq(cull))
 		{
-			Kick(ctx, xyof, nativeres, s_kick, true);
+			if (s.q_on && s.q_valid && s.q_records != 0 && s.q_records == s.rec_starts.size() && s.q_nativeres == nativeres &&
+				s.q_xyof.eq(xyof) && s.q_cull.eq(cull))
+			{
+				s_kick.full.assign(s.q_buf.begin(), s.q_buf.begin() + s.q_tail);
+				s_kick.buf.assign(s.q_buf.begin(), s.q_buf.begin() + s.q_next);
+				s_kick.idx.assign(s.q_idx.begin(), s.q_idx.end());
+				s_kick.next = s.q_next;
+				s_kick.z_bits_const = ZBitsConst(s.q_buf.data(), s.q_tail);
+				++s.q_used;
+			}
+			else
+			{
+				Kick(ctx, xyof, nativeres, s_kick, true);
+				if (s.q_on)
+					++s.q_rebuilt;
+			}
 			s.kick_valid = true;
 			s.kick_serial = s.serial;
 			s.kick_nativeres = nativeres;
@@ -788,6 +837,12 @@ void pcsx2gs::native::BatchBegin()
 		s.frame_draw = 0;
 	}
 	s.serial = (frame << 16) | (s.frame_draw++ & 0xFFFFu);
+	// B: a live batch's running queue starts empty, as the GS's does at the batch's first record
+	s.q_on = pcsx2gs::g_nativeLivePair;
+	s.q_valid = true;
+	s.q_inputs = false;
+	s.q_head = s.q_tail = s.q_next = s.q_records = 0;
+	s.q_idx.clear();
 	Begin1e(); // build 1e: a new pair for the capture
 }
 
@@ -796,6 +851,8 @@ void pcsx2gs::native::RecordBegin(const Pcsx2GsNativeDraw& draw)
 	s.cur.assign(draw.vertices, draw.vertices + draw.count);
 	s.cur_prim = draw.has_prim != 0;
 	s.cur_open = true;
+	s.cur_tried = false;
+	s.cur_kicked = false;
 	s.program = draw.program;
 }
 
@@ -807,10 +864,99 @@ void pcsx2gs::native::RecordEnd()
 	++s.records;
 	if (!s.open)
 		return;
+	// B: a record not in this batch's queue (its packet parsed, or taken into the batch a flush inside it closed)
+	if (s.q_on && (!s.cur_kicked || s.cur_kick_serial != s.serial))
+	{
+		if (!s.cur_tried)
+			++s.take_refused[pcsx2gs::native::T_UNREACHED];
+		s.q_valid = false;
+	}
 	s.rec_starts.push_back(static_cast<u32>(s.rec.size()));
 	s.rec.insert(s.rec.end(), s.cur.begin(), s.cur.end());
 	s.kick_valid = false;
 	s.has_prim = s.has_prim && s.cur_prim;
+}
+
+bool pcsx2gs::native::QueueOn()
+{
+	return s.open && s.q_on;
+}
+
+// B: the open record kicked into the batch's running queue at its packet, from where the GS's queue is (the record's
+// PRIM restart, GSState::ApplyPRIM, then the handler's CheckFlushes), with the inputs the GS's VertexKick reads there.
+u8 pcsx2gs::native::KickRecord(const QueueAt& at, QueueKicked& out)
+{
+	if (!s.open || !s.q_on || !s.cur_open)
+		return T_QUEUE;
+	const bool first_try = !s.cur_tried;
+	s.cur_tried = true;
+	u8 why = T_NONE;
+	const u32 start = s.q_idx.empty() ? 0u : s.q_next; // the queue's own PRIM restart
+	if (!first_try)
+		why = T_AGAIN;
+	else if (!s.cur_prim)
+		why = T_NO_PRIM;
+	else if (s.cur.empty() || s.cur.size() != at.count)
+		why = T_COUNT;
+	else if (at.gs_state)
+		why = T_GS_STATE;
+	else if (!s.q_valid || s.q_records != s.rec_starts.size())
+		why = T_QUEUE;
+	else if (at.idx != s.q_idx.size() || at.next != start || at.head != start || at.tail != start)
+		why = T_STATE;
+	else if (s.q_inputs && (s.q_nativeres != at.nativeres || !s.q_xyof.eq(at.xyof) || !s.q_cull.eq(at.cull)))
+		why = T_INPUTS;
+	if (why != T_NONE)
+	{
+		s.q_valid = false;
+		++s.take_refused[why];
+		return why;
+	}
+	if (!s.q_inputs)
+	{
+		s.q_inputs = true;
+		s.q_nativeres = at.nativeres;
+		s.q_xyof = at.xyof;
+		s.q_cull = at.cull;
+	}
+	const u32 n = static_cast<u32>(s.cur.size());
+	if (s.q_buf.size() < start + n + 3)
+		s.q_buf.resize(std::max<size_t>(start + n + 3, s.q_buf.size() * 3 / 2));
+	StripQueue q;
+	q.head = q.tail = q.next = start;
+	const u32 idx0 = static_cast<u32>(s.q_idx.size());
+	GSVertex v;
+	for (u32 i = 0; i < n; i++)
+	{
+		const Pcsx2GsNativeVertex& r = s.cur[i];
+		v = ToGSVertex(r);
+		v.UV = at.uv; // the handler carries m_v.UV into every vertex
+		KickOne(q, s.q_buf.data(), s.q_idx, v, r.adc != 0, static_cast<s32>(r.x) - at.xyof.x, static_cast<s32>(r.y) - at.xyof.y,
+			at.cull, at.nativeres);
+	}
+	s.q_head = q.head;
+	s.q_tail = q.tail;
+	s.q_next = q.next;
+	++s.q_records;
+	s.cur_kicked = true;
+	s.cur_kick_serial = s.serial;
+	s.kick_valid = false;
+	++s.take_records;
+	s.take_vertices += n;
+	out.buf = s.q_buf.data();
+	out.idx = s.q_idx.data();
+	out.start = start;
+	out.head = q.head;
+	out.tail = q.tail;
+	out.next = q.next;
+	out.idx0 = idx0;
+	out.idx1 = static_cast<u32>(s.q_idx.size());
+	out.grow_tail = q.grow;
+	out.last = v; // the handler's m_v: the last vertex as decoded, before any copy-down moved it
+	out.last_q = s.cur[n - 1].q;
+	out.rec = s.cur.data();
+	out.count = n;
+	return T_NONE;
 }
 
 u32 pcsx2gs::native::BatchRecords()
@@ -1950,6 +2096,31 @@ static std::string ReportVK()
 		static_cast<unsigned long long>(s.batch_sizes[4]), static_cast<unsigned long long>(s.batch_sizes[5]),
 		static_cast<unsigned long long>(s.batch_sizes[6]));
 	text += line;
+	{
+		// B (rung5-map.md "B grill"): the records whose vertices the GS took from the native queue instead of parsing
+		using namespace pcsx2gs::native;
+		static const char* const kWhy[T_COUNT_REASONS] = {"", "no PRIM", "vertex count", "second vertex run", "GS state",
+			"GS queue elsewhere (other packets pending)", "inputs differ", "an earlier record parsed", "packet split"};
+		u64 refused = 0;
+		for (u32 i = 1; i < T_COUNT_REASONS; i++)
+			refused += s.take_refused[i];
+		if (s.take_records || refused || s.q_used || s.q_rebuilt)
+		{
+			std::snprintf(line, sizeof(line), "B: records kicked into the running queue %llu (vertices %llu); parsed by the GS %llu:",
+				static_cast<unsigned long long>(s.take_records), static_cast<unsigned long long>(s.take_vertices),
+				static_cast<unsigned long long>(refused));
+			text += line;
+			for (u32 i = 1; i < T_COUNT_REASONS; i++)
+				if (s.take_refused[i])
+				{
+					std::snprintf(line, sizeof(line), " %s %llu;", kWhy[i], static_cast<unsigned long long>(s.take_refused[i]));
+					text += line;
+				}
+			std::snprintf(line, sizeof(line), "\n  batches' vertices from the running queue %llu, rebuilt from the records %llu\n",
+				static_cast<unsigned long long>(s.q_used), static_cast<unsigned long long>(s.q_rebuilt));
+			text += line;
+		}
+	}
 	if (!s.nodraw_lines.empty())
 	{
 		text += "  no-draw pairs the native draw would draw, by the last GSRendererHW.cpp checkpoint Draw reached:";

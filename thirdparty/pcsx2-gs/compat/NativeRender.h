@@ -19,6 +19,7 @@
 
 class GSDeviceVK;
 struct Pcsx2GsNativeDraw; // pcsx2gs_api.h (only the DLL's own files see it)
+struct Pcsx2GsNativeVertex;
 
 namespace pcsx2gs::native
 {
@@ -98,4 +99,43 @@ namespace pcsx2gs::native
 	// triangles' vertices and the last strip's last two included) and the kept triangles' indices. False: no record.
 	bool Vertices(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, std::vector<GSVertex>& buf,
 		std::vector<u16>& idx);
+
+	// B (rung5-map.md "B grill" rounds 1-2, "B's build notes"): a live batch's running queue, kicked a record at a time at
+	// the record's packet (GSState::GIFPackedRegHandlerSTQRGBAXYZF2, after its CheckFlushes); the GS takes the record's
+	// part of it instead of parsing the packet (HW::Take), and KickCached draws from it when it holds the whole batch.
+	enum TakeRefusal : u8 // why a record's packet was parsed by the GS (render.txt)
+	{
+		T_NONE,      // taken (or, the check: kicked beside the GS's parse)
+		T_NO_PRIM,   // the packet does not write PRIM (no queue restart)
+		T_COUNT,     // the packet's vertices are not the record's
+		T_AGAIN,     // a second vertex run in the record's packet
+		T_GS_STATE,  // a GS state VertexKick reacts to that the queue has not (AA1, scissor invalid, a depth / buffering hack)
+		T_STATE,     // the GS's queue isn't where the batch expects (other packets' vertices pending)
+		T_INPUTS,    // the cull, XYOFFSET or native resolution differ from the batch's earlier records'
+		T_QUEUE,     // an earlier record of the batch was parsed (the queue no longer holds the batch)
+		T_UNREACHED, // the record's packet never reached the handler whole (split across transfers)
+		T_COUNT_REASONS
+	};
+	struct QueueAt // the GS's queue at the record's packet and what its VertexKick reads
+	{
+		u32 head, tail, next, idx, count;
+		u32 uv; // m_v.UV, carried into every vertex
+		GSVector4i xyof, cull;
+		bool nativeres;
+		u8 gs_state; // T_GS_STATE when the GS has such a state
+	};
+	struct QueueKicked // the record in the queue: what the GS's queue becomes
+	{
+		const GSVertex* buf = nullptr; // the queue's buffer; [start, tail) the record's part
+		const u16* idx = nullptr;      // the queue's indices; [idx0, idx1) the record's
+		u32 start = 0, head = 0, tail = 0, next = 0, idx0 = 0, idx1 = 0;
+		u32 grow_tail = 0;             // the highest tail at VertexKick's growth checks (0: none)
+		GSVertex last = {};            // the record's last vertex as the handler decodes it (m_v)
+		float last_q = 0.0f;           // its Q as sent (m_q)
+		const Pcsx2GsNativeVertex* rec = nullptr; // the record's vertices
+		u32 count = 0;
+	};
+	u8 KickRecord(const QueueAt& at, QueueKicked& out); // T_NONE: kicked; else the GS parses the packet
+	bool QueueOn();                                       // the open batch keeps a queue (live)
+	u64 TakenVertices();                                  // the vertices the GS took from the native queue (render.txt)
 }
