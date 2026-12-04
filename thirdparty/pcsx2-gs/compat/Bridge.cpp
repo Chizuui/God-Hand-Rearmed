@@ -160,6 +160,7 @@ namespace
     std::string g_liveTextureFirst;
     bool g_liveTextureReload = false;
     bool g_textureFirstLive = false; // texture_first was changed while running: a reopen keeps that list, not the open's
+    bool g_textureSync = false; // open option texture_sync=1 (dev): replacements loaded on the GS thread at first use
     uint32_t g_aspectMode = 0u;      // the last pcsx2gs_set_aspect mode (0 = the game's 4:3, shown in the custom shape)
     bool g_stretch = false;          // the open's stretch (Pcsx2GsOpenParams)
 
@@ -239,7 +240,7 @@ namespace
                 return;
             Pcsx2Config::GSOptions options = GSConfig;
             options.LoadTextureReplacements = true;
-            options.LoadTextureReplacementsAsync = true;
+            options.LoadTextureReplacementsAsync = !g_textureSync;
             EmuConfig.GS = options;
             GSUpdateConfig(options); // starts the loader and lists the folders
         }
@@ -365,6 +366,13 @@ namespace
 #endif
                 continue;
             }
+            if (key == "texture_sync")
+            {
+                // Dev (rung5-map.md, the picture noise): a replacement drawn from its first use, loaded on the GS thread,
+                // instead of the game's own art until the loader thread is done (when that is varies run to run).
+                g_textureSync = value != 0;
+                continue;
+            }
             if (key == "texture_dir")
             {
                 // Replacement textures (PNG/DDS in <dir>/replacements), loaded as the game uses them.
@@ -471,6 +479,8 @@ namespace
             else if (key == "half_pixel_offset")
                 options.UserHacks_HalfPixelOffset = static_cast<GSHalfPixelOffset>(std::clamp(value, 0, 5)); // 2 = the game's fix
         }
+        if (g_textureSync)
+            options.LoadTextureReplacementsAsync = false; // after the texture keys, which turn it on
     }
 
     int Open(const Pcsx2GsOpenParams *params)

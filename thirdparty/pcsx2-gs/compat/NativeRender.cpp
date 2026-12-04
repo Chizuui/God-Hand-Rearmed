@@ -2665,7 +2665,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 		return hand_back(why);
 	}
 
-	// the native shader's own decisions, on the derivation's values (its dry run: nothing submitted)
+	// the native shader's own decisions, on the derivation's values: its plan (Precise Depth learns here), nothing drawn
 	GsDraw g;
 	g.rt = o.rt->m_texture;
 	g.ds = o.ds->m_texture;
@@ -2698,7 +2698,6 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	g.rt_size = n.rt_conf.tex_size;
 	g.ds_size = n.ds_conf.tex_size;
 	g.live = true;
-	g.dry = true;
 	const DrawResult plan = pcsx2gs::native::Draw(g);
 	if (plan == DrawResult::Declined)
 	{
@@ -2715,17 +2714,18 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 		o.src->m_texture->GenerateMipmapsIfNeeded();
 	ApplyView(rt, n.rt_post);
 	ApplyView(ds, n.ds_post);
+	if (plan == DrawResult::Planned)
 	{
-		// the submit (also when there is nothing to draw: Precise Depth still learns from the draw, as the GS's does)
+		// the plan into the targets as the bookkeeping left them (Nothing: Precise Depth learned at the plan)
 		g.rt = rt->m_texture;
 		g.ds = ds->m_texture;
 		g.tex = o.src->m_texture;
-		g.dry = false;
-		const DrawResult done = pcsx2gs::native::Draw(g);
-		if (done != (plan == DrawResult::Planned ? DrawResult::Drawn : DrawResult::Nothing))
-			LiveNote("the native draw's submit and its dry run disagree (pair " + std::to_string(g_pair) + ")");
-		++(done == DrawResult::Drawn ? g_live.drawn : g_live.nothing);
+		if (pcsx2gs::native::Submit(g) != DrawResult::Drawn)
+			LiveNote("the native draw's plan was not there to submit (pair " + std::to_string(g_pair) + ")");
+		++g_live.drawn;
 	}
+	else
+		++g_live.nothing;
 	// after the draw (GSRendererHW::Draw's end): the CLUT, the invalidations
 	const Cached& cc = d.cc;
 	if (n.inval_fb)

@@ -231,6 +231,17 @@ namespace
 		std::map<u32, u64> nodraw_lines;
 		u64 declined[D_COUNT] = {};
 		u64 live_drawn = 0; // live: native draws submitted into the real targets
+		// live: Draw's plan, drawn by Submit once the targets have the draw's bookkeeping (HW::Live's phase 3)
+		struct LivePlan
+		{
+			std::vector<GSVertex> verts;
+			std::vector<u16> idx;
+			VkPipeline pipes[2] = {};
+			u32 npass = 0, max_depth = 0;
+			float depth_scale = 1.0f;
+			bool ready = false;
+		} plan;
+		std::vector<u8> pd_saved; // live: Precise Depth's state before Draw's commit, put back if Draw then declines
 		u64 checks[C_COUNT] = {};
 
 		// device objects
@@ -1045,6 +1056,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	std::vector<GSVertex> verts(k.buf.begin(), k.buf.begin() + k.next);
 	std::vector<u16> idx = k.idx;
 	u8 outcome = KM_DEPTH_OFF;
+	bool pd_committed = false;
 	if (pcsx2gs::g_preciseDepth.load(std::memory_order_relaxed))
 	{
 		PreciseDepthInput in;
@@ -1058,8 +1070,9 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		in.persp = true;
 		in.pass_then_fail = mode == A_PASS_THEN_FAIL;
 		in.max_depth = max_depth;
-		// live, the native draw learns itself (the GS never sees it): its submit commits; its dry run and the shadow don't
-		in.commit = gs.live && !gs.dry;
+		// live, the native draw learns itself (the GS never sees it): its plan commits (no decline after it but a pipeline
+		// the device can't build, which puts the state back); the shadow doesn't
+		in.commit = gs.live;
 		in.order_first = gs.gs_order_first;
 		// the live grill's learning check (live, the native draw commits itself): its commit, tried on the state the GS's
 		// Draw started from (saved at its entry), must leave Precise Depth's state as the GS's own commit left it
@@ -1075,6 +1088,11 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 			PreciseDepthStateLoad(gs_after);
 			if (!PreciseDepthStateEqual(gs_after, native_after))
 				check(C_LEARN);
+		}
+		if (in.commit)
+		{
+			PreciseDepthStateSave(s.pd_saved);
+			pd_committed = true;
 		}
 		const PreciseDepthPlan plan = PlanPreciseDepth(in);
 		outcome = plan.outcome;
@@ -1190,7 +1208,11 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	VkPipeline pipes[2] = {};
 	for (u32 i = 0; i < npass; i++)
 		if ((pipes[i] = GetPipeline(pass[i])) == VK_NULL_HANDLE)
+		{
+			if (pd_committed)
+				PreciseDepthStateLoad(s.pd_saved); // the GS's Draw learns it instead
 			return Declined(D_PIPELINE);
+		}
 
 	// the draw's rectangle in render-target pixels: its vertices through the GS's transform, with the GS's draw area
 	const GSVector2i rtsize = gs.rt_size; // live: the size after the resize the derivation planned
@@ -1214,13 +1236,19 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	rect = rect.rintersect(GSVector4i(0, 0, dssize.x, dssize.y));
 	if (rect.rempty())
 		return Declined(D_NOTHING);
-	if (gs.dry)
-		return DrawResult::Planned; // live: every decline is behind it; the targets get the draw's bookkeeping next
 	if (gs.live)
 	{
-		SubmitLive(dev, gs, verts, idx, pipes, npass, max_depth, depth_scale);
-		++s.live_drawn;
-		return DrawResult::Drawn;
+		// every decline is behind it: the targets get the draw's bookkeeping, then Submit draws the plan
+		State::LivePlan& p = s.plan;
+		p.verts.swap(verts);
+		p.idx.swap(idx);
+		p.pipes[0] = pipes[0];
+		p.pipes[1] = pipes[1];
+		p.npass = npass;
+		p.max_depth = max_depth;
+		p.depth_scale = depth_scale;
+		p.ready = true;
+		return DrawResult::Planned;
 	}
 
 	if (!EnsureScratch(gs.rt, gs.ds))
@@ -1358,6 +1386,17 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	s.rect = rect;
 	s.rt = gs.rt;
 	s.ds = gs.ds;
+	return DrawResult::Drawn;
+}
+
+pcsx2gs::native::DrawResult pcsx2gs::native::Submit(const GsDraw& gs)
+{
+	if (!s.plan.ready)
+		return DrawResult::Declined;
+	s.plan.ready = false;
+	const State::LivePlan& p = s.plan;
+	SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, p.idx, p.pipes, p.npass, p.max_depth, p.depth_scale);
+	++s.live_drawn;
 	return DrawResult::Drawn;
 }
 

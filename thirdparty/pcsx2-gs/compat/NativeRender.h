@@ -42,8 +42,7 @@ namespace pcsx2gs::native
 		int ate2_alpha_min = 0, ate2_alpha_max = 255;
 		bool tex_path_plain = false;        // the texture path native_draw.glsl has (else declined)
 		GSVector2i rt_size, ds_size;        // the targets' sizes (live: after the resize the derivation planned)
-		bool live = false;                  // live (HW::Live): no GS draw to compare; the real targets, no scratch
-		bool dry = false;                   // live's first call: every decision and decline, nothing submitted
+		bool live = false;                  // live (HW::Live): no GS draw to compare; Draw plans, Submit draws
 		// the registers and the GS state the native draw works from
 		GIFRegPRIM prim;
 		const GSDrawingContext* ctx = nullptr;
@@ -62,11 +61,12 @@ namespace pcsx2gs::native
 	{
 		Declined, // the native shader can't draw it (counted; live: the GS draws it)
 		Nothing,  // nothing to draw (live: the draw's bookkeeping still applies)
-		Planned,  // live's dry run: it will draw
+		Planned,  // live: Draw kept the plan; Submit draws it
 		Drawn,
 	};
 	void Begin(const Pcsx2GsNativeDraw& draw);  // pcsx2gs_native_draw: the record
-	DrawResult Draw(const GsDraw& gs);          // shadow: before the GS's RenderHW, into scratch copies; live: HW::Live
+	DrawResult Draw(const GsDraw& gs);          // shadow: before the GS's RenderHW, into scratch copies; live: HW::Live's plan
+	DrawResult Submit(const GsDraw& gs);        // live: the plan into the real targets (gs: the targets after the resize)
 	void Compare();                             // after the GS's RenderHW: build 1d's diff
 	void NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim, const GSVector4i& xyof, bool nativeres,
 		bool scissor_invalid, u32 gs_flush_indices, u32 gs_draw_line, bool gs_skip_no_output, bool gs_skip_empty_rect,

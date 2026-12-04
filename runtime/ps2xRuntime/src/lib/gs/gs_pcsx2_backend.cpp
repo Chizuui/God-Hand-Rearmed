@@ -1000,6 +1000,7 @@ bool GSPcsx2Backend::EnsureOpen()
         {"PS2X_PCSX2_DITHERING", "dithering", nullptr},
         {"PS2X_PCSX2_BLENDING", "blending", nullptr},
         {"PS2X_PCSX2_TEXTURE_PRECACHE", "texture_precache", nullptr},
+        {"PS2X_PCSX2_TEXTURE_SYNC", "texture_sync", nullptr}, // dev: 1 = replacements loaded on the GS thread at first use
         {"PS2X_PCSX2_ASPECT", "aspect", nullptr},
         {"PS2X_PCSX2_NATIVE_SCALING", "native_scaling", "upscaled"},  // post effects: upscaled (default, Nov 13) / ps2 (PCSX2's fix) / off
         {"PS2X_PCSX2_HALF_PIXEL_OFFSET", "half_pixel_offset", nullptr}, // dev: 0..5, the game's fix is 2

@@ -20,14 +20,14 @@ namespace kamite::render::native_render
 #endif
     }
 
-    void begin()
+    void begin(bool devReplay)
     {
         // KAMITE_NATIVE_RENDER (the live grill's Q10): live = live everywhere (release builds too); shadow = the diff
-        // (dev builds); 0 or unset = GS-only. Once the scenery strip is proven live (runs 2-3), unset becomes live in dev
-        // replays (Q10). pcsx2gs draws natively only on Vulkan (DX11: the GS draws everything).
+        // (dev builds); 0 = GS-only; unset = live in dev replays (the scenery strip proven live: runs 2, A + B), GS-only
+        // otherwise. pcsx2gs draws natively only on Vulkan (DX11: the GS draws everything).
         const char *value = std::getenv("KAMITE_NATIVE_RENDER");
         const std::string mode = value ? value : "";
-        g_live = mode == "live";
+        g_live = mode == "live" || (mode.empty() && devReplay);
 #if !defined(KAMITE_RELEASE)
         g_shadow = mode == "shadow";
 #endif
