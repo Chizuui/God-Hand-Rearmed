@@ -1628,7 +1628,13 @@ namespace
 					rt.rt_alpha_scale = false;
 				}
 				else
-					return X_UNSCALE;
+				{
+					can_scale_rt_alpha = false;
+					// Target::UnscaleRTAlpha: a decorrection pass and a new texture only when the alpha is stored scaled;
+					// otherwise nothing (a2e50cc's 2x run declined 26,065 draws here without asking)
+					if (rt.rt_alpha_scale)
+						return X_UNSCALE;
+				}
 			}
 			new_scale_rt_alpha = rt.rt_alpha_scale;
 		}
