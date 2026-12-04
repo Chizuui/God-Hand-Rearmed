@@ -59,6 +59,10 @@ namespace pcsx2gs
 			s_ddScene->Save(g_drawDumpBase + "_scene.png");
 			g_gs_device->Recycle(s_ddScene);
 		}
+
+// pcsx2gs (Kamite): rung 5 build 1e's capture points (compat/NativeCapture.h): what Draw computed and what the texture
+// cache returned, for the native derivation to be compared with at the pair's end. Dev diagnostics, shadow only.
+#define KM_CAP(call) do { if (pcsx2gs::g_nativePairOpen) pcsx2gs::native::HW::call; } while (0)
 		if (s_ddRt)
 			s_ddRt->Save(g_drawDumpBase + "_rt.png");
 		if (s_ddDs)
@@ -1743,6 +1747,7 @@ GSVector2i GSRendererHW::GetValidSize(const GSTextureCache::Source* tex, const b
 GSVector2i GSRendererHW::GetTargetSize(const GSTextureCache::Source* tex, const bool can_expand, const bool is_shuffle)
 {
 	const GSVector2i valid_size = GetValidSize(tex, is_shuffle);
+	KM_CAP(Size(*this, valid_size, can_expand)); // pcsx2gs (Kamite): rung 5 build 1e
 
 	return g_texture_cache->GetTargetSize(m_cached_ctx.FRAME.Block(), m_cached_ctx.FRAME.FBW, m_cached_ctx.FRAME.PSM, valid_size.x, valid_size.y, can_expand);
 }
@@ -2931,6 +2936,7 @@ void GSRendererHW::Draw()
 	m_cached_ctx.TEST = context->TEST;
 	m_cached_ctx.FRAME = context->FRAME;
 	m_cached_ctx.ZBUF = context->ZBUF;
+	KM_CAP(Entry(*this)); // pcsx2gs (Kamite): rung 5 build 1e
 
 	if (IsBadFrame())
 	{
@@ -3262,6 +3268,7 @@ void GSRendererHW::Draw()
 
 	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
 	KM_PATH(); // pcsx2gs (Kamite): rung 5's census 3, Draw's path past its early skips (dev diagnostics)
+	KM_CAP(Early(*this, fm, zm, no_rt, no_ds)); // pcsx2gs (Kamite): rung 5 build 1e
 	m_process_texture = PRIM->TME && !(NeedsBlending() && m_context->ALPHA.IsBlack() && !m_cached_ctx.TEX0.TCC) && !(no_rt && (!m_cached_ctx.TEST.ATE || m_cached_ctx.TEST.ATST <= ATST_ALWAYS));
 
 	// We trigger the sw prim render here super early, to avoid creating superfluous render targets.
@@ -3329,6 +3336,7 @@ void GSRendererHW::Draw()
 		}
 	}
 
+	KM_CAP(Main(*this, preserve_depth, preserve_rt_rgb, preserve_rt_alpha, force_preload)); // pcsx2gs (Kamite): rung 5 build 1e
 	if (!m_channel_shuffle && m_cached_ctx.FRAME.Block() == m_cached_ctx.TEX0.TBP0 &&
 		IsPossibleChannelShuffle())
 	{
@@ -3798,9 +3806,12 @@ void GSRendererHW::Draw()
 		else
 		{
 			KM_PATH();
+			KM_CAP(SrcIn(*this, TEX0, MIP_CLAMP, tmm.coverage, tmm.uses_boundary, // pcsx2gs (Kamite): rung 5 build 1e
+				(GSConfig.HWMipmap || GSConfig.TriFilter == TriFiltering::Forced) ? &hash_lod_range : nullptr, possible_shuffle, req_color, req_alpha));
 			src = tex_psm.depth ? g_texture_cache->LookupDepthSource(true, TEX0, m_cached_ctx.TEXA, MIP_CLAMP, tmm.coverage, possible_shuffle, m_vt.IsLinear(), m_cached_ctx.FRAME, req_color, req_alpha)
 			                    : g_texture_cache->LookupSource(true, TEX0, m_cached_ctx.TEXA, MIP_CLAMP, tmm.coverage, (GSConfig.HWMipmap || GSConfig.TriFilter == TriFiltering::Forced) ? &hash_lod_range : nullptr,
 			                         possible_shuffle, m_vt.IsLinear(), m_cached_ctx.FRAME, req_color, req_alpha);
+			KM_CAP(SrcOut(*this, src)); // pcsx2gs (Kamite): rung 5 build 1e
 
 			if (!src) [[unlikely]]
 			{
@@ -3884,6 +3895,7 @@ void GSRendererHW::Draw()
 	// Urban Reign trolls by scissoring a draw to a target at 0x0-0x117F to 378x449 which ends up the size being rounded up to 640x480
 	// causing the buffer to expand to around 0x1400, which makes a later framebuffer at 0x1180 to fail to be created correctly.
 	// We can cheese this by checking if the Z is masked and the resultant colour is going to be black anyway.
+	KM_CAP(Alpha2(*this, fm, zm, no_rt, no_ds)); // pcsx2gs (Kamite): rung 5 build 1e
 	const bool output_black = NeedsBlending() && ((m_context->ALPHA.A == 1 && m_context->ALPHA.D > 1) || (m_context->ALPHA.IsBlack() && m_context->ALPHA.D != 1)) && m_draw_env->COLCLAMP.CLAMP == 1;
 	const bool can_expand = !(m_cached_ctx.ZBUF.ZMSK && output_black);
 
@@ -3967,6 +3979,7 @@ void GSRendererHW::Draw()
 		preserve_rt_color = preserve_rt_rgb || preserve_rt_alpha;
 	}
 
+	KM_CAP(Scale(*this, t_size, target_scale, scale_draw, scaled_copy)); // pcsx2gs (Kamite): rung 5 build 1e
 	GSTextureCache::Target* rt = nullptr;
 	GIFRegTEX0 FRAME_TEX0;
 	const GSLocalMemory::psm_t& frame_psm = GSLocalMemory::m_psm[m_cached_ctx.FRAME.PSM];
@@ -3985,9 +3998,12 @@ void GSRendererHW::Draw()
 		ZBUF_TEX0.TBW = m_cached_ctx.FRAME.FBW;
 		ZBUF_TEX0.PSM = m_cached_ctx.ZBUF.PSM;
 
+		KM_CAP(DsIn(*this, ZBUF_TEX0, t_size, target_scale, m_cached_ctx.DepthWrite(), force_preload, preserve_depth, unclamped_draw_rect, // pcsx2gs (Kamite): rung 5 build 1e
+			IsPossibleChannelShuffle(), is_possible_mem_clear && ZBUF_TEX0.TBP0 != m_cached_ctx.FRAME.Block(), !no_rt, src));
 		ds = g_texture_cache->LookupDrawTarget(ZBUF_TEX0, t_size, target_scale, GSTextureCache::DepthStencil,
 			m_cached_ctx.DepthWrite(), 0, force_preload, preserve_depth, preserve_depth, unclamped_draw_rect, IsPossibleChannelShuffle(), is_possible_mem_clear && ZBUF_TEX0.TBP0 != m_cached_ctx.FRAME.Block(), !no_rt,
 			src, nullptr, -1);
+		KM_CAP(DsOut(*this, ds)); // pcsx2gs (Kamite): rung 5 build 1e
 
 		ZBUF_TEX0.TBW = m_channel_shuffle ? src->m_from_target_TEX0.TBW : m_cached_ctx.FRAME.FBW;
 
@@ -4260,9 +4276,16 @@ void GSRendererHW::Draw()
 		// Of course if this size is different (in width) or this is a shuffle happening, this will be bypassed.
 		const bool preserve_downscale_draw = (GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && ((std::abs(scale_draw) == 1 && !scaled_copy) || (scale_draw == 0 && src && src->m_from_target && src->m_from_target->m_downscaled))) || is_possible_mem_clear == ClearType::ClearWithDraw;
 
-		rt = g_texture_cache->LookupDrawTarget(FRAME_TEX0, t_size, ((src && src->m_scale != 1) && (GSConfig.UserHacks_NativeScaling == GSNativeScaling::Normal || GSConfig.UserHacks_NativeScaling == GSNativeScaling::NormalUpscaled) && !possible_shuffle) ? GetTextureScaleFactor() : target_scale, GSTextureCache::RenderTarget, true,
+		// pcsx2gs (Kamite): the scale argument named, for rung 5 build 1e's capture (the expression unchanged)
+		const float km_rt_scale = ((src && src->m_scale != 1) && (GSConfig.UserHacks_NativeScaling == GSNativeScaling::Normal || GSConfig.UserHacks_NativeScaling == GSNativeScaling::NormalUpscaled) && !possible_shuffle) ? GetTextureScaleFactor() : target_scale;
+		KM_CAP(RtIn(*this, FRAME_TEX0, t_size, km_rt_scale, fm, force_preload, preserve_rt_rgb, preserve_rt_alpha, lookup_rect, possible_shuffle, // pcsx2gs (Kamite): rung 5 build 1e
+			is_possible_mem_clear && FRAME_TEX0.TBP0 != m_cached_ctx.ZBUF.Block(),
+			GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && preserve_downscale_draw && is_possible_mem_clear != ClearType::NormalClear, src, ds,
+			(no_ds || !ds) ? -1 : static_cast<int>(m_cached_ctx.ZBUF.Block() - ds->m_TEX0.TBP0)));
+		rt = g_texture_cache->LookupDrawTarget(FRAME_TEX0, t_size, km_rt_scale, GSTextureCache::RenderTarget, true,
 			fm, force_preload, preserve_rt_rgb, preserve_rt_alpha, lookup_rect, possible_shuffle, is_possible_mem_clear && FRAME_TEX0.TBP0 != m_cached_ctx.ZBUF.Block(),
 			GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && preserve_downscale_draw && is_possible_mem_clear != ClearType::NormalClear, src, ds, (no_ds || !ds) ? -1 : (m_cached_ctx.ZBUF.Block() - ds->m_TEX0.TBP0));
+		KM_CAP(RtOut(*this, rt, ds)); // pcsx2gs (Kamite): rung 5 build 1e
 
 		// Draw skipped because it was a clear and there was no target.
 		if (!rt)
@@ -4652,6 +4675,7 @@ void GSRendererHW::Draw()
 		}
 		else
 			m_last_channel_shuffle_end_block = 0xFFFF;
+		KM_CAP(Post(*this, target_scale, preserve_rt_alpha)); // pcsx2gs (Kamite): rung 5 build 1e
 	}
 
 	// Only run if DS was new and matched the framebuffer.
@@ -5079,10 +5103,12 @@ void GSRendererHW::Draw()
 				ds->m_TEX0.TBW = ZBUF_TEX0.TBW;
 		}
 
+		KM_CAP(Mid(*this, rt, ds, false)); // pcsx2gs (Kamite): rung 5 build 1e
 		if (rt)
 			g_texture_cache->CombineAlignedInsideTargets(rt, src);
 		if (ds)
 			g_texture_cache->CombineAlignedInsideTargets(ds, src);
+		KM_CAP(Mid(*this, rt, ds, true)); // pcsx2gs (Kamite): rung 5 build 1e
 	}
 	else if (!m_texture_shuffle)
 	{
@@ -5274,6 +5300,7 @@ void GSRendererHW::Draw()
 			if ((new_w > rt->m_unscaled_size.x || new_h > rt->m_unscaled_size.y || !m_r.rintersect(rt->m_valid).eq(m_r)) && GSConfig.UserHacks_TextureInsideRt >= GSTextureInRtMode::InsideTargets)
 				merge_targets = true;
 
+			KM_CAP(Resize(*this, new_w, new_h, merge_targets)); // pcsx2gs (Kamite): rung 5 build 1e
 			rt->ResizeTexture(new_w, new_h);
 
 			if (!m_texture_shuffle && !m_channel_shuffle)
@@ -5497,6 +5524,7 @@ void GSRendererHW::Draw()
 		else
 			ds->m_age = 0;
 	}
+	KM_CAP(PreDraw(*this, rt, ds, src)); // pcsx2gs (Kamite): rung 5 build 1e
 
 	if (src && src->m_shared_texture && src->m_texture != src->m_from_target->m_texture)
 	{
@@ -5783,10 +5811,12 @@ void GSRendererHW::Draw()
 
 	if (ds)
 		ds->m_last_draw = s_n;
+	KM_CAP(PostDraw(*this, rt, ds, real_rect)); // pcsx2gs (Kamite): rung 5 build 1e
 
 	if ((fm & fm_mask) != fm_mask && !no_rt)
 	{
 		KM_PATH();
+		KM_CAP(InvalFb(*this, m_mem.m_clut.GetGPUTexture() && m_mem.m_clut.GetGPUTexture() == rt->m_texture, fm)); // pcsx2gs (Kamite): rung 5 build 1e
 		if (m_mem.m_clut.GetGPUTexture() && m_mem.m_clut.GetGPUTexture() == rt->m_texture)
 			m_mem.m_clut.SetGPUTextureDirty(rt->m_last_draw, rt->m_texture);
 
@@ -5808,6 +5838,7 @@ void GSRendererHW::Draw()
 	if (zm != 0xffffffff && !no_ds)
 	{
 		KM_PATH();
+		KM_CAP(InvalZb(*this, zm)); // pcsx2gs (Kamite): rung 5 build 1e
 		g_texture_cache->InvalidateVideoMem(context->offset.zb, real_rect, false);
 
 		// Remove overwritten RTs at the ZBP.
@@ -10578,6 +10609,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	// pcsx2gs (Kamite): rung 5 (dev, shadow only): the decision census, then the native draw of the same packet into
 	// scratch copies of the targets (build 1c) and its diff against what RenderHW draws (build 1d).
 	m_km_draw_line = __LINE__; // pcsx2gs (Kamite): rung 5's diff, how far Draw got
+	KM_CAP(Conf(*this, rt, ds)); // pcsx2gs (Kamite): rung 5 build 1e
 	if (pcsx2gs::g_nativePairOpen)
 	{
 		KamiteNativeDecision();

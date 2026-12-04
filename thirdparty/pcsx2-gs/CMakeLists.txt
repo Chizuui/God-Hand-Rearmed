@@ -163,15 +163,16 @@ if(NOT WIN32)
     # Bridge.cpp holds the globals the port's GS changes read (draw dump, crunchy, see-through...). The GS is linked in
     # statically here, so the executable's own search path ($ORIGIN) finds libshaderc_shared.so.1 next to it.
     find_package(X11 REQUIRED)
-    target_sources(pcsx2_gs_test PRIVATE compat/Bridge.cpp compat/NativeRenderVK.cpp)
+    target_sources(pcsx2_gs_test PRIVATE compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp)
     target_link_libraries(pcsx2_gs_test PRIVATE X11::X11)
     set_target_properties(pcsx2_gs_test PROPERTIES BUILD_RPATH "$ORIGIN")
 endif()
 
 # pcsx2gs.dll: the GS behind the C interface of include/pcsx2gs_api.h (phase 2). urban.exe loads it at run time, so
 # PCSX2's ImGui, fmt etc. stay inside the DLL. Next to it: resources/shaders (read at run time by the devices).
-# NativeRenderVK.cpp: rung 5's native rasterizer and its diff (the tech deck's claude/rung5-map.md), beside Bridge.cpp.
-add_library(pcsx2gs SHARED compat/Bridge.cpp compat/NativeRenderVK.cpp)
+# NativeRenderVK.cpp: rung 5's native rasterizer and its diff (the tech deck's claude/rung5-map.md), beside Bridge.cpp;
+# NativeRender.cpp: build 1e's own derivation (API-neutral).
+add_library(pcsx2gs SHARED compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp)
 target_link_libraries(pcsx2gs PRIVATE pcsx2_flags pcsx2gs_api pcsx2_gs pcsx2_gs_host)
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set_target_properties(pcsx2gs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

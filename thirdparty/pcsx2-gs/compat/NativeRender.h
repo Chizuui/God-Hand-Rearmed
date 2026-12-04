@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 class GSDeviceVK;
 struct Pcsx2GsNativeDraw; // pcsx2gs_api.h (only the DLL's own files see it)
@@ -64,4 +65,12 @@ namespace pcsx2gs::native
 	std::string Report();                       // render.txt's native rasterizer and diff lines
 	u32 Evidence(const char* base);             // the first differing draws as PNGs: <base>.render.<k>.{gs,native,diff}.png
 	void ReleaseDevice(GSDeviceVK* dev, bool gpu_idle); // GSDeviceVK::Destroy: before (false) and after (true) the GPU is idle
+
+	// Build 1e (compat/NativeRender.cpp, compat/NativeCapture.h): the native draw's own derivation.
+	void Begin1e();                             // Begin: a new pair
+	std::string Report1e();                     // render.txt's "own lookups (1e)" lines
+	// The open pair's record as the GS's vertex queue would hold it at FlushPrim: the buffer up to its tail (culled
+	// triangles' vertices and the strip's last two included) and the kept triangles' indices. False: no record.
+	bool Vertices(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, std::vector<GSVertex>& buf,
+		std::vector<u16>& idx);
 }

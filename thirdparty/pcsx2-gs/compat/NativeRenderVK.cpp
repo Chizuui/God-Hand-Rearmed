@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -165,6 +167,7 @@ namespace
 		std::vector<GSVertex> buf; // the GS's vertex buffer for the draw, [0, next)
 		std::vector<u16> idx;
 		u32 next = 0;
+		std::vector<GSVertex> full; // build 1e: [0, tail) as FlushPrim has it (kept only when asked)
 		bool z_bits_const = true; // GSVertexTrace::CorrectDepthTrace's test over the whole buffer, [0, tail)
 	};
 
@@ -253,7 +256,7 @@ namespace
 
 	// The strip's triangles the GS keeps (off the scissor, no pixel centre, degenerate: culled) and its vertex buffer
 	// with the copy-down GSState::VertexKick does when culled triangles leave a gap.
-	void Kick(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, Kicked& out)
+	void Kick(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, Kicked& out, bool keep_full = false)
 	{
 		out.buf.assign(s.rec.size() + 3, GSVertex{});
 		out.idx.clear();
@@ -331,6 +334,8 @@ namespace
 				z = (z0 & 1) ? (z & out.buf[i].XYZ.Z) : (z | out.buf[i].XYZ.Z);
 			out.z_bits_const = z == z0;
 		}
+		if (keep_full)
+			out.full.assign(out.buf.begin(), out.buf.begin() + tail);
 		out.buf.resize(next);
 	}
 
@@ -676,6 +681,19 @@ void pcsx2gs::native::Begin(const Pcsx2GsNativeDraw& draw)
 		s.frame_draw = 0;
 	}
 	s.serial = (frame << 16) | (s.frame_draw++ & 0xFFFFu);
+	Begin1e(); // build 1e: a new pair for the capture
+}
+
+bool pcsx2gs::native::Vertices(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, std::vector<GSVertex>& buf,
+	std::vector<u16>& idx)
+{
+	if (!s.open || s.rec.empty())
+		return false;
+	Kicked k;
+	Kick(ctx, xyof, nativeres, k, true);
+	buf.swap(k.full);
+	idx.swap(k.idx);
+	return true;
 }
 
 void pcsx2gs::native::Draw(const GsDraw& gs)
@@ -1335,9 +1353,30 @@ namespace
 		}
 		return s.results_copy.empty() ? nullptr : s.results_copy.data();
 	}
+
+	// The results once the GPU has finished every compare issued: render.txt is written on the port's thread at the
+	// case's end, when the last compares can still be in flight (227e1b0's run: 16,986 of 17,018 read). Waits up to
+	// 3 s on the live mapping; the copy kept when the device went is final.
+	const u32* ResultsSettled()
+	{
+		const u32* r = Results();
+		for (int i = 0; i < 300 && r && s.results_map && r[0] < s.issued; i++)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			r = Results();
+		}
+		return r;
+	}
 }
 
+static std::string ReportVK();
+
 std::string pcsx2gs::native::Report()
+{
+	return ReportVK() + Report1e();
+}
+
+static std::string ReportVK()
 {
 	std::string text;
 	char line[512];
@@ -1403,7 +1442,7 @@ std::string pcsx2gs::native::Report()
 		text += line;
 	}
 	text += "\n";
-	const u32* r = Results();
+	const u32* r = ResultsSettled();
 	if (!r)
 	{
 		std::snprintf(line, sizeof(line), "diff (1d): issued %llu, no results (nothing drawn natively)\n", static_cast<unsigned long long>(s.issued));

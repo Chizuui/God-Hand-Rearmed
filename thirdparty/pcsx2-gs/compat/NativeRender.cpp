@@ -1,0 +1,2140 @@
+// Rung 5 build 1e: the native draw's own derivation (compat/NativeCapture.h says what and why; the tech deck's
+// claude/rung5-map.md "1e map", "1e grilled", "Build 1e"). API-neutral: no device calls here.
+//
+// GSRendererHW::Draw's main path for the scenery strip (census 3: the same 5 paths and 35 branch blocks at 1x and 2x) is
+// mirrored with the native draw's own vertices and trace; every branch the strip's pairs never took is declined to the GS
+// (counted by reason). In shadow the cache's answers (the source, the targets, the height cache's size, and the targets
+// after CombineAlignedInsideTargets) are the GS's own, captured at Draw's capture points; everything the native side
+// derives from them is compared with what the GS computed, field by field.
+
+#include "NativeRender.h"
+#include "NativeCapture.h"
+
+#include "GS/GSState.h"
+#include "GS/GSUtil.h"
+#include "GS/Renderers/Common/GSVertexTrace.h"
+#include "GS/Renderers/HW/GSRendererHW.h"
+#include "GS/Renderers/HW/GSTextureCache.h"
+
+#include <atomic>
+#include <bit>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace pcsx2gs
+{
+	extern std::atomic<int> g_crunchy; // compat/Bridge.cpp: Texture Filtering's crunchy modes
+}
+
+namespace
+{
+	u64 g_pair = 0; // native draws begun (pcsx2gs::native::Begin)
+	// below: the native draw's vertices and trace, at Draw's entry
+	void NativeTrace(const GSState* state, const GIFRegPRIM* prim, const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres,
+		bool accurate_stq);
+
+	void SnapTarget(const GSTextureCache::Target* t, pcsx2gs::native::TargetView& v)
+	{
+		v = {};
+		if (!t)
+			return;
+		v.id = t;
+		v.texture = t->m_texture;
+		v.tex_size = t->m_texture ? t->m_texture->GetSize() : GSVector2i(0, 0);
+		v.TEX0 = t->m_TEX0;
+		v.unscaled = t->m_unscaled_size;
+		v.scale = t->m_scale;
+		v.age = t->m_age;
+		v.end_block = t->m_end_block;
+		v.b32 = t->m_32_bits_fmt;
+		v.alpha_max = t->m_alpha_max;
+		v.alpha_min = t->m_alpha_min;
+		v.alpha_range = t->m_alpha_range;
+		v.valid_alpha_low = t->m_valid_alpha_low;
+		v.valid_alpha_high = t->m_valid_alpha_high;
+		v.valid_rgb = t->m_valid_rgb;
+		v.rt_alpha_scale = t->m_rt_alpha_scale;
+		v.downscaled = t->m_downscaled;
+		v.last_draw = t->m_last_draw;
+		v.modxy = t->OffsetHack_modxy;
+		v.valid = t->m_valid;
+		v.drawn = t->m_drawn_since_read;
+		v.dirty = t->m_dirty;
+	}
+
+	void SnapSource(const GSTextureCache::Source* s, pcsx2gs::native::SourceView& v)
+	{
+		v = {};
+		if (!s)
+			return;
+		v.id = s;
+		v.texture = s->m_texture;
+		v.tex_size = s->m_texture ? s->m_texture->GetSize() : GSVector2i(0, 0);
+		v.tex_mips = s->m_texture ? s->m_texture->GetMipmapLevels() : 1;
+		v.tex_depth_like = s->m_texture && s->m_texture->IsDepthLike();
+		v.TEX0 = s->m_TEX0;
+		v.unscaled = s->m_unscaled_size;
+		v.scale = s->m_scale;
+		v.target = s->m_target;
+		v.target_direct = s->m_target_direct;
+		v.shared_texture = s->m_shared_texture;
+		v.b32 = s->m_32_bits_fmt;
+		v.from_target = s->m_from_target;
+		v.valid_alpha_minmax = s->m_valid_alpha_minmax;
+		v.alpha_min = s->m_alpha_minmax.first;
+		v.alpha_max = s->m_alpha_minmax.second;
+		v.region = s->m_region.bits;
+		v.valid_rect = s->m_valid_rect;
+		v.palette = s->m_palette;
+		v.from_hash_cache = s->m_from_hash_cache != nullptr;
+		v.hash_replacement = s->m_from_hash_cache && s->m_from_hash_cache->is_replacement;
+	}
+}
+
+void pcsx2gs::native::Begin1e()
+{
+	++g_pair;
+}
+
+// ---- Draw's capture points (shadow, dev) ----
+
+void pcsx2gs::native::HW::Entry(GSRendererHW& r)
+{
+	Capture& c = r.m_km_cap;
+	c = Capture{};
+	c.pair = g_pair;
+	c.site = S_ENTRY;
+	c.s_n = GSState::s_n;
+	const GSVertexTrace& vt = r.m_vt;
+	c.primclass = static_cast<u8>(vt.m_primclass);
+	c.c_min = vt.m_min.c;
+	c.c_max = vt.m_max.c;
+	c.p_min = vt.m_min.p;
+	c.p_max = vt.m_max.p;
+	c.t_min = vt.m_min.t;
+	c.t_max = vt.m_max.t;
+	c.eq = vt.m_eq.value;
+	c.filter = vt.m_filter.mmag | (vt.m_filter.mmin << 1) | (vt.m_filter.linear << 2) | (vt.m_filter.opt_linear << 3);
+	c.lod = vt.m_lod;
+	c.accurate_stq = vt.m_accurate_stq;
+	c.channel_shuffle = r.m_channel_shuffle;
+	c.split_clear = r.m_split_clear_pages != 0;
+	c.split_texture_shuffle = r.m_split_texture_shuffle_pages != 0;
+	c.gsc = r.m_gsc != nullptr;
+	c.oi = r.m_oi != nullptr;
+	c.colclip = g_gs_device->GetColorClipTexture() != nullptr;
+	c.skip = r.m_skip;
+	std::memcpy(static_cast<void*>(&c.draw_env), r.m_draw_env, sizeof(c.draw_env));
+	std::memcpy(static_cast<void*>(&c.env), &r.m_env, sizeof(c.env));
+	c.flush_reason = static_cast<u8>(r.m_state_flush_reason);
+	c.backed_up_ctx = r.m_backed_up_ctx;
+	// the native draw's own vertices and trace, at the moment the GS's draw starts
+	NativeTrace(&r, r.PRIM, *r.m_context, r.m_xyof, r.m_nativeres, r.m_vt.m_accurate_stq);
+}
+
+void pcsx2gs::native::HW::Early(GSRendererHW& r, u32 fm, u32 zm, bool no_rt, bool no_ds)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_EARLY;
+	c.fm = fm;
+	c.zm = zm;
+	c.ate = r.m_cached_ctx.TEST.ATE;
+	c.ztst = static_cast<u8>(r.m_cached_ctx.TEST.ZTST);
+	c.no_rt = no_rt;
+	c.no_ds = no_ds;
+	c.texture_shuffle = static_cast<bool>(r.m_texture_shuffle);
+	c.r = r.m_r;
+	c.r_ns = r.m_r_no_scissor;
+	c.ate_amin = r.m_km_ate_alpha_min;
+	c.ate_amax = r.m_km_ate_alpha_max;
+}
+
+void pcsx2gs::native::HW::Main(GSRendererHW& r, bool preserve_depth, bool preserve_rgb, bool preserve_alpha, bool force_preload)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_MAIN;
+	c.process_texture = r.m_process_texture;
+	c.covers = static_cast<u8>(r.m_primitive_covers_without_gaps);
+	c.preserve_depth = preserve_depth;
+	c.preserve_rgb = preserve_rgb;
+	c.preserve_alpha = preserve_alpha;
+	c.force_preload = force_preload;
+}
+
+void pcsx2gs::native::HW::SrcIn(GSRendererHW& r, const GIFRegTEX0& TEX0, const GIFRegCLAMP& CLAMP, const GSVector4i& coverage,
+	u8 uses_boundary, const GSVector2i* hash_lod_range, bool possible_shuffle, bool req_color, bool req_alpha)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_SRC_IN;
+	c.src_called = true;
+	c.src_TEX0 = TEX0;
+	c.src_TEXA = r.m_cached_ctx.TEXA;
+	c.src_CLAMP = CLAMP;
+	c.coverage = coverage;
+	c.uses_boundary = uses_boundary;
+	c.hash_lod = hash_lod_range != nullptr;
+	c.hash_lod_range = hash_lod_range ? *hash_lod_range : GSVector2i(0, 0);
+	c.possible_shuffle = possible_shuffle;
+	c.linear = r.m_vt.IsLinear();
+	c.src_FRAME = r.m_cached_ctx.FRAME;
+	c.req_color = req_color;
+	c.req_alpha = req_alpha;
+}
+
+void pcsx2gs::native::HW::SrcOut(GSRendererHW& r, const GSTextureCache::Source* src)
+{
+	r.m_km_cap.site = S_SRC_OUT;
+	SnapSource(src, r.m_km_cap.src);
+}
+
+void pcsx2gs::native::HW::Alpha2(GSRendererHW& r, u32 fm, u32 zm, bool no_rt, bool no_ds)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_ALPHA2;
+	c.ate2_valid = r.m_km_ate2_valid;
+	c.ate2_amin = r.m_km_ate2_alpha_min;
+	c.ate2_amax = r.m_km_ate2_alpha_max;
+	c.ate_after = r.m_cached_ctx.TEST.ATE;
+	c.fm2 = fm;
+	c.zm2 = zm;
+	c.no_rt2 = no_rt;
+	c.no_ds2 = no_ds;
+}
+
+void pcsx2gs::native::HW::Size(GSRendererHW& r, const GSVector2i& valid_size, bool can_expand)
+{
+	r.m_km_cap.valid_size = valid_size;
+	r.m_km_cap.can_expand = can_expand;
+}
+
+void pcsx2gs::native::HW::Scale(GSRendererHW& r, const GSVector2i& t_size, float target_scale, int scale_draw, bool scaled_copy)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_SCALE;
+	c.t_size = t_size;
+	c.target_scale = target_scale;
+	c.scale_draw = scale_draw;
+	c.scaled_copy = scaled_copy;
+	c.downscale_source = r.m_downscale_source;
+}
+
+void pcsx2gs::native::HW::DsIn(GSRendererHW& r, const GIFRegTEX0& TEX0, const GSVector2i& size, float scale, bool used,
+	bool force_preload, bool preserve, const GSVector4i& rect, bool is_shuffle, bool possible_clear, bool preserve_scale,
+	const GSTextureCache::Source* src)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_DS_IN;
+	c.ds_TEX0 = TEX0;
+	c.ds_size = size;
+	c.ds_scale = scale;
+	c.ds_used = used;
+	c.ds_force_preload = force_preload;
+	c.ds_preserve = preserve;
+	c.ds_rect = rect;
+	c.ds_shuffle = is_shuffle;
+	c.ds_clear = possible_clear;
+	c.ds_preserve_scale = preserve_scale;
+	c.ds_src = src;
+}
+
+void pcsx2gs::native::HW::DsOut(GSRendererHW& r, const GSTextureCache::Target* ds)
+{
+	r.m_km_cap.site = S_DS_OUT;
+	SnapTarget(ds, r.m_km_cap.ds_pre);
+}
+
+void pcsx2gs::native::HW::RtIn(GSRendererHW& r, const GIFRegTEX0& TEX0, const GSVector2i& size, float scale, u32 fm,
+	bool force_preload, bool preserve_rgb, bool preserve_alpha, const GSVector4i& rect, bool possible_shuffle,
+	bool possible_clear, bool preserve_scale, const GSTextureCache::Source* src, const GSTextureCache::Target* ds, int offset)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_RT_IN;
+	c.rt_TEX0 = TEX0;
+	c.rt_size = size;
+	c.rt_scale = scale;
+	c.rt_fm = fm;
+	c.rt_force_preload = force_preload;
+	c.rt_preserve_rgb = preserve_rgb;
+	c.rt_preserve_alpha = preserve_alpha;
+	c.rt_rect = rect;
+	c.rt_possible_shuffle = possible_shuffle;
+	c.rt_clear = possible_clear;
+	c.rt_preserve_scale = preserve_scale;
+	c.rt_src = src;
+	c.rt_ds = ds;
+	c.rt_offset = offset;
+}
+
+void pcsx2gs::native::HW::RtOut(GSRendererHW& r, const GSTextureCache::Target* rt, const GSTextureCache::Target* ds)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_RT_OUT;
+	SnapTarget(rt, c.rt_pre);
+	SnapTarget(ds, c.ds_rt);
+	c.tempz = g_texture_cache->GetTemporaryZ() != nullptr;
+	c.tempz_zbp = c.tempz ? g_texture_cache->GetTemporaryZInfo().ZBP : 0;
+}
+
+void pcsx2gs::native::HW::Post(GSRendererHW& r, float target_scale, bool preserve_alpha)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_POST;
+	c.r_clamped = r.m_r;
+	c.scale_after = target_scale;
+	c.preserve_alpha_final = preserve_alpha;
+}
+
+void pcsx2gs::native::HW::Mid(GSRendererHW& r, const GSTextureCache::Target* rt, const GSTextureCache::Target* ds, bool after)
+{
+	Capture& c = r.m_km_cap;
+	c.site = after ? S_MID : S_MID_PRE;
+	SnapTarget(rt, after ? c.rt_mid : c.rt_mid_pre);
+	SnapTarget(ds, after ? c.ds_mid : c.ds_mid_pre);
+}
+
+void pcsx2gs::native::HW::Resize(GSRendererHW& r, int new_w, int new_h, bool merge_targets)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_RESIZE;
+	c.new_w = new_w;
+	c.new_h = new_h;
+	c.merge_targets = merge_targets;
+}
+
+void pcsx2gs::native::HW::PreDraw(GSRendererHW& r, const GSTextureCache::Target* rt, const GSTextureCache::Target* ds,
+	const GSTextureCache::Source* src)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_PRE_DRAW;
+	SnapTarget(rt, c.rt_draw);
+	SnapTarget(ds, c.ds_draw);
+	SnapSource(src, c.src_draw);
+}
+
+void pcsx2gs::native::HW::Conf(GSRendererHW& r, const GSTextureCache::Target* rt, const GSTextureCache::Target* ds)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_CONF;
+	const GSHWDrawConfig& m = r.m_conf;
+	c.vertex_scale = m.cb_vs.vertex_scale;
+	c.vertex_offset = m.cb_vs.vertex_offset;
+	c.st_scale = m.cb_ps.STScale;
+	c.scissor = m.scissor;
+	c.drawarea = m.drawarea;
+	c.sampler = m.sampler.key;
+	c.sw_aniso = m.ps.sw_aniso;
+	c.automatic_lod = m.ps.automatic_lod;
+	c.rta_correction = m.ps.rta_correction;
+	c.tfx = static_cast<u8>(m.ps.tfx);
+	c.ltf = m.ps.ltf;
+	c.wms = static_cast<u8>(m.ps.wms);
+	c.wmt = static_cast<u8>(m.ps.wmt);
+	c.aem_fmt = static_cast<u8>(m.ps.aem_fmt);
+	c.pal_fmt = static_cast<u8>(m.ps.pal_fmt);
+	c.depth_fmt = static_cast<u8>(m.ps.depth_fmt);
+	c.adjs = m.ps.adjs;
+	c.adjt = m.ps.adjt;
+	c.tex_is_fb = m.ps.tex_is_fb;
+	c.region_rect = m.ps.region_rect;
+	c.point_sampler = m.ps.point_sampler;
+	c.manual_lod = m.ps.manual_lod;
+	c.tcoffsethack = m.ps.tcoffsethack;
+	c.pal = m.pal != nullptr;
+	c.alpha_min = r.GetAlphaMinMax().min;
+	c.alpha_max = r.GetAlphaMinMax().max;
+	c.conf_tex = m.tex;
+	c.conf_rt = m.rt;
+	c.conf_ds = m.ds;
+	SnapTarget(rt, c.rt_conf);
+	SnapTarget(ds, c.ds_conf);
+}
+
+void pcsx2gs::native::HW::PostDraw(GSRendererHW& r, const GSTextureCache::Target* rt, const GSTextureCache::Target* ds,
+	const GSVector4i& real_rect)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_POST_DRAW;
+	SnapTarget(rt, c.rt_post);
+	SnapTarget(ds, c.ds_post);
+	c.real_rect = real_rect;
+}
+
+void pcsx2gs::native::HW::InvalFb(GSRendererHW& r, bool clut_dirty, u32 fm)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_INVAL_FB;
+	c.inval_fb = true;
+	c.clut_dirty = clut_dirty;
+	c.inval_fb_mask = fm;
+}
+
+void pcsx2gs::native::HW::InvalZb(GSRendererHW& r, u32 zm)
+{
+	Capture& c = r.m_km_cap;
+	c.site = S_INVAL_ZB;
+	c.inval_zb = true;
+	c.inval_zb_mask = zm;
+}
+
+// ---- the native derivation ----
+
+namespace
+{
+	using pcsx2gs::native::Capture;
+	using pcsx2gs::native::SourceView;
+	using pcsx2gs::native::TargetView;
+	using namespace pcsx2gs::native;
+
+	// The native draw's vertices and trace, made at Draw's entry (the moment the native draw would take the GS's place).
+	struct NatTrace
+	{
+		u64 pair = 0;
+		bool ok = false;
+		std::vector<GSVertex> buf; // the vertex buffer FlushPrim had, [0, tail), after its texel rounding
+		std::vector<u16> idx;
+		std::unique_ptr<GSVertexTrace> vt;
+		const GSState* vt_state = nullptr;
+	};
+	NatTrace g_nt;
+
+	void NativeTrace(const GSState* state, const GIFRegPRIM* prim, const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres,
+		bool accurate_stq)
+	{
+		g_nt.pair = g_pair;
+		g_nt.ok = false;
+		if (!prim || prim->PRIM != GS_TRIANGLESTRIP)
+			return;
+		if (!pcsx2gs::native::Vertices(ctx, xyof, nativeres, g_nt.buf, g_nt.idx) || g_nt.idx.empty())
+			return;
+		if (!g_nt.vt || g_nt.vt_state != state)
+		{
+			g_nt.vt.reset(new GSVertexTrace(state));
+			g_nt.vt_state = state;
+		}
+		GSVertexTrace& vt = *g_nt.vt;
+		// The GS's float-overflow flag only ever turns on, and stays on for every later draw: the native trace starts
+		// from it (in the draw that turns it on, the GS's FindMinMax ran without it: that draw can differ, counted).
+		vt.m_accurate_stq = accurate_stq;
+		vt.Update(g_nt.buf.data(), g_nt.idx.data(), static_cast<int>(g_nt.buf.size()), static_cast<int>(g_nt.idx.size()),
+			GS_TRIANGLE_CLASS);
+		// GSState::FlushPrim's texel rounding of flat-depth STQ draws, and the lower texture bound it moves
+		if (prim->TME && vt.m_eq.z && !prim->FST)
+		{
+			const auto mask = [](int exp, int max_exp) { return static_cast<u32>((1 << std::min(9 + (max_exp - exp), 23)) - 1); };
+			for (int i = static_cast<int>(g_nt.idx.size()) - 1; i >= 0; i--)
+			{
+				GSVertex* v = &g_nt.buf[g_nt.idx[i]];
+				int T = std::bit_cast<int>(v->ST.T);
+				int Q = std::bit_cast<int>(v->RGBAQ.Q);
+				int S = std::bit_cast<int>(v->ST.S);
+				const int expS = (S >> 23) & 0xff, expT = (T >> 23) & 0xff, expQ = (Q >> 23) & 0xff;
+				S &= ~mask(expS, std::max(expS, expQ));
+				v->ST.S = std::bit_cast<float>(S);
+				T &= ~mask(expT, std::max(expT, expQ));
+				v->ST.T = std::bit_cast<float>(T);
+				Q &= ~0xff;
+				v->RGBAQ.Q = std::bit_cast<float>(Q);
+				vt.m_min.t.x = std::min(vt.m_min.t.x, (v->ST.S / v->RGBAQ.Q) * (1 << ctx.TEX0.TW));
+				vt.m_min.t.y = std::min(vt.m_min.t.y, (v->ST.T / v->RGBAQ.Q) * (1 << ctx.TEX0.TH));
+			}
+		}
+		g_nt.ok = true;
+	}
+
+	// Why the native derivation stopped short of the whole draw. Up to X_NO_TEXTURE_USED: decided before the first
+	// cache call (a clean hand-back to the GS live); from X_SRC_FAILED on: after one (the live grill decides those).
+	enum Decline : u8
+	{
+		X_NONE,           // derived the whole draw
+		X_NO_RECORD,      // no native vertices (not a strip record)
+		X_STATE,          // renderer state outside the path: channel shuffle, split clear / shuffle, skip hacks, colclip
+		X_PRIM,           // not a textured STQ triangle strip without AA1
+		X_FRAME,          // a 16-bit frame (texture shuffles), a frame mask, DATE
+		X_CONFIG,         // a setting that opens a path the strip never took (CPU sprite / CLUT render, region estimate, ...)
+		X_NO_OUTPUT,      // Draw's own skip: no colour nor depth output
+		X_EMPTY_RECT,     // Draw's own skip: an empty rectangle
+		X_NO_TARGETS,     // no colour target or no depth target (another of Draw's paths)
+		X_QUADS,          // the draw's coverage needs the GS's quad test (at the origin, triangles in sixes)
+		X_MIPMAP,
+		X_REGION,         // a region-repeat clamp
+		X_PAGE_COPY,
+		X_SCALING,        // native scaling's own paths (a scaling draw, a scaled copy)
+		X_DEPTH_SOURCE,
+		X_NO_TEXTURE_USED, // Draw needs nothing from the texture (no source lookup: census 3's 456 / 485)
+		X_SRC_FAILED,
+		X_SRC_TARGET,     // the source is (part of) a target
+		X_LATE_CANCEL,    // Draw's own late cancel after the source's alpha range
+		X_DS_CREATE,      // the depth target is created (round 2: declined, mirrored when we own targets)
+		X_DS_ALPHA,
+		X_RT_CREATE,      // the colour target is created
+		X_OFFSET,         // a target found at an offset
+		X_TEMPZ,          // a temporary Z (offset targets) or one alive
+		X_DS_SCALE,
+		X_CLAMP_FIX,      // REPEAT on a source of another size (the clamp rewritten)
+		X_WIDTH,          // a width change (validity cut, page rearranging)
+		X_PRELOAD,        // a preload of a taller target
+		X_MERGE,          // CombineAlignedInsideTargets after the resize
+		X_DOUBLE_BUFFER,  // a target grown past its old end (the double-buffer copy)
+		X_UPDATE,         // a target that needs Update (dirty rects or drawn this draw)
+		X_OI,             // a game's draw hack
+		X_HAZARD,         // the texture is the colour or depth target
+		X_BLEND_AD,       // blending by Ad (rt alpha scaling)
+		X_UNSCALE,        // the target's alpha has to be unscaled
+		X_GS_ELSEWHERE,   // the GS stopped before the point the native derivation reached (a path difference)
+		X_COUNT
+	};
+	const char* const kDeclineNames[X_COUNT] = {"derived", "no record", "state", "prim", "frame", "config", "no output",
+		"empty rect", "no targets", "quad test", "mipmap", "region repeat", "page copy", "scaling", "depth source",
+		"no texture used", "source failed", "source from target", "late cancel", "depth target created", "depth alpha",
+		"colour target created", "target offset", "temporary Z", "depth scale", "clamp rewritten", "width change", "preload",
+		"merge", "double buffer", "target update", "game hack", "texture hazard", "blend by Ad", "rt alpha unscale",
+		"GS stopped elsewhere"};
+
+	struct Cached
+	{
+		GIFRegTEX0 TEX0;
+		GIFRegTEXA TEXA;
+		GIFRegCLAMP CLAMP;
+		GIFRegTEST TEST;
+		GIFRegFRAME FRAME;
+		GIFRegZBUF ZBUF;
+		bool DepthWrite() const
+		{
+			if (TEST.ATE && TEST.ATST == ATST_NEVER && TEST.AFAIL != AFAIL_ZB_ONLY)
+				return false;
+			if (TEST.ZTE && TEST.ZTST == ZTST_NEVER)
+				return false;
+			return ZBUF.ZMSK == 0 && TEST.ZTE != 0;
+		}
+	};
+
+	// GSRendererHW's predicates on the native draw's own data (the registers as Draw saw them, its own trace and
+	// vertices), each written as its GS original.
+	// kInvalidAlphaMinMax (GSState.h, protected there)
+	constexpr int kInvalidAlphaMinMax = 500;
+	// GSState::TextureMinMaxResult (protected there)
+	struct TexMinMaxResult
+	{
+		GSVector4i coverage;
+		u8 uses_boundary;
+		static constexpr u8 USES_BOUNDARY_U = 1 | 4, USES_BOUNDARY_V = 2 | 8;
+	};
+
+	// What the derivation reads of the renderer besides the capture (HW::Own fills it: the one friend).
+	struct RendererState
+	{
+		GSClut* clut = nullptr;          // m_mem.m_clut: the palette Draw's Read32 loaded
+		bool mipmap = false;             // m_mipmap
+		bool coverage_alpha_supported = false;
+		float upscale = 1.0f;            // GetUpscaleMultiplier()
+		GSVector2i resolution = {};      // PCRTCDisplays.GetResolution()
+		bool tcoffset = false;           // m_userhacks_tcoffset
+		bool skip_no_output = false, skip_empty_rect = false; // where the GS's Draw stopped (m_km_skip_*)
+	};
+
+	struct Der
+	{
+		const RendererState& r;
+		const Capture& c;
+		const GSDrawingEnvironment& denv; // *m_draw_env
+		const GSDrawingEnvironment& nenv; // m_env
+		const GIFRegPRIM& prim;           // *PRIM
+		const GSDrawingContext& ctx;      // *m_context
+		GSVertexTrace& t;
+		std::vector<GSVertex>& buf;
+		std::vector<u16>& idx;
+		Cached cc;
+
+		bool CoverageAlphaFixedOne() const
+		{
+			return prim.AA1 && (t.m_primclass == GS_LINE_CLASS || t.m_primclass == GS_TRIANGLE_CLASS) && !prim.ABE &&
+				   !r.coverage_alpha_supported;
+		}
+		void CalcAlpha(int tex_alpha_min, int tex_alpha_max)
+		{
+			if (t.m_alpha.valid && tex_alpha_min == 0 && tex_alpha_max == 255)
+				return;
+			int min = tex_alpha_min, max = std::min(tex_alpha_max, 255);
+			if (CoverageAlphaFixedOne())
+			{
+				min = 128;
+				max = 128;
+			}
+			else
+			{
+				GSVector4i a = t.m_min.c.uph32(t.m_max.c).zzww();
+				if (prim.TME && ctx.TEX0.TCC)
+				{
+					switch (GSLocalMemory::m_psm[ctx.TEX0.PSM].fmt)
+					{
+						case 0:
+							a.y = min;
+							a.w = max;
+							break;
+						case 1:
+							a.y = (tex_alpha_max < kInvalidAlphaMinMax) ? min : (denv.TEXA.AEM ? 0 : denv.TEXA.TA0);
+							a.w = (tex_alpha_max < kInvalidAlphaMinMax) ? max : denv.TEXA.TA0;
+							break;
+						case 2:
+							a.y = (tex_alpha_max < kInvalidAlphaMinMax) ? min : (denv.TEXA.AEM ? 0 : std::min(denv.TEXA.TA0, denv.TEXA.TA1));
+							a.w = (tex_alpha_max < kInvalidAlphaMinMax) ? max : std::max(denv.TEXA.TA0, denv.TEXA.TA1);
+							break;
+						case 3:
+							if (tex_alpha_max < kInvalidAlphaMinMax)
+							{
+								a.y = min;
+								a.w = max;
+							}
+							else
+							{
+								int amin = 0, amax = 0;
+								r.clut->GetAlphaMinMax32(amin, amax); // the palette Draw's Read32 loaded
+								a.y = amin;
+								a.w = amax;
+							}
+							break;
+						default:
+							break;
+					}
+					switch (ctx.TEX0.TFX)
+					{
+						case TFX_MODULATE:
+							a.x = (a.x * a.y) >> 7;
+							a.z = (a.z * a.w) >> 7;
+							if (a.x > 0xff)
+								a.x = 0xff;
+							if (a.z > 0xff)
+								a.z = 0xff;
+							break;
+						case TFX_DECAL:
+							a.x = a.y;
+							a.z = a.w;
+							break;
+						case TFX_HIGHLIGHT:
+							a.x = a.x + a.y;
+							a.z = a.z + a.w;
+							if (a.x > 0xff)
+								a.x = 0xff;
+							if (a.z > 0xff)
+								a.z = 0xff;
+							break;
+						case TFX_HIGHLIGHT2:
+							a.x = a.y;
+							a.z = a.w;
+							break;
+						default:
+							break;
+					}
+				}
+				min = a.x;
+				max = a.z;
+			}
+			t.m_alpha.min = min;
+			t.m_alpha.max = max;
+			t.m_alpha.depth_min = min;
+			t.m_alpha.depth_max = max;
+			t.m_alpha.valid = true;
+			if (r.coverage_alpha_supported)
+			{
+				if (prim.ABE)
+				{
+					if (min <= 128 && 128 <= max)
+						t.m_alpha.min = std::min(0, min);
+				}
+				else
+				{
+					t.m_alpha.min = 0;
+					t.m_alpha.max = 128;
+					t.m_alpha.depth_min = 128;
+					t.m_alpha.depth_max = 128;
+				}
+			}
+		}
+		GSVertexTrace::VertexAlpha& Alpha()
+		{
+			if (!t.m_alpha.valid)
+				CalcAlpha(0, kInvalidAlphaMinMax);
+			return t.m_alpha;
+		}
+		void CorrectATEAlpha(u32 atst, int aref)
+		{
+			const GSVertexTrace::VertexAlpha& am = Alpha();
+			int amin = am.min, amax = am.max;
+			switch (atst)
+			{
+				case ATST_LESS:
+					amin = std::min(amin, std::max(aref - 1, amin));
+					amax = std::min(amax, std::max(aref - 1, amin));
+					break;
+				case ATST_LEQUAL:
+					amin = std::min(amin, std::max(aref, amin));
+					amax = std::min(amax, std::max(aref, amin));
+					break;
+				case ATST_EQUAL:
+					amax = aref;
+					amin = aref;
+					break;
+				case ATST_GEQUAL:
+					amax = std::max(amax, std::min(aref, amax));
+					amin = std::max(amin, std::min(aref, amax));
+					break;
+				case ATST_GREATER:
+					amax = std::max(amax, std::min(aref + 1, amax));
+					amin = std::max(amin, std::min(aref + 1, amax));
+					break;
+				default:
+					break;
+			}
+			t.m_alpha.min = amin;
+			t.m_alpha.max = amax;
+		}
+		// GSState::TryAlphaTest (on the context's TEST / FRAME, as the GS's)
+		bool TryAlpha(u32& fm, u32& zm)
+		{
+			if (ctx.TEST.ATST == ATST_ALWAYS)
+				return true;
+			const u32 framemask = GSLocalMemory::m_psm[ctx.FRAME.PSM].fmsk;
+			const u32 framemaskalpha = framemask & 0xFF000000;
+			const u32 fail_type = ctx.TEST.GetAFAIL(ctx.FRAME.PSM);
+			switch (fail_type)
+			{
+				case AFAIL_KEEP:
+					break;
+				case AFAIL_FB_ONLY:
+					if (zm == 0xFFFFFFFF)
+						return true;
+					break;
+				case AFAIL_ZB_ONLY:
+					if ((fm & framemask) == framemask)
+						return true;
+					break;
+				case AFAIL_RGB_ONLY:
+					if (zm == 0xFFFFFFFF && (fm & framemaskalpha) == framemaskalpha)
+						return true;
+					break;
+				default:
+					break;
+			}
+			enum { UNKNOWN, ALL_PASS, ALL_FAIL } result, depth_result;
+			if (ctx.TEST.ATST == ATST_NEVER)
+			{
+				result = ALL_FAIL;
+				depth_result = ALL_FAIL;
+			}
+			else
+			{
+				const GSVertexTrace::VertexAlpha& am = Alpha();
+				const int aref = ctx.TEST.AREF;
+				const auto get = [&](int amin, int amax) {
+					switch (ctx.TEST.ATST)
+					{
+						case ATST_NEVER: return ALL_FAIL;
+						case ATST_ALWAYS: return ALL_PASS;
+						case ATST_LESS: return amax < aref ? ALL_PASS : amin >= aref ? ALL_FAIL : UNKNOWN;
+						case ATST_LEQUAL: return amax <= aref ? ALL_PASS : amin > aref ? ALL_FAIL : UNKNOWN;
+						case ATST_EQUAL: return (amin == aref && amax == aref) ? ALL_PASS : (amin > aref || amax < aref) ? ALL_FAIL : UNKNOWN;
+						case ATST_GEQUAL: return amin >= aref ? ALL_PASS : amax < aref ? ALL_FAIL : UNKNOWN;
+						case ATST_GREATER: return amin > aref ? ALL_PASS : amax <= aref ? ALL_FAIL : UNKNOWN;
+						case ATST_NOTEQUAL: return (amin == aref && amax == aref) ? ALL_FAIL : (amin > aref || amax < aref) ? ALL_PASS : UNKNOWN;
+						default: return UNKNOWN;
+					}
+				};
+				result = get(am.min, am.max);
+				depth_result = (result != UNKNOWN) ? result : get(am.depth_min, am.depth_max);
+			}
+			const u32 fail_fm = (result == ALL_FAIL) ? 0xffffffff : 0x0;
+			const u32 fail_zm = (depth_result == ALL_FAIL) ? 0xffffffff : 0x0;
+			switch (fail_type)
+			{
+				case AFAIL_KEEP:
+					fm |= fail_fm;
+					zm |= fail_zm;
+					break;
+				case AFAIL_FB_ONLY:
+					zm |= fail_zm;
+					break;
+				case AFAIL_ZB_ONLY:
+					fm |= fail_fm;
+					break;
+				case AFAIL_RGB_ONLY:
+					fm |= (fail_fm & 0xff000000);
+					zm |= fail_zm;
+					break;
+				default:
+					break;
+			}
+			return result != UNKNOWN;
+		}
+		bool NeedsBlending() const
+		{
+			const u32 temp_fbmask = (GSLocalMemory::m_psm[cc.FRAME.PSM].bpp == 16) ? 0x00F8F8F8 : 0x00FFFFFF;
+			return prim.ABE && !((cc.FRAME.FBMSK & temp_fbmask) == temp_fbmask);
+		}
+		bool IsRTWritten()
+		{
+			const GIFRegTEST TEST = cc.TEST;
+			if (TEST.ATE && TEST.ATST == ATST_NEVER && TEST.AFAIL == AFAIL_ZB_ONLY)
+				return false;
+			const u32 written_bits = (~cc.FRAME.FBMSK & GSLocalMemory::m_psm[cc.FRAME.PSM].fmsk);
+			const GIFRegALPHA ALPHA = ctx.ALPHA;
+			return ((written_bits & 0xFF000000u) != 0) ||
+				   (((written_bits & 0x00FFFFFFu) != 0) &&
+					   (!prim.ABE || ALPHA.D != 1 ||
+						   (ALPHA.A != ALPHA.B &&
+							   (ALPHA.C == 1 || (ALPHA.C == 2 && ALPHA.FIX != 0) || (ALPHA.C == 0 && Alpha().max != 0)))));
+		}
+		bool DepthAlwaysPassing() const
+		{
+			const u32 max_z = (0xFFFFFFFF >> (GSLocalMemory::m_psm[cc.ZBUF.PSM].fmt * 8));
+			const int check_index = t.m_primclass == GS_SPRITE_CLASS ? 1 : 0;
+			return (!cc.TEST.ZTE || cc.TEST.ZTST <= ZTST_ALWAYS) ||
+				   (cc.TEST.ZTST == ZTST_GEQUAL && t.m_eq.z && std::min(buf[check_index].XYZ.Z, max_z) == max_z);
+		}
+		bool UsingCs()
+		{
+			const GIFRegALPHA ALPHA = ctx.ALPHA;
+			const bool blend_zero = (ALPHA.A == ALPHA.B || (ALPHA.C == 2 && ALPHA.FIX == 0) || (ALPHA.C == 0 && Alpha().max == 0));
+			return (NeedsBlending() && ((ALPHA.IsUsingCs() && !blend_zero) || ctx.ALPHA.D == 0));
+		}
+		bool UsingAs() { return NeedsBlending() && ctx.ALPHA.IsUsingAs() && Alpha().max != 0; }
+		bool IsOpaque()
+		{
+			if (prim.AA1)
+				return false;
+			if (!prim.ABE)
+				return true;
+			const u32 fmsk = GSLocalMemory::m_psm[ctx.FRAME.PSM].fmsk;
+			if ((ctx.FRAME.FBMSK & fmsk) == (fmsk & 0x00FFFFFF))
+				return true;
+			int amin = 0, amax = 0xff;
+			if (ctx.ALPHA.A != ctx.ALPHA.B)
+			{
+				if (ctx.ALPHA.C == 0)
+				{
+					amin = Alpha().min;
+					amax = Alpha().max;
+				}
+				else if (ctx.ALPHA.C == 1)
+				{
+					if (ctx.FRAME.PSM == PSMCT24 || ctx.FRAME.PSM == PSMZ24)
+						amin = amax = 0x80;
+				}
+				else if (ctx.ALPHA.C == 2)
+				{
+					amin = amax = ctx.ALPHA.FIX;
+				}
+			}
+			return ctx.ALPHA.IsOpaque(amin, amax);
+		}
+		bool AnyPixelsDiscarded() const
+		{
+			return (denv.SCANMSK.MSK & 2) ||
+				   (cc.TEST.ATE && cc.TEST.GetAFAIL(cc.FRAME.PSM) != AFAIL_FB_ONLY && cc.TEST.ATST != ATST_ALWAYS) ||
+				   (cc.TEST.DATE && cc.FRAME.PSM != PSMCT24) || !DepthAlwaysPassing();
+		}
+		bool DiscardingDstRGB()
+		{
+			return ((!prim.ABE || IsOpaque() || ctx.ALPHA.IsBlack() || !ctx.ALPHA.IsCdInBlend()) &&
+					((cc.FRAME.FBMSK & GSLocalMemory::m_psm[cc.FRAME.PSM].fmsk) & 0xFFFFFFu) == 0);
+		}
+		bool DiscardingDstAlpha() const
+		{
+			return ((!prim.ABE || ctx.ALPHA.C != 1) && ((cc.FRAME.FBMSK & GSLocalMemory::m_psm[cc.FRAME.PSM].fmsk) & 0xFF000000u) == 0) &&
+				   (!cc.TEST.ATE || !(cc.TEST.ATST == ATST_NEVER && cc.TEST.AFAIL == AFAIL_RGB_ONLY && cc.FRAME.PSM == PSMCT32));
+		}
+		// m_env.CTXT[the next draw's context] (null when the index is not one: Draw's own reads would be out of range)
+		const GSDrawingContext* NextCtx() const
+		{
+			const int i = (c.flush_reason == GSState::CONTEXTCHANGE) ? static_cast<int>(nenv.PRIM.CTXT) : c.backed_up_ctx;
+			return (i == 0 || i == 1) ? &nenv.CTXT[i] : nullptr;
+		}
+		bool NextDrawMatchesShuffle(const GSDrawingContext& next) const
+		{
+			return !(((ctx.TEX0.U64 ^ next.TEX0.U64) & (~0x3FFF)) != 0 || ctx.TEX1.U64 != next.TEX1.U64 ||
+					 ctx.CLAMP.U64 != next.CLAMP.U64 || ctx.TEST.U64 != next.TEST.U64 ||
+					 ((ctx.FRAME.U64 ^ next.FRAME.U64) & (~0x1FF)) != 0 || ctx.ZBUF.ZMSK != next.ZBUF.ZMSK);
+		}
+		bool IsMipMapDraw() const { return ctx.TEX1.MXL > 0 && ctx.TEX1.MMIN >= 2 && ctx.TEX1.MMIN <= 5 && t.m_lod.y > 0; }
+
+		// GSState::GetTextureMinMax (clamp_to_tsize false), for a draw with gaps (the quad block not taken: X_QUADS)
+		// and without region repeat (X_REGION).
+		TexMinMaxResult TexMinMax(GIFRegTEX0 TEX0, GIFRegCLAMP CLAMP, bool linear) const
+		{
+			const int tw = TEX0.TW, th = TEX0.TH;
+			const int w = 1 << tw, h = 1 << th;
+			const int tw_mask = (1 << tw) - 1, th_mask = (1 << th) - 1;
+			GSVector4i tr(0, 0, w, h);
+			const int wms = CLAMP.WMS, wmt = CLAMP.WMT;
+			const int minu = static_cast<int>(CLAMP.MINU), minv = static_cast<int>(CLAMP.MINV);
+			const int maxu = static_cast<int>(CLAMP.MAXU), maxv = static_cast<int>(CLAMP.MAXV);
+			GSVector4i vr = tr;
+			if (wms == CLAMP_REGION_CLAMP)
+			{
+				vr.x = minu;
+				vr.z = maxu + 1;
+			}
+			if (wmt == CLAMP_REGION_CLAMP)
+			{
+				vr.y = minv;
+				vr.w = maxv + 1;
+			}
+			tr = tr.runion(vr);
+			u8 uses_border = 0;
+			if (t.m_max.t.x >= FLT_MAX || t.m_min.t.x <= -FLT_MAX || t.m_max.t.y >= FLT_MAX || t.m_min.t.y <= -FLT_MAX)
+			{
+				uses_border = 0xF;
+			}
+			else
+			{
+				GSVector4 st = t.m_min.t.xyxy(t.m_max.t);
+				if (linear)
+				{
+					st += GSVector4(-0.5f, 0.5f).xxyy();
+					const u32 mask = (t.m_min.t.floor() == GSVector4::zero()).mask();
+					if (mask & 1)
+						st.x = st.max(GSVector4::zero()).x;
+					if (mask & 2)
+						st.y = st.max(GSVector4::zero()).y;
+				}
+				const GSVector2 pos_range(std::max(t.m_max.p.x - t.m_min.p.x, 1.0f), std::max(t.m_max.p.y - t.m_min.p.y, 1.0f));
+				const GSVector2 uv_range(t.m_max.t.x - t.m_min.t.x, t.m_max.t.y - t.m_min.t.y);
+				const GSVector2 grad(uv_range / pos_range);
+				const GSVector4i uv = GSVector4i(st.floor());
+				uses_border = GSVector4::cast((uv < vr).blend32<0xc>(uv >= vr)).mask();
+				const int inclusive_x_req = ((t.m_primclass < GS_TRIANGLE_CLASS) || (grad.x < 1.0f || (grad.x == 1.0f && t.m_max.p.x != floor(t.m_max.p.x)))) ? 1 : 0;
+				const int inclusive_y_req = ((t.m_primclass < GS_TRIANGLE_CLASS) || (grad.y < 1.0f || (grad.y == 1.0f && t.m_max.p.y != floor(t.m_max.p.y)))) ? 1 : 0;
+				switch (wms)
+				{
+					case CLAMP_REPEAT:
+						if ((uv.x & ~tw_mask) == (uv.z & ~tw_mask))
+						{
+							vr.x = std::max(vr.x, uv.x & tw_mask);
+							vr.z = std::min(vr.z, (uv.z & tw_mask) + inclusive_x_req);
+						}
+						break;
+					case CLAMP_CLAMP:
+					case CLAMP_REGION_CLAMP:
+						if (vr.x < uv.x)
+							vr.x = std::min(uv.x, vr.z - 1);
+						if (vr.z > (uv.z + 1))
+							vr.z = std::max(uv.z, vr.x) + inclusive_x_req;
+						break;
+					default:
+						break;
+				}
+				switch (wmt)
+				{
+					case CLAMP_REPEAT:
+						if ((uv.y & ~th_mask) == (uv.w & ~th_mask))
+						{
+							vr.y = std::max(vr.y, uv.y & th_mask);
+							vr.w = std::min(vr.w, (uv.w & th_mask) + inclusive_y_req);
+						}
+						break;
+					case CLAMP_CLAMP:
+					case CLAMP_REGION_CLAMP:
+						if (vr.y < uv.y)
+							vr.y = std::min(uv.y, vr.w - 1);
+						if (vr.w > (uv.w + 1))
+							vr.w = std::max(uv.w, vr.y) + inclusive_y_req;
+						break;
+					default:
+						break;
+				}
+			}
+			vr = vr.rintersect(tr);
+			if (vr.rempty())
+			{
+				const bool inc_x = vr.x < tr.z;
+				const bool inc_y = vr.y < tr.w;
+				vr = (vr + GSVector4i(inc_x ? 0 : -1, inc_y ? 0 : -1, inc_x ? 1 : 0, inc_y ? 1 : 0)).rintersect(tr);
+			}
+			else if (vr.xxzz().rempty())
+			{
+				const bool inc_x = vr.x < tr.z;
+				vr = (vr + GSVector4i(inc_x ? 0 : -1, 0, inc_x ? 1 : 0, 0)).rintersect(tr);
+			}
+			else if (vr.yyww().rempty())
+			{
+				const bool inc_y = vr.y < tr.w;
+				vr = (vr + GSVector4i(0, inc_y ? 0 : -1, 0, inc_y ? 1 : 0)).rintersect(tr);
+			}
+			return {vr, uses_border};
+		}
+	};
+
+	// Target updates as GSTextureCache::Target makes them (on the native side's own copy).
+	GSVector4i UnscaledRect(const TargetView& v) { return GSVector4i::loadh(v.unscaled); }
+	u32 EndBlock(const TargetView& v) { return GSLocalMemory::GetEndBlockAddress(v.TEX0.TBP0, v.TEX0.TBW, v.TEX0.PSM, v.valid); }
+	void UpdateValidity(TargetView& v, const GSVector4i& rect, bool can_resize)
+	{
+		if (v.valid.eq(GSVector4i::zero()))
+		{
+			v.valid = rect;
+			v.end_block = EndBlock(v);
+		}
+		else if (can_resize)
+		{
+			v.valid = v.valid.runion(rect);
+			v.end_block = EndBlock(v);
+		}
+	}
+	void ResizeValidity(TargetView& v, const GSVector4i& rect)
+	{
+		if (!v.valid.eq(GSVector4i::zero()))
+		{
+			v.valid = v.valid.rintersect(rect);
+			v.drawn = v.drawn.rintersect(rect);
+			v.end_block = EndBlock(v);
+		}
+	}
+	void UpdateDrawn(TargetView& v, const GSVector4i& rect, bool can_update_size)
+	{
+		if (v.drawn.rempty())
+			v.drawn = rect.rintersect(v.valid);
+		else if (can_update_size)
+			v.drawn = v.drawn.runion(rect);
+	}
+	void UpdateValidChannels(TargetView& v, u32 psm, u32 fbmsk)
+	{
+		const GSLocalMemory::psm_t& p = GSLocalMemory::m_psm[psm];
+		v.valid_alpha_low |= (p.trbpp == 32 && (fbmsk & 0x0F000000) != 0x0F000000) || (p.trbpp == 16);
+		v.valid_alpha_high |= (p.trbpp == 32 && (fbmsk & 0xF0000000) != 0xF0000000) || (p.trbpp == 16);
+		v.valid_rgb |= (p.trbpp >= 24 && (fbmsk & 0x00FFFFFF) != 0x00FFFFFF) || (p.trbpp == 16);
+	}
+	// Target::ResizeTexture's fields: a new texture (the cache's, read back from its target live; the GS's here) and
+	// the unscaled size, unless the scaled size is the same.
+	void ResizeTexture(TargetView& v, int w, int h, const TargetView& cache_after)
+	{
+		const GSVector2i new_size(static_cast<int>(std::ceil(static_cast<float>(w) * v.scale)),
+			static_cast<int>(std::ceil(static_cast<float>(h) * v.scale)));
+		if (v.tex_size.x == new_size.x && v.tex_size.y == new_size.y)
+			return;
+		v.texture = cache_after.texture;
+		v.tex_size = new_size;
+		v.unscaled = GSVector2i(w, h);
+	}
+
+	// ---- the comparison ----
+
+	enum Group : u8 { G_PATH, G_TRACE, G_EARLY, G_MAIN, G_ALPHA2, G_SIZE, G_DS, G_RT, G_TARGETS, G_CONF, G_AFTER, G_COUNT };
+	const char* const kGroupNames[G_COUNT] = {"path", "trace", "early", "source inputs", "alpha 2", "size / scale",
+		"depth lookup", "colour lookup", "target updates", "draw config", "after the draw"};
+
+	struct Stats
+	{
+		u64 pairs = 0;           // pairs whose Draw ran (a capture of this pair)
+		u64 declined[X_COUNT] = {};
+		u64 compared[G_COUNT] = {};
+		u64 differ[G_COUNT] = {};
+		std::vector<std::string> evidence;
+	};
+	Stats g_st;
+
+	struct Cmp
+	{
+		u64 pair;
+		bool any = false;
+		bool group_diff[G_COUNT] = {};
+		void Field(Group g, const char* name, const void* gs, const void* nat, size_t size)
+		{
+			if (std::memcmp(gs, nat, size) == 0)
+				return;
+			if (!group_diff[g] && g_st.evidence.size() < 24)
+			{
+				std::string e = "  1e differs: pair " + std::to_string(pair) + ", " + kGroupNames[g] + ": " + name + " gs";
+				char hex[16];
+				const u8* a = static_cast<const u8*>(gs);
+				const u8* b = static_cast<const u8*>(nat);
+				for (size_t i = 0; i < size && i < 32; i++)
+				{
+					std::snprintf(hex, sizeof(hex), "%s%02x", (i % 4) ? "" : " ", a[i]);
+					e += hex;
+				}
+				e += " native";
+				for (size_t i = 0; i < size && i < 32; i++)
+				{
+					std::snprintf(hex, sizeof(hex), "%s%02x", (i % 4) ? "" : " ", b[i]);
+					e += hex;
+				}
+				g_st.evidence.push_back(e + "\n");
+			}
+			group_diff[g] = true;
+			any = true;
+		}
+		template <class T>
+		void Eq(Group g, const char* name, const T& gs, const T& nat) { Field(g, name, &gs, &nat, sizeof(T)); }
+		void Note(Group g, const std::string& what)
+		{
+			if (!group_diff[g] && g_st.evidence.size() < 24)
+				g_st.evidence.push_back("  1e differs: pair " + std::to_string(pair) + ", " + kGroupNames[g] + ": " + what + "\n");
+			group_diff[g] = true;
+			any = true;
+		}
+		void View(Group g, const char* which, const TargetView& gs, const TargetView& nat)
+		{
+			std::string n = which;
+			const auto f = [&](const char* field, const auto& a, const auto& b) { Eq(g, (n + "." + field).c_str(), a, b); };
+			f("id", gs.id, nat.id);
+			f("texture", gs.texture, nat.texture);
+			f("tex_size", gs.tex_size, nat.tex_size);
+			f("TEX0", gs.TEX0.U64, nat.TEX0.U64);
+			f("unscaled", gs.unscaled, nat.unscaled);
+			f("scale", gs.scale, nat.scale);
+			f("age", gs.age, nat.age);
+			f("end_block", gs.end_block, nat.end_block);
+			f("32bits", gs.b32, nat.b32);
+			f("alpha_max", gs.alpha_max, nat.alpha_max);
+			f("alpha_min", gs.alpha_min, nat.alpha_min);
+			f("alpha_range", gs.alpha_range, nat.alpha_range);
+			f("valid_alpha_low", gs.valid_alpha_low, nat.valid_alpha_low);
+			f("valid_alpha_high", gs.valid_alpha_high, nat.valid_alpha_high);
+			f("valid_rgb", gs.valid_rgb, nat.valid_rgb);
+			f("rt_alpha_scale", gs.rt_alpha_scale, nat.rt_alpha_scale);
+			f("downscaled", gs.downscaled, nat.downscaled);
+			f("last_draw", gs.last_draw, nat.last_draw);
+			f("modxy", gs.modxy, nat.modxy);
+			f("valid", gs.valid, nat.valid);
+			f("drawn", gs.drawn, nat.drawn);
+			const size_t gd = gs.dirty.size(), nd = nat.dirty.size();
+			f("dirty", gd, nd);
+		}
+	};
+}
+
+namespace
+{
+	// GSRendererHW::Draw's main path for the pair's draw, from Draw's entry, with the native draw's own vertices and
+	// trace; `n` gets every value the GS's capture has, at the same sites. The cache's answers are the GS's (c).
+	Decline Derive(Der& d, Capture& n)
+	{
+		const Capture& c = d.c;
+		const RendererState& r = d.r;
+		const GIFRegPRIM& prim = d.prim;
+		const GSDrawingContext& ctx = d.ctx;
+		GSVertexTrace& t = d.t;
+		Cached& cc = d.cc;
+		n.site = S_ENTRY;
+
+		// ---- Draw's entry, up to its early skips ----
+		if (c.channel_shuffle || c.colclip)
+			return X_STATE;
+		if (c.gsc || GSConfig.SkipDrawEnd > 0 || c.skip > 0) // IsBadFrame
+			return X_STATE;
+		if (prim.PRIM != GS_TRIANGLESTRIP || !prim.TME || prim.FST || prim.AA1)
+			return X_PRIM;
+		// (the depth-of-field skip and the lone black point: sprites and points only)
+		if (GSLocalMemory::m_psm[ctx.FRAME.PSM].bpp == 16) // DetectTextureShuffle's frame
+			return X_FRAME;
+		if (GSConfig.UserHacks_RewriteLargeSTCoords)
+			return X_CONFIG;
+		if ((cc.FRAME.PSM & 0xF) == PSMCT24 && ctx.TEST.DATE)
+			return X_FRAME;
+		u32 fm = cc.FRAME.FBMSK;
+		u32 zm = (cc.ZBUF.ZMSK || cc.TEST.ZTE == 0 || (cc.TEST.ATE && cc.TEST.ATST == ZTST_NEVER && cc.TEST.AFAIL != AFAIL_ZB_ONLY)) ? 0xffffffffu : 0;
+		const u32 fm_mask = GSLocalMemory::m_psm[cc.FRAME.PSM].fmsk;
+		const GSLocalMemory::psm_t& tex_psm = GSLocalMemory::m_psm[cc.TEX0.PSM];
+		if (prim.TME && tex_psm.pal > 0)
+		{
+			// GSClut::Read32(TEX0, TEXA): the cache's (live: called here); the palette is the one it loaded
+			if (r.clut->GetGPUTexture())
+				d.CalcAlpha(0, 255);
+		}
+		cc.TEST.ATE = cc.TEST.ATE && !d.TryAlpha(fm, zm);
+		n.ate_amin = d.Alpha().min;
+		n.ate_amax = d.Alpha().max;
+		cc.FRAME.FBMSK = fm;
+		cc.ZBUF.ZMSK = zm != 0;
+		bool no_rt = (!cc.TEST.DATE && !d.IsRTWritten());
+		const bool all_depth_tests_pass = d.DepthAlwaysPassing();
+		bool no_ds = (zm != 0 && all_depth_tests_pass) || (no_rt && zm != 0);
+		if (no_ds || all_depth_tests_pass)
+			cc.TEST.ZTST = ZTST_ALWAYS;
+		if (no_rt && no_ds)
+			return X_NO_OUTPUT;
+		GSVector4i m_r = GSVector4i((t.m_min.p.upld(t.m_max.p) + GSVector4::cxpr(0.4f)).round<Round_NearestInt>());
+		m_r = m_r.blend8(m_r + GSVector4i::cxpr(0, 0, 1, 1), (m_r.xyxy() == m_r.zwzw()));
+		n.r_ns = m_r;
+		m_r = m_r.rintersect(ctx.scissor.in);
+		if (m_r.rempty())
+			return X_EMPTY_RECT;
+		n.site = S_EARLY;
+		n.fm = fm;
+		n.zm = zm;
+		n.ate = cc.TEST.ATE;
+		n.ztst = static_cast<u8>(cc.TEST.ZTST);
+		n.no_rt = no_rt;
+		n.no_ds = no_ds;
+		n.texture_shuffle = false;
+		n.r = m_r;
+
+		// ---- the main path ----
+		const bool process_texture = prim.TME && !(d.NeedsBlending() && ctx.ALPHA.IsBlack() && !cc.TEX0.TCC) &&
+									 !(no_rt && (!cc.TEST.ATE || cc.TEST.ATST <= ATST_ALWAYS));
+		if (GSConfig.UserHacks_CPUSpriteRenderBW != 0 && !(no_rt || !no_ds)) // CanUseSwPrimRender past its first checks
+			return X_CONFIG;
+		// IsConstantDirectWriteMemClear: a textured draw is no clear (NotClear)
+		// CalculatePrimitiveCoversWithoutGaps for triangles: gaps unless at the origin and in sixes that are quads
+		if (m_r.x == 0 && m_r.y == 0 && (d.idx.size() % 6) == 0)
+			return X_QUADS;
+		const u8 covers = static_cast<u8>(GSState::GapsFound);
+		const bool not_writing_to_all = true; // gaps
+		const bool preserve_depth = not_writing_to_all;
+		const u32 frame_end_bp = GSLocalMemory::GetUnwrappedEndBlockAddress(cc.FRAME.Block(), cc.FRAME.FBW, cc.FRAME.PSM, m_r);
+		const bool tex_is_rt = (process_texture && cc.TEX0.TBP0 >= cc.FRAME.Block() && cc.TEX0.TBP0 < frame_end_bp);
+		bool preserve_rt_rgb = (!no_rt && (!d.DiscardingDstRGB() || not_writing_to_all || tex_is_rt));
+		bool preserve_rt_alpha = (!no_rt && (!d.DiscardingDstAlpha() || not_writing_to_all ||
+												(tex_is_rt && GSLocalMemory::m_psm[cc.TEX0.PSM].trbpp != 24)));
+		const bool force_preload = GSConfig.PreloadFrameWithGSData;
+		if (GSConfig.UserHacks_CPUCLUTRender > 0 || GSConfig.UserHacks_GPUTargetCLUTMode != GSGPUTargetCLUTMode::Disabled)
+			return X_CONFIG;
+		n.site = S_MAIN;
+		n.process_texture = process_texture;
+		n.covers = covers;
+		n.preserve_depth = preserve_depth;
+		n.preserve_rgb = preserve_rt_rgb;
+		n.preserve_alpha = preserve_rt_alpha;
+		n.force_preload = force_preload;
+		// (a channel shuffle needs sprites)
+		if (c.split_clear || c.split_texture_shuffle)
+			return X_STATE;
+		if (!process_texture)
+			return X_NO_TEXTURE_USED;
+		if (no_rt || no_ds)
+			return X_NO_TARGETS;
+
+		// the texture: the source lookup's inputs
+		if (r.mipmap && d.IsMipMapDraw())
+			return X_MIPMAP;
+		const GIFRegTEX0 TEX0 = cc.TEX0;
+		const GIFRegCLAMP MIP_CLAMP = cc.CLAMP;
+		if (MIP_CLAMP.WMS == CLAMP_REGION_REPEAT || MIP_CLAMP.WMT == CLAMP_REGION_REPEAT)
+			return X_REGION;
+		const TexMinMaxResult tmm = d.TexMinMax(TEX0, MIP_CLAMP, t.IsLinear());
+		if (GSConfig.UserHacks_EstimateTextureRegion && (prim.FST || (MIP_CLAMP.WMS == CLAMP_CLAMP && MIP_CLAMP.WMT == CLAMP_CLAMP)) &&
+			TEX0.TW >= 9 && TEX0.TH >= 9 && MIP_CLAMP.WMS < CLAMP_REGION_CLAMP && MIP_CLAMP.WMT < CLAMP_REGION_CLAMP &&
+			((t.m_max.t >= GSVector4(512.0f)).mask() & 0x3) == 0)
+			return X_CONFIG;
+		bool possible_shuffle = false; // the shuffle target needs a 16-bit frame, the channel shuffle sprites
+		const bool need_aem_color = tex_psm.trbpp <= 24 && tex_psm.pal == 0 &&
+									((d.NeedsBlending() && ctx.ALPHA.C == 0) || d.DiscardingDstAlpha()) && cc.TEXA.AEM;
+		const u32 color_mask = (t.m_max.c > GSVector4i::zero()).mask();
+		const bool texture_function_color = cc.TEX0.TFX == TFX_DECAL || (color_mask & 0xFFF) || (cc.TEX0.TFX > TFX_DECAL && (color_mask & 0xF000));
+		const bool texture_function_alpha = cc.TEX0.TFX != TFX_MODULATE || (color_mask & 0xF000);
+		const bool color_used = ((texture_function_color && (!prim.ABE || (d.NeedsBlending() && d.UsingCs())) &&
+									 ((cc.FRAME.FBMSK & (fm_mask & 0x00FFFFFF)) != (fm_mask & 0x00FFFFFF))) ||
+								 need_aem_color);
+		const bool alpha_used = (ctx.TEX0.TCC && texture_function_alpha) &&
+								((d.NeedsBlending() && d.UsingAs()) || (cc.TEST.ATE && cc.TEST.ATST > ATST_ALWAYS) ||
+									(cc.FRAME.FBMSK & (fm_mask & 0xFF000000)) != (fm_mask & 0xFF000000));
+		const u32 chmask = GSUtil::GetChannelMask(ctx.TEX0.PSM);
+		const bool req_color = (chmask & 0x7) && color_used;
+		const bool req_alpha = (chmask == 0x8 && (color_used || alpha_used)) || ((chmask & 0x8) && alpha_used);
+		n.req_color = req_color;
+		n.req_alpha = req_alpha;
+		if (!req_color && !req_alpha)
+			return X_NO_TEXTURE_USED;
+		if (tex_psm.depth)
+			return X_DEPTH_SOURCE;
+		n.site = S_SRC_IN;
+		n.src_called = true;
+		n.src_TEX0 = TEX0;
+		n.src_TEXA = cc.TEXA;
+		n.src_CLAMP = MIP_CLAMP;
+		n.coverage = tmm.coverage;
+		n.uses_boundary = tmm.uses_boundary;
+		n.hash_lod = GSConfig.HWMipmap || GSConfig.TriFilter == TriFiltering::Forced;
+		n.hash_lod_range = GSVector2i(0, 0);
+		n.possible_shuffle = possible_shuffle;
+		n.linear = t.IsLinear();
+		n.src_FRAME = cc.FRAME;
+
+		// ---- the source: the cache's answer ----
+		if (c.site < S_SRC_OUT)
+			return X_GS_ELSEWHERE;
+		const SourceView& src = c.src;
+		if (!src.id)
+			return X_SRC_FAILED;
+		n.site = S_SRC_OUT;
+		n.src = src;
+		if (src.target || src.from_target || src.shared_texture)
+			return X_SRC_TARGET;
+		if (src.valid_alpha_minmax)
+		{
+			d.CalcAlpha(src.alpha_min, src.alpha_max);
+			n.ate2_valid = cc.TEST.ATE;
+			n.ate2_amin = d.Alpha().min;
+			n.ate2_amax = d.Alpha().max;
+			u32 new_fm = ctx.FRAME.FBMSK;
+			u32 new_zm = (cc.ZBUF.ZMSK || cc.TEST.ZTE == 0 || (cc.TEST.ATE && cc.TEST.ATST == ZTST_NEVER && cc.TEST.AFAIL != AFAIL_ZB_ONLY)) ? 0xffffffffu : 0;
+			if (cc.TEST.ATE && d.TryAlpha(new_fm, new_zm))
+			{
+				cc.TEST.ATE = false;
+				cc.FRAME.FBMSK = new_fm;
+				cc.ZBUF.ZMSK = (new_zm != 0);
+				fm = new_fm;
+				zm = new_zm;
+				no_rt = no_rt || (!cc.TEST.DATE && !d.IsRTWritten());
+				no_ds = no_ds || (zm != 0 && all_depth_tests_pass) ||
+						(!no_rt && cc.FRAME.FBP == cc.ZBUF.ZBP && !prim.TME && zm == 0 && (fm & fm_mask) == 0 && cc.TEST.ZTE) ||
+						(no_rt && zm != 0);
+			}
+			else
+			{
+				no_rt = no_rt || (!cc.TEST.DATE && !d.IsRTWritten());
+				no_ds = no_ds || (!no_rt && cc.FRAME.FBP == cc.ZBUF.ZBP && !prim.TME && zm == 0 && (fm & fm_mask) == 0 && cc.TEST.ZTE) ||
+						(no_rt && zm != 0);
+			}
+			if (no_rt && no_ds)
+				return X_LATE_CANCEL;
+		}
+		n.site = S_ALPHA2;
+		n.ate_after = cc.TEST.ATE;
+		n.fm2 = fm;
+		n.zm2 = zm;
+		n.no_rt2 = no_rt;
+		n.no_ds2 = no_ds;
+		if (no_rt || no_ds)
+			return X_NO_TARGETS;
+
+		// ---- the target size and scale ----
+		const bool output_black = d.NeedsBlending() && ((ctx.ALPHA.A == 1 && ctx.ALPHA.D > 1) || (ctx.ALPHA.IsBlack() && ctx.ALPHA.D != 1)) &&
+								  d.denv.COLCLAMP.CLAMP == 1;
+		const bool can_expand = !(cc.ZBUF.ZMSK && output_black);
+		{
+			// GetValidSize(src, possible_shuffle)
+			const GSDrawingContext* next = d.NextCtx();
+			if (!next)
+				return X_STATE;
+			int height = std::min<int>(ctx.scissor.in.w, m_r.w);
+			const GSLocalMemory::psm_t& frame_psm = GSLocalMemory::m_psm[cc.FRAME.PSM];
+			const int pages = ((GSLocalMemory::GetEndBlockAddress(cc.FRAME.Block(), cc.FRAME.FBW, cc.FRAME.PSM, m_r) + 1) - cc.FRAME.Block()) >> 5;
+			if (c.backed_up_ctx < 0 || c.backed_up_ctx > 1)
+				return X_STATE;
+			if (cc.FRAME.FBW > 1 && m_r.height() == frame_psm.pgs.y && (pages % cc.FRAME.FBW) == 0 &&
+				d.nenv.CTXT[c.backed_up_ctx].FRAME.FBP == (cc.FRAME.FBP + pages) && d.NextDrawMatchesShuffle(*next))
+				height = std::max<int>(ctx.scissor.in.w, height);
+			int width = std::min(std::max<int>(cc.FRAME.FBW, 1) * 64, ctx.scissor.in.z);
+			// IsPageCopy (with a source): a page copy's size follows its source
+			if (prim.TME && next->TEX0.TBP0 == (cc.TEX0.TBP0 + 0x20) && next->FRAME.FBP == (cc.FRAME.FBP + 0x1) && d.NextDrawMatchesShuffle(*next))
+				return X_PAGE_COPY;
+			width = Common::AlignUpPow2(width, frame_psm.pgs.x);
+			height = Common::AlignUpPow2(height, frame_psm.pgs.y);
+			// (the texture shuffle's halving needs sprites)
+			constexpr int valid_max_size = 2047;
+			if ((width > valid_max_size) || (height > valid_max_size))
+			{
+				width = std::min(width, valid_max_size);
+				height = std::min(height, valid_max_size);
+			}
+			n.valid_size = GSVector2i(width, height);
+			n.can_expand = can_expand;
+		}
+		if (c.site < S_SCALE)
+			return X_GS_ELSEWHERE;
+		const GSVector2i t_size = c.t_size; // the height cache's answer (GSTextureCache::GetTargetSize)
+		const GSVector4i t_size_rect = GSVector4i::loadh(t_size);
+		const GSVector4i unclamped_draw_rect = m_r;
+		float target_scale = r.upscale;
+		int scale_draw = 0;
+		const bool scaled_copy = false;
+		if (GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off)
+		{
+			// IsScalingDraw(src, no gaps: false)
+			const GSVector2i draw_size = GSVector2i(t.m_max.p.x - t.m_min.p.x, t.m_max.p.y - t.m_min.p.y);
+			GSVector2i tex_size = GSVector2i(t.m_max.t.x - t.m_min.t.x, t.m_max.t.y - t.m_min.t.y);
+			tex_size.x = std::min(tex_size.x, 1 << cc.TEX0.TW);
+			tex_size.y = std::min(tex_size.y, 1 << cc.TEX0.TH);
+			const bool is_recursive = cc.FRAME.Block() == cc.TEX0.TBP0;
+			if (tex_size.x == 0 || tex_size.y == 0 || draw_size.x == 0 || draw_size.y == 0)
+				scale_draw = 0;
+			else
+			{
+				const bool no_resize = (std::abs(draw_size.x - tex_size.x) <= 1 && std::abs(draw_size.y - tex_size.y) <= 1);
+				const bool can_maintain = no_resize || d.idx.size() == 2;
+				if (can_maintain) // a source that is not a target
+					scale_draw = -1;
+				else
+				{
+					const bool next_tex0_is_draw = d.nenv.PRIM.TME && d.nenv.CTXT[d.nenv.PRIM.CTXT].TEX0.TBP0 == cc.FRAME.Block() &&
+												   d.nenv.CTXT[d.nenv.PRIM.CTXT].TEX1.MMAG == 1;
+					if (!prim.TME || (ctx.TEX1.MMAG != 1 && !next_tex0_is_draw) || t.m_primclass < GS_TRIANGLE_CLASS ||
+						(is_recursive && !m_r.rintersect(GSVector4i(t.m_min.t.x, t.m_min.t.y, t.m_max.t.x, t.m_max.t.y)).rempty()) ||
+						d.IsMipMapDraw() || GSLocalMemory::m_psm[cc.TEX0.PSM].trbpp <= 8)
+						scale_draw = 0;
+					else
+						return X_SCALING; // its downscale / upscale tests: not mirrored (the strip's textures are 4 / 8-bit)
+				}
+			}
+			if (target_scale > 1.0f && scale_draw > 0)
+				return X_SCALING;
+			const GSVector2i res = r.resolution;
+			if (scale_draw == -1 &&
+				((static_cast<int>(cc.FRAME.FBW * 64) <= (res.x >> 1) &&
+					 (GSVector4i(t.m_min.p).xyxy() == GSVector4i(t.m_min.t).xyxy()).alltrue() &&
+					 (GSVector4i(t.m_max.p).xyxy() == GSVector4i(t.m_max.t).xyxy()).alltrue()) ||
+					possible_shuffle))
+				return X_SCALING; // the scaled copy
+		}
+		// (the channel shuffle's scale; the native palette draw needs no depth)
+		n.site = S_SCALE;
+		n.t_size = t_size;
+		n.target_scale = target_scale;
+		n.scale_draw = scale_draw;
+		n.scaled_copy = scaled_copy;
+		n.downscale_source = false;
+
+		// ---- the depth target ----
+		GIFRegTEX0 ZBUF_TEX0;
+		ZBUF_TEX0.U64 = 0;
+		ZBUF_TEX0.TBP0 = cc.ZBUF.Block();
+		ZBUF_TEX0.TBW = cc.FRAME.FBW;
+		ZBUF_TEX0.PSM = cc.ZBUF.PSM;
+		n.site = S_DS_IN;
+		n.ds_TEX0 = ZBUF_TEX0;
+		n.ds_size = t_size;
+		n.ds_scale = target_scale;
+		n.ds_used = cc.DepthWrite();
+		n.ds_force_preload = force_preload;
+		n.ds_preserve = preserve_depth;
+		n.ds_rect = unclamped_draw_rect;
+		n.ds_shuffle = false;
+		n.ds_clear = false;
+		n.ds_preserve_scale = !no_rt;
+		n.ds_src = src.id;
+		if (c.site < S_DS_OUT)
+			return X_GS_ELSEWHERE;
+		TargetView ds = c.ds_pre;
+		if (!ds.id)
+			return X_DS_CREATE;
+		n.site = S_DS_OUT;
+		ZBUF_TEX0.TBW = cc.FRAME.FBW;
+		if (((zm && cc.TEST.ZTST > ZTST_ALWAYS) || (t.m_eq.z && cc.TEST.ZTST == ZTST_GEQUAL)) && GSLocalMemory::m_psm[cc.ZBUF.PSM].trbpp == 32)
+			return X_DS_ALPHA;
+
+		// ---- the colour target ----
+		GIFRegTEX0 FRAME_TEX0;
+		FRAME_TEX0.U64 = 0;
+		FRAME_TEX0.TBP0 = cc.FRAME.Block();
+		FRAME_TEX0.TBW = cc.FRAME.FBW;
+		FRAME_TEX0.PSM = cc.FRAME.PSM;
+		if (!possible_shuffle && !c.split_texture_shuffle)
+			m_r = m_r.rintersect(t_size_rect);
+		const GSVector4i lookup_rect = unclamped_draw_rect;
+		const bool preserve_downscale_draw = GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && std::abs(scale_draw) == 1 && !scaled_copy;
+		n.site = S_RT_IN;
+		n.rt_TEX0 = FRAME_TEX0;
+		n.rt_size = t_size;
+		n.rt_scale = ((src.scale != 1) && (GSConfig.UserHacks_NativeScaling == GSNativeScaling::Normal || GSConfig.UserHacks_NativeScaling == GSNativeScaling::NormalUpscaled) && !possible_shuffle) ?
+						 r.upscale :
+						 target_scale;
+		n.rt_fm = fm;
+		n.rt_force_preload = force_preload;
+		n.rt_preserve_rgb = preserve_rt_rgb;
+		n.rt_preserve_alpha = preserve_rt_alpha;
+		n.rt_rect = lookup_rect;
+		n.rt_possible_shuffle = possible_shuffle;
+		n.rt_clear = false;
+		n.rt_preserve_scale = GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && preserve_downscale_draw;
+		n.rt_src = src.id;
+		n.rt_ds = ds.id;
+		n.rt_offset = static_cast<int>(cc.ZBUF.Block() - ds.TEX0.TBP0);
+		if (c.site < S_RT_OUT)
+			return X_GS_ELSEWHERE;
+		TargetView rt = c.rt_pre;
+		if (!rt.id)
+			return X_RT_CREATE;
+		n.site = S_RT_OUT;
+		ds = c.ds_rt; // the depth target as the colour lookup left it (it is given the depth target)
+		if (rt.TEX0.TBP0 != cc.FRAME.Block())
+			return X_OFFSET;
+		if ((cc.ZBUF.Block() - ds.TEX0.TBP0) != (cc.FRAME.Block() - rt.TEX0.TBP0) || (c.tempz && c.tempz_zbp == ds.TEX0.TBP0))
+			return X_TEMPZ;
+		target_scale = rt.scale;
+		if (ds.scale != target_scale)
+			return X_DS_SCALE;
+		preserve_rt_alpha |= (GSLocalMemory::m_psm[cc.FRAME.PSM].trbpp == 24 && (rt.valid_alpha_low || rt.valid_alpha_high));
+		const bool preserve_rt_color = preserve_rt_rgb || preserve_rt_alpha;
+		n.site = S_POST;
+		n.r_clamped = m_r;
+		n.scale_after = target_scale;
+		n.preserve_alpha_final = preserve_rt_alpha;
+
+		// ---- after the lookups (DetectTextureShuffleSecondPass: a 32-bit frame is none) ----
+		{
+			const int tw = 1 << TEX0.TW, th = 1 << TEX0.TH;
+			const GSVector2i unscaled_size = src.unscaled;
+			if (cc.CLAMP.WMS == CLAMP_REPEAT && (tmm.uses_boundary & TexMinMaxResult::USES_BOUNDARY_U) && unscaled_size.x != tw)
+				return X_CLAMP_FIX;
+			if (cc.CLAMP.WMT == CLAMP_REPEAT && (tmm.uses_boundary & TexMinMaxResult::USES_BOUNDARY_V) && unscaled_size.y != th)
+				return X_CLAMP_FIX;
+		}
+		rt.b32 = GSLocalMemory::m_psm[cc.FRAME.PSM].bpp != 16;
+		ds.b32 = GSLocalMemory::m_psm[cc.ZBUF.PSM].bpp != 16;
+		const GSLocalMemory::psm_t& frame_psm = GSLocalMemory::m_psm[cc.FRAME.PSM];
+		{
+			const u32 frame_mask = (cc.FRAME.FBMSK & frame_psm.fmsk);
+			const bool valid_width_change = rt.TEX0.TBW != FRAME_TEX0.TBW && (frame_mask != (frame_psm.fmsk & 0x00FFFFFF) || rt.valid_rgb == false);
+			if (valid_width_change)
+				return X_WIDTH;
+			if (FRAME_TEX0.TBW != 1 || (m_r.width() > frame_psm.pgs.x || m_r.height() > frame_psm.pgs.y) || (scale_draw == 1 && !scaled_copy))
+			{
+				FRAME_TEX0.TBP0 = rt.TEX0.TBP0;
+				if (GSConfig.UserHacks_TargetPageRearranging && FRAME_TEX0.TBW != rt.TEX0.TBW)
+					return X_WIDTH;
+				rt.TEX0 = FRAME_TEX0;
+			}
+			if (ZBUF_TEX0.TBW != 1 || (m_r.width() > frame_psm.pgs.x || m_r.height() > frame_psm.pgs.y) || (scale_draw == 1 && !scaled_copy))
+			{
+				ZBUF_TEX0.TBP0 = ds.TEX0.TBP0;
+				if (GSConfig.UserHacks_TargetPageRearranging && ZBUF_TEX0.TBW != ds.TEX0.TBW)
+					return X_WIDTH;
+				ds.TEX0 = ZBUF_TEX0;
+			}
+		}
+		n.site = S_MID_PRE;
+		n.rt_mid_pre = rt;
+		n.ds_mid_pre = ds;
+		// CombineAlignedInsideTargets(rt, src), (ds, src): the cache's; the targets as it left them
+		if (c.site < S_MID)
+			return X_GS_ELSEWHERE;
+		rt = c.rt_mid;
+		ds = c.ds_mid;
+		n.site = S_MID;
+		UpdateValidChannels(rt, rt.TEX0.PSM, fm);
+		UpdateValidChannels(ds, ZBUF_TEX0.PSM, zm);
+		if (cc.TEST.DATE && cc.TEST.DATM)
+			return X_FRAME;
+		const GSVector4i update_rect = m_r;
+		const int size_max = GSConfig.UserHacks_TargetPageRearranging ? 999999 : 2048;
+		const int new_w = std::min(size_max, std::max(t_size.x, std::max(rt.unscaled.x, ds.unscaled.x)));
+		const int new_h = std::min(size_max, std::max(t_size.y, std::max(rt.unscaled.y, ds.unscaled.y)));
+		{
+			const u32 old_end_block = rt.end_block;
+			const bool new_rect = rt.valid.rempty();
+			const bool new_height = new_h > rt.unscaled.y;
+			const bool merge_targets = (new_w > rt.unscaled.x || new_h > rt.unscaled.y || !m_r.rintersect(rt.valid).eq(m_r)) &&
+									   GSConfig.UserHacks_TextureInsideRt >= GSTextureInRtMode::InsideTargets;
+			n.site = S_RESIZE;
+			n.new_w = new_w;
+			n.new_h = new_h;
+			n.merge_targets = merge_targets;
+			ResizeTexture(rt, new_w, new_h, c.rt_draw);
+			if (rt.drawn.rempty() && rt.dirty.size() > 0 && new_height && (preserve_rt_color || preserve_rt_alpha))
+				return X_PRELOAD;
+			ResizeValidity(rt, rt.valid.rintersect(UnscaledRect(rt)));
+			rt.drawn = rt.drawn.rintersect(UnscaledRect(rt)); // ResizeDrawn
+			const bool frame_masked = ((cc.FRAME.FBMSK & frame_psm.fmsk) == frame_psm.fmsk) ||
+									  (cc.TEST.ATE && cc.TEST.ATST == ATST_NEVER && !(cc.TEST.AFAIL & AFAIL_FB_ONLY));
+			UpdateValidity(rt, update_rect, !frame_masked);
+			UpdateDrawn(rt, update_rect, !frame_masked);
+			if (merge_targets)
+				return X_MERGE;
+			if (!new_rect && new_height && old_end_block != rt.end_block)
+				return X_DOUBLE_BUFFER;
+		}
+		{
+			const u32 old_end_block = ds.end_block;
+			const bool new_rect = ds.valid.rempty();
+			const bool new_height = new_h > ds.unscaled.y;
+			ResizeTexture(ds, new_w, new_h, c.ds_draw);
+			ResizeValidity(ds, UnscaledRect(ds));
+			ds.drawn = ds.drawn.rintersect(UnscaledRect(ds));
+			const bool z_update = !cc.ZBUF.ZMSK;
+			UpdateValidity(ds, m_r, z_update);
+			UpdateDrawn(ds, m_r, z_update);
+			if (!new_rect && new_height && old_end_block != ds.end_block)
+				return X_DOUBLE_BUFFER;
+		}
+		if (rt.last_draw >= c.s_n || (!rt.dirty.empty() && !rt.dirty.GetTotalRect(rt.TEX0, rt.unscaled).rintersect(m_r).rempty()))
+			return X_UPDATE;
+		rt.age = 0;
+		if (ds.last_draw >= c.s_n || (!ds.dirty.empty() && !ds.dirty.GetTotalRect(ds.TEX0, ds.unscaled).rintersect(m_r).rempty()))
+			return X_UPDATE;
+		ds.age = 0;
+		n.site = S_PRE_DRAW;
+		n.rt_draw = rt;
+		n.ds_draw = ds;
+		if (c.oi)
+			return X_OI;
+		// (OI_BlitFMV and the sprite hacks: sprites only)
+		const GSVector4i real_rect = m_r;
+
+		// ---- DrawPrims: what 1c borrows (the source as the target lookups left it: they are given it) ----
+		const SourceView& srd = c.src_draw;
+		if (cc.TEST.DATE)
+			return X_FRAME;
+		if (cc.FRAME.FBMSK != 0)
+			return X_FRAME; // EmulateTextureShuffleAndFbmask: colour mask all on, no fbmask emulation only when unmasked
+		if (srd.texture == rt.texture || srd.texture == ds.texture)
+			return X_HAZARD;
+		const int afail_type = cc.TEST.GetAFAIL(cc.FRAME.PSM);
+		if (cc.TEST.ATE && ((afail_type != AFAIL_FB_ONLY && afail_type != AFAIL_RGB_ONLY) || !d.NeedsBlending() || !d.UsingAs()))
+			d.CorrectATEAlpha(cc.TEST.ATST, static_cast<int>(cc.TEST.AREF));
+		// CalculateAlphaRange (colour mask on, no fbmask: fb_mask 0)
+		int rt_new_alpha_min = rt.alpha_min, rt_new_alpha_max = rt.alpha_max;
+		{
+			const int fba_value = d.denv.CTXT[d.denv.PRIM.CTXT].FBA.FBA * 128;
+			if (GSUtil::GetChannelMask(cc.FRAME.PSM) & 0x8)
+			{
+				const int s_alpha_max = d.Alpha().max | fba_value;
+				const int s_alpha_min = d.Alpha().min | fba_value;
+				const bool full_cover = false; // gaps
+				const u32 alpha_mask = (GSLocalMemory::m_psm[rt.TEX0.PSM].fmsk & 0xFF000000) >> 24;
+				const u32 fb_mask = 0;
+				if ((fb_mask & alpha_mask) == 0)
+				{
+					rt_new_alpha_max = std::max(s_alpha_max, rt_new_alpha_max);
+					rt_new_alpha_min = std::min(s_alpha_min, rt_new_alpha_min);
+				}
+				if ((fb_mask & alpha_mask) != alpha_mask)
+				{
+					if (full_cover && (fb_mask & alpha_mask) == 0)
+						rt.alpha_range = s_alpha_max != s_alpha_min;
+					else
+						rt.alpha_range |= (s_alpha_max & ~fb_mask) != (s_alpha_min & ~fb_mask);
+				}
+			}
+			if (!rt.b32)
+			{
+				rt_new_alpha_max &= 128;
+				rt_new_alpha_min &= 128;
+				if (rt_new_alpha_max == rt_new_alpha_min)
+					rt.alpha_range = false;
+			}
+			ds.alpha_max = std::max(static_cast<u32>(ds.alpha_max), static_cast<u32>(t.m_max.p.z) >> 24);
+			ds.alpha_min = std::min(static_cast<u32>(ds.alpha_min), static_cast<u32>(t.m_min.p.z) >> 24);
+			if (GSLocalMemory::m_psm[ds.TEX0.PSM].bpp == 16)
+			{
+				ds.alpha_max &= 128;
+				ds.alpha_min &= 128;
+			}
+		}
+		// DetermineAlphaScaling (colour mask wa on, no fbmask)
+		bool can_scale_rt_alpha, new_scale_rt_alpha;
+		{
+			const bool needs_ad = ctx.ALPHA.C == 1 && rt.alpha_min != rt.alpha_max && rt.alpha_max > 128;
+			can_scale_rt_alpha = !needs_ad && (GSUtil::GetChannelMask(cc.FRAME.PSM) & 0x8) && rt_new_alpha_max <= 128;
+			if (rt_new_alpha_max > 128)
+			{
+				if (rt.last_draw == c.s_n)
+				{
+					can_scale_rt_alpha = false;
+					rt.rt_alpha_scale = false;
+				}
+				else
+					return X_UNSCALE;
+			}
+			new_scale_rt_alpha = rt.rt_alpha_scale;
+		}
+		// EmulateTextureSampler (a source that is no target, no hazard)
+		GSHWDrawConfig::SamplerSelector sampler;
+		sampler.key = 0;
+		u8 wms_out = 0, wmt_out = 0, tfx = 0;
+		u32 sw_aniso = 0;
+		bool ltf = false, adjs = false, adjt = false, point_sampler = false, manual_lod = false, automatic_lod = false;
+		GSVector2 st_scale;
+		{
+			const GSTextureCache::SourceRegion source_region{srd.region};
+			const GSVector2i unscaled_size = srd.unscaled;
+			const GSLocalMemory::psm_t& psm = GSLocalMemory::m_psm[srd.TEX0.PSM];
+			const GSLocalMemory::psm_t& cpsm = psm.pal > 0 ? GSLocalMemory::m_psm[cc.TEX0.CPSM] : psm;
+			(void)cpsm;
+			const auto redundant = [](u8 clamp, u32 cmin, u32 cmax, u32 tsize) {
+				const u32 textent = (1u << tsize) - 1u;
+				if (clamp == CLAMP_REGION_CLAMP)
+					return (cmin == 0 && cmax >= textent);
+				if (clamp == CLAMP_REGION_REPEAT)
+					return (cmax == 0 && cmin == textent);
+				return false;
+			};
+			const auto effective = [](u8 clamp, bool has_region) -> u8 { return (clamp >= CLAMP_REGION_CLAMP && has_region) ? (clamp ^ 3) : clamp; };
+			const bool redundant_wms = redundant(cc.CLAMP.WMS, cc.CLAMP.MINU, cc.CLAMP.MAXU, cc.TEX0.TW);
+			const bool redundant_wmt = redundant(cc.CLAMP.WMT, cc.CLAMP.MINV, cc.CLAMP.MAXV, cc.TEX0.TH);
+			const u8 wms = effective(cc.CLAMP.WMS, source_region.HasX() || redundant_wms);
+			const u8 wmt = effective(cc.CLAMP.WMT, source_region.HasY() || redundant_wmt);
+			const bool complex_wms_wmt = !!((wms | wmt) & 2);
+			const bool need_mipmap = d.IsMipMapDraw();
+			const bool shader_emulated_sampler = srd.palette || complex_wms_wmt || psm.depth;
+			const bool can_trilinear = !srd.palette;
+			const bool hd_mips = can_trilinear && srd.from_hash_cache && srd.hash_replacement && srd.tex_mips > 1;
+			const bool trilinear_manual = need_mipmap && GSConfig.HWMipmap && !hd_mips;
+			bool bilinear = t.IsLinear();
+			const int crunchy = pcsx2gs::g_crunchy.load(std::memory_order_relaxed);
+			const bool crunch = crunchy != 0 && (crunchy >= 2 || t.m_primclass == GS_TRIANGLE_CLASS);
+			if (crunch)
+				bilinear = false;
+			int trilinear = 0;
+			bool trilinear_auto = false;
+			switch (GSConfig.TriFilter)
+			{
+				case TriFiltering::Forced:
+					bilinear = !crunch;
+					if (can_trilinear)
+					{
+						trilinear = static_cast<u8>(GS_MIN_FILTER::Linear_Mipmap_Linear);
+						trilinear_auto = !need_mipmap || !GSConfig.HWMipmap;
+					}
+					break;
+				case TriFiltering::PS2:
+				case TriFiltering::Automatic:
+					if (need_mipmap && GSConfig.HWMipmap && can_trilinear)
+					{
+						trilinear = ctx.TEX1.MMIN;
+						trilinear_auto = !GSConfig.HWMipmap;
+					}
+					break;
+				case TriFiltering::Off:
+				default:
+					break;
+			}
+			if (hd_mips)
+			{
+				const GS_MIN_FILTER filter = GSConfig.TriFilter == TriFiltering::Off ?
+												 (bilinear ? GS_MIN_FILTER::Linear_Mipmap_Nearest : GS_MIN_FILTER::Nearest_Mipmap_Nearest) :
+												 (bilinear ? GS_MIN_FILTER::Linear_Mipmap_Linear : GS_MIN_FILTER::Nearest_Mipmap_Linear);
+				trilinear = static_cast<u8>(filter);
+				trilinear_auto = true;
+			}
+			if (crunch && trilinear >= static_cast<int>(GS_MIN_FILTER::Linear_Mipmap_Nearest))
+				trilinear -= static_cast<int>(GS_MIN_FILTER::Linear_Mipmap_Nearest) - static_cast<int>(GS_MIN_FILTER::Nearest_Mipmap_Nearest);
+			wms_out = (wms & 2) ? wms : 0;
+			wmt_out = (wmt & 2) ? wmt : 0;
+			tfx = (cc.TEX0.TFX == TFX_MODULATE && t.m_eq.rgba == 0xFFFF && t.m_min.c.eq(GSVector4i(128))) ? static_cast<u8>(TFX_DECAL) : static_cast<u8>(cc.TEX0.TFX);
+			ltf = bilinear && shader_emulated_sampler;
+			point_sampler = g_gs_device->Features().broken_point_sampler && GSConfig.GPUPaletteConversion && (!bilinear || shader_emulated_sampler);
+			const int miptw = 1 << srd.TEX0.TW, mipth = 1 << srd.TEX0.TH;
+			st_scale = GSVector2(static_cast<float>(miptw) / static_cast<float>(unscaled_size.x), static_cast<float>(mipth) / static_cast<float>(unscaled_size.y));
+			adjs = source_region.HasX();
+			adjt = source_region.HasY();
+			if (trilinear_manual)
+				manual_lod = true;
+			else if (trilinear_auto)
+				automatic_lod = true; // tex->m_texture->GenerateMipmapsIfNeeded(): the cache's texture (live: called here)
+			sampler.tau = (wms == CLAMP_REPEAT);
+			sampler.tav = (wmt == CLAMP_REPEAT);
+			if (shader_emulated_sampler)
+			{
+				sampler.biln = 0;
+				sw_aniso = 0;
+				sampler.triln = (trilinear >= static_cast<u8>(GS_MIN_FILTER::Linear_Mipmap_Nearest)) ?
+									(trilinear - static_cast<u8>(GS_MIN_FILTER::Nearest_Mipmap_Nearest)) : 0;
+			}
+			else
+			{
+				sampler.biln = bilinear;
+				const bool anisotropic = t.m_primclass == GS_TRIANGLE_CLASS && !trilinear_manual;
+				sw_aniso = anisotropic ? GSConfig.MaxAnisotropy : 0;
+				sampler.triln = trilinear;
+				if (anisotropic && !trilinear_manual)
+					automatic_lod = true;
+			}
+			sampler.lodclamp = !(trilinear_manual || trilinear_auto);
+		}
+		// EmulateBlending leaves the rt alpha scale alone unless it blends by Ad (or outputs Cd on a full cover)
+		if ((!d.IsOpaque() || ctx.ALPHA.IsBlack()))
+		{
+			if (ctx.ALPHA.C == 1)
+				return X_BLEND_AD;
+		}
+		else if (can_scale_rt_alpha && !new_scale_rt_alpha)
+		{
+			new_scale_rt_alpha = false /* full cover */ || rt.last_draw >= c.s_n;
+		}
+		rt.alpha_max = rt_new_alpha_max;
+		rt.alpha_min = rt_new_alpha_min;
+		rt.rt_alpha_scale = new_scale_rt_alpha;
+		// DetermineVSConfig
+		const float rtscale = rt.scale;
+		const GSVector2i rtsize = rt.tex_size;
+		GSVector2 vertex_scale, vertex_offset;
+		{
+			float sx, sy, ox2, oy2;
+			const float ox = static_cast<float>(static_cast<int>(ctx.XYOFFSET.OFX));
+			const float oy = static_cast<float>(static_cast<int>(ctx.XYOFFSET.OFY));
+			if (GSConfig.UserHacks_HalfPixelOffset < GSHalfPixelOffset::Native && rtscale > 1.0f)
+			{
+				sx = 2.0f * rtscale / (rtsize.x << 4);
+				sy = 2.0f * rtscale / (rtsize.y << 4);
+				ox2 = -1.0f / rtsize.x;
+				oy2 = -1.0f / rtsize.y;
+				const float mod_xy = rt.modxy;
+				if (mod_xy > 1.0f)
+				{
+					ox2 *= mod_xy;
+					oy2 *= mod_xy;
+				}
+			}
+			else
+			{
+				const int unscaled_x = rt.unscaled.x, unscaled_y = rt.unscaled.y;
+				sx = 2.0f / (unscaled_x << 4);
+				sy = 2.0f / (unscaled_y << 4);
+				if (GSConfig.UserHacks_HalfPixelOffset == GSHalfPixelOffset::NativeWTexOffset)
+				{
+					ox2 = (-1.0f / (unscaled_x * rtscale));
+					oy2 = (-1.0f / (unscaled_y * rtscale));
+				}
+				else
+				{
+					ox2 = -1.0f / unscaled_x;
+					oy2 = -1.0f / unscaled_y;
+				}
+			}
+			vertex_scale = GSVector2(sx, sy);
+			vertex_offset = GSVector2(ox * sx + ox2 + 1, oy * sy + oy2 + 1);
+		}
+		// the scissor and draw area
+		const GSVector4i scissor(GSVector4i(GSVector4(rtscale) * GSVector4(ctx.scissor.in)).rintersect(GSVector4i::loadh(rtsize)));
+		GSVector4i drawarea;
+		{
+			const GSVector4 offset = r.coverage_alpha_supported ? GSVector4(-2.0f, 2.0f) : GSVector4(-1.0f, 1.0f);
+			const GSVector4 box = t.m_min.p.upld(t.m_max.p) + offset.xxyy();
+			drawarea = scissor.rintersect(GSVector4i(box * GSVector4(rtscale)).rintersect(GSVector4i(0, 0, rtsize.x, rtsize.y)));
+		}
+		n.site = S_CONF;
+		n.vertex_scale = vertex_scale;
+		n.vertex_offset = vertex_offset;
+		n.st_scale = st_scale;
+		n.scissor = scissor;
+		n.drawarea = drawarea;
+		n.sampler = sampler.key;
+		n.sw_aniso = sw_aniso;
+		n.automatic_lod = automatic_lod;
+		n.rta_correction = new_scale_rt_alpha;
+		n.tfx = tfx;
+		n.ltf = ltf;
+		n.wms = wms_out;
+		n.wmt = wmt_out;
+		n.aem_fmt = 0;
+		n.pal_fmt = srd.palette ? 3 : 0;
+		n.depth_fmt = 0;
+		n.adjs = adjs;
+		n.adjt = adjt;
+		n.tex_is_fb = false;
+		n.region_rect = false;
+		n.point_sampler = point_sampler;
+		n.manual_lod = manual_lod;
+		n.tcoffsethack = r.tcoffset;
+		n.pal = srd.palette != nullptr;
+		n.alpha_min = d.Alpha().min;
+		n.alpha_max = d.Alpha().max;
+		n.conf_tex = srd.texture;
+		n.conf_rt = rt.texture;
+		n.conf_ds = ds.texture;
+		n.rt_conf = rt;
+		n.ds_conf = ds;
+
+		// ---- after the draw ----
+		const bool frame_masked = ((cc.FRAME.FBMSK & frame_psm.fmsk) == frame_psm.fmsk) ||
+								  (cc.TEST.ATE && cc.TEST.ATST == ATST_NEVER && !(cc.TEST.AFAIL & AFAIL_FB_ONLY));
+		if ((fm & fm_mask) != fm_mask)
+			UpdateValidity(rt, real_rect, !frame_masked);
+		const bool was_written = zm != 0xffffffff && cc.DepthWrite();
+		if (was_written && c.tempz)
+			return X_TEMPZ;
+		rt.last_draw = c.s_n;
+		ds.last_draw = c.s_n;
+		n.site = S_POST_DRAW;
+		n.rt_post = rt;
+		n.ds_post = ds;
+		n.real_rect = real_rect;
+		if ((fm & fm_mask) != fm_mask)
+		{
+			if (c.tempz)
+				return X_TEMPZ;
+			n.site = S_INVAL_FB;
+			n.inval_fb = true;
+			n.clut_dirty = r.clut->GetGPUTexture() && r.clut->GetGPUTexture() == rt.texture;
+			n.inval_fb_mask = fm; // InvalidateVideoMem(fb, real_rect), InvalidateVideoMemType(depth, FRAME, fm)
+		}
+		if (zm != 0xffffffff)
+		{
+			n.site = S_INVAL_ZB;
+			n.inval_zb = true;
+			n.inval_zb_mask = zm; // InvalidateVideoMem(zb, real_rect), InvalidateVideoMemType(colour, ZBUF, zm)
+		}
+		return X_NONE;
+	}
+
+	void Compare(const Capture& c, const Capture& n, Decline why, const RendererState& r)
+	{
+		Cmp k{c.pair};
+		// the trace (every pair whose Draw ran with native vertices)
+		{
+			const GSVertexTrace& t = *g_nt.vt;
+			const u8 primclass = static_cast<u8>(t.m_primclass);
+			const u32 filter = t.m_filter.mmag | (t.m_filter.mmin << 1) | (t.m_filter.linear << 2) | (t.m_filter.opt_linear << 3);
+			k.Eq(G_TRACE, "primclass", c.primclass, primclass);
+			k.Eq(G_TRACE, "c_min", c.c_min, t.m_min.c);
+			k.Eq(G_TRACE, "c_max", c.c_max, t.m_max.c);
+			k.Eq(G_TRACE, "p_min", c.p_min, t.m_min.p);
+			k.Eq(G_TRACE, "p_max", c.p_max, t.m_max.p);
+			k.Eq(G_TRACE, "t_min", c.t_min, t.m_min.t);
+			k.Eq(G_TRACE, "t_max", c.t_max, t.m_max.t);
+			k.Eq(G_TRACE, "eq", c.eq, t.m_eq.value);
+			k.Eq(G_TRACE, "filter", c.filter, filter);
+			k.Eq(G_TRACE, "lod", c.lod, t.m_lod);
+			++g_st.compared[G_TRACE];
+		}
+		// where Draw stopped: the GS's own skips the native side claims, and the whole draw
+		{
+			bool path_ok = true;
+			switch (why)
+			{
+				case X_NO_OUTPUT: path_ok = r.skip_no_output; break;
+				case X_EMPTY_RECT: path_ok = r.skip_empty_rect; break;
+				case X_LATE_CANCEL: path_ok = c.site == S_SRC_OUT; break;
+				case X_NONE: path_ok = c.site >= S_POST_DRAW; break;
+				case X_GS_ELSEWHERE: path_ok = false; break;
+				default: break;
+			}
+			if (!path_ok)
+				k.Note(G_PATH, std::string("native ") + kDeclineNames[why] + " at site " + std::to_string(n.site) + ", GS at site " +
+								   std::to_string(c.site));
+			++g_st.compared[G_PATH];
+		}
+		const auto reached = [&](u8 s) { return c.site >= s && n.site >= s; };
+		if (reached(S_EARLY))
+		{
+			k.Eq(G_EARLY, "fm", c.fm, n.fm);
+			k.Eq(G_EARLY, "zm", c.zm, n.zm);
+			k.Eq(G_EARLY, "ate", c.ate, n.ate);
+			k.Eq(G_EARLY, "ztst", c.ztst, n.ztst);
+			k.Eq(G_EARLY, "no_rt", c.no_rt, n.no_rt);
+			k.Eq(G_EARLY, "no_ds", c.no_ds, n.no_ds);
+			k.Eq(G_EARLY, "texture_shuffle", c.texture_shuffle, n.texture_shuffle);
+			k.Eq(G_EARLY, "r", c.r, n.r);
+			k.Eq(G_EARLY, "r_no_scissor", c.r_ns, n.r_ns);
+			k.Eq(G_EARLY, "ate_amin", c.ate_amin, n.ate_amin);
+			k.Eq(G_EARLY, "ate_amax", c.ate_amax, n.ate_amax);
+			++g_st.compared[G_EARLY];
+		}
+		if (reached(S_MAIN))
+		{
+			k.Eq(G_MAIN, "process_texture", c.process_texture, n.process_texture);
+			k.Eq(G_MAIN, "covers", c.covers, n.covers);
+			k.Eq(G_MAIN, "preserve_depth", c.preserve_depth, n.preserve_depth);
+			k.Eq(G_MAIN, "preserve_rgb", c.preserve_rgb, n.preserve_rgb);
+			k.Eq(G_MAIN, "preserve_alpha", c.preserve_alpha, n.preserve_alpha);
+			k.Eq(G_MAIN, "force_preload", c.force_preload, n.force_preload);
+			// the source lookup made or not (the 456 / 485 make none), then its inputs
+			if (c.site >= S_ALPHA2 || n.site >= S_SRC_IN || why == X_NO_TEXTURE_USED)
+				k.Eq(G_MAIN, "src_called", c.src_called, n.src_called);
+			if (c.src_called && n.src_called)
+			{
+				k.Eq(G_MAIN, "TEX0", c.src_TEX0.U64, n.src_TEX0.U64);
+				k.Eq(G_MAIN, "TEXA", c.src_TEXA.U64, n.src_TEXA.U64);
+				k.Eq(G_MAIN, "CLAMP", c.src_CLAMP.U64, n.src_CLAMP.U64);
+				k.Eq(G_MAIN, "coverage", c.coverage, n.coverage);
+				k.Eq(G_MAIN, "uses_boundary", c.uses_boundary, n.uses_boundary);
+				k.Eq(G_MAIN, "hash_lod", c.hash_lod, n.hash_lod);
+				k.Eq(G_MAIN, "hash_lod_range", c.hash_lod_range, n.hash_lod_range);
+				k.Eq(G_MAIN, "possible_shuffle", c.possible_shuffle, n.possible_shuffle);
+				k.Eq(G_MAIN, "linear", c.linear, n.linear);
+				k.Eq(G_MAIN, "FRAME", c.src_FRAME.U64, n.src_FRAME.U64);
+				k.Eq(G_MAIN, "req_color", c.req_color, n.req_color);
+				k.Eq(G_MAIN, "req_alpha", c.req_alpha, n.req_alpha);
+			}
+			++g_st.compared[G_MAIN];
+		}
+		if (reached(S_ALPHA2))
+		{
+			k.Eq(G_ALPHA2, "ate2_valid", c.ate2_valid, n.ate2_valid);
+			if (c.ate2_valid && n.ate2_valid)
+			{
+				k.Eq(G_ALPHA2, "ate2_amin", c.ate2_amin, n.ate2_amin);
+				k.Eq(G_ALPHA2, "ate2_amax", c.ate2_amax, n.ate2_amax);
+			}
+			k.Eq(G_ALPHA2, "ate", c.ate_after, n.ate_after);
+			k.Eq(G_ALPHA2, "fm", c.fm2, n.fm2);
+			k.Eq(G_ALPHA2, "zm", c.zm2, n.zm2);
+			k.Eq(G_ALPHA2, "no_rt", c.no_rt2, n.no_rt2);
+			k.Eq(G_ALPHA2, "no_ds", c.no_ds2, n.no_ds2);
+			++g_st.compared[G_ALPHA2];
+		}
+		if (reached(S_SCALE))
+		{
+			k.Eq(G_SIZE, "valid_size", c.valid_size, n.valid_size);
+			k.Eq(G_SIZE, "can_expand", c.can_expand, n.can_expand);
+			k.Eq(G_SIZE, "target_scale", c.target_scale, n.target_scale);
+			k.Eq(G_SIZE, "scale_draw", c.scale_draw, n.scale_draw);
+			k.Eq(G_SIZE, "scaled_copy", c.scaled_copy, n.scaled_copy);
+			k.Eq(G_SIZE, "downscale_source", c.downscale_source, n.downscale_source);
+			++g_st.compared[G_SIZE];
+		}
+		if (reached(S_DS_IN))
+		{
+			k.Eq(G_DS, "TEX0", c.ds_TEX0.U64, n.ds_TEX0.U64);
+			k.Eq(G_DS, "size", c.ds_size, n.ds_size);
+			k.Eq(G_DS, "scale", c.ds_scale, n.ds_scale);
+			k.Eq(G_DS, "used", c.ds_used, n.ds_used);
+			k.Eq(G_DS, "preload", c.ds_force_preload, n.ds_force_preload);
+			k.Eq(G_DS, "preserve", c.ds_preserve, n.ds_preserve);
+			k.Eq(G_DS, "rect", c.ds_rect, n.ds_rect);
+			k.Eq(G_DS, "is_shuffle", c.ds_shuffle, n.ds_shuffle);
+			k.Eq(G_DS, "possible_clear", c.ds_clear, n.ds_clear);
+			k.Eq(G_DS, "preserve_scale", c.ds_preserve_scale, n.ds_preserve_scale);
+			k.Eq(G_DS, "src", c.ds_src, n.ds_src);
+			++g_st.compared[G_DS];
+		}
+		if (reached(S_RT_IN))
+		{
+			k.Eq(G_RT, "TEX0", c.rt_TEX0.U64, n.rt_TEX0.U64);
+			k.Eq(G_RT, "size", c.rt_size, n.rt_size);
+			k.Eq(G_RT, "scale", c.rt_scale, n.rt_scale);
+			k.Eq(G_RT, "fbmask", c.rt_fm, n.rt_fm);
+			k.Eq(G_RT, "preload", c.rt_force_preload, n.rt_force_preload);
+			k.Eq(G_RT, "preserve_rgb", c.rt_preserve_rgb, n.rt_preserve_rgb);
+			k.Eq(G_RT, "preserve_alpha", c.rt_preserve_alpha, n.rt_preserve_alpha);
+			k.Eq(G_RT, "rect", c.rt_rect, n.rt_rect);
+			k.Eq(G_RT, "is_shuffle", c.rt_possible_shuffle, n.rt_possible_shuffle);
+			k.Eq(G_RT, "possible_clear", c.rt_clear, n.rt_clear);
+			k.Eq(G_RT, "preserve_scale", c.rt_preserve_scale, n.rt_preserve_scale);
+			k.Eq(G_RT, "src", c.rt_src, n.rt_src);
+			k.Eq(G_RT, "ds", c.rt_ds, n.rt_ds);
+			k.Eq(G_RT, "offset", c.rt_offset, n.rt_offset);
+			if (reached(S_POST))
+			{
+				k.Eq(G_RT, "r clamped", c.r_clamped, n.r_clamped);
+				k.Eq(G_RT, "scale after", c.scale_after, n.scale_after);
+				k.Eq(G_RT, "preserve_alpha final", c.preserve_alpha_final, n.preserve_alpha_final);
+			}
+			++g_st.compared[G_RT];
+		}
+		if (reached(S_MID_PRE))
+		{
+			k.View(G_TARGETS, "rt (before combine)", c.rt_mid_pre, n.rt_mid_pre);
+			k.View(G_TARGETS, "ds (before combine)", c.ds_mid_pre, n.ds_mid_pre);
+			if (reached(S_RESIZE))
+			{
+				k.Eq(G_TARGETS, "new_w", c.new_w, n.new_w);
+				k.Eq(G_TARGETS, "new_h", c.new_h, n.new_h);
+				k.Eq(G_TARGETS, "merge_targets", c.merge_targets, n.merge_targets);
+			}
+			if (reached(S_PRE_DRAW))
+			{
+				k.View(G_TARGETS, "rt (before the draw)", c.rt_draw, n.rt_draw);
+				k.View(G_TARGETS, "ds (before the draw)", c.ds_draw, n.ds_draw);
+			}
+			++g_st.compared[G_TARGETS];
+		}
+		if (reached(S_CONF))
+		{
+			k.Eq(G_CONF, "vertex_scale", c.vertex_scale, n.vertex_scale);
+			k.Eq(G_CONF, "vertex_offset", c.vertex_offset, n.vertex_offset);
+			k.Eq(G_CONF, "st_scale", c.st_scale, n.st_scale);
+			k.Eq(G_CONF, "scissor", c.scissor, n.scissor);
+			k.Eq(G_CONF, "drawarea", c.drawarea, n.drawarea);
+			k.Eq(G_CONF, "sampler", c.sampler, n.sampler);
+			k.Eq(G_CONF, "sw_aniso", c.sw_aniso, n.sw_aniso);
+			k.Eq(G_CONF, "automatic_lod", c.automatic_lod, n.automatic_lod);
+			k.Eq(G_CONF, "rta_correction", c.rta_correction, n.rta_correction);
+			k.Eq(G_CONF, "tfx", c.tfx, n.tfx);
+			k.Eq(G_CONF, "ltf", c.ltf, n.ltf);
+			k.Eq(G_CONF, "wms", c.wms, n.wms);
+			k.Eq(G_CONF, "wmt", c.wmt, n.wmt);
+			k.Eq(G_CONF, "aem_fmt", c.aem_fmt, n.aem_fmt);
+			k.Eq(G_CONF, "pal_fmt", c.pal_fmt, n.pal_fmt);
+			k.Eq(G_CONF, "depth_fmt", c.depth_fmt, n.depth_fmt);
+			k.Eq(G_CONF, "adjs", c.adjs, n.adjs);
+			k.Eq(G_CONF, "adjt", c.adjt, n.adjt);
+			k.Eq(G_CONF, "tex_is_fb", c.tex_is_fb, n.tex_is_fb);
+			k.Eq(G_CONF, "region_rect", c.region_rect, n.region_rect);
+			k.Eq(G_CONF, "point_sampler", c.point_sampler, n.point_sampler);
+			k.Eq(G_CONF, "manual_lod", c.manual_lod, n.manual_lod);
+			k.Eq(G_CONF, "tcoffsethack", c.tcoffsethack, n.tcoffsethack);
+			k.Eq(G_CONF, "pal", c.pal, n.pal);
+			k.Eq(G_CONF, "alpha_min", c.alpha_min, n.alpha_min);
+			k.Eq(G_CONF, "alpha_max", c.alpha_max, n.alpha_max);
+			k.Eq(G_CONF, "tex", c.conf_tex, n.conf_tex);
+			k.Eq(G_CONF, "rt", c.conf_rt, n.conf_rt);
+			k.Eq(G_CONF, "ds", c.conf_ds, n.conf_ds);
+			k.View(G_CONF, "rt (after DrawPrims)", c.rt_conf, n.rt_conf);
+			k.View(G_CONF, "ds (after DrawPrims)", c.ds_conf, n.ds_conf);
+			++g_st.compared[G_CONF];
+		}
+		if (reached(S_POST_DRAW))
+		{
+			k.View(G_AFTER, "rt", c.rt_post, n.rt_post);
+			k.View(G_AFTER, "ds", c.ds_post, n.ds_post);
+			k.Eq(G_AFTER, "real_rect", c.real_rect, n.real_rect);
+			k.Eq(G_AFTER, "invalidate fb", c.inval_fb, n.inval_fb);
+			k.Eq(G_AFTER, "clut dirty", c.clut_dirty, n.clut_dirty);
+			k.Eq(G_AFTER, "fb mask", c.inval_fb_mask, n.inval_fb_mask);
+			k.Eq(G_AFTER, "invalidate zb", c.inval_zb, n.inval_zb);
+			k.Eq(G_AFTER, "zb mask", c.inval_zb_mask, n.inval_zb_mask);
+			++g_st.compared[G_AFTER];
+		}
+		for (u32 g = 0; g < G_COUNT; g++)
+			if (k.group_diff[g])
+				++g_st.differ[g];
+	}
+}
+
+void pcsx2gs::native::HW::Own(GSRendererHW& r)
+{
+	const Capture& c = r.m_km_cap;
+	if (c.pair != g_pair || c.site == S_NONE) // Draw did not run for this pair (no indices, ZTST NEVER): NoDraw's
+		return;
+	++g_st.pairs;
+	if (g_nt.pair != g_pair || !g_nt.ok)
+	{
+		++g_st.declined[X_NO_RECORD];
+		return;
+	}
+	// a fresh copy of the trace's alpha (Derive works on the native trace, which the next pair rebuilds anyway)
+	g_nt.vt->m_alpha.valid = false;
+	RendererState rs;
+	rs.clut = &r.m_mem.m_clut;
+	rs.mipmap = r.m_mipmap;
+	rs.coverage_alpha_supported = r.IsCoverageAlphaSupported();
+	rs.upscale = r.GetUpscaleMultiplier();
+	rs.resolution = r.PCRTCDisplays.GetResolution();
+	rs.tcoffset = r.m_userhacks_tcoffset;
+	rs.skip_no_output = r.m_km_skip_no_output;
+	rs.skip_empty_rect = r.m_km_skip_empty_rect;
+	const GIFRegPRIM& prim = c.draw_env.PRIM;
+	Der d{rs, c, c.draw_env, c.env, prim, c.draw_env.CTXT[prim.CTXT], *g_nt.vt, g_nt.buf, g_nt.idx, {}};
+	d.cc.TEX0 = d.ctx.TEX0;
+	d.cc.TEXA = c.draw_env.TEXA;
+	d.cc.CLAMP = d.ctx.CLAMP;
+	d.cc.TEST = d.ctx.TEST;
+	d.cc.FRAME = d.ctx.FRAME;
+	d.cc.ZBUF = d.ctx.ZBUF;
+	Capture n;
+	const Decline why = Derive(d, n);
+	++g_st.declined[why];
+	Compare(c, n, why, rs);
+}
+
+std::string pcsx2gs::native::Report1e()
+{
+	std::string text;
+	char line[256];
+	std::snprintf(line, sizeof(line), "own lookups (1e): %llu pairs with a GS draw;", static_cast<unsigned long long>(g_st.pairs));
+	text += line;
+	for (u32 i = 0; i < X_COUNT; i++)
+	{
+		if (!g_st.declined[i])
+			continue;
+		std::snprintf(line, sizeof(line), " %s %llu;", kDeclineNames[i], static_cast<unsigned long long>(g_st.declined[i]));
+		text += line;
+	}
+	text += "\n  compared / differ:";
+	for (u32 g = 0; g < G_COUNT; g++)
+	{
+		std::snprintf(line, sizeof(line), "%s %s %llu / %llu", g ? "," : "", kGroupNames[g], static_cast<unsigned long long>(g_st.compared[g]),
+			static_cast<unsigned long long>(g_st.differ[g]));
+		text += line;
+	}
+	text += "\n";
+	for (const std::string& e : g_st.evidence)
+		text += e;
+	return text;
+}

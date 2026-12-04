@@ -8,6 +8,7 @@
 #include "GS/Renderers/Common/GSRenderer.h"
 #include "GS/Renderers/SW/GSTextureCacheSW.h"
 #include "GS/GSState.h"
+#include "NativeCapture.h" // pcsx2gs (Kamite): rung 5 build 1e's capture points and friend (compat/)
 #include "GS/MultiISA.h"
 
 class GSRendererHW;
@@ -79,6 +80,7 @@ class GSRendererHW : public GSRenderer
 {
 	MULTI_ISA_FRIEND(GSRendererHWFunctions);
 	friend GSHwHack;
+	friend struct pcsx2gs::native::HW; // pcsx2gs (Kamite): rung 5's one friend (compat/NativeCapture.h)
 
 public:
 	static constexpr int MAX_FRAMEBUFFER_HEIGHT = 1280;
@@ -299,6 +301,7 @@ private:
 	bool m_km_skip_no_output = false; // rung 5's diff: Draw skipped the draw for no colour nor depth output
 	bool m_km_skip_empty_rect = false; // rung 5's diff: Draw skipped the draw for an empty rectangle (m_r_no_scissor is its)
 	u32 m_km_draw_line = 0; // rung 5's diff: the last checkpoint Draw / DrawPrims reached
+	pcsx2gs::native::Capture m_km_cap; // rung 5 build 1e: what Draw computed and the cache returned (shadow, dev)
 	u16 m_km_path[160] = {}; // rung 5's census 3: the branches Draw took (source lines; KM_PATH in GSRendererHW.cpp)
 	u32 m_km_path_n = 0;
 	void KamiteNativeDecision();

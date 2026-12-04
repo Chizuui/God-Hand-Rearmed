@@ -1299,6 +1299,7 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
             if (g_nativePairDraws == 0u)
                 hw->KamiteNativeNoDraw(); // would the native draw have kept a triangle the GS culled?
             nativePathMet(*hw);
+            pcsx2gs::native::HW::Own(*hw); // build 1e: the native derivation against what the GS's Draw computed
         }
     }
     pcsx2gs::native::End();
