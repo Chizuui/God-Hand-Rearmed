@@ -221,6 +221,14 @@ namespace
 		bool cur_open = false;
 		u64 records = 0;
 		u64 batch_sizes[7] = {}; // batches by records: 1, 2, 3-4, 5-8, 9-16, 17-32, 33+
+		// the batch's queue, built once (the gate, Draw, NoDraw ask for it with the same inputs; kept storage: no
+		// allocation per batch, the live cost's heap share in K's Twice of 106a3f8)
+		u32 kick_serial = 0xFFFFFFFFu;
+		bool kick_valid = false, kick_nativeres = false;
+		GSVector4i kick_xyof, kick_cull;
+		std::vector<GSVertex> work_verts, pd_verts; // Draw's vertices and Precise Depth's line-tie output (kept storage)
+		std::vector<u16> work_idx, pd_idx;
+		std::vector<u8> work_done;
 		u32 hooks = 0;
 		u32 serial = 0;
 		u32 frame_last = 0xFFFFFFFFu;
@@ -277,6 +285,7 @@ namespace
 		GSTexture* ds = nullptr;
 	};
 	State s;
+	Kicked s_kick; // the batch's queue (KickCached)
 
 	// ---- the GS's vertex queue for the packet (GSState::VertexKick, triangle strips) ----
 
@@ -395,6 +404,23 @@ namespace
 		if (keep_full)
 			out.full.assign(out.buf.begin(), out.buf.begin() + tail);
 		out.buf.resize(next);
+	}
+
+	// The open batch's queue, once per batch and inputs (keep_full: [0, tail) kept too).
+	const Kicked& KickCached(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres)
+	{
+		const GSVector4i& cull = ctx.scissor.cull;
+		if (!s.kick_valid || s.kick_serial != s.serial || s.kick_nativeres != nativeres || !s.kick_xyof.eq(xyof) ||
+			!s.kick_cull.eq(cull))
+		{
+			Kick(ctx, xyof, nativeres, s_kick, true);
+			s.kick_valid = true;
+			s.kick_serial = s.serial;
+			s.kick_nativeres = nativeres;
+			s.kick_xyof = xyof;
+			s.kick_cull = cull;
+		}
+		return s_kick;
 	}
 
 	// GSState::PrimitiveOverlap for triangles without AA1: 3 vertices, or two triangles making a quad
@@ -750,6 +776,7 @@ void pcsx2gs::native::BatchBegin()
 {
 	s.rec.clear();
 	s.rec_starts.clear();
+	s.kick_valid = false;
 	s.has_prim = true;
 	s.open = true;
 	s.hooks = 0;
@@ -782,6 +809,7 @@ void pcsx2gs::native::RecordEnd()
 		return;
 	s.rec_starts.push_back(static_cast<u32>(s.rec.size()));
 	s.rec.insert(s.rec.end(), s.cur.begin(), s.cur.end());
+	s.kick_valid = false;
 	s.has_prim = s.has_prim && s.cur_prim;
 }
 
@@ -795,10 +823,9 @@ bool pcsx2gs::native::Vertices(const GSDrawingContext& ctx, const GSVector4i& xy
 {
 	if (!s.open || s.rec.empty())
 		return false;
-	Kicked k;
-	Kick(ctx, xyof, nativeres, k, true);
-	buf.swap(k.full);
-	idx.swap(k.idx);
+	const Kicked& k = KickCached(ctx, xyof, nativeres);
+	buf.assign(k.full.begin(), k.full.end());
+	idx.assign(k.idx.begin(), k.idx.end());
 	return true;
 }
 
@@ -998,9 +1025,8 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	const bool depth_write = !(ate && test.ATST == ATST_NEVER && test.AFAIL != AFAIL_ZB_ONLY) && !zm && test.ZTE;
 	const bool depth_read = test.ZTE && (test.ZTST == ZTST_GEQUAL || test.ZTST == ZTST_GREATER);
 
-	// ---- the vertices: the GS's queue, culling and vertex buffer for this packet ----
-	Kicked k;
-	Kick(ctx, gs.xyof, gs.nativeres, k);
+	// ---- the vertices: the GS's queue, culling and vertex buffer for this batch ----
+	const Kicked& k = KickCached(ctx, gs.xyof, gs.nativeres);
 	u16 differ = 0;
 	const auto check = [&differ](Check c) {
 		++s.checks[c];
@@ -1033,17 +1059,23 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	if (!prim.IIP && !eq_rgba)
 		return Declined(D_FLAT);
 
-	// GSState::FlushPrim's texel rounding of flat-depth STQ draws
+	// the draw's vertices (kept storage) and GSState::FlushPrim's texel rounding of flat-depth STQ draws on them (the
+	// indices only point below next)
+	std::vector<GSVertex>& verts = s.work_verts;
+	std::vector<u16>& idx = s.work_idx;
+	verts.assign(k.buf.begin(), k.buf.begin() + k.next);
+	idx.assign(k.idx.begin(), k.idx.end());
 	if (eq_z)
 	{
-		std::vector<bool> done(k.buf.size(), false);
+		std::vector<u8>& done = s.work_done;
+		done.assign(verts.size(), 0);
 		const auto mask = [](int exp, int max_exp) { return (1u << std::min(9 + (max_exp - exp), 23)) - 1; };
-		for (size_t n = k.idx.size(); n-- > 0;)
+		for (size_t n = idx.size(); n-- > 0;)
 		{
-			GSVertex& v = k.buf[k.idx[n]];
-			if (done[k.idx[n]])
+			GSVertex& v = verts[idx[n]];
+			if (done[idx[n]])
 				continue;
-			done[k.idx[n]] = true;
+			done[idx[n]] = 1;
 			u32 S, T, Q;
 			std::memcpy(&S, &v.ST.S, 4);
 			std::memcpy(&T, &v.ST.T, 4);
@@ -1100,8 +1132,6 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	float depth_scale = 1.0f;
 
 	// Precise Depth: the GS's helper, reading the frame's lines its own draw learned
-	std::vector<GSVertex> verts(k.buf.begin(), k.buf.begin() + k.next);
-	std::vector<u16> idx = k.idx;
 	u8 outcome = KM_DEPTH_OFF;
 	bool pd_committed = false;
 	if (pcsx2gs::g_preciseDepth.load(std::memory_order_relaxed))
@@ -1145,8 +1175,10 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		outcome = plan.outcome;
 		if (plan.kind == PreciseDepthPlan::LineTies)
 		{
-			std::vector<GSVertex> out(idx.size());
-			std::vector<u16> out_idx(idx.size());
+			std::vector<GSVertex>& out = s.pd_verts;
+			std::vector<u16>& out_idx = s.pd_idx;
+			out.resize(idx.size());
+			out_idx.resize(idx.size());
 			ApplyPreciseDepthPlan(plan, verts.data(), k.next, idx.data(), static_cast<u32>(idx.size()), out.data(), out_idx.data());
 			verts.swap(out);
 			idx.swap(out_idx);
@@ -1525,8 +1557,7 @@ void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim
 	++s.nodraw_pairs;
 	if (!s.has_prim || prim.PRIM != GS_TRIANGLESTRIP || scissor_invalid)
 		return;
-	Kicked k;
-	Kick(ctx, xyof, nativeres, k);
+	const Kicked& k = KickCached(ctx, xyof, nativeres);
 	if (k.idx.empty())
 		return;
 	++s.nodraw_kept;
@@ -1859,6 +1890,7 @@ void pcsx2gs::native::End()
 	s.open = false;
 	s.rec.clear();
 	s.rec_starts.clear();
+	s.kick_valid = false;
 }
 
 namespace

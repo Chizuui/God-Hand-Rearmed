@@ -208,6 +208,8 @@ namespace pcsx2gs::native
 		static void InvalZb(GSRendererHW& r, u32 zm);
 
 		static void Own(GSRendererHW& r); // the pair's end: the native derivation and its comparison (shadow)
+		// Batching (GSState::FlushPrim): the pending draw holds exactly the batch's records' triangles
+		static bool Gate(GSState& s);
 		// Live (GSRendererHW::Draw's entry, a live pair): the native derivation with the real cache calls, the draw's
 		// bookkeeping and the native draw. false: declined, the GS's Draw goes on (after a cache call, a dev check that
 		// its repeated calls change nothing is armed at its capture site after the same call).

@@ -25,6 +25,7 @@ namespace pcsx2gs
 {
 	extern bool g_nativeBatchOpen;  // native records wait in the GS's pending draw
 	extern bool g_nativeRecordOpen; // a native record's packet is on its way
+	void NativeDrawGate(GSState& gs);                    // FlushPrim: the pending draw holds only the batch's triangles?
 	void NativeFlushed(GSState& gs, bool prim_flushed); // FlushDraw: the pending draw went (or had no indices)
 }
 
@@ -2539,6 +2540,10 @@ void GSState::IncDraw()
 void GSState::FlushPrim()
 {
 	m_km_flush_indices = m_index->tail; // pcsx2gs (Kamite): rung 5's diff, whether a native draw's packet reached Draw
+	// pcsx2gs (Kamite): rung 5's batching: a draw that holds other packets' triangles too is the GS's (no flush of ours
+	// may change how the GS groups its draws: K's live Twice of 106a3f8, Dec 4)
+	if (pcsx2gs::g_nativeBatchOpen && m_index->tail > 0)
+		pcsx2gs::NativeDrawGate(*this);
 	if (m_index->tail > 0)
 	{
 		GL_REG("FlushPrim ctxt %d", PRIM->CTXT);
@@ -3383,11 +3388,6 @@ template void GSState::Transfer<3>(const u8* mem, u32 size);
 template <int index>
 void GSState::Transfer(const u8* mem, u32 size)
 {
-	// pcsx2gs (Kamite): rung 5's batching: a GS draw holding native records takes nothing else (K, Dec 4: flush only
-	// where the packet kind changes)
-	if (pcsx2gs::g_nativeBatchOpen && !pcsx2gs::g_nativeRecordOpen)
-		Flush(GSFlushReason::UNKNOWN);
-
 	const u8* start = mem;
 
 	GIFPath& path = m_path[index];

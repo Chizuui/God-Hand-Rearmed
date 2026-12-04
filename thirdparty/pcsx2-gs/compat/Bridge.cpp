@@ -1137,14 +1137,15 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID reserved)
 #endif
 
 // ---- Rung 5: native draws (the tech deck's claude/rung5-map.md; build 1b: the hand-off, counted) ------------------------
-// The port sends each native draw just before the GIF packet it stands for and ends the pair after it (one GS thread).
-// Shadow (build 1): the GS draws the packet as always; each end of the pair flushes, so the packet's draw is submitted on
-// its own and earlier draws are done before a native draw looks at the targets (build 1c renders, 1d compares).
+// The port sends each native draw (a record) just before the GIF packet it stands for and ends it after (one GS
+// thread). Batching (K, Dec 4): the GS groups the packets into draws as with =0; a native pair is one GS draw holding
+// only records' triangles (NativeDrawGate); shadow: the GS draws it as always, the native side is compared.
 namespace
 {
     struct NativeDrawStats
     {
         uint64_t draws = 0, vertices = 0, unpaired = 0;
+        uint64_t foreign = 0; // batches whose GS draw held other packets' triangles too (the GS's)
         uint64_t byProgram[8] = {};
     } g_nativeStats;
 
@@ -1254,6 +1255,7 @@ namespace pcsx2gs
     bool g_nativeShadowPair = false; // ... and the batch is shadowed: the GS draws it, the native side is compared (dev)
     bool g_nativeLivePair = false;   // ... and it is live: GSRendererHW::Draw hands it to HW::Live first
     void NativeFlushed(GSState &gs, bool prim_flushed); // GSState::FlushDraw (below)
+    void NativeDrawGate(GSState &gs);                    // GSState::FlushPrim (below)
     bool g_nativeCap = false;        // GSRendererHW::Draw's capture points record (KM_CAP): a shadow pair, or a live
                                      // hand-back whose check is armed (NativeRender.cpp HW::Live)
 
@@ -1347,6 +1349,21 @@ namespace
     }
 }
 
+// GSState::FlushPrim (GS thread): the pending draw is the batch only when it holds exactly the batch's records'
+// triangles (the native rebuild = the GS's buffer); else it held other packets' too (merged as with =0) and stays the
+// GS's, its native pair dropped.
+void pcsx2gs::NativeDrawGate(GSState &gs)
+{
+    if (!pcsx2gs::g_nativeShadowPair && !pcsx2gs::g_nativeLivePair)
+        return;
+    if (pcsx2gs::native::HW::Gate(gs))
+        return;
+    ++g_nativeStats.foreign;
+    pcsx2gs::g_nativeShadowPair = false;
+    pcsx2gs::g_nativeLivePair = false;
+    pcsx2gs::g_nativeCap = false;
+}
+
 // GSState::FlushDraw (GS thread): the GS's pending draw went, or held no triangle; a record whose packet is on its way
 // starts the next batch.
 void pcsx2gs::NativeFlushed(GSState &, bool prim_flushed)
@@ -1374,15 +1391,17 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     const HostFpuMode fpu;
     if (pcsx2gs::g_nativeRecordOpen)
         ++g_nativeStats.unpaired;
-    if (!nativeBatching() || g_gs_renderer->KamitePendingIndices() == 0u)
+    if (!nativeBatching())
     {
-        // no batching: every record alone (as before); or no triangle kept since the last flush: nothing to join
+        // no batching (the GS's draw buffering hack): every record alone, as before
         if (pcsx2gs::g_nativeBatchOpen)
             nativeBatchClose(false);
         g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
     }
-    else if (!pcsx2gs::g_nativeBatchOpen)
-        g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN); // the GS's own pending triangles go first
+    else if (pcsx2gs::g_nativeBatchOpen && g_gs_renderer->KamitePendingIndices() == 0u)
+        nativeBatchClose(false); // no triangle kept since the GS's last flush: nothing to join
+    // Never a flush of ours here (K, Dec 4): the GS groups its draws as with =0; a draw holding other packets'
+    // triangles too stays the GS's (NativeDrawGate)
     ++g_nativeStats.draws;
     g_nativeStats.vertices += draw->count;
     ++g_nativeStats.byProgram[draw->program & 7u];
@@ -1438,7 +1457,8 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
     text += line;
     // batching's check (K, Dec 4): the GS's draws (FlushPrim with triangles) since the start, any mode; live draws as
     // many as =0 but where a native run meets a GS-drawn packet
-    std::snprintf(line, sizeof(line), "GS draws %llu\n", static_cast<unsigned long long>(GSState::s_n));
+    std::snprintf(line, sizeof(line), "GS draws %llu; batches the GS drew with other packets' triangles %llu\n",
+                  static_cast<unsigned long long>(GSState::s_n), static_cast<unsigned long long>(g_nativeStats.foreign));
     text += line;
     // the census, most frequent first
     std::vector<std::pair<uint64_t, const std::string *>> keys;

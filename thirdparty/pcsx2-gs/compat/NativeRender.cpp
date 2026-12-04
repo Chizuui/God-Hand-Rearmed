@@ -406,6 +406,7 @@ namespace
 	struct NatTrace
 	{
 		u64 pair = 0;
+		bool built = false;
 		bool ok = false;
 		std::vector<GSVertex> buf; // the vertex buffer FlushPrim had, [0, tail), after its texel rounding
 		std::vector<u16> idx;
@@ -417,7 +418,10 @@ namespace
 	void NativeTrace(const GSState* state, const GIFRegPRIM* prim, const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres,
 		bool accurate_stq)
 	{
+		if (g_nt.pair == g_pair && g_nt.built)
+			return; // this batch's (the gate at FlushPrim built it; Draw's entry asks again)
 		g_nt.pair = g_pair;
+		g_nt.built = true;
 		g_nt.ok = false;
 		if (!prim || prim->PRIM != GS_TRIANGLESTRIP)
 			return;
@@ -2266,6 +2270,12 @@ void pcsx2gs::native::HW::CensusEnd(GSRendererHW& r)
 	const u8* const bytes = reinterpret_cast<const u8*>(&r);
 	g_census_after.assign(bytes, bytes + sizeof(GSRendererHW));
 	g_census_pair = g_pair;
+}
+
+bool pcsx2gs::native::HW::Gate(GSState& s)
+{
+	NativeTrace(&s, s.PRIM, *s.m_context, s.m_xyof, s.m_nativeres, s.m_vt.m_accurate_stq);
+	return g_nt.ok && g_nt.idx.size() == s.m_index->tail && g_nt.buf.size() == s.m_vertex->tail;
 }
 
 void pcsx2gs::native::HW::Own(GSRendererHW& r)
