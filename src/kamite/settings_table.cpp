@@ -288,7 +288,7 @@ namespace kamite::settings
                   "F2 > Camera switches it while playing.")),
         live(note(toggle(Tab::Controls, "Camera", "See Through",
                          "Instead of removing walls, the camera sees\nthrough them around Gene & enemies.",
-                         "Video", "SeeThrough", true),
+                         "Video", "SeeThrough", false), // off by default until the native renderer is done (K, Dec 4)
                   "F2 > Camera sizes it while playing.")),
         // The free camera's up / down, stick and mouse alike (F2 > Controls' Invert up/down; brawl mode's dodges keep the
         // stick as it is). Listed under Modern only (K, Nov 21).

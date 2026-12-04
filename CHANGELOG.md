@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 4, 2026
+
+- See Through off by default and in every preset for now (walls next to the camera drop out as on the PS2 while it's off).
+
 ## December 3, 2026
 
 - Performance: the native code's undo memory (what lets a native step aside for the original part-way) is one shared, preallocated log; about half its cost is gone.

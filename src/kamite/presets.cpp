@@ -63,7 +63,7 @@ namespace kamite::presets
             {"StyleSignal", {"1", "1", "1", "1"}},
             {"BuckBreaker", {"0", "0", "1", "1"}},
             {"NpcPoses", {"0", "0", "1", "1"}},
-            {"SeeThrough", {"0", "0", "1", "1"}},
+            {"SeeThrough", {"0", "0", "0", "0"}}, // off in every preset until the native renderer is done (K, Dec 4)
             {"SprintTraversal", {"0", "0", "1", "1"}},
             {"TensionPlacable", {"0", "0", "0", "1"}},
             {"OffTheCuff", {"1", "1", "1", "1"}},

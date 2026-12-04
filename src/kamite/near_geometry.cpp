@@ -1027,7 +1027,7 @@ namespace kamite
     void installNearGeometry()
     {
         const char *text = std::getenv("KAMITE_NEAR_GEOMETRY");
-        if (text && *text == '0')
+        if (!text || *text == '0') // follows [Video] SeeThrough, off by default (K, Dec 4)
         {
             KM_INFO(Game, "near geometry: off (walls next to the camera drop out as on the PS2)");
             return;

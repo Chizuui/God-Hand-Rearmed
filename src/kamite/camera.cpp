@@ -39,7 +39,6 @@
 #include "kamite/log.h"
 #include "kamite/game_layout.h"
 #include "kamite/function_hooks.h"
-#include "kamite/test_mode.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h" // GPR_U32
 #include "runtime/gs/gs_pcsx2_backend.h"
@@ -278,7 +277,7 @@ namespace kamite
         // blocked by the stage's collision (sightBlocked, faded in and out), and the ground that stays is what lies
         // below his feet + 0.3 m (was his middle: sills and ledges stayed whole).
         constexpr uint32_t kPlayerPointer = game::GameWork::address(game::GameWork::kPlayerObj); // GameWork.playerObj
-        std::atomic<bool> g_seeThrough{true};
+        std::atomic<bool> g_seeThrough{false}; // off by default until the native renderer is done (K, Dec 4)
         // Defaults: K's F2 values (Nov 16; were 2.3 / 2.8 / 0.7 / 100 / 33 from Nov 6).
         std::atomic<float> g_seeWidth{3.0f};     // metres, half-width (the most: the oval fits what is hidden)
         std::atomic<float> g_seeHeight{3.0f};    // metres, half-height (the most)
@@ -557,14 +556,6 @@ namespace kamite
                 hitbox_overlay::noteScreenMatrix(reinterpret_cast<const float *>(rdram + camera)); // any camera: the last built wins
             if (camera != g_playerCamera.load(std::memory_order_relaxed))
                 return;
-            // Off in case replays until the native renderer is done (K, Dec 4: its wall-clock fades and cross-thread
-            // oval made every replay's picture differ; reimplemented natively once rendering is). The game's own wall
-            // hiding stays as See Through leaves it (keep_walls above), so the game's RAM and the GS's input don't change.
-            if (test_mode::replayFrame() != test_mode::kReplayIdle)
-            {
-                seeThroughOff();
-                return;
-            }
             const auto valid = [](uint32_t p) { return p >= 0x100000u && p < PS2_RDRAM_SIZE - 0x1000u; };
             if (!g_seeThrough.load(std::memory_order_relaxed) || !valid(camera) ||
                 steadyMs() - g_playerCameraMs.load(std::memory_order_relaxed) > 100)
@@ -1061,7 +1052,7 @@ namespace kamite
         // [Video] SeeThrough*: read straight from GHR.ini (at install and on Revert).
         void loadExtras(const IniFile &ini)
         {
-            g_seeThrough = ini.getBool("Video", "SeeThrough", true);
+            g_seeThrough = ini.getBool("Video", "SeeThrough", false);
             g_seeWidth = iniValue(ini, "Video", "SeeThroughWidth", 3.0f, 0.3f, 6.0f);
             g_seeHeight = iniValue(ini, "Video", "SeeThroughHeight", 3.0f, 0.3f, 6.0f);
             g_seeMargin = iniValue(ini, "Video", "SeeThroughMargin", 0.5f, 0.1f, 5.0f);
