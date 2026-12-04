@@ -1550,8 +1550,46 @@ namespace
 		std::deque<std::pair<u32, u64>> pending; // frames on the GPU, in order, with their command buffer's fence
 		std::atomic<u64> completed{0};           // the device's completed fence counter, as the GS thread last saw it
 		std::vector<std::array<u32, 4>> rec;     // per frame: frame, kind (0 not known yet), sum 1, sum 2
+
+		// The picture dump (rung5-map.md "The picture dump"; dev: native_picture_dump=<frames>): the listed frames'
+		// output, the texture the digest hashed, copied to a host buffer right after the hash; taken off the GPU on the
+		// GS thread (VMA is externally synchronized) once its fence completes; written by Pictures as PNGs.
+		struct Dump
+		{
+			u32 frame = 0, w = 0, h = 0;
+			u64 fence = 0;
+			VkBuffer buf = VK_NULL_HANDLE;
+			VmaAllocation alloc = VK_NULL_HANDLE;
+			const u8* map = nullptr;
+			std::vector<u8> px; // RGBA8, w * h * 4, once taken off
+		};
+		std::vector<u32> dump_frames; // sorted
+		std::deque<Dump> dump_pending; // on the GPU, in frame order
+		std::vector<Dump> dump_done;
+		u64 dump_bytes = 0;
+		u32 dump_skipped = 0; // listed frames past the caps
 	};
 	PicLog g_pic;
+	constexpr u32 kDumpMaxFrames = 64;
+	constexpr u64 kDumpMaxBytes = 768ull << 20;
+
+	// The dumps whose copy has completed: pixels off the GPU, buffer freed (GS thread only; the caller holds g_pic.m).
+	void DumpCollect(VmaAllocator allocator, u64 completed)
+	{
+		while (!g_pic.dump_pending.empty() && g_pic.dump_pending.front().fence <= completed)
+		{
+			PicLog::Dump& d = g_pic.dump_pending.front();
+			const size_t bytes = static_cast<size_t>(d.w) * d.h * 4;
+			vmaInvalidateAllocation(allocator, d.alloc, 0, VK_WHOLE_SIZE);
+			d.px.assign(d.map, d.map + bytes);
+			vmaDestroyBuffer(allocator, d.buf, d.alloc);
+			d.buf = VK_NULL_HANDLE;
+			d.alloc = VK_NULL_HANDLE;
+			d.map = nullptr;
+			g_pic.dump_done.push_back(std::move(d));
+			g_pic.dump_pending.pop_front();
+		}
+	}
 
 	// Takes the slots whose command buffer has completed (its fence: the host may read them only then) off the GPU, in
 	// frame order (the caller holds g_pic.m). A slot without its frame's stamp is a lost frame (kind 3).
@@ -1621,6 +1659,44 @@ void pcsx2gs::native::Picture(GSTexture* current)
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.pic[1]);
 	vkCmdDispatch(cmd, 1, 1, 1);
 	barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+	if (!g_pic.dump_frames.empty() && std::binary_search(g_pic.dump_frames.begin(), g_pic.dump_frames.end(), f))
+	{
+		// the picture dump: the pixels the hash just read, copied to a host buffer in the same command buffer
+		const u64 bytes = static_cast<u64>(w) * h * 4;
+		const u32 taken = static_cast<u32>(g_pic.dump_pending.size() + g_pic.dump_done.size());
+		PicLog::Dump d;
+		VmaAllocationInfo dai = {};
+		bool ok = taken < kDumpMaxFrames && g_pic.dump_bytes + bytes <= kDumpMaxBytes;
+		if (ok)
+		{
+			const VkBufferCreateInfo dbci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, bytes,
+				VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+			VmaAllocationCreateInfo daci = {};
+			daci.usage = VMA_MEMORY_USAGE_AUTO;
+			daci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+			ok = vmaCreateBuffer(dev->GetAllocator(), &dbci, &daci, &d.buf, &d.alloc, &dai) == VK_SUCCESS;
+		}
+		if (ok)
+		{
+			// the hash's reads done before the layout change (its barrier waits on the fragment stage only)
+			barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0);
+			tex->TransitionToLayout(GSTextureVK::Layout::CopySrc);
+			VkBufferImageCopy region = {};
+			region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+			region.imageExtent = {w, h, 1};
+			vkCmdCopyImageToBuffer(cmd, tex->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d.buf, 1, &region);
+			barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+			d.frame = f;
+			d.w = w;
+			d.h = h;
+			d.fence = dev->GetCurrentFenceCounter();
+			d.map = static_cast<const u8*>(dai.pMappedData);
+			g_pic.dump_bytes += bytes;
+			g_pic.dump_pending.push_back(std::move(d));
+		}
+		else
+			g_pic.dump_skipped++;
+	}
 	tex->SetUseFenceCounter(dev->GetCurrentFenceCounter());
 	dev->InvalidateCachedState();
 	g_pic.pending.emplace_back(f, dev->GetCurrentFenceCounter());
@@ -1644,7 +1720,37 @@ void pcsx2gs::native::PictureVSync()
 		const u64 completed = s.dev->GetCompletedFenceCounter();
 		g_pic.completed.store(completed, std::memory_order_relaxed);
 		PicCollect(completed);
+		DumpCollect(s.dev->GetAllocator(), completed);
 	}
+}
+
+void pcsx2gs::native::PictureDump(const char* frames)
+{
+	// "566,567,600-610": the frames (VSyncs, as in <base>.pic.bin) whose picture is saved
+	std::vector<u32> list;
+	for (const char* p = frames; p && *p;)
+	{
+		char* end = nullptr;
+		const unsigned long a = std::strtoul(p, &end, 10);
+		if (end == p)
+		{
+			p++;
+			continue;
+		}
+		unsigned long b = a;
+		p = end;
+		if (*p == '-')
+		{
+			b = std::strtoul(p + 1, &end, 10);
+			p = end;
+		}
+		for (unsigned long f = a; f <= b && f - a < 10000; f++)
+			list.push_back(static_cast<u32>(f));
+	}
+	std::sort(list.begin(), list.end());
+	list.erase(std::unique(list.begin(), list.end()), list.end());
+	std::lock_guard<std::mutex> lock(g_pic.m);
+	g_pic.dump_frames = std::move(list);
 }
 
 u32 pcsx2gs::native::Pictures(const char* base)
@@ -1657,7 +1763,7 @@ u32 pcsx2gs::native::Pictures(const char* base)
 		{
 			std::lock_guard<std::mutex> lock(g_pic.m);
 			PicCollect(g_pic.completed.load(std::memory_order_relaxed));
-			if (g_pic.pending.empty())
+			if (g_pic.pending.empty() && g_pic.dump_pending.empty()) // the dumps: taken off by the GS thread
 				break;
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1676,6 +1782,17 @@ u32 pcsx2gs::native::Pictures(const char* base)
 		++n;
 	}
 	std::fclose(file);
+	if (!g_pic.dump_frames.empty())
+	{
+		// the picture dump: <base>.pic.<frame>.png (RGBA, as hashed)
+		u32 written = 0;
+		for (const PicLog::Dump& d : g_pic.dump_done)
+			written += GSPng::Save(GSPng::RGBA_PNG, std::string(base) + ".pic." + std::to_string(d.frame) + ".png", d.px.data(),
+				static_cast<int>(d.w), static_cast<int>(d.h), static_cast<int>(d.w * 4), 0) ? 1u : 0u;
+		std::fprintf(stderr, "[pcsx2-gs] picture dump: %u of %zu listed frames written (%s.pic.<frame>.png); past the caps %u, "
+			"still on the GPU %zu\n", written, g_pic.dump_frames.size(), base, g_pic.dump_skipped, g_pic.dump_pending.size());
+		g_pic.dump_done.clear();
+	}
 	return n;
 }
 
@@ -1904,6 +2021,7 @@ void pcsx2gs::native::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 		std::lock_guard<std::mutex> lock(g_pic.m);
 		PicCollect(~0ull); // the GPU is idle: every slot is done
 		g_pic.pending.clear();
+		DumpCollect(dev->GetAllocator(), ~0ull);
 		if (s.pic_buf != VK_NULL_HANDLE)
 			vmaDestroyBuffer(dev->GetAllocator(), s.pic_buf, s.pic_alloc);
 		s.pic_buf = VK_NULL_HANDLE;

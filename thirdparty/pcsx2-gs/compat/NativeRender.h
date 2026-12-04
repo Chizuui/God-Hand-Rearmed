@@ -79,7 +79,8 @@ namespace pcsx2gs::native
 	// The picture digest (the live grill's Q5 (c); dev replays, pcsx2gs_set_option("native_picture", "1")).
 	void Picture(GSTexture* current);           // GSRenderer::Merge, before Shade Boost / FXAA: hash this frame's output
 	void PictureVSync();                         // GSRenderer::VSync, after Merge: the frame ends
-	u32 Pictures(const char* base);              // <base>.pic.bin; the frames written
+	u32 Pictures(const char* base);              // <base>.pic.bin (+ the dump's <base>.pic.<frame>.png); the frames written
+	void PictureDump(const char* frames);        // native_picture_dump=<frames> ("566,600-610"): those frames as PNGs
 
 	// The live grill's learning check (Q5 (a)): Precise Depth's state as the GS's Draw of the pair found it (shadow).
 	const std::vector<u8>& PreciseDepthBefore();

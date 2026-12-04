@@ -3,6 +3,7 @@
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/ps2_vu1_hooks.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -49,7 +50,36 @@ namespace kamite::render::native_render
             // The live grill's picture digest (rung5-map.md "Live grilled" Q5 (c)): every frame's output hashed in a
             // replay that sends native draws, written as <case>.<rate>.pic.bin (end())
             if ((g_shadow || g_live) && GSPcsx2Backend::Requested())
+            {
                 GSPcsx2Backend::SetOption("native_picture", "1");
+                // The picture dump (rung5-map.md "The picture dump"; Replay-Picture-Dump.cmd): KAMITE_PIC_DUMP names a
+                // list file of "<case file>.<rate>: frames" lines; this replay's frames are saved as
+                // <case>.<rate>.pic.<frame>.png
+                const char *list = std::getenv("KAMITE_PIC_DUMP");
+                std::FILE *file = list && *list ? std::fopen(list, "r") : nullptr;
+                if (file)
+                {
+                    const std::string name = g_reportBase.substr(g_reportBase.find_last_of("/\\") + 1);
+                    const auto lower = [](std::string s)
+                    {
+                        for (char &c : s)
+                            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        return s;
+                    };
+                    char line[4096];
+                    while (std::fgets(line, sizeof(line), file))
+                    {
+                        line[std::strcspn(line, "\r\n")] = '\0';
+                        const char *colon = std::strchr(line, ':');
+                        if (line[0] == '#' || !colon || lower(std::string(line, static_cast<size_t>(colon - line))) != lower(name))
+                            continue;
+                        GSPcsx2Backend::SetOption("native_picture_dump", colon + 1);
+                        std::fprintf(stderr, "[native] picture dump: %s:%s\n", name.c_str(), colon + 1);
+                        break;
+                    }
+                    std::fclose(file);
+                }
+            }
         }
     }
 

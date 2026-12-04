@@ -886,6 +886,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_display(void *display)
 //                      native one when it derives whole (GSRendererHW::Draw -> HW::Live), else the GS's
 //   native_picture=0/1 rung 5's picture digest (dev replays; compat/NativeRenderVK.cpp Picture): each frame's output
 //                      hashed, written by pcsx2gs_native_pictures
+//   native_picture_dump=<frames>  dev: those frames' output also saved as <base>.pic.<frame>.png ("566,600-610";
+//                      Replay-Picture-Dump.cmd via the port's KAMITE_PIC_DUMP)
 //   perspective_shading=0/1  vertex colour interpolated with perspective (1, the default;
 //                      GSRendererHW::ApplyPerspectiveShading)
 //   see_through=0 | "cx cy rx ry start ramp strength soft ex ey ez mid m00 m01 .. m33"   the see-through oval round
@@ -1044,6 +1046,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
             std::memory_order_relaxed);
     else if (std::strcmp(key, "native_picture") == 0)
         pcsx2gs::g_nativePicture.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "native_picture_dump") == 0)
+        pcsx2gs::native::PictureDump(value);
     else if (std::strcmp(key, "perspective_shading") == 0)
         pcsx2gs::g_perspectiveShading.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "draw_dump") == 0 && *value && pcsx2gs::g_drawDumpState.load(std::memory_order_relaxed) == 0)
