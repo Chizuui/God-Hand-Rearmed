@@ -1,0 +1,5 @@
+# The decomp records tools/native/views.py generates views for (src/kamite/game/view/<name>.h): the ones the
+# readable natives use. Add a record when a native needs it, then regenerate.
+cVec
+cObj
+cOmBase
