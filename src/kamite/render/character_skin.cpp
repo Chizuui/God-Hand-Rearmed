@@ -5,7 +5,8 @@
 // kicks no triangle) for triangles flagged in the data, crossing the clip test or facing away. It never clips.
 //
 // Layers: decode (the registers the init program loaded, the constants at data qwords 200+, the batch at TOP) /
-// transform (pure maths) / emit (the GS packet in VU memory, then XGKICK). Exactness: every float operation is the
+// transform (pure maths) / emit (the GS packet in VU memory, then XGKICK; rung 5: its native record, the same vertices
+// as the GS decodes them, when the runtime asks for one). Exactness: every float operation is the
 // microprogram's own, in its order, in the VU's float environment (vu_vec.h), so the results are the VU's bit for bit;
 // the back-face sign and the last multiply-add's flags are taken from the exact result (as the runtime's VU does).
 // After the batch the VU state is left exactly as the microprogram leaves it, including what its software pipeline
@@ -315,6 +316,27 @@ namespace kamite::render
             }
         }
 
+        // The native draw's vertex (runtime/ps2_native_draw.h): what the GS takes from the three qwords emitVertex writes
+        // (PACKED STQ, RGBAQ, XYZF2 / XYZF3), field for field (as scenery_strip.cpp's).
+        inline NativeDrawVertex drawVertex(const OutVertex &v, bool adc, int32_t adcBit)
+        {
+            NativeDrawVertex d;
+            d.s = lane<0>(v.stq);
+            d.t = lane<1>(v.stq);
+            d.q = lane<2>(v.stq);
+            d.rgba = (laneBits<0>(v.rgba) & 0xFFu) | (laneBits<1>(v.rgba) & 0xFFu) << 8 | (laneBits<2>(v.rgba) & 0xFFu) << 16 |
+                     (laneBits<3>(v.rgba) & 0xFFu) << 24;
+            d.x = static_cast<uint16_t>(laneBits<0>(v.xyzf));
+            d.y = static_cast<uint16_t>(laneBits<1>(v.xyzf));
+            d.z = (laneBits<2>(v.xyzf) >> 4) & 0xFFFFFFu;
+            const uint32_t w = adc ? static_cast<uint32_t>(s16(s16(static_cast<int32_t>(laneBits<3>(v.xyzf))) + adcBit)) & 0xFFFFu
+                                   : laneBits<3>(v.xyzf);
+            d.fog = static_cast<uint8_t>(w >> 4);
+            d.adc = static_cast<uint8_t>((w >> 15) & 1u);
+            d.pad = 0;
+            return d;
+        }
+
         // ---- the program --------------------------------------------------------------------------------------------
 
         // Qword ranges [begin, end) in data memory (no wrapping: such runs are declined).
@@ -427,6 +449,11 @@ namespace kamite::render
 
             // header: the GIF tag goes first in the packet
             store(mem.qw(out), mem.load(top));
+            // The native draw (rung 5; only when the runtime asks for one): count <= 168 by the declines above (the batch
+            // and its two look-ahead vertices end inside data memory).
+            constexpr int32_t kMaxDrawn = 170;
+            const bool record = r.draw && count <= kMaxDrawn;
+            NativeDrawVertex drawn[kMaxDrawn];
 
             BoneCache bones;
             InVertex in = mem.vertex(base);
@@ -455,6 +482,8 @@ namespace kamite::render
                 const bool adc = clipHit != 0u || (flags & k.adcBit) != 0 || negative;
 
                 emitVertex(mem, out + 1 + 3 * i, v, adc, k.adcBit);
+                if (record)
+                    drawn[i] = drawVertex(v, adc, k.adcBit);
 
                 loadedPrev1 = prev1;
                 prev2 = prev1;     // data[216].xyz <- data[215].xyz
@@ -532,6 +561,24 @@ namespace kamite::render
             }
             st.pc = kEndPc;
 
+            uint64_t tag = 0, tagRegs = 0;
+            std::memcpy(&tag, mem.qw(out), 8);
+            std::memcpy(&tagRegs, mem.qw(out) + 8, 8);
+            // The record stands for the packet only in the shape it decodes: PACKED, NLOOP = the vertices, registers
+            // STQ, RGBAQ, XYZF2 (every traced batch: PRE, PRIM 0x7C). Any other shape: no record, the GS alone draws it.
+            const bool recordable = (tag & 0x7FFFu) == static_cast<uint32_t>(count) && ((tag >> 58) & 3u) == 0u &&
+                                    ((tag >> 60) & 0xFu) == 3u && (tagRegs & 0xFFFu) == 0x412u;
+            if (record && recordable)
+            {
+                NativeDraw d;
+                d.program = kNativeDrawCharacter;
+                d.kickPc = kKickPc;
+                d.hasPrim = ((tag >> 46) & 1u) != 0u;
+                d.prim = (tag >> 47) & 0x7FFu;
+                d.count = static_cast<uint32_t>(count);
+                d.vertices = drawn;
+                r.draw(r.drawUser, d);
+            }
             r.kick(r.user, static_cast<uint32_t>(out), kKickPc);
             r.cycles = cyclesFor(entryPc, count, lastAdc);
             return true;

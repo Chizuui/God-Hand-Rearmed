@@ -220,7 +220,7 @@ typedef struct Pcsx2GsNativeVertex
 
 typedef struct Pcsx2GsNativeDraw
 {
-    uint32_t program; // 1: the scenery strip
+    uint32_t program; // 1: the scenery strip, 2: the plain character program
     uint32_t kick_pc;
     uint32_t count;
     uint32_t has_prim;

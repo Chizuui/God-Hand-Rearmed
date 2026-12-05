@@ -67,6 +67,18 @@ namespace pcsx2gs::native
 	};
 	// Batching (K, Dec 4; rung5-map.md "Batching"): a native draw is the GS's own draw of a run of records, as the GS
 	// merges their packets; a record joins the open batch when its packet has ended (a flush at its start is the batch's).
+	// Draw classes (render.txt's split by native program; the characters build, K's grill Dec 5): a batch's class is its
+	// records' programs (bit 1 << program: the strip 1, the plain character program 2).
+	enum DrawClass : u8
+	{
+		K_SCENERY,
+		K_CHARACTERS,
+		K_MIXED, // records of both, or of another program
+		K_CLASSES
+	};
+	inline constexpr const char* kClassNames[K_CLASSES] = {"scenery", "characters", "mixed"};
+	inline u8 ClassOf(u32 programs) { return programs == 2u ? K_SCENERY : programs == 4u ? K_CHARACTERS : K_MIXED; }
+	u8 BatchClass();                            // the open batch's, from the records that joined it so far
 	void BatchBegin();                          // a new batch (pcsx2gs_native_draw, or a flush inside a record's packet)
 	void RecordBegin(const Pcsx2GsNativeDraw& draw); // pcsx2gs_native_draw: the record, kept aside until its packet ends
 	void RecordEnd();                           // pcsx2gs_native_draw_end: the record joins the open batch

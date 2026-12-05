@@ -33,7 +33,8 @@ struct NativeDraw
 
 enum : uint32_t
 {
-    kNativeDrawScenery = 1, // the scenery strip (src/kamite/render/scenery_strip.cpp)
+    kNativeDrawScenery = 1,   // the scenery strip (src/kamite/render/scenery_strip.cpp)
+    kNativeDrawCharacter = 2, // the plain character program (src/kamite/render/character_skin.cpp)
 };
 
 // Called by a native VU1 program for each packet it kicks, before the kick (shadow: the GS still draws the packet).

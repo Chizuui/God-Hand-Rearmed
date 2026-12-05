@@ -2637,6 +2637,13 @@ namespace
 		std::vector<std::string> evidence;
 	};
 	LiveStats g_live;
+	// by draw class (pcsx2gs::native::DrawClass; the characters build): what Live did with each class's batches
+	struct LiveClass
+	{
+		u64 pairs = 0, drawn = 0, nothing = 0, vk_declined = 0, other = 0; // other: a second Draw, blend 1001
+		u64 declined[X_COUNT] = {};
+	};
+	LiveClass g_live_by[pcsx2gs::native::K_CLASSES];
 	u64 g_live_pair = 0; // the pair Live already ran for (a second Draw in one pair: declined)
 
 	// The armed hand-back check: the cache after the native side's calls, and what they returned.
@@ -2835,9 +2842,12 @@ void pcsx2gs::native::HW::Handback(u8 site, const void* a, const void* b, const 
 bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 {
 	++g_live.pairs;
+	LiveClass& L = g_live_by[BatchClass()];
+	++L.pairs;
 	if (g_live_pair == g_pair)
 	{
 		++g_live.split; // a second Draw in one pair: the GS's
+		++L.other;
 		return false;
 	}
 	g_live_pair = g_pair;
@@ -2845,12 +2855,14 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	if (!g_nt.ok)
 	{
 		++g_live.declined[X_NO_RECORD];
+		++L.declined[X_NO_RECORD];
 		return false;
 	}
 	// batching: the batch's records are exactly the GS's pending draw (a flush inside a record's packet splits it)
 	if (g_nt.idx.size() != r.m_index->tail || g_nt.buf.size() != r.m_vertex->tail)
 	{
 		++g_live.declined[X_BATCH];
+		++L.declined[X_BATCH];
 		return false;
 	}
 	g_nt.vt->m_alpha.valid = false;
@@ -2891,6 +2903,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	{
 		++g_live.blend_1001;
 		++g_live.hb_clean;
+		++L.other;
 		return false;
 	}
 	Capture n;
@@ -2922,6 +2935,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	if (why != X_NONE)
 	{
 		++g_live.declined[why];
+		++L.declined[why];
 		return hand_back(why);
 	}
 
@@ -2962,6 +2976,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	if (plan == DrawResult::Declined)
 	{
 		++g_live.vk_declined;
+		++L.vk_declined;
 		return hand_back(X_COUNT);
 	}
 
@@ -2983,9 +2998,13 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 		if (pcsx2gs::native::Submit(g) != DrawResult::Drawn)
 			LiveNote("the native draw's plan was not there to submit (pair " + std::to_string(g_pair) + ")");
 		++g_live.drawn;
+		++L.drawn;
 	}
 	else
+	{
 		++g_live.nothing;
+		++L.nothing;
+	}
 	// after the draw (GSRendererHW::Draw's end): the CLUT, the invalidations
 	const Cached& cc = d.cc;
 	if (n.inval_fb)
@@ -3131,6 +3150,25 @@ std::string pcsx2gs::native::Report1e()
 			static_cast<unsigned long long>(g_live.hb_checked), static_cast<unsigned long long>(g_live.hb_differ),
 			static_cast<unsigned long long>(g_live.hb_unreached), static_cast<unsigned long long>(g_live.apply_differ));
 		text += line;
+		for (u32 c = 0; c < K_CLASSES; c++)
+		{
+			const LiveClass& L = g_live_by[c];
+			if (!L.pairs)
+				continue;
+			std::snprintf(line, sizeof(line), "  live %s: %llu pairs; drawn %llu, nothing to draw %llu; native shader %llu; second Draw / "
+				"blend 1001 %llu; declined:", kClassNames[c], static_cast<unsigned long long>(L.pairs), static_cast<unsigned long long>(L.drawn),
+				static_cast<unsigned long long>(L.nothing), static_cast<unsigned long long>(L.vk_declined), static_cast<unsigned long long>(L.other));
+			text += line;
+			bool any = false;
+			for (u32 i = 1; i < X_COUNT; i++)
+				if (L.declined[i])
+				{
+					std::snprintf(line, sizeof(line), " %s %llu;", kDeclineNames[i], static_cast<unsigned long long>(L.declined[i]));
+					text += line;
+					any = true;
+				}
+			text += any ? "\n" : " none\n";
+		}
 		for (u32 i = 0; i <= X_COUNT; i++)
 			if (g_live.hb_by[i])
 			{

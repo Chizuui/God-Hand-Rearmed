@@ -36,4 +36,6 @@ namespace ps2x::vu1hooks
     void setNativeDrawTransport(bool on);
     [[nodiscard]] uint64_t nativeDrawsSent();
     [[nodiscard]] uint64_t nativeDrawsCut();
+    [[nodiscard]] uint64_t nativeDrawsSentBy(uint32_t program); // the same by NativeDraw::program (kNativeDrawScenery, ...)
+    [[nodiscard]] uint64_t nativeDrawsCutBy(uint32_t program);
 }

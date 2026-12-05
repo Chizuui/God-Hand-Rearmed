@@ -214,7 +214,8 @@ namespace
 		std::vector<Pcsx2GsNativeVertex> rec;
 		std::vector<u32> rec_starts; // where each record begins in rec
 		bool has_prim = false;       // every record's packet writes PRIM (the GS's queue restarts at each)
-		u32 program = 0;
+		u32 program = 0;             // the open record's
+		u32 batch_programs = 0;      // the batch's records' programs (bit 1 << program): its class (ClassOf)
 		bool open = false;
 		// the record whose packet is on its way (joins the batch at RecordEnd: a flush at its start is the batch's)
 		std::vector<Pcsx2GsNativeVertex> cur;
@@ -243,6 +244,9 @@ namespace
 		u32 cur_kick_serial = 0;                    // ... into the queue of this batch
 		u64 take_records = 0, take_vertices = 0, q_used = 0, q_rebuilt = 0;
 		u64 take_refused[pcsx2gs::native::T_COUNT_REASONS] = {};
+		// by draw class (pcsx2gs::native::DrawClass): batches, live draws, declines, B's takes (records' own programs)
+		u64 pairs_by[pcsx2gs::native::K_CLASSES] = {}, live_drawn_by[pcsx2gs::native::K_CLASSES] = {};
+		u64 take_records_by[pcsx2gs::native::K_CLASSES] = {}, take_vertices_by[pcsx2gs::native::K_CLASSES] = {};
 		u32 hooks = 0;
 		u32 serial = 0;
 		u32 frame_last = 0xFFFFFFFFu;
@@ -259,6 +263,7 @@ namespace
 		std::unordered_map<u32, Info> info;
 		std::map<u32, u64> nodraw_lines;
 		u64 declined[D_COUNT] = {};
+		u64 declined_by[pcsx2gs::native::K_CLASSES][D_COUNT] = {};
 		u64 live_drawn = 0; // live: native draws submitted into the real targets
 		// live: Draw's plan, drawn by Submit once the targets have the draw's bookkeeping (HW::Live's phase 3)
 		struct LivePlan
@@ -816,6 +821,7 @@ namespace
 	pcsx2gs::native::DrawResult Declined(Decline why)
 	{
 		++s.declined[why];
+		++s.declined_by[pcsx2gs::native::ClassOf(s.batch_programs)][why];
 		// nothing to draw is no decline live: the draw's bookkeeping still applies (HW::Live)
 		return why == D_NOTHING ? pcsx2gs::native::DrawResult::Nothing : pcsx2gs::native::DrawResult::Declined;
 	}
@@ -827,6 +833,7 @@ void pcsx2gs::native::BatchBegin()
 	s.rec_starts.clear();
 	s.kick_valid = false;
 	s.has_prim = true;
+	s.batch_programs = 0;
 	s.open = true;
 	s.hooks = 0;
 	s.pending = false;
@@ -875,6 +882,12 @@ void pcsx2gs::native::RecordEnd()
 	s.rec.insert(s.rec.end(), s.cur.begin(), s.cur.end());
 	s.kick_valid = false;
 	s.has_prim = s.has_prim && s.cur_prim;
+	s.batch_programs |= 1u << (s.program & 31u);
+}
+
+u8 pcsx2gs::native::BatchClass()
+{
+	return s.open ? ClassOf(s.batch_programs) : K_MIXED;
 }
 
 bool pcsx2gs::native::QueueOn()
@@ -943,6 +956,8 @@ u8 pcsx2gs::native::KickRecord(const QueueAt& at, QueueKicked& out)
 	s.kick_valid = false;
 	++s.take_records;
 	s.take_vertices += n;
+	++s.take_records_by[ClassOf(1u << (s.program & 31u))];
+	s.take_vertices_by[ClassOf(1u << (s.program & 31u))] += n;
 	out.buf = s.q_buf.data();
 	out.idx = s.q_idx.data();
 	out.start = start;
@@ -1622,6 +1637,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Submit(const GsDraw& gs)
 	const State::LivePlan& p = s.plan;
 	SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, p.idx, p.pipes, p.npass, p.max_depth, p.depth_scale);
 	++s.live_drawn;
+	++s.live_drawn_by[ClassOf(s.batch_programs)];
 	return DrawResult::Drawn;
 }
 
@@ -2030,6 +2046,7 @@ void pcsx2gs::native::End()
 	if (s.open && !s.rec_starts.empty())
 	{
 		++s.pairs;
+		++s.pairs_by[ClassOf(s.batch_programs)];
 		const size_t n = s.rec_starts.size();
 		++s.batch_sizes[n <= 1 ? 0 : n == 2 ? 1 : n <= 4 ? 2 : n <= 8 ? 3 : n <= 16 ? 4 : n <= 32 ? 5 : 6];
 	}
@@ -2161,6 +2178,28 @@ static std::string ReportVK()
 		any = true;
 	}
 	text += any ? "\n" : " none\n";
+	{
+		// by draw class (the characters build): batches, live draws, the native shader's declines, B's takes
+		using namespace pcsx2gs::native;
+		for (u32 c = 0; c < K_CLASSES; c++)
+		{
+			if (!s.pairs_by[c] && !s.take_records_by[c])
+				continue;
+			std::snprintf(line, sizeof(line), "  %s: batches %llu, drawn live %llu; B took %llu records (vertices %llu); left to the GS:",
+				kClassNames[c], static_cast<unsigned long long>(s.pairs_by[c]), static_cast<unsigned long long>(s.live_drawn_by[c]),
+				static_cast<unsigned long long>(s.take_records_by[c]), static_cast<unsigned long long>(s.take_vertices_by[c]));
+			text += line;
+			bool any_c = false;
+			for (u32 i = 0; i < D_COUNT; i++)
+				if (s.declined_by[c][i])
+				{
+					std::snprintf(line, sizeof(line), "%s %s %llu", any_c ? "," : "", kDeclineNames[i], static_cast<unsigned long long>(s.declined_by[c][i]));
+					text += line;
+					any_c = true;
+				}
+			text += any_c ? "\n" : " none\n";
+		}
+	}
 	if (s.targets_alpha_only)
 	{
 		std::snprintf(line, sizeof(line), "  of the target / texture declines, alpha-only by the blend (0101, draw alpha max 0): %llu\n",

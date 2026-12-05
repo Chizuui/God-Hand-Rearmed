@@ -106,9 +106,12 @@ namespace kamite::render::native_render
         std::FILE *file = std::fopen(g_reportPath.c_str(), "w");
         if (!file)
             return;
-        std::fprintf(file, "sent %llu, cut by the near-geometry filter %llu\n",
-                     static_cast<unsigned long long>(ps2x::vu1hooks::nativeDrawsSent()),
-                     static_cast<unsigned long long>(ps2x::vu1hooks::nativeDrawsCut()));
+        using namespace ps2x::vu1hooks;
+        std::fprintf(file, "sent %llu (scenery %llu, characters %llu), cut by the near-geometry filter %llu (scenery %llu, characters %llu)\n",
+                     static_cast<unsigned long long>(nativeDrawsSent()), static_cast<unsigned long long>(nativeDrawsSentBy(kNativeDrawScenery)),
+                     static_cast<unsigned long long>(nativeDrawsSentBy(kNativeDrawCharacter)),
+                     static_cast<unsigned long long>(nativeDrawsCut()), static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawScenery)),
+                     static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacter)));
         std::string text(size_t(1) << 20, '\0'); // the census can be long
         if (const uint32_t n = gsPcsx2NativeReport(text.data(), static_cast<uint32_t>(text.size())); n != 0u)
         {

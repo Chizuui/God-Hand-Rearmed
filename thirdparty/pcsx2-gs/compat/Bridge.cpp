@@ -19,6 +19,7 @@
 #include "NativeRender.h"                 // rung 5: the native rasterizer (NativeRenderVK.cpp)
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -1172,11 +1173,14 @@ namespace
     {
         uint64_t draws = 0, vertices = 0, unpaired = 0;
         uint64_t foreign = 0; // batches whose GS draw held other packets' triangles too (the GS's)
-        uint64_t byProgram[8] = {};
+        uint64_t byProgram[8] = {}, verticesBy[8] = {};
     } g_nativeStats;
 
-    // Build 1c's census: the GS state each native draw meets (what the native shader has to reproduce), by key.
-    std::map<std::string, uint64_t> g_nativeCensus;
+    // Build 1c's census: the GS state each native draw meets (what the native shader has to reproduce), by program and
+    // key (the characters' census, K's grill Dec 5: in live too while the dev checks are on). A packed key per record
+    // (no text per record); written out by pcsx2gs_native_report.
+    using CensusKey = std::array<uint64_t, 3>;
+    std::map<CensusKey, uint64_t> g_nativeCensus;
 
     void nativeCensus(const Pcsx2GsNativeDraw &draw)
     {
@@ -1186,21 +1190,44 @@ namespace
             prim.U64 = draw.prim;
         // AC = 0: the attributes come from PRMODE (the primitive type from PRIM)
         const bool ac = env.PRMODECONT.AC != 0;
-        const u32 iip = ac ? prim.IIP : env.PRMODE.IIP, tme = ac ? prim.TME : env.PRMODE.TME, fge = ac ? prim.FGE : env.PRMODE.FGE,
+        const u64 iip = ac ? prim.IIP : env.PRMODE.IIP, tme = ac ? prim.TME : env.PRMODE.TME, fge = ac ? prim.FGE : env.PRMODE.FGE,
                   abe = ac ? prim.ABE : env.PRMODE.ABE, aa1 = ac ? prim.AA1 : env.PRMODE.AA1, fst = ac ? prim.FST : env.PRMODE.FST,
                   ctxt = ac ? prim.CTXT : env.PRMODE.CTXT;
         const GSDrawingContext &c = env.CTXT[ctxt];
-        char key[320];
+        CensusKey k;
+        k[0] = (draw.program & 0xFFu) | static_cast<u64>(prim.PRIM) << 8 | iip << 11 | tme << 12 | fge << 13 | abe << 14 | aa1 << 15 |
+               fst << 16 | ctxt << 17 | static_cast<u64>(c.ALPHA.A | c.ALPHA.B << 2 | c.ALPHA.C << 4 | c.ALPHA.D << 6) << 24 |
+               static_cast<u64>(c.ALPHA.FIX) << 32 | static_cast<u64>(c.FBA.FBA) << 40 | static_cast<u64>(env.PABE.PABE) << 41 |
+               static_cast<u64>(env.DTHE.DTHE) << 42 | static_cast<u64>(env.COLCLAMP.CLAMP) << 43 | static_cast<u64>(c.ZBUF.PSM) << 48 |
+               static_cast<u64>(c.ZBUF.ZMSK) << 56;
+        k[1] = static_cast<u64>(c.TEX0.PSM) | static_cast<u64>(c.TEX0.TCC) << 8 | static_cast<u64>(c.TEX0.TFX) << 9 |
+               static_cast<u64>(c.TEX0.CPSM) << 12 | static_cast<u64>(c.TEX0.CSM) << 16 | static_cast<u64>(c.TEX1.LCM) << 20 |
+               static_cast<u64>(c.TEX1.MXL) << 21 | static_cast<u64>(c.TEX1.MMAG) << 24 | static_cast<u64>(c.TEX1.MMIN) << 25 |
+               static_cast<u64>(c.CLAMP.WMS) << 28 | static_cast<u64>(c.CLAMP.WMT) << 30 | static_cast<u64>(c.FRAME.PSM) << 32;
+        k[2] = (c.TEST.U64 & 0x7FFFFull) | static_cast<u64>(c.FRAME.FBMSK) << 32;
+        ++g_nativeCensus[k];
+    }
+
+    const char *nativeProgramName(uint32_t program)
+    {
+        return program == 1u ? "scenery" : program == 2u ? "characters" : "other";
+    }
+
+    std::string nativeCensusText(const CensusKey &k)
+    {
+        const auto f = [&](int w, int at, int bits) { return static_cast<unsigned>((k[w] >> at) & ((1ull << bits) - 1u)); };
+        char key[400];
         std::snprintf(key, sizeof(key),
-                      "prim %u iip %u tme %u fge %u abe %u aa1 %u fst %u ctxt %u | tex psm %02x tcc %u tfx %u cpsm %u csm %u | "
-                      "tex1 lcm %u mxl %u mmag %u mmin %u | clamp %u %u | alpha %u%u%u%u | test ate %u atst %u afail %u date %u "
-                      "zte %u ztst %u | fba %u pabe %u dthe %u colclamp %u | frame psm %02x fbmsk %s | zbuf psm %02x zmsk %u",
-                      prim.PRIM, iip, tme, fge, abe, aa1, fst, ctxt, c.TEX0.PSM, c.TEX0.TCC, c.TEX0.TFX, c.TEX0.CPSM, c.TEX0.CSM,
-                      c.TEX1.LCM, c.TEX1.MXL, c.TEX1.MMAG, c.TEX1.MMIN, c.CLAMP.WMS, c.CLAMP.WMT, c.ALPHA.A, c.ALPHA.B,
-                      c.ALPHA.C, c.ALPHA.D, c.TEST.ATE, c.TEST.ATST, c.TEST.AFAIL, c.TEST.DATE, c.TEST.ZTE, c.TEST.ZTST,
-                      c.FBA.FBA, env.PABE.PABE, env.DTHE.DTHE, env.COLCLAMP.CLAMP, c.FRAME.PSM, c.FRAME.FBMSK ? "set" : "0",
-                      c.ZBUF.PSM, c.ZBUF.ZMSK);
-        ++g_nativeCensus[key];
+                      "%s | prim %u iip %u tme %u fge %u abe %u aa1 %u fst %u ctxt %u | tex psm %02x tcc %u tfx %u cpsm %u csm %u | "
+                      "tex1 lcm %u mxl %u mmag %u mmin %u | clamp %u %u | alpha %u%u%u%u fix %02x | test ate %u atst %u aref %02x "
+                      "afail %u date %u datm %u zte %u ztst %u | fba %u pabe %u dthe %u colclamp %u | frame psm %02x fbmsk %08x | "
+                      "zbuf psm %02x zmsk %u",
+                      nativeProgramName(f(0, 0, 8)), f(0, 8, 3), f(0, 11, 1), f(0, 12, 1), f(0, 13, 1), f(0, 14, 1), f(0, 15, 1),
+                      f(0, 16, 1), f(0, 17, 1), f(1, 0, 6), f(1, 8, 1), f(1, 9, 2), f(1, 12, 4), f(1, 16, 1), f(1, 20, 1), f(1, 21, 3),
+                      f(1, 24, 1), f(1, 25, 3), f(1, 28, 2), f(1, 30, 2), f(0, 24, 2), f(0, 26, 2), f(0, 28, 2), f(0, 30, 2), f(0, 32, 8),
+                      f(2, 0, 1), f(2, 1, 3), f(2, 4, 8), f(2, 12, 2), f(2, 14, 1), f(2, 15, 1), f(2, 16, 1), f(2, 17, 2), f(0, 40, 1),
+                      f(0, 41, 1), f(0, 42, 1), f(0, 43, 1), f(1, 32, 6), f(2, 32, 32), f(0, 48, 6), f(0, 56, 1));
+        return key;
     }
 
     // Census 2 (K, Dec 3): what GSRendererHW decided for the draws of each pair's packet (KamiteNativeDecision), by key;
@@ -1454,11 +1481,13 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     ++g_nativeStats.draws;
     g_nativeStats.vertices += draw->count;
     ++g_nativeStats.byProgram[draw->program & 7u];
+    g_nativeStats.verticesBy[draw->program & 7u] += draw->count;
     if (!pcsx2gs::g_nativeBatchOpen)
         nativeBatchOpen();
+    if (pcsx2gs::g_nativeShadowPair || pcsx2gs::g_nativeChecks.load(std::memory_order_relaxed))
+        nativeCensus(*draw);
     if (pcsx2gs::g_nativeShadowPair)
     {
-        nativeCensus(*draw);
         // the batch's vertices for the overlap test, each record's strip restarting (its first two make no triangle)
         const size_t at = g_nativeXY.size();
         g_nativeXYRecord = at;
@@ -1502,9 +1531,12 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
 {
     std::string text;
     char line[512];
-    std::snprintf(line, sizeof(line), "native draws %llu (vertices %llu; scenery %llu), unpaired %llu\n",
+    std::snprintf(line, sizeof(line),
+                  "native draws %llu (vertices %llu; scenery %llu (vertices %llu), characters %llu (vertices %llu)), unpaired %llu\n",
                   static_cast<unsigned long long>(g_nativeStats.draws), static_cast<unsigned long long>(g_nativeStats.vertices),
-                  static_cast<unsigned long long>(g_nativeStats.byProgram[1]), static_cast<unsigned long long>(g_nativeStats.unpaired));
+                  static_cast<unsigned long long>(g_nativeStats.byProgram[1]), static_cast<unsigned long long>(g_nativeStats.verticesBy[1]),
+                  static_cast<unsigned long long>(g_nativeStats.byProgram[2]), static_cast<unsigned long long>(g_nativeStats.verticesBy[2]),
+                  static_cast<unsigned long long>(g_nativeStats.unpaired));
     text += line;
     // batching's check (K, Dec 4): the GS's draws (FlushPrim with triangles) since the start, any mode; live draws as
     // many as =0 but where a native run meets a GS-drawn packet
@@ -1537,18 +1569,26 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
                       static_cast<unsigned long long>(g_nativeStats.vertices > taken ? g_nativeStats.vertices - taken : 0u));
         text += line;
     }
-    // the census, most frequent first
-    std::vector<std::pair<uint64_t, const std::string *>> keys;
-    for (const auto &[key, n] : g_nativeCensus)
-        keys.emplace_back(n, &key);
-    std::sort(keys.begin(), keys.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
-    std::snprintf(line, sizeof(line), "GS states met (%zu):\n", keys.size());
-    text += line;
-    for (const auto &[n, key] : keys)
+    // the census, by program, most frequent first (shadow; live with the dev checks on)
     {
-        std::snprintf(line, sizeof(line), "  %10llu  %s\n", static_cast<unsigned long long>(n), key->c_str());
+        std::vector<std::pair<uint64_t, const CensusKey *>> census;
+        for (const auto &[key, n] : g_nativeCensus)
+            census.emplace_back(n, &key);
+        std::sort(census.begin(), census.end(), [](const auto &a, const auto &b) {
+            const uint64_t pa = (*a.second)[0] & 0xFFu, pb = (*b.second)[0] & 0xFFu;
+            return pa != pb ? pa < pb : a.first > b.first;
+        });
+        std::snprintf(line, sizeof(line), "GS states met (%zu):\n", census.size());
         text += line;
+        for (const auto &[n, key] : census)
+        {
+            std::snprintf(line, sizeof(line), "  %10llu  ", static_cast<unsigned long long>(n));
+            text += line;
+            text += nativeCensusText(*key);
+            text += '\n';
+        }
     }
+    std::vector<std::pair<uint64_t, const std::string *>> keys;
     // census 2: the renderer's decisions, most frequent first
     std::snprintf(line, sizeof(line), "GS draws per native draw's packet: 0 %llu, 1 %llu, 2+ %llu\n",
                   static_cast<unsigned long long>(g_nativeDrawsPerPair[0]), static_cast<unsigned long long>(g_nativeDrawsPerPair[1]),

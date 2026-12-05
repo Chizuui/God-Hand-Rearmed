@@ -2195,6 +2195,8 @@ namespace ps2x::vu1hooks
     void setNativeDrawTransport(bool on) { g_nativeDrawTransport.store(on, std::memory_order_relaxed); }
     uint64_t nativeDrawsSent() { return g_nativeDrawsSent.load(std::memory_order_relaxed); }
     uint64_t nativeDrawsCut() { return g_nativeDrawsCut.load(std::memory_order_relaxed); }
+    uint64_t nativeDrawsSentBy(uint32_t program) { return g_nativeDrawsSentBy[program & 3u].load(std::memory_order_relaxed); }
+    uint64_t nativeDrawsCutBy(uint32_t program) { return g_nativeDrawsCutBy[program & 3u].load(std::memory_order_relaxed); }
 
     void setUploadHook(UploadHook hook) { g_uploadHook.store(hook, std::memory_order_release); }
 
