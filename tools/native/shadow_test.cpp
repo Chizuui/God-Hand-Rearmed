@@ -8499,6 +8499,7 @@ namespace
                     ++lockstepped;
             }
         }
+        resetRam(); // the last call's dead stacks differ between A and B (not compared above): the next check starts clean
         std::printf("%-26s guest calls: %d ran straight, %d parked, %d with a callee stopped, %d declined, %d lockstep matched "
                     "(%d parks inside a recompiled callee: not resumable here)\n",
                     fn.name, ran, parked, stopped, declined, lockstepped, inCallee);
@@ -8829,6 +8830,22 @@ namespace
             if (!sameOutcome(alone, shadowed))
             {
                 fail("the shadow harness changed the call's outcome");
+                if (std::getenv("KM_INVIS_DIFF"))
+                {
+                    const bool ctxSame = std::memcmp(&alone.ctx, &shadowed.ctx, sizeof(R5900Context)) == 0;
+                    std::printf("    %s call %d (nested %d): ctx %s, cycles %llu / %llu, checkpoints %d / %d, ram %s, dueAt %d\n",
+                                fn.name, i, g_nested ? 1 : 0, ctxSame ? "same" : "differs",
+                                static_cast<unsigned long long>(alone.charged), static_cast<unsigned long long>(shadowed.charged),
+                                alone.checkpointCalls, shadowed.checkpointCalls, ramEqual(g_ramA, g_ramB) ? "same" : "differs",
+                                call.dueAt);
+                    const auto *x = reinterpret_cast<const uint8_t *>(&alone.ctx), *y = reinterpret_cast<const uint8_t *>(&shadowed.ctx);
+                    for (size_t k = 0; k < sizeof(R5900Context); ++k)
+                        if (x[k] != y[k])
+                        {
+                            std::printf("    ctx +0x%zX alone %02X shadowed %02X\n", k, x[k], y[k]);
+                            break;
+                        }
+                }
                 copyRam(g_ramB, g_ramA);
             }
         }
