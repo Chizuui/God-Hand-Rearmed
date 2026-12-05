@@ -63,13 +63,14 @@ namespace kamite::game::objects
             const char *rtti;
             const char *mode1;
             uint32_t mode1Address;
+            bool checked = false; // calls at both rates, 0 mismatches over all cases (on by default)
         };
         // The classes whose mode 1 is hitRecoil as it stands (cOl18's waits for batch 2's guest calls).
         constexpr Class kClasses[] = {
             {"cOl0e", "func_00173E60", 0x173E60u}, {"cOl10", "func_00174C28", 0x174C28u},
             {"cOl19", "func_0017A180", 0x17A180u}, {"cOl1d", "func_0017CA90", 0x17CA90u},
             {"cOl2d", "func_00181C98", 0x181C98u}, {"cOm00", "func_00186E08", 0x186E08u},
-            {"cOm08", "func_0018B718", 0x18B718u}, {"cOm09", "func_0018C520", 0x18C520u},
+            {"cOm08", "func_0018B718", 0x18B718u}, {"cOm09", "func_0018C520", 0x18C520u, true},
             {"cOm0a", "func_0018D310", 0x18D310u}, {"cOm0b", "func_0018E0C8", 0x18E0C8u},
             {"cOm24", "func_00199440", 0x199440u}, {"cOm31", "func_0019C9F8", 0x19C9F8u},
             {"cOm3e", "func_0019F528", 0x19F528u},
@@ -77,7 +78,8 @@ namespace kamite::game::objects
     }
 
     // Native 60 FPS family "om_modes" (KAMITE_NATIVE_OM_MODES; KAMITE_NATIVE_OFF=om_modes: the recompiled functions with
-    // their patches). Shadowed until K's batch checks them (not on by default).
+    // their patches). Each is shadowed until cases call it at both rates with 0 mismatches; then checked (on by default).
+    // cOm09 (taru): K's BREAKABLES_NATIVE60FPS case, Dec 5 (15 / 15 at 30, 30 / 30 at 60).
     void registerNatives()
     {
         for (const Class &c : kClasses)
@@ -85,7 +87,7 @@ namespace kamite::game::objects
             // The class dispatchers (func_00173CB0 and its 13 twins) call the mode through the class's mode table and
             // write a0 / a1 before their next call: void, compared by what lasts. One possible checkpoint (the
             // back-edge at the end): charged at the end.
-            NativeFunction fn{c.mode1, c.mode1Address, "om_modes", false, &hitRecoil<RealEnv>, &hitRecoil<ShadowEnv>,
+            NativeFunction fn{c.mode1, c.mode1Address, "om_modes", c.checked, &hitRecoil<RealEnv>, &hitRecoil<ShadowEnv>,
                               nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u;
