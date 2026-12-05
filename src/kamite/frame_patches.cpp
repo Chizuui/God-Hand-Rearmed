@@ -33,6 +33,7 @@
 // next frame (0x30ADD8..0x30ADF0), where the pnach's stick hook ran; the per-vblank writes run there too, once per
 // game frame.
 #include "kamite/frame_patches.h"
+#include "kamite/game/frame_rate.h"
 #include "kamite/cloth_pace.h"
 
 #include <cmath>
@@ -340,6 +341,7 @@ namespace kamite
             if (on == g_fps60)
                 return;
             g_fps60 = on;
+            game::rate::setFps60(on);
             ps2xSetPatchFlag("fps60", on);
             ps2x::asyncvif::setVu1TimingScale(on ? 0.5 : 1.0);
             applyRoulettePeriod();
@@ -521,11 +523,9 @@ namespace kamite
         // case, Oct 31: both goons reacted to Gene 2-4 vblanks early and the fight parted from there). Replaces the
         // counter load: every other frame a value no slot test of this enemy matches, otherwise the 30 FPS frame count,
         // kept across rate changes and in save states ("kamite.frame30") so a state thinks on the same frames at both.
-        uint32_t g_frame30Base = 0, g_counterBase = 0, g_frame30Saved = 0, g_frame30Half = 0;
-        bool g_frame30Loaded = false;
-        uint8_t *g_rdram = nullptr;
-        bool thinkSkipped(uint8_t *rdram) { return ((gameFrames(rdram) - g_counterBase) & 1u) != 0u; }
-        uint32_t frame30(uint8_t *rdram) { return g_frame30Base + ((gameFrames(rdram) - g_counterBase) >> 1); }
+        // The grid itself lives in the frame-rate module (kamite/game/frame_rate.h, Dec 5).
+        bool thinkSkipped(uint8_t *rdram) { return game::rate::oddHalf(rdram); }
+        uint32_t frame30(uint8_t *rdram) { return game::rate::frame30(rdram); }
         template <int Dst, int Slot>
         void thinkFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
@@ -1009,7 +1009,7 @@ namespace kamite
             if (g_seqTick.empty())
                 return;
             const uint32_t next = gameFrames(rdram) + 1u;
-            const bool second = ((next - g_counterBase) & 1u) != 0u;
+            const bool second = ((next - game::rate::counterBase()) & 1u) != 0u;
             for (auto it = g_seqTick.begin(); it != g_seqTick.end();)
             {
                 const uint32_t obj = it->first;
@@ -1750,51 +1750,13 @@ namespace kamite
             }
         }
 
-        void installFrame30State()
-        {
-            ps2x::savestate::registerExtension(
-                "kamite.frame30",
-                [](ps2x::state::Writer &out) {
-                    // version 2 adds the half: 1 when the saved frame was the first half of its 30 FPS frame (the next
-                    // update is that frame's second half), so a load resumes on the same grid as the run that saved it
-                    // (the test cases' live runs never reload their state: without it about half of all 60 FPS
-                    // recordings replayed every hold and staggered think a vblank off the live run's grid).
-                    uint32_t version = 2u, frame = g_rdram ? (g_fps60 ? frame30(g_rdram) : gameFrames(g_rdram)) : 0u;
-                    uint32_t half = g_rdram && g_fps60 ? (((gameFrames(g_rdram) - g_counterBase) & 1u) == 0u ? 1u : 0u) : 0u;
-                    ps2x::state::fields(out, version, frame, half);
-                },
-                [](ps2x::state::Reader &in) {
-                    uint32_t version = 0u;
-                    ps2x::state::fields(in, version, g_frame30Saved);
-                    g_frame30Half = 0u;
-                    if (version >= 2u)
-                        ps2x::state::fields(in, g_frame30Half);
-                    g_frame30Loaded = true;
-                });
-        }
-        // After a load (before the game runs): the 30 FPS frame count from the state (a state without it: its counter).
-        // At 60 it is the base; at 30 a state saved at 60 gets it as the game's counter.
-        void frame30AfterLoad(uint8_t *rdram)
-        {
-            const uint32_t counter = gameFrames(rdram);
-            const uint32_t frame = g_frame30Loaded ? g_frame30Saved : counter;
-            // The game counts the frame up before its update: the first update after the load sees counter + 1. A state
-            // saved on a first half resumes on that 30 FPS frame's second half (same 30 FPS frame, base one earlier).
-            const uint32_t half = g_frame30Loaded ? g_frame30Half : 0u;
-            if (g_fps60)
-                g_frame30Base = half ? frame : frame + 1u, g_counterBase = counter + 1u - half;
-            else if (g_frame30Loaded && ram8(rdram, kFrameDivider) == 1u)
-                std::memcpy(&ram8(rdram, game::GameWork::address(game::GameWork::kFrameCount)), &frame, sizeof(frame));
-            g_frame30Loaded = false;
-        }
-
         void rateChange(uint8_t *rdram, uint32_t was, uint32_t now)
         {
             if (was == now || (was != 1u && was != 2u))
                 return;
             ram8(rdram, kFrameDivider) = static_cast<uint8_t>(now);
             if (now == 1u)
-                g_frame30Base = gameFrames(rdram) + 1u, g_counterBase = gameFrames(rdram) + 1u;
+                game::rate::restartGrid(rdram);
             const uint32_t at = 0x5864F0u + 0x548u; // cEmManage D_005864F0
             float rate = 0.0f;
             std::memcpy(&rate, &ram8(rdram, at), sizeof(rate));
@@ -2827,6 +2789,7 @@ namespace kamite
     {
         counterfinder::install(runtime);
         g_fps60 = envOn("KAMITE_FPS60");
+        game::rate::setFps60(g_fps60);
         g_fps60User = g_fps60;
         g_fps60Shown.store(g_fps60);
         // 60 FPS: the emulated VU1 gets half the time per program (ps2_async_vif.h setVu1TimingScale), so a view the
@@ -3169,10 +3132,9 @@ namespace kamite
             g_origMotionPose = nullptr;
             KM_WARN(Game, "fps60: func_00158328 (motion pose) is not hookable");
         }
-        g_rdram = runtime.memory().getRDRAM();
-        installFrame30State();
+        game::rate::installSaveState(runtime.memory().getRDRAM());
         ps2x::savestate::onLoaded([rdram = runtime.memory().getRDRAM()] {
-            frame30AfterLoad(rdram);
+            game::rate::afterLoad(rdram);
             rateChange(rdram, ram8(rdram, kFrameDivider), g_fps60 ? 1u : 2u);
         });
         ps2xSetPatchFlag("frame_hook", true); // always: it also counts game frames for the F3 overlay

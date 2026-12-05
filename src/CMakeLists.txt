@@ -41,6 +41,7 @@ set(KAMITE_HOST_SOURCES
     kamite/call_trace.cpp
     kamite/movie_watchdog.cpp
     kamite/frame_patches.cpp
+    kamite/game/frame_rate.cpp
     kamite/frame_wait.cpp
     kamite/game_options.cpp
     kamite/character_mods.cpp
