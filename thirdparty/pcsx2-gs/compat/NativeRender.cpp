@@ -38,6 +38,7 @@ namespace pcsx2gs
 	extern std::atomic<bool> g_nativeChecks; // compat/Bridge.cpp native_checks=1: live's per-draw dev checks (dev replays)
 	extern bool g_nativeTakeCheck;           // compat/Bridge.cpp: B's check is armed for the handler's end (TakeCheck)
 	extern std::atomic<bool> g_nativeVertexCheck; // compat/Bridge.cpp native_vertex_check=1: B's check (dev replays)
+	extern std::atomic<bool> g_nativeNoRt;        // compat/Bridge.cpp native_no_rt=0: draws with no colour target to the GS
 }
 
 namespace
@@ -1142,6 +1143,7 @@ namespace
 		virtual bool Combine(Capture& n, TargetView& rt, TargetView& ds) = 0; // CombineAlignedInsideTargets x2 (n.*_mid_pre)
 		virtual GSTexture* Resized(bool depth, const TargetView& v) = 0;     // the texture after ResizeTexture
 		virtual void SourceDraw(SourceView& srd) = 0;                        // the source as the target lookups left it
+		virtual bool Live() const { return false; }                          // live: the native draw replaces the GS's
 
 	protected:
 		~Oracle() = default;
@@ -1284,7 +1286,11 @@ namespace
 			return X_STATE;
 		if (!process_texture)
 			return X_NO_TEXTURE_USED;
-		if (no_rt || no_ds)
+		// no colour target (a frame fully masked, or a draw that leaves the colour as it is: IsRTWritten): the GS's Draw
+		// goes on with the depth target alone; mirrored live (the characters' depth-only pass, rung5-map.md "Characters
+		// C2"; KAMITE_NATIVE_NO_RT=0: to the GS); the shadow's capture has no colour sites for it
+		const bool no_rt_native = o.Live() && pcsx2gs::g_nativeNoRt.load(std::memory_order_relaxed);
+		if (no_ds || (no_rt && !no_rt_native))
 			return X_NO_TARGETS;
 
 		// the texture: the source lookup's inputs
@@ -1378,7 +1384,7 @@ namespace
 		n.zm2 = zm;
 		n.no_rt2 = no_rt;
 		n.no_ds2 = no_ds;
-		if (no_rt || no_ds)
+		if (no_ds || (no_rt && !no_rt_native))
 			return X_NO_TARGETS;
 
 		// ---- the target size and scale ----
@@ -1496,52 +1502,68 @@ namespace
 		if (((zm && cc.TEST.ZTST > ZTST_ALWAYS) || (t.m_eq.z && cc.TEST.ZTST == ZTST_GEQUAL)) && GSLocalMemory::m_psm[cc.ZBUF.PSM].trbpp == 32)
 			return X_DS_ALPHA;
 
-		// ---- the colour target ----
+		// ---- the colour target (none: the GS's Draw skips this whole block, `if (!no_rt)`) ----
 		GIFRegTEX0 FRAME_TEX0;
 		FRAME_TEX0.U64 = 0;
 		FRAME_TEX0.TBP0 = cc.FRAME.Block();
 		FRAME_TEX0.TBW = cc.FRAME.FBW;
 		FRAME_TEX0.PSM = cc.FRAME.PSM;
-		if (!possible_shuffle && !c.split_texture_shuffle)
-			m_r = m_r.rintersect(t_size_rect);
-		const GSVector4i lookup_rect = unclamped_draw_rect;
-		const bool preserve_downscale_draw = GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && std::abs(scale_draw) == 1 && !scaled_copy;
-		n.site = S_RT_IN;
-		n.rt_TEX0 = FRAME_TEX0;
-		n.rt_size = t_size;
-		n.rt_scale = ((src.scale != 1) && (GSConfig.UserHacks_NativeScaling == GSNativeScaling::Normal || GSConfig.UserHacks_NativeScaling == GSNativeScaling::NormalUpscaled) && !possible_shuffle) ?
-						 r.upscale :
-						 target_scale;
-		n.rt_fm = fm;
-		n.rt_force_preload = force_preload;
-		n.rt_preserve_rgb = preserve_rt_rgb;
-		n.rt_preserve_alpha = preserve_rt_alpha;
-		n.rt_rect = lookup_rect;
-		n.rt_possible_shuffle = possible_shuffle;
-		n.rt_clear = false;
-		n.rt_preserve_scale = GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && preserve_downscale_draw;
-		n.rt_src = src.id;
-		n.rt_ds = ds.id;
-		n.rt_offset = static_cast<int>(cc.ZBUF.Block() - ds.TEX0.TBP0);
 		TargetView rt;
-		if (!o.Colour(n, rt, ds)) // ds: the depth target as the colour lookup left it (it is given the depth target)
-			return X_GS_ELSEWHERE;
-		if (!rt.id)
-			return X_RT_CREATE;
-		n.site = S_RT_OUT;
-		if (rt.TEX0.TBP0 != cc.FRAME.Block())
-			return X_OFFSET;
-		if ((cc.ZBUF.Block() - ds.TEX0.TBP0) != (cc.FRAME.Block() - rt.TEX0.TBP0) || (c.tempz && c.tempz_zbp == ds.TEX0.TBP0))
-			return X_TEMPZ;
-		target_scale = rt.scale;
-		if (ds.scale != target_scale)
-			return X_DS_SCALE;
-		preserve_rt_alpha |= (GSLocalMemory::m_psm[cc.FRAME.PSM].trbpp == 24 && (rt.valid_alpha_low || rt.valid_alpha_high));
-		const bool preserve_rt_color = preserve_rt_rgb || preserve_rt_alpha;
-		n.site = S_POST;
-		n.r_clamped = m_r;
-		n.scale_after = target_scale;
-		n.preserve_alpha_final = preserve_rt_alpha;
+		bool preserve_rt_color = false;
+		if (no_rt)
+		{
+			// the depth target at an offset (Draw's `no_rt && ds->m_TEX0.TBP0 != ZBUF.Block()`): not mirrored
+			if (ds.TEX0.TBP0 != cc.ZBUF.Block())
+				return X_OFFSET;
+			if (ds.scale != target_scale) // Draw asserts they are equal
+				return X_DS_SCALE;
+			n.site = S_POST;
+			n.r_clamped = m_r; // not clamped to the target size (that is in the colour block)
+			n.scale_after = target_scale;
+			n.preserve_alpha_final = false;
+		}
+		else
+		{
+			if (!possible_shuffle && !c.split_texture_shuffle)
+				m_r = m_r.rintersect(t_size_rect);
+			const GSVector4i lookup_rect = unclamped_draw_rect;
+			const bool preserve_downscale_draw = GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && std::abs(scale_draw) == 1 && !scaled_copy;
+			n.site = S_RT_IN;
+			n.rt_TEX0 = FRAME_TEX0;
+			n.rt_size = t_size;
+			n.rt_scale = ((src.scale != 1) && (GSConfig.UserHacks_NativeScaling == GSNativeScaling::Normal || GSConfig.UserHacks_NativeScaling == GSNativeScaling::NormalUpscaled) && !possible_shuffle) ?
+							 r.upscale :
+							 target_scale;
+			n.rt_fm = fm;
+			n.rt_force_preload = force_preload;
+			n.rt_preserve_rgb = preserve_rt_rgb;
+			n.rt_preserve_alpha = preserve_rt_alpha;
+			n.rt_rect = lookup_rect;
+			n.rt_possible_shuffle = possible_shuffle;
+			n.rt_clear = false;
+			n.rt_preserve_scale = GSConfig.UserHacks_NativeScaling != GSNativeScaling::Off && preserve_downscale_draw;
+			n.rt_src = src.id;
+			n.rt_ds = ds.id;
+			n.rt_offset = static_cast<int>(cc.ZBUF.Block() - ds.TEX0.TBP0);
+			if (!o.Colour(n, rt, ds)) // ds: the depth target as the colour lookup left it (it is given the depth target)
+				return X_GS_ELSEWHERE;
+			if (!rt.id)
+				return X_RT_CREATE;
+			n.site = S_RT_OUT;
+			if (rt.TEX0.TBP0 != cc.FRAME.Block())
+				return X_OFFSET;
+			if ((cc.ZBUF.Block() - ds.TEX0.TBP0) != (cc.FRAME.Block() - rt.TEX0.TBP0) || (c.tempz && c.tempz_zbp == ds.TEX0.TBP0))
+				return X_TEMPZ;
+			target_scale = rt.scale;
+			if (ds.scale != target_scale)
+				return X_DS_SCALE;
+			preserve_rt_alpha |= (GSLocalMemory::m_psm[cc.FRAME.PSM].trbpp == 24 && (rt.valid_alpha_low || rt.valid_alpha_high));
+			preserve_rt_color = preserve_rt_rgb || preserve_rt_alpha;
+			n.site = S_POST;
+			n.r_clamped = m_r;
+			n.scale_after = target_scale;
+			n.preserve_alpha_final = preserve_rt_alpha;
+		}
 
 		// ---- after the lookups (DetectTextureShuffleSecondPass: a 32-bit frame is none) ----
 		{
@@ -1552,15 +1574,16 @@ namespace
 			if (cc.CLAMP.WMT == CLAMP_REPEAT && (tmm.uses_boundary & TexMinMaxResult::USES_BOUNDARY_V) && unscaled_size.y != th)
 				return X_CLAMP_FIX;
 		}
-		rt.b32 = GSLocalMemory::m_psm[cc.FRAME.PSM].bpp != 16;
+		if (!no_rt)
+			rt.b32 = GSLocalMemory::m_psm[cc.FRAME.PSM].bpp != 16;
 		ds.b32 = GSLocalMemory::m_psm[cc.ZBUF.PSM].bpp != 16;
 		const GSLocalMemory::psm_t& frame_psm = GSLocalMemory::m_psm[cc.FRAME.PSM];
 		{
 			const u32 frame_mask = (cc.FRAME.FBMSK & frame_psm.fmsk);
-			const bool valid_width_change = rt.TEX0.TBW != FRAME_TEX0.TBW && (frame_mask != (frame_psm.fmsk & 0x00FFFFFF) || rt.valid_rgb == false);
+			const bool valid_width_change = !no_rt && rt.TEX0.TBW != FRAME_TEX0.TBW && (frame_mask != (frame_psm.fmsk & 0x00FFFFFF) || rt.valid_rgb == false);
 			if (valid_width_change)
 				return X_WIDTH;
-			if (FRAME_TEX0.TBW != 1 || (m_r.width() > frame_psm.pgs.x || m_r.height() > frame_psm.pgs.y) || (scale_draw == 1 && !scaled_copy))
+			if (!no_rt && (FRAME_TEX0.TBW != 1 || (m_r.width() > frame_psm.pgs.x || m_r.height() > frame_psm.pgs.y) || (scale_draw == 1 && !scaled_copy)))
 			{
 				FRAME_TEX0.TBP0 = rt.TEX0.TBP0;
 				if (GSConfig.UserHacks_TargetPageRearranging && FRAME_TEX0.TBW != rt.TEX0.TBW)
@@ -1582,14 +1605,19 @@ namespace
 		if (!o.Combine(n, rt, ds))
 			return X_GS_ELSEWHERE;
 		n.site = S_MID;
-		UpdateValidChannels(rt, rt.TEX0.PSM, fm);
+		if (!no_rt)
+			UpdateValidChannels(rt, rt.TEX0.PSM, fm);
 		UpdateValidChannels(ds, ZBUF_TEX0.PSM, zm);
 		if (cc.TEST.DATE && cc.TEST.DATM)
 			return X_FRAME;
 		const GSVector4i update_rect = m_r;
 		const int size_max = GSConfig.UserHacks_TargetPageRearranging ? 999999 : 2048;
-		const int new_w = std::min(size_max, std::max(t_size.x, std::max(rt.unscaled.x, ds.unscaled.x)));
-		const int new_h = std::min(size_max, std::max(t_size.y, std::max(rt.unscaled.y, ds.unscaled.y)));
+		const int new_w = std::min(size_max, std::max(t_size.x, std::max(no_rt ? 0 : rt.unscaled.x, ds.unscaled.x)));
+		const int new_h = std::min(size_max, std::max(t_size.y, std::max(no_rt ? 0 : rt.unscaled.y, ds.unscaled.y)));
+		n.new_w = new_w;
+		n.new_h = new_h;
+		n.merge_targets = false;
+		if (!no_rt)
 		{
 			const u32 old_end_block = rt.end_block;
 			const bool new_rect = rt.valid.rempty();
@@ -1627,9 +1655,12 @@ namespace
 			if (!new_rect && new_height && old_end_block != ds.end_block)
 				return X_DOUBLE_BUFFER;
 		}
-		if (rt.last_draw >= c.s_n || (!rt.dirty.empty() && !rt.dirty.GetTotalRect(rt.TEX0, rt.unscaled).rintersect(m_r).rempty()))
-			return X_UPDATE;
-		rt.age = 0;
+		if (!no_rt)
+		{
+			if (rt.last_draw >= c.s_n || (!rt.dirty.empty() && !rt.dirty.GetTotalRect(rt.TEX0, rt.unscaled).rintersect(m_r).rempty()))
+				return X_UPDATE;
+			rt.age = 0;
+		}
 		if (ds.last_draw >= c.s_n || (!ds.dirty.empty() && !ds.dirty.GetTotalRect(ds.TEX0, ds.unscaled).rintersect(m_r).rempty()))
 			return X_UPDATE;
 		ds.age = 0;
@@ -1646,18 +1677,18 @@ namespace
 		o.SourceDraw(srd);
 		if (cc.TEST.DATE)
 			return X_FRAME;
-		if (cc.FRAME.FBMSK != 0)
-			return X_FRAME; // EmulateTextureShuffleAndFbmask: colour mask all on, no fbmask emulation only when unmasked
+		if (!no_rt && cc.FRAME.FBMSK != 0)
+			return X_FRAME; // EmulateTextureShuffleAndFbmask (a colour target only): colour mask all on, no fbmask emulation only when unmasked
 		if (srd.texture == rt.texture || srd.texture == ds.texture)
 			return X_HAZARD;
 		const int afail_type = cc.TEST.GetAFAIL(cc.FRAME.PSM);
 		if (cc.TEST.ATE && ((afail_type != AFAIL_FB_ONLY && afail_type != AFAIL_RGB_ONLY) || !d.NeedsBlending() || !d.UsingAs()))
 			d.CorrectATEAlpha(cc.TEST.ATST, static_cast<int>(cc.TEST.AREF));
-		// CalculateAlphaRange (colour mask on, no fbmask: fb_mask 0)
+		// CalculateAlphaRange (colour mask on, no fbmask: fb_mask 0; no colour target: the depth target's part only)
 		int rt_new_alpha_min = rt.alpha_min, rt_new_alpha_max = rt.alpha_max;
 		{
 			const int fba_value = d.denv.CTXT[d.denv.PRIM.CTXT].FBA.FBA * 128;
-			if (GSUtil::GetChannelMask(cc.FRAME.PSM) & 0x8)
+			if (!no_rt && (GSUtil::GetChannelMask(cc.FRAME.PSM) & 0x8))
 			{
 				const int s_alpha_max = d.Alpha().max | fba_value;
 				const int s_alpha_min = d.Alpha().min | fba_value;
@@ -1677,7 +1708,7 @@ namespace
 						rt.alpha_range |= (s_alpha_max & ~fb_mask) != (s_alpha_min & ~fb_mask);
 				}
 			}
-			if (!rt.b32)
+			if (!no_rt && !rt.b32)
 			{
 				rt_new_alpha_max &= 128;
 				rt_new_alpha_min &= 128;
@@ -1692,8 +1723,9 @@ namespace
 				ds.alpha_min &= 128;
 			}
 		}
-		// DetermineAlphaScaling (colour mask wa on, no fbmask)
-		bool can_scale_rt_alpha, new_scale_rt_alpha;
+		// DetermineAlphaScaling (colour mask wa on, no fbmask; no colour target: nothing)
+		bool can_scale_rt_alpha = false, new_scale_rt_alpha = false;
+		if (!no_rt)
 		{
 			const bool needs_ad = ctx.ALPHA.C == 1 && rt.alpha_min != rt.alpha_max && rt.alpha_max > 128;
 			can_scale_rt_alpha = !needs_ad && (GSUtil::GetChannelMask(cc.FRAME.PSM) & 0x8) && rt_new_alpha_max <= 128;
@@ -1822,22 +1854,27 @@ namespace
 			}
 			sampler.lodclamp = !(trilinear_manual || trilinear_auto);
 		}
-		// EmulateBlending leaves the rt alpha scale alone unless it blends by Ad (or outputs Cd on a full cover)
-		if ((!d.IsOpaque() || ctx.ALPHA.IsBlack()))
+		// EmulateBlending leaves the rt alpha scale alone unless it blends by Ad (or outputs Cd on a full cover); no colour
+		// target: no blending at all
+		if (!no_rt)
 		{
-			if (ctx.ALPHA.C == 1)
-				return X_BLEND_AD;
+			if ((!d.IsOpaque() || ctx.ALPHA.IsBlack()))
+			{
+				if (ctx.ALPHA.C == 1)
+					return X_BLEND_AD;
+			}
+			else if (can_scale_rt_alpha && !new_scale_rt_alpha)
+			{
+				new_scale_rt_alpha = false /* full cover */ || rt.last_draw >= c.s_n;
+			}
+			rt.alpha_max = rt_new_alpha_max;
+			rt.alpha_min = rt_new_alpha_min;
+			rt.rt_alpha_scale = new_scale_rt_alpha;
 		}
-		else if (can_scale_rt_alpha && !new_scale_rt_alpha)
-		{
-			new_scale_rt_alpha = false /* full cover */ || rt.last_draw >= c.s_n;
-		}
-		rt.alpha_max = rt_new_alpha_max;
-		rt.alpha_min = rt_new_alpha_min;
-		rt.rt_alpha_scale = new_scale_rt_alpha;
-		// DetermineVSConfig
-		const float rtscale = rt.scale;
-		const GSVector2i rtsize = rt.tex_size;
+		// DetermineVSConfig (the depth target's scale and size when there is no colour target)
+		const TargetView& rt_or_ds = no_rt ? ds : rt;
+		const float rtscale = rt_or_ds.scale;
+		const GSVector2i rtsize = rt_or_ds.tex_size;
 		GSVector2 vertex_scale, vertex_offset;
 		{
 			float sx, sy, ox2, oy2;
@@ -1849,7 +1886,19 @@ namespace
 				sy = 2.0f * rtscale / (rtsize.y << 4);
 				ox2 = -1.0f / rtsize.x;
 				oy2 = -1.0f / rtsize.y;
-				const float mod_xy = rt.modxy;
+				// GSRenderer::GetModXYOffset without a colour target
+				float mod_xy = rt.modxy;
+				if (no_rt)
+				{
+					mod_xy = 0.0f;
+					if (GSConfig.UserHacks_HalfPixelOffset == GSHalfPixelOffset::Normal)
+					{
+						const float up = r.upscale;
+						const int rounded = static_cast<int>(std::round(up));
+						if (rounded > 1)
+							mod_xy = up + (!(rounded & 1) ? 0.2f : !(rounded & 2) ? 0.3f : 0.1f);
+					}
+				}
 				if (mod_xy > 1.0f)
 				{
 					ox2 *= mod_xy;
@@ -1858,7 +1907,7 @@ namespace
 			}
 			else
 			{
-				const int unscaled_x = rt.unscaled.x, unscaled_y = rt.unscaled.y;
+				const int unscaled_x = rt_or_ds.unscaled.x, unscaled_y = rt_or_ds.unscaled.y;
 				sx = 2.0f / (unscaled_x << 4);
 				sy = 2.0f / (unscaled_y << 4);
 				if (GSConfig.UserHacks_HalfPixelOffset == GSHalfPixelOffset::NativeWTexOffset)
@@ -1893,7 +1942,7 @@ namespace
 		n.sw_aniso = sw_aniso;
 		n.automatic_lod = automatic_lod;
 		n.gen_mips = gen_mips;
-		n.rta_correction = new_scale_rt_alpha;
+		n.rta_correction = !no_rt && new_scale_rt_alpha;
 		n.tfx = tfx;
 		n.ltf = ltf;
 		n.wms = wms_out;
@@ -1920,18 +1969,20 @@ namespace
 		// ---- after the draw ----
 		const bool frame_masked = ((cc.FRAME.FBMSK & frame_psm.fmsk) == frame_psm.fmsk) ||
 								  (cc.TEST.ATE && cc.TEST.ATST == ATST_NEVER && !(cc.TEST.AFAIL & AFAIL_FB_ONLY));
-		if ((fm & fm_mask) != fm_mask)
+		if ((fm & fm_mask) != fm_mask && !no_rt)
 			UpdateValidity(rt, real_rect, !frame_masked);
 		const bool was_written = zm != 0xffffffff && cc.DepthWrite();
 		if (was_written && c.tempz)
 			return X_TEMPZ;
-		rt.last_draw = c.s_n;
+		if (!no_rt)
+			rt.last_draw = c.s_n;
 		ds.last_draw = c.s_n;
 		n.site = S_POST_DRAW;
 		n.rt_post = rt;
 		n.ds_post = ds;
 		n.real_rect = real_rect;
-		if ((fm & fm_mask) != fm_mask)
+		n.no_rt_draw = no_rt;
+		if ((fm & fm_mask) != fm_mask && !no_rt)
 		{
 			if (c.tempz)
 				return X_TEMPZ;
@@ -2641,6 +2692,7 @@ namespace
 	struct LiveClass
 	{
 		u64 pairs = 0, drawn = 0, nothing = 0, vk_declined = 0, other = 0; // other: a second Draw, blend 1001
+		u64 drawn_no_rt = 0; // of drawn: no colour target (the depth-only pass)
 		u64 declined[X_COUNT] = {};
 	};
 	LiveClass g_live_by[pcsx2gs::native::K_CLASSES];
@@ -2729,6 +2781,9 @@ namespace
 				nullptr, -1);
 			last = S_DS_OUT;
 			SnapTarget(ds, v);
+			// a draw with no colour target (no Colour call): the temporary Z as the after-draw part reads it
+			c.tempz = g_texture_cache->GetTemporaryZ() != nullptr;
+			c.tempz_zbp = c.tempz ? g_texture_cache->GetTemporaryZInfo().ZBP : 0;
 			return true;
 		}
 		bool Colour(Capture& n, TargetView& vrt, TargetView& vds) override
@@ -2748,7 +2803,8 @@ namespace
 			// what the GS's Draw writes into the targets between the colour lookup and CombineAlignedInsideTargets
 			ApplyView(rt, n.rt_mid_pre);
 			ApplyView(ds, n.ds_mid_pre);
-			g_texture_cache->CombineAlignedInsideTargets(rt, src);
+			if (rt) // no colour target: the GS's Draw combines the depth target alone
+				g_texture_cache->CombineAlignedInsideTargets(rt, src);
 			g_texture_cache->CombineAlignedInsideTargets(ds, src);
 			last = S_MID;
 			SnapTarget(rt, vrt);
@@ -2757,6 +2813,7 @@ namespace
 		}
 		GSTexture* Resized(bool, const TargetView& v) override { return v.texture; } // the real resize comes after
 		void SourceDraw(SourceView& v) override { SnapSource(src, v); }
+		bool Live() const override { return true; }
 	};
 
 	template <class T>
@@ -2941,9 +2998,10 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 
 	// the native shader's own decisions, on the derivation's values: its plan (Precise Depth learns here), nothing drawn
 	GsDraw g;
-	g.rt = o.rt->m_texture;
+	g.rt = o.rt ? o.rt->m_texture : nullptr; // none: the depth-only draw (Draw's no_rt path)
 	g.ds = o.ds->m_texture;
 	g.tex = o.src->m_texture;
+	g.no_rt = n.no_rt_draw;
 	g.sampler.key = n.sampler;
 	g.sw_aniso = n.sw_aniso;
 	g.automatic_lod = n.automatic_lod;
@@ -2969,7 +3027,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	g.xyof = r.m_xyof;
 	g.nativeres = r.m_nativeres;
 	g.max_vertex_count = r.m_max_vertex_count;
-	g.rt_size = n.rt_conf.tex_size;
+	g.rt_size = n.no_rt_draw ? n.ds_conf.tex_size : n.rt_conf.tex_size;
 	g.ds_size = n.ds_conf.tex_size;
 	g.live = true;
 	const DrawResult plan = pcsx2gs::native::Draw(g);
@@ -2981,9 +3039,10 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	}
 
 	// ---- phase 3: the draw's bookkeeping, then the draw (nothing declines from here on) ----
-	GSTextureCache::Target* const rt = o.rt;
+	GSTextureCache::Target* const rt = o.rt; // null: no colour target
 	GSTextureCache::Target* const ds = o.ds;
-	rt->ResizeTexture(n.new_w, n.new_h);
+	if (rt)
+		rt->ResizeTexture(n.new_w, n.new_h);
 	ds->ResizeTexture(n.new_w, n.new_h);
 	if (n.gen_mips && o.src->m_texture)
 		o.src->m_texture->GenerateMipmapsIfNeeded();
@@ -2992,13 +3051,14 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	if (plan == DrawResult::Planned)
 	{
 		// the plan into the targets as the bookkeeping left them (Nothing: Precise Depth learned at the plan)
-		g.rt = rt->m_texture;
+		g.rt = rt ? rt->m_texture : nullptr;
 		g.ds = ds->m_texture;
 		g.tex = o.src->m_texture;
 		if (pcsx2gs::native::Submit(g) != DrawResult::Drawn)
 			LiveNote("the native draw's plan was not there to submit (pair " + std::to_string(g_pair) + ")");
 		++g_live.drawn;
 		++L.drawn;
+		L.drawn_no_rt += n.no_rt_draw;
 	}
 	else
 	{
@@ -3007,7 +3067,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	}
 	// after the draw (GSRendererHW::Draw's end): the CLUT, the invalidations
 	const Cached& cc = d.cc;
-	if (n.inval_fb)
+	if (n.inval_fb && rt)
 	{
 		if (r.m_mem.m_clut.GetGPUTexture() && r.m_mem.m_clut.GetGPUTexture() == rt->m_texture)
 			r.m_mem.m_clut.SetGPUTextureDirty(rt->m_last_draw, rt->m_texture);
@@ -3050,12 +3110,16 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	if (pcsx2gs::g_nativeChecks.load(std::memory_order_relaxed))
 	{
 		TargetView now;
-		SnapTarget(rt, now);
-		TargetView want = n.rt_post;
-		want.texture = now.texture;
-		want.tex_size = now.tex_size;
+		TargetView want;
 		Cmp k{g_pair};
-		k.View(G_STATE, "live rt", want, now);
+		if (rt)
+		{
+			SnapTarget(rt, now);
+			want = n.rt_post;
+			want.texture = now.texture;
+			want.tex_size = now.tex_size;
+			k.View(G_STATE, "live rt", want, now);
+		}
 		SnapTarget(ds, now);
 		want = n.ds_post;
 		want.texture = now.texture;
@@ -3155,9 +3219,10 @@ std::string pcsx2gs::native::Report1e()
 			const LiveClass& L = g_live_by[c];
 			if (!L.pairs)
 				continue;
-			std::snprintf(line, sizeof(line), "  live %s: %llu pairs; drawn %llu, nothing to draw %llu; native shader %llu; second Draw / "
-				"blend 1001 %llu; declined:", kClassNames[c], static_cast<unsigned long long>(L.pairs), static_cast<unsigned long long>(L.drawn),
-				static_cast<unsigned long long>(L.nothing), static_cast<unsigned long long>(L.vk_declined), static_cast<unsigned long long>(L.other));
+			std::snprintf(line, sizeof(line), "  live %s: %llu pairs; drawn %llu (no colour target %llu), nothing to draw %llu; native shader "
+				"%llu; second Draw / blend 1001 %llu; declined:", kClassNames[c], static_cast<unsigned long long>(L.pairs),
+				static_cast<unsigned long long>(L.drawn), static_cast<unsigned long long>(L.drawn_no_rt), static_cast<unsigned long long>(L.nothing),
+				static_cast<unsigned long long>(L.vk_declined), static_cast<unsigned long long>(L.other));
 			text += line;
 			bool any = false;
 			for (u32 i = 1; i < X_COUNT; i++)

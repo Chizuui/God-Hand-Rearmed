@@ -171,6 +171,7 @@ namespace pcsx2gs::native
 		// S_POST_DRAW: after the draw's validity update and m_last_draw
 		TargetView rt_post, ds_post;
 		GSVector4i real_rect = {};
+		bool no_rt_draw = false; // live: the draw has no colour target (Draw's no_rt path; the characters' depth-only pass)
 		// S_INVAL_FB / S_INVAL_ZB: the invalidations after the draw
 		bool inval_fb = false, clut_dirty = false, inval_zb = false;
 		u32 inval_fb_mask = 0, inval_zb_mask = 0;

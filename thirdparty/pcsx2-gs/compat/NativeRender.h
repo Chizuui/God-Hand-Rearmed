@@ -44,6 +44,7 @@ namespace pcsx2gs::native
 		bool tex_path_plain = false;        // the texture path native_draw.glsl has (else declined)
 		GSVector2i rt_size, ds_size;        // the targets' sizes (live: after the resize the derivation planned)
 		bool live = false;                  // live (HW::Live): no GS draw to compare; Draw plans, Submit draws
+		bool no_rt = false;                 // live: no colour target (Draw's no_rt path): depth only, rt null
 		// the registers and the GS state the native draw works from
 		GIFRegPRIM prim;
 		const GSDrawingContext* ctx = nullptr;

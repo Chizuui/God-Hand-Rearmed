@@ -936,6 +936,7 @@ namespace pcsx2gs
     std::atomic<int> g_nativeMode{0};          // rung 5: 0 none, 1 shadow, 2 live (native_render=)
     std::atomic<bool> g_nativeChecks{false};   // rung 5: live's per-draw dev checks (native_checks=1: dev replays)
     std::atomic<bool> g_nativeVertexCheck{false}; // rung 5's B check (native_vertex_check=1: dev replays)
+    std::atomic<bool> g_nativeNoRt{true};         // rung 5: live draws with no colour target (native_no_rt=0: to the GS)
     // Precise depth (GSRendererHW::ApplyPreciseDepth): PS2X_PCSX2_PRECISE_DEPTH=0 turns it off.
     std::atomic<bool> g_preciseDepth{[]
     {
@@ -1080,6 +1081,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::g_nativeChecks.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "native_vertex_check") == 0)
         pcsx2gs::g_nativeVertexCheck.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "native_no_rt") == 0)
+        pcsx2gs::g_nativeNoRt.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "perspective_shading") == 0)
         pcsx2gs::g_perspectiveShading.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "draw_dump") == 0 && *value && pcsx2gs::g_drawDumpState.load(std::memory_order_relaxed) == 0)

@@ -50,6 +50,9 @@ struct KamiteNativeVK
 	static u32 VertexStart(GSDeviceVK* d) { return d->m_vertex.start; }
 	static u32 IndexStart(GSDeviceVK* d) { return d->m_index.start; }
 	static VkSampler Sampler(GSDeviceVK* d, GSHWDrawConfig::SamplerSelector sel) { return d->GetSampler(sel); }
+	// the framebuffer's targets (GSDeviceVK::RenderHW's render pass restart check reads them)
+	static GSTextureVK* CurrentRT(GSDeviceVK* d) { return d->m_current_render_target; }
+	static GSTextureVK* CurrentDS(GSDeviceVK* d) { return d->m_current_depth_target; }
 	// Live: what GSDeviceVK::InvalidateCachedState resets, but the framebuffer and its targets, so the GS's next draw
 	// on the same targets goes on in the render pass the native draw used (the live grill's Q7).
 	static void InvalidateBindings(GSDeviceVK* d)
@@ -179,6 +182,7 @@ namespace
 			u32 ztst : 2;   // ZTST
 			u32 color : 1;  // colour written
 			u32 blend_const : 1; // the stored alpha through the blend constant (0101 without the RT alpha correction)
+			u32 no_rt : 1;  // a depth-only render pass (no colour attachment): a draw with no colour target
 		};
 		u32 key;
 	};
@@ -265,12 +269,14 @@ namespace
 		u64 declined[D_COUNT] = {};
 		u64 declined_by[pcsx2gs::native::K_CLASSES][D_COUNT] = {};
 		u64 live_drawn = 0; // live: native draws submitted into the real targets
+		u64 no_rt_kept_pass = 0, no_rt_depth_pass = 0; // live, no colour target: the open pass's colour target kept / a depth-only pass
 		// live: Draw's plan, drawn by Submit once the targets have the draw's bookkeeping (HW::Live's phase 3)
 		struct LivePlan
 		{
 			std::vector<GSVertex> verts;
 			std::vector<u16> idx;
 			VkPipeline pipes[2] = {};
+			VkPipeline pipes_d[2] = {}; // no colour target: the depth-only render pass's (Submit picks; pipes: the GS's render pass restart)
 			u32 npass = 0, max_depth = 0;
 			float depth_scale = 1.0f;
 			bool ready = false;
@@ -652,7 +658,7 @@ namespace
 		{
 			Vulkan::GraphicsPipelineBuilder gpb;
 			gpb.SetPipelineLayout(s.layout);
-			gpb.SetRenderPass(dev->GetTFXRenderPass(true, true, false, false, false, false, VK_ATTACHMENT_LOAD_OP_LOAD,
+			gpb.SetRenderPass(dev->GetTFXRenderPass(!k.no_rt, true, false, false, false, false, VK_ATTACHMENT_LOAD_OP_LOAD,
 								  VK_ATTACHMENT_LOAD_OP_LOAD),
 				0);
 			gpb.SetPrimitiveTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
@@ -674,7 +680,9 @@ namespace
 			const VkColorComponentFlags mask = k.color ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
 															 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT) :
 														 0;
-			switch (k.blend)
+			if (k.no_rt)
+				gpb.ClearBlendAttachments(); // no colour attachment in the pass
+			else switch (k.blend)
 			{
 				case B_MIX:
 					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
@@ -1007,9 +1015,9 @@ namespace
 	// pass already open on them goes on (OMSetRenderTargets ends it when they change and applies a clear still
 	// pending inside it), else one is begun with the targets' load ops. The pass stays open for the GS's next draw.
 	void SubmitLive(GSDeviceVK* dev, const pcsx2gs::native::GsDraw& gs, const std::vector<GSVertex>& verts,
-		const std::vector<u16>& idx, const VkPipeline* pipes, u32 npass, u32 max_depth, float depth_scale)
+		const std::vector<u16>& idx, const VkPipeline* pipes, const VkPipeline* pipes_d, u32 npass, u32 max_depth, float depth_scale)
 	{
-		GSTextureVK* const rt = static_cast<GSTextureVK*>(gs.rt);
+		GSTextureVK* rt = static_cast<GSTextureVK*>(gs.rt);
 		GSTextureVK* const ds = static_cast<GSTextureVK*>(gs.ds);
 		GSTextureVK* const tex = static_cast<GSTextureVK*>(gs.tex);
 		const GSDrawingContext& ctx = *gs.ctx;
@@ -1023,25 +1031,45 @@ namespace
 			dev->EndRenderPass();
 			tex->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
 		}
+		// no colour target (the depth-only draw): GSDeviceVK::RenderHW's render pass restart check, as the GS's own draw
+		// would take it: an open pass on this depth target keeps its colour target bound (colour mask 0) when it is not
+		// the texture and has the depth target's size; else a depth-only pass
+		const GSVector2i rtsize = rt ? rt->GetSize() : ds->GetSize();
+		if (!rt)
+		{
+			GSTextureVK* const cur = KamiteNativeVK::CurrentRT(dev);
+			if (dev->InRenderPass() && KamiteNativeVK::CurrentDS(dev) == ds && cur && cur != tex && cur->GetSize() == ds->GetSize())
+			{
+				rt = cur;
+				++s.no_rt_kept_pass;
+			}
+			else
+			{
+				pipes = pipes_d;
+				++s.no_rt_depth_pass;
+			}
+		}
 		dev->OMSetRenderTargets(rt, ds, gs.scissor);
 		if (!dev->InRenderPass())
 		{
-			const VkAttachmentLoadOp rt_op = LoadOp(rt);
+			const VkAttachmentLoadOp rt_op = rt ? LoadOp(rt) : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 			const VkAttachmentLoadOp ds_op = LoadOp(ds);
-			const VkRenderPass rp = dev->GetTFXRenderPass(true, true, false, false, false, false, rt_op, ds_op);
-			const GSVector4i area = GSVector4i::loadh(rt->GetSize());
+			const VkRenderPass rp = dev->GetTFXRenderPass(rt != nullptr, true, false, false, false, false, rt_op, ds_op);
+			const GSVector4i area = GSVector4i::loadh(rtsize);
 			if (rt_op == VK_ATTACHMENT_LOAD_OP_CLEAR || ds_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
 			{
 				alignas(16) VkClearValue cvs[2];
-				GSVector4::store<true>(&cvs[0].color, rt->GetClearForFormat());
-				cvs[1].depthStencil = {ds->GetClearDepth(), 0};
-				dev->BeginClearRenderPass(rp, area, cvs, 2);
+				u32 n = 0;
+				if (rt)
+					GSVector4::store<true>(&cvs[n++].color, rt->GetClearForFormat());
+				cvs[n++].depthStencil = {ds->GetClearDepth(), 0};
+				dev->BeginClearRenderPass(rp, area, cvs, n);
 			}
 			else
 				dev->BeginRenderPass(rp, area);
 		}
 		const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
-		const VkViewport vp = {0.0f, 0.0f, static_cast<float>(rt->GetWidth()), static_cast<float>(rt->GetHeight()), 0.0f, 1.0f};
+		const VkViewport vp = {0.0f, 0.0f, static_cast<float>(rtsize.x), static_cast<float>(rtsize.y), 0.0f, 1.0f};
 		vkCmdSetViewport(cmd, 0, 1, &vp);
 		const VkRect2D sc = {{gs.scissor.left, gs.scissor.top},
 			{static_cast<u32>(gs.scissor.width()), static_cast<u32>(gs.scissor.height())}};
@@ -1077,10 +1105,13 @@ namespace
 		}
 		const u64 fence = dev->GetCurrentFenceCounter();
 		tex->SetUseFenceCounter(fence);
-		rt->SetUseFenceCounter(fence);
 		ds->SetUseFenceCounter(fence);
-		rt->SetState(GSTexture::State::Dirty);
 		ds->SetState(GSTexture::State::Dirty);
+		if (rt && gs.rt)
+		{
+			rt->SetUseFenceCounter(fence);
+			rt->SetState(GSTexture::State::Dirty);
+		}
 		KamiteNativeVK::InvalidateBindings(dev);
 	}
 }
@@ -1103,7 +1134,9 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	const GIFRegPRIM& prim = gs.prim;
 	if (!s.has_prim)
 		return Declined(D_NO_PRIM);
-	if (!gs.rt || !gs.ds || !gs.tex || gs.rt->GetFormat() != GSTexture::Format::Color ||
+	// no colour target: the depth-only draw (live; the derivation mirrors Draw's no_rt path)
+	const bool no_rt = gs.live && gs.no_rt && !gs.rt;
+	if ((!gs.rt && !no_rt) || !gs.ds || !gs.tex || (gs.rt && gs.rt->GetFormat() != GSTexture::Format::Color) ||
 		gs.ds->GetFormat() != GSTexture::Format::DepthStencil || gs.tex->GetFormat() != GSTexture::Format::Color)
 	{
 		// split by site (the 456 of d5fc8b2's run); and whether the draw has the alpha-only signature (0101 with the
@@ -1118,7 +1151,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_PRIM);
 	if (env.PABE.PABE || env.DTHE.DTHE || !env.COLCLAMP.CLAMP || ctx.FBA.FBA)
 		return Declined(D_ENV);
-	if (ctx.FRAME.PSM != PSMCT32 || ctx.FRAME.FBMSK != 0)
+	if (!no_rt && (ctx.FRAME.PSM != PSMCT32 || ctx.FRAME.FBMSK != 0))
 		return Declined(D_FRAME);
 	if (GSLocalMemory::m_psm[ctx.ZBUF.PSM].fmt != 2 || !ctx.TEST.ZTE || ctx.TEST.ZTST == ZTST_NEVER)
 		return Declined(D_DEPTH);
@@ -1128,7 +1161,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_ALPHA_OVER);
 
 	Blend blend = B_NONE;
-	if (prim.ABE)
+	if (prim.ABE && !no_rt) // no colour target: no blending (GSRendererHW::DrawPrims)
 	{
 		const GIFRegALPHA& a = ctx.ALPHA;
 		if (a.A == 0 && a.B == 1 && a.C == 0 && a.D == 1)
@@ -1152,7 +1185,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	const u32 afail = test.GetAFAIL(ctx.FRAME.PSM);
 	if (test.ATE && test.ATST != ATST_ALWAYS && test.ATST != ATST_NEVER && test.ATST != ATST_GEQUAL && test.ATST != ATST_GREATER)
 		return Declined(D_ALPHA_TEST);
-	if (test.ATE && afail != AFAIL_KEEP && afail != AFAIL_FB_ONLY)
+	if (test.ATE && afail != AFAIL_KEEP && afail != AFAIL_FB_ONLY && !no_rt)
 		return Declined(D_ALPHA_TEST);
 	bool zm = ctx.ZBUF.ZMSK || !test.ZTE || (test.ATE && test.ATST == ATST_NEVER && test.AFAIL != AFAIL_ZB_ONLY);
 	bool fm_all = false;
@@ -1257,6 +1290,20 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	{
 		u32 atst = test.ATST;
 		u32 af = afail;
+		if (no_rt)
+		{
+			// GSRendererHW::EmulateAlphaTest's simplifications with the colour mask 0 (DrawPrims never set it: no colour
+			// target): RGB_ONLY is FB_ONLY; without a depth write the test is NEVER; failing writes nothing but in
+			// ZB_ONLY (ALWAYS) or without a depth write in FB_ONLY (ALWAYS); FB_ONLY with a depth write discards (KEEP)
+			if (af == AFAIL_RGB_ONLY)
+				af = AFAIL_FB_ONLY;
+			if (!depth_write)
+				atst = ATST_NEVER;
+			if ((af == AFAIL_FB_ONLY && !depth_write) || af == AFAIL_ZB_ONLY)
+				atst = ATST_ALWAYS;
+			if (af == AFAIL_FB_ONLY)
+				af = AFAIL_KEEP;
+		}
 		if (af == AFAIL_FB_ONLY && !depth_write)
 			atst = ATST_ALWAYS;
 		if (atst == ATST_ALWAYS)
@@ -1445,14 +1492,27 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		default:
 			break;
 	}
-	VkPipeline pipes[2] = {};
+	VkPipeline pipes[2] = {}, pipes_d[2] = {};
+	if (no_rt)
+		for (u32 i = 0; i < npass; i++)
+		{
+			// no colour output (GSRendererHW::DrawPrims: DisableColorOutput, colour mask 0, no blend)
+			pass[i].color = 0;
+			pass[i].blend = B_NONE;
+			pass[i].blend_const = 0;
+			pass[i].rta = 0;
+		}
 	for (u32 i = 0; i < npass; i++)
-		if ((pipes[i] = GetPipeline(pass[i])) == VK_NULL_HANDLE)
+	{
+		PipeKey dk = pass[i];
+		dk.no_rt = 1;
+		if ((pipes[i] = GetPipeline(pass[i])) == VK_NULL_HANDLE || (no_rt && (pipes_d[i] = GetPipeline(dk)) == VK_NULL_HANDLE))
 		{
 			if (pd_committed)
 				PreciseDepthStateLoad(s.pd_saved); // the GS's Draw learns it instead
 			return Declined(D_PIPELINE);
 		}
+	}
 
 	// the draw's rectangle in render-target pixels: its vertices through the GS's transform, with the GS's draw area
 	const GSVector2i rtsize = gs.rt_size; // live: the size after the resize the derivation planned
@@ -1484,6 +1544,8 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		p.idx.swap(idx);
 		p.pipes[0] = pipes[0];
 		p.pipes[1] = pipes[1];
+		p.pipes_d[0] = pipes_d[0];
+		p.pipes_d[1] = pipes_d[1];
 		p.npass = npass;
 		p.max_depth = max_depth;
 		p.depth_scale = depth_scale;
@@ -1635,7 +1697,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Submit(const GsDraw& gs)
 		return DrawResult::Declined;
 	s.plan.ready = false;
 	const State::LivePlan& p = s.plan;
-	SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, p.idx, p.pipes, p.npass, p.max_depth, p.depth_scale);
+	SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, p.idx, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale);
 	++s.live_drawn;
 	++s.live_drawn_by[ClassOf(s.batch_programs)];
 	return DrawResult::Drawn;
@@ -2198,6 +2260,12 @@ static std::string ReportVK()
 					any_c = true;
 				}
 			text += any_c ? "\n" : " none\n";
+		}
+		if (s.no_rt_kept_pass || s.no_rt_depth_pass)
+		{
+			std::snprintf(line, sizeof(line), "  live draws with no colour target: in the open pass with its colour target kept %llu, in a depth-only pass %llu\n",
+				static_cast<unsigned long long>(s.no_rt_kept_pass), static_cast<unsigned long long>(s.no_rt_depth_pass));
+			text += line;
 		}
 	}
 	if (s.targets_alpha_only)

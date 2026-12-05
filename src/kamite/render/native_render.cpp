@@ -47,6 +47,14 @@ namespace kamite::render::native_render
             GSPcsx2Backend::SetOption("native_vertex_check", "1");
             std::fprintf(stderr, "[native] vertex check: on (KAMITE_NATIVE_VERTEX_CHECK=1)\n"); // not "render:": gs_busy.py reads that word as the mode
         }
+        // The characters' depth-only pass (rung5-map.md "Characters C2"; a GHR.ini [Runtime] line to bisect a picture):
+        // KAMITE_NATIVE_NO_RT=0 hands every live draw with no colour target back to the GS
+        const char *noRt = std::getenv("KAMITE_NATIVE_NO_RT");
+        if (g_live && noRt && *noRt == '0' && GSPcsx2Backend::Requested())
+        {
+            GSPcsx2Backend::SetOption("native_no_rt", "0");
+            std::fprintf(stderr, "[native] no colour target: to the GS (KAMITE_NATIVE_NO_RT=0)\n");
+        }
 #endif
     }
 
