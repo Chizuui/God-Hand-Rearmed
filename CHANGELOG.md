@@ -6,6 +6,7 @@ Newest first, one line per change; the code comments say how.
 
 - Performance: the barrel's hit recoil (the moment after a hit in which it takes no damage) runs as native code that handles the frame rate itself.
 - Scenery and characters are now drawn by the port's own renderer on Vulkan (Direct3D 11 unchanged).
+- Shiny characters (the specular highlight) are now drawn by the port's own renderer on Vulkan too.
 - Fixed Azel's fight being skipped on some saves (New Game+ with the Kick Me Sign): a file the game's memory has no room for now loads into the port's extra memory.
 
 ## December 4, 2026

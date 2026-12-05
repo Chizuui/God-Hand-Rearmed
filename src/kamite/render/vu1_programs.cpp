@@ -57,7 +57,7 @@ namespace kamite::render
         specular.entryPcs[1] = 0x06F8u; // MSCNT ("b 0x00B8")
         specular.entryCount = 2u;
         specular.program = characterSpecularProgram();
-        specular.checked = false; // on with PS2X_VU1_NATIVE=1 until K's run (rung5-map.md "Specular grilled" 6)
+        specular.checked = true; // K's run of 939d740 (rung5-map.md "Specular S1")
         registerVu1NativeProgram(specular);
 
         // Clip scenery (clip_scenery.cpp): pairs 0x00C8..0x11E0 of the scenery image (b847), its clipper included.
