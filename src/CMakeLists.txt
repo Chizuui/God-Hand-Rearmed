@@ -89,6 +89,7 @@ set(KAMITE_HOST_SOURCES
     kamite/modern_controls.cpp
     kamite/near_geometry.cpp
     kamite/render/character_skin.cpp
+    kamite/render/character_specular.cpp
     kamite/render/clip_scenery.cpp
     kamite/render/native_render.cpp
     kamite/render/scenery_strip.cpp
@@ -350,7 +351,7 @@ add_executable(kamite ${KAMITE_HOST_SOURCES} "${KAMITE_MODULE_INDEX}")
 # The native VU1 programs (kamite/render) and native EE functions (kamite/native) round every float operation on its
 # own, as the VU / EE does: no contraction into FMA (MSVC's /fp:precise below does not contract).
 if(NOT MSVC)
-    set_source_files_properties(kamite/render/character_skin.cpp kamite/render/clip_scenery.cpp kamite/render/scenery_strip.cpp
+    set_source_files_properties(kamite/render/character_skin.cpp kamite/render/character_specular.cpp kamite/render/clip_scenery.cpp kamite/render/scenery_strip.cpp
                                 kamite/native/libvu0.cpp kamite/native/packet.cpp kamite/native/motion.cpp
                                 kamite/native/collision.cpp kamite/native/cloth.cpp kamite/game/objects/om_modes.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")

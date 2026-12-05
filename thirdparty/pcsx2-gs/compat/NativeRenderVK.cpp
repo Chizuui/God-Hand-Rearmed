@@ -104,12 +104,13 @@ namespace
 		D_NOTHING,
 		D_SPLIT,
 		D_PIPELINE,
+		D_TFX,
 		D_COUNT
 	};
 	const char* const kDeclineNames[D_COUNT] = {"not Vulkan", "no PRIM in the tag", "no colour target", "no depth target",
 		"no texture bound", "target / texture format", "scratch copies failed", "texture path", "not textured STQ triangles", "blend 1001", "other blend", "alpha-only", "alpha over 0x80",
 		"alpha test", "depth", "frame", "PABE / DTHE / COLCLAMP / FBA", "flat with different colours", "nothing to draw",
-		"packet split into 2+ GS draws", "pipeline failed"};
+		"packet split into 2+ GS draws", "pipeline failed", "texture function"};
 
 	enum Check : u32
 	{
@@ -183,6 +184,7 @@ namespace
 			u32 color : 1;  // colour written
 			u32 blend_const : 1; // the stored alpha through the blend constant (0101 without the RT alpha correction)
 			u32 no_rt : 1;  // a depth-only render pass (no colour attachment): a draw with no colour target
+			u32 hl2 : 1;    // TEX0.TFX HIGHLIGHT2 (else MODULATE): N_TFX 3
 		};
 		u32 key;
 	};
@@ -649,8 +651,8 @@ namespace
 		char defs[512];
 		std::snprintf(defs, sizeof(defs),
 			"#define N_IIP %u\n#define N_PERSP_COLOR %u\n#define N_ZFLOOR %u\n#define N_ZCLAMP %u\n#define N_ATST %u\n"
-			"#define N_BLEND %u\n#define N_RTA %u\n#define N_FOG %u\n#define N_AF %u\n#define N_LOD %u\n",
-			k.iip, k.persp, k.zfloor, k.zclamp, k.atst, k.blend, k.rta, k.fog, k.af, k.lod);
+			"#define N_BLEND %u\n#define N_RTA %u\n#define N_FOG %u\n#define N_AF %u\n#define N_LOD %u\n#define N_TFX %u\n",
+			k.iip, k.persp, k.zfloor, k.zclamp, k.atst, k.blend, k.rta, k.fog, k.af, k.lod, k.hl2 ? 3u : 0u);
 		const VkShaderModule vs = g_vulkan_shader_cache->GetVertexShader(Header() + "#define VERTEX_SHADER 1\n" + defs + s.draw_src);
 		const VkShaderModule fs = g_vulkan_shader_cache->GetFragmentShader(Header() + "#define FRAGMENT_SHADER 1\n" + defs + s.draw_src);
 		VkPipeline pipe = VK_NULL_HANDLE;
@@ -1155,8 +1157,10 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_FRAME);
 	if (GSLocalMemory::m_psm[ctx.ZBUF.PSM].fmt != 2 || !ctx.TEST.ZTE || ctx.TEST.ZTST == ZTST_NEVER)
 		return Declined(D_DEPTH);
-	if (ctx.TEX0.TFX != TFX_MODULATE || !ctx.TEX0.TCC)
-		return Declined(D_TEXTURE_PATH);
+	// MODULATE (the GS's DECAL for an all-0x80 vertex colour is the same arithmetic) or HIGHLIGHT2 (character +
+	// specular: the vertex alpha added to the colour), the texture's alpha (TCC 1)
+	if ((ctx.TEX0.TFX != TFX_MODULATE && ctx.TEX0.TFX != TFX_HIGHLIGHT2) || !ctx.TEX0.TCC)
+		return Declined(D_TFX);
 	if (gs.alpha_max > 128)
 		return Declined(D_ALPHA_OVER);
 
@@ -1457,6 +1461,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	base.fog = prim.FGE;
 	base.af = gs.sw_aniso > 1 ? std::min<u32>(gs.sw_aniso, 31) : 0;
 	base.lod = gs.automatic_lod;
+	base.hl2 = ctx.TEX0.TFX == TFX_HIGHLIGHT2;
 	base.ztst = test.ZTST;
 	base.color = 1;
 	base.blend_const = blend == B_MIX && !gs.rta_correction;

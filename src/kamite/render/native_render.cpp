@@ -118,11 +118,14 @@ namespace kamite::render::native_render
         if (!file)
             return;
         using namespace ps2x::vu1hooks;
-        std::fprintf(file, "sent %llu (scenery %llu, characters %llu), cut by the near-geometry filter %llu (scenery %llu, characters %llu)\n",
+        std::fprintf(file, "sent %llu (scenery %llu, characters %llu, specular %llu), cut by the near-geometry filter %llu (scenery %llu, "
+                           "characters %llu, specular %llu)\n",
                      static_cast<unsigned long long>(nativeDrawsSent()), static_cast<unsigned long long>(nativeDrawsSentBy(kNativeDrawScenery)),
                      static_cast<unsigned long long>(nativeDrawsSentBy(kNativeDrawCharacter)),
+                     static_cast<unsigned long long>(nativeDrawsSentBy(kNativeDrawCharacterSpecular)),
                      static_cast<unsigned long long>(nativeDrawsCut()), static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawScenery)),
-                     static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacter)));
+                     static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacter)),
+                     static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacterSpecular)));
         std::string text(size_t(1) << 20, '\0'); // the census can be long
         if (const uint32_t n = gsPcsx2NativeReport(text.data(), static_cast<uint32_t>(text.size())); n != 0u)
         {

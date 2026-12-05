@@ -7,7 +7,7 @@
 //   vertex: tfx.glsl VS_EXPAND_NONE (VertexScale / Offset, MaxDepth, DepthScale for Precise Depth, colour x Q for
 //           Perspective Shading)
 //   pixel:  sample_color with the PS_LTF 0 / FMT_32 / no palette path, sample_c_af (software anisotropic filtering),
-//           tfx MODULATE, fog, the alpha test, the blend's shader part (BLEND_MIX 1 for 0101, trunc for 0201,
+//           tfx MODULATE / HIGHLIGHT2, fog, the alpha test, the blend's shader part (BLEND_MIX 1 for 0101, trunc for 0201,
 //           BLEND_HW 1 for 1201), zfloor / zclamp, the RT alpha correction.
 // The blend's fixed-function part (NativeRenderVK.cpp): 0101 ONE / ONE_MINUS_SRC_ALPHA with the shader's alpha = As /
 // 128 (the factor PCSX2 sends as the second colour), the stored alpha by a blend constant (As / 255 = As / 128 x 128 /
@@ -15,7 +15,7 @@
 //
 // Macros (NativeRenderVK.cpp): N_IIP (0: every vertex has the same colour, passed flat as tfx.glsl's PS_IIP 0), N_PERSP_COLOR, N_ZFLOOR, N_ZCLAMP, N_ATST (0 none, 1 pass: discard what fails, 2 the
 // failing pixels: discard what passes), N_BLEND (0 none, 1 0101, 2 0201, 3 1201), N_RTA, N_FOG, N_AF (anisotropy, 0 /
-// 1 = none), N_LOD (0 none, 1 automatic).
+// 1 = none), N_LOD (0 none, 1 automatic), N_TFX (0 MODULATE, 3 HIGHLIGHT2; TCC 1).
 
 layout(push_constant) uniform NativePC
 {
@@ -214,8 +214,12 @@ vec4 ps_color()
 	vec4 T = sample_color(st);
 	vec4 C = N_VERTEX_COLOR;
 
-	// tfx: MODULATE, TCC 1
+	// tfx (tfx.glsl's, TCC 1): MODULATE, or HIGHLIGHT2 (the vertex alpha added to the colour, the texture's alpha)
 	vec4 C_out = trunc((C * T) / 128.0f);
+#if N_TFX == 3
+	C_out.rgb = C_out.rgb + C.a;
+	C_out.a = T.a;
+#endif
 	C_out = min(C_out, 255.0f);
 
 #if N_FOG

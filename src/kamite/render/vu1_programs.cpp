@@ -6,6 +6,7 @@ namespace kamite::render
 {
     Vu1NativeProgram sceneryStripProgram();
     Vu1NativeProgram characterSkinProgram();
+    Vu1NativeProgram characterSpecularProgram();
     Vu1NativeProgram clipSceneryProgram();
 
     void registerNativeVu1Programs()
@@ -42,6 +43,22 @@ namespace kamite::render
         character.program = characterSkinProgram();
         character.checked = true; // bit-exact on every traced run, K's in-game check and all test cases (Nov 19)
         registerVu1NativeProgram(character);
+
+        // Character + specular (character_specular.cpp): pairs 0x00B8..0x0700 of the specular image (eab1); FCAND at
+        // 0x0638 is patched by near_geometry.cpp.
+        Vu1NativeEntry specular;
+        specular.name = "character + specular";
+        specular.codeBegin = 0x00B8u;
+        specular.codeEnd = 0x0700u;
+        specular.codeHash = 0xE4306B68DF2BD89Aull;
+        specular.variable[0] = 0x0638u;
+        specular.variableCount = 1u;
+        specular.entryPcs[0] = 0x00B8u; // MSCAL
+        specular.entryPcs[1] = 0x06F8u; // MSCNT ("b 0x00B8")
+        specular.entryCount = 2u;
+        specular.program = characterSpecularProgram();
+        specular.checked = false; // on with PS2X_VU1_NATIVE=1 until K's run (rung5-map.md "Specular grilled" 6)
+        registerVu1NativeProgram(specular);
 
         // Clip scenery (clip_scenery.cpp): pairs 0x00C8..0x11E0 of the scenery image (b847), its clipper included.
         Vu1NativeEntry clip;
