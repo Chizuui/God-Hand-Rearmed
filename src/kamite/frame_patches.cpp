@@ -2245,6 +2245,20 @@ namespace kamite
             std::memcpy(&gene, &ram8(rdram, game::GameWork::address(game::GameWork::kPlayerObj)), sizeof(gene));
             return object != 0u && object == gene;
         }
+        // The flash windows (claude/fps60-notes.md family 4, native-60-map.md F4, K Dec 5): the two setters
+        // (cDamageUnit_SetDamageCollFlashActive 0x1FD718, ...ById 0x1FD6B8) store how many damage-manager frames a
+        // damage volume stays live (node +0x30, func_001FCCC0 counts it down); at k updates a 30 FPS frame n becomes
+        // (n - 1) k + 1, the frames that span the 30 FPS window's samples (Door-kun's hand-tuned 2 -> 3 in general: a
+        // moving volume covers the same arc). The hook is the setter's first instruction, `sll Reg,Reg,16`.
+        template <int Reg>
+        void flashFrames(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            int32_t n = static_cast<int16_t>(GPR_U32(ctx, Reg) & 0xFFFFu);
+            const int32_t k = static_cast<int32_t>(game::rate::k());
+            if (n > 0 && k > 1)
+                n = std::min<int32_t>((n - 1) * k + 1, 0x7FFF);
+            SET_GPR_S32(ctx, Reg, static_cast<int32_t>(static_cast<uint32_t>(n) << 16));
+        }
         // The post-hit guard (FlashDriver_resetFlash 0x1FD4F8 mul.s f1,f1,f0: +0x54C -= +0x5A8 x 0x747A14, a frame; the
         // hit loop func_001FCF20 skips a target while it is > 0). Gene's rate is halved whatever it is; every class
         // whose update never writes +0x5A8 keeps 1.0 and takes 0.5 (Door-kun's second roundhouse contact); objects on
@@ -2863,6 +2877,8 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_result_gate_s4_23", &substepTickGate<20, 3, 0xCu>);
         ps2xRegisterHostHook("km_fps60_result_gate_s5_23", &substepTickGate<21, 3, 0xCu>);
         ps2xRegisterHostHook("km_fps60_flash_guard_rate", &flashGuardRate);
+        ps2xRegisterHostHook("km_fps60_flash_frames_a3", &flashFrames<7>); // ...ById: a3 = frames
+        ps2xRegisterHostHook("km_fps60_flash_frames_a2", &flashFrames<6>); // SetDamageCollFlashActive: a2 = frames
         ps2xRegisterHostHook("km_fps60_tension_drain", &tensionDrainRate);
         ps2xRegisterHostHook("km_fps60_enemy_slow_rate", &enemySlowRate);
         ps2xRegisterHostHook("km_fps60_countdown_a0", &countdownReg<4>);

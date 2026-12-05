@@ -2291,10 +2291,7 @@ flag = "fps60"
 address = "0x001ACDC4"
 value = "0x3C013E32"
 flag = "fps60"
-[[patches.conditional]] # swing live 2 -> 3 frames (delay slot): the arm then covers the same arc as in 30 FPS's two
-address = "0x001ACEB4"  # frames (top, 5 deg back); 4 reached 7.5 deg and hit Gene a second time (Thinso, Oct 29)
-value = "0x24060003"
-flag = "fps60"
+# (Door-kun's swing live 2 -> 3 frames at 0x1ACEB4 is now km_fps60_flash_frames' general rule: (2 - 1) x 2 + 1 = 3.)
 [[patches.conditional]] # swing back 5 -> 2.5 deg a frame
 address = "0x001ACEF0"
 value = "0x3C013D32"
@@ -7116,5 +7113,18 @@ replace = true
 [[patches.hooks]]
 address = "0x001ED86C"
 hook = "km_fps60_dograce_countdown_tick"
+flag = "fps60"
+replace = true
+
+# The flash windows (claude/fps60-notes.md family 4, F4, K Dec 5): every caller's live frames n -> (n - 1) k + 1 in the
+# two setters (frame_patches.cpp flashFrames), at their first instruction `sll Reg,Reg,16`.
+[[patches.hooks]] # cDamageUnit_SetDamageCollFlashActiveById: a3 = the frames
+address = "0x001FD6B8"
+hook = "km_fps60_flash_frames_a3"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # cDamageUnit_SetDamageCollFlashActive: a2 = the frames
+address = "0x001FD718"
+hook = "km_fps60_flash_frames_a2"
 flag = "fps60"
 replace = true
