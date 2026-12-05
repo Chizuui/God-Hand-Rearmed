@@ -10,7 +10,7 @@ rem <case>.<rate>.chain.bin: what the game sent to VU1 / the GS, and the GS-inpu
 rem received, claude/native-next.md rung 3; with native draws sent, the picture digest <case>.<rate>.pic.bin: each frame's
 rem output, rung 5) to cases\fingerprints.txt
 rem (one line per case and run): identical lines across builds = the game ran exactly the same. RUNS replays every case that many times
-rem per build (1 normally; 2 to check memory / determinism work: Replay-Cases-Twice.cmd). With 2, the whole-RAM snapshots of the previous build
+rem per build (1 normally; 2 to check memory / determinism work: Replay-Cases-Twice.cmd; 2 with AB=1: Replay-Cases-AB.cmd, run 2 GS-only). With 2, the whole-RAM snapshots of the previous build
 rem (.snap.prev.bin) are compared with this build's, leaving out the words that differ between this build's own two
 rem runs (tools\fps60\snap_compare.py; its verdicts go to fingerprints.txt too). Run 1's CSV stays as <case>.<rate>.csv.run1,
 rem so a run whose CSV differs can be compared frame by frame.
@@ -35,6 +35,8 @@ for %%f in (cases\*.case) do (
             del /q "%%f.%%r.snap.run1.bin" "%%f.%%r.snapdiff.txt" "%%f.%%r.csv.run1" "%%f.%%r.chain.run1.bin" "%%f.%%r.gs.run1.bin" "%%f.%%r.pic.run1.bin" 2>nul
         )
         for /l %%n in (1,1,%RUNS%) do (
+            rem AB (Replay-Cases-AB.cmd): run 1 as GHR.ini says (live in dev replays), run 2 GS-only, back to back per case
+            if defined AB if %%n==2 (set "KAMITE_NATIVE_RENDER=0") else (set "KAMITE_NATIVE_RENDER=")
             del /q "%%f.30.csv" "%%f.60.csv" "%%f.30.shapes.csv" "%%f.60.shapes.csv" "%%f.report.txt" 2>nul
             del /q "%%f.30.ram.bin" "%%f.60.ram.bin" "%%f.30.snap.bin" "%%f.60.snap.bin" "%%f.30.rolls.csv" "%%f.60.rolls.csv" 2>nul
             del /q "%%f.30.chain.bin" "%%f.60.chain.bin" "%%f.30.gs.bin" "%%f.60.gs.bin" "%%f.30.pic.bin" "%%f.60.pic.bin" 2>nul
