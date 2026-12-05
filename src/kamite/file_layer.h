@@ -25,7 +25,7 @@ class PS2Runtime;
 //            whose own size would cut the read.
 //   0x1FFD98 the path table's size of a file (a1 its entry: u8 type, u24 size / 16, name, u32 index): the replaced
 //            file's size, so cDvd's jobs read all of it and allocate for it.
-// With nothing replaced nothing is hooked.
+// With nothing replaced only _MemoryAlloc is hooked: a file buffer a game heap has no room for goes to the extension.
 namespace kamite::file_layer
 {
     struct Replaced

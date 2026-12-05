@@ -45,7 +45,7 @@ namespace kamite::file_layer
         std::map<std::string, Replaced> g_replaced;          // disc path -> replacement
         std::unordered_map<uint32_t, Replaced> g_byIndex;    // archive index -> replacement
         PS2Runtime *g_runtime = nullptr;
-        bool g_hooked = false;
+        bool g_hooked = false, g_allocHooked = false;
         GuestFunction g_origFnameRange = nullptr, g_origStreamBind = nullptr, g_origMemoryAlloc = nullptr;
 
         std::string lower(std::string_view s)
@@ -210,7 +210,10 @@ namespace kamite::file_layer
 
         // _MemoryAlloc for a buffer that will hold one file: a replacement bigger than the game's file gets its block in
         // the extension heap, standing in for a block of the heap the game asked (freed with it, trimmed and freed by the
-        // game's own code). The game's heaps keep the layout they have in vanilla.
+        // game's own code). The game's heaps keep the layout they have in vanilla. A file buffer the game's heap has no
+        // room for goes there too (issue #56: r806 reads em56.dat again after Azel's intro, 0x444800 bytes, and its old
+        // block is 0x180 short: our read is done and trimmed before R806Init's new(1) takes the room after it, where the
+        // PS2's slower read leaves that past the untrimmed buffer; without the file the game drops Azel's two phases).
         void onMemoryAlloc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t size = GPR_U32(ctx, 4), align = GPR_U32(ctx, 5), heap = GPR_U32(ctx, 6), ra = GPR_U32(ctx, 31);
@@ -247,6 +250,31 @@ namespace kamite::file_layer
                 KM_ERROR(Game, "file layer: " << what << ": no room for " << need << " bytes in the extension; the game's heap is asked");
             }
             g_origMemoryAlloc(rdram, ctx, runtime);
+            if (GPR_U32(ctx, 2) == 0u && size != 0u && (ra == kReadAllocRa || ra == kReadAllocSizedRa) &&
+                !(heap >= kSlotDescBegin && heap < kSlotDescEnd))
+            {
+                const uint32_t data = xram_heap::alloc(rdram, size, align, heap);
+                KM_WARN(Game, "heap 0x" << std::hex << heap << " has no room for 0x" << size << " bytes of a file (AFS " << std::dec
+                                        << r32(rdram, GPR_U32(ctx, 16) + 8u) << "); " << std::hex
+                                        << (data ? "the extension holds it at 0x" : "the extension is full too: 0x") << data << std::dec);
+                SET_GPR_U32(ctx, 2, data);
+            }
+        }
+
+        // _MemoryAlloc, always (with or without replaced files): onMemoryAlloc.
+        void hookAlloc()
+        {
+            if (g_allocHooked || !g_runtime || !g_runtime->hasFunction(kMemoryAlloc) ||
+                !(g_origMemoryAlloc = g_runtime->lookupFunction(kMemoryAlloc)))
+                return;
+            if (!FunctionHooks::instance().replace(kMemoryAlloc, "_MemoryAlloc (file layer)", &onMemoryAlloc, ReplacementStatus::Native,
+                                                   "file buffers the game's heap has no room for, and bigger replaced files, in the extension heap"))
+            {
+                KM_ERROR(File, "file layer: _MemoryAlloc could not be hooked; a file buffer the game's heap has no room for is not read");
+                return;
+            }
+            xram_heap::install(*g_runtime);
+            g_allocHooked = true;
         }
 
         // LoadEntryByValue_1FFD00(a0 path table, a1 path, a2 buffer) reads the whole file (FileBuf_init: etc/moji8.tm2 or
@@ -268,9 +296,8 @@ namespace kamite::file_layer
                 return;
             uint8_t *rdram = g_runtime->memory().getRDRAM();
             if (std::memcmp(rdram + kDvdRomName, "DVD-ROM", 8) != 0 || !g_runtime->hasFunction(kFnameRange) ||
-                !g_runtime->hasFunction(kStreamBind) || !g_runtime->hasFunction(kFstSize) || !g_runtime->hasFunction(kMemoryAlloc) ||
-                !(g_origFnameRange = g_runtime->lookupFunction(kFnameRange)) || !(g_origStreamBind = g_runtime->lookupFunction(kStreamBind)) ||
-                !(g_origMemoryAlloc = g_runtime->lookupFunction(kMemoryAlloc)))
+                !g_runtime->hasFunction(kStreamBind) || !g_runtime->hasFunction(kFstSize) || !g_allocHooked ||
+                !(g_origFnameRange = g_runtime->lookupFunction(kFnameRange)) || !(g_origStreamBind = g_runtime->lookupFunction(kStreamBind)))
             {
                 KM_ERROR(File, "file layer: this game's CRI file system is not the one expected; replaced files are not served");
                 return;
@@ -281,9 +308,7 @@ namespace kamite::file_layer
                             hooks.replace(kStreamBind, "ADXSTM bind (file layer)", &onStreamBind, ReplacementStatus::Native,
                                           "a served file is read from the whole disc") &&
                             hooks.replace(kFstSize, "path table file size (file layer)", &onFstSize, ReplacementStatus::Native,
-                                          "a replaced file's own size") &&
-                            hooks.replace(kMemoryAlloc, "_MemoryAlloc (file layer)", &onMemoryAlloc, ReplacementStatus::Native,
-                                          "a bigger replaced file's buffer from the extension heap");
+                                          "a replaced file's own size");
             if (!ok)
             {
                 KM_ERROR(File, "file layer: the hooks could not be installed; replaced files are not served");
@@ -291,7 +316,6 @@ namespace kamite::file_layer
             }
             hooks.observeEntry(kReadToBuffer, "file_layer_read_to_buffer", &onReadToBuffer);
             hooks.observeEntry(kLoadEntry, "file_layer_load_entry", &onLoadEntry);
-            xram_heap::install(*g_runtime);
             g_hooked = true;
             KM_INFO(File, "file layer: " << g_byIndex.size() << " replaced file(s) served");
         }
@@ -403,6 +427,7 @@ namespace kamite::file_layer
     void install(PS2Runtime &runtime)
     {
         g_runtime = &runtime;
+        hookAlloc();
         hook();
     }
 }

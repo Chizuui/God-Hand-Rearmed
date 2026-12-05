@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 5, 2026
+
+- Fixed Azel's fight being skipped on some saves (New Game+ with the Kick Me Sign): a file the game's memory has no room for now loads into the port's extra memory.
+
 ## December 4, 2026
 
 - See Through off by default and in every preset for now (walls next to the camera drop out as on the PS2 while it's off).
