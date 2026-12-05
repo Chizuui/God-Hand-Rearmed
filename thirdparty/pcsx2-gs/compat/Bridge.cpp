@@ -1463,9 +1463,17 @@ void pcsx2gs::NativeFlushed(GSState &, bool prim_flushed)
     }
 }
 
+// Native draws only on Vulkan with native_render on: anywhere else (Direct3D 11, or Vulkan that fell back to it) the
+// records are ignored and the GS parses every packet itself, as with =0.
+static bool nativeDrawsOn()
+{
+    return pcsx2gs::g_nativeMode.load(std::memory_order_relaxed) != 0 && g_gs_device &&
+           g_gs_device->GetRenderAPI() == RenderAPI::Vulkan;
+}
+
 PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
 {
-    if (!draw || !g_open || !g_gs_renderer)
+    if (!draw || !g_open || !g_gs_renderer || !nativeDrawsOn())
         return;
     const HostFpuMode fpu;
     if (pcsx2gs::g_nativeRecordOpen)
@@ -1506,7 +1514,7 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
 
 PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
 {
-    if (!g_open || !g_gs_renderer)
+    if (!g_open || !g_gs_renderer || !nativeDrawsOn())
         return;
     const HostFpuMode fpu;
     if (!pcsx2gs::g_nativeRecordOpen)
