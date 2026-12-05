@@ -668,6 +668,24 @@ namespace
 #endif
     }
 
+    // The GS thread's own CPU, read at every Vsync (on the GS thread): Windows QueryThreadCycleTime (the cycles the thread
+    // ran), elsewhere CLOCK_THREAD_CPUTIME_ID (ns). Not wall time: waits and other programs stay out (render.txt; the
+    // tech deck's rung5-map.md "K's AB run of c4bbf61").
+    uint64_t g_gsCpuFirst = 0, g_gsCpuLast = 0;
+    uint32_t g_gsCpuFrames = 0;
+    uint64_t GsThreadCpu()
+    {
+#ifdef _WIN32
+        ULONG64 cycles = 0;
+        QueryThreadCycleTime(GetCurrentThread(), &cycles);
+        return cycles;
+#else
+        timespec t{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+        return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
+#endif
+    }
+
     void Vsync(const Pcsx2GsPrivRegs *regs)
     {
         const HostFpuMode fpu;
@@ -681,6 +699,9 @@ namespace
         std::memcpy(g_regs + 0x1080, &regs->siglblid, 8);
         // As PCSX2's MTGS: CSR.FIELD (bit 13) picks the field.
         pcsx2gs::g_frame.fetch_add(1u, std::memory_order_relaxed);
+        g_gsCpuLast = GsThreadCpu();
+        if (g_gsCpuFrames++ == 0)
+            g_gsCpuFirst = g_gsCpuLast;
         // A frame's draws can all land in the other field (the game at 30 frames a second, e.g. every cutscene: two
         // empty dumps from K, Nov 1): the recording goes on until a field had draws, at most 8 fields.
         static int s_dumpFields = 0;
@@ -1490,6 +1511,18 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
     std::snprintf(line, sizeof(line), "GS draws %llu; batches the GS drew with other packets' triangles %llu\n",
                   static_cast<unsigned long long>(GSState::s_n), static_cast<unsigned long long>(g_nativeStats.foreign));
     text += line;
+    if (g_gsCpuFrames > 1)
+    {
+        const double cpu = static_cast<double>(g_gsCpuLast - g_gsCpuFirst);
+#ifdef _WIN32
+        std::snprintf(line, sizeof(line), "GS thread CPU: %.1f M cycles over %u frames = %.1f k cycles a frame\n", cpu / 1e6,
+                      g_gsCpuFrames - 1, cpu / 1e3 / (g_gsCpuFrames - 1));
+#else
+        std::snprintf(line, sizeof(line), "GS thread CPU: %.1f ms over %u frames = %.1f us a frame\n", cpu / 1e6,
+                      g_gsCpuFrames - 1, cpu / 1e3 / (g_gsCpuFrames - 1));
+#endif
+        text += line;
+    }
     // B (rung5-map.md "B grill" Q4): our records' share of the vertices the GS gets (taken from the native queue, or
     // kicked by the GS's own VertexKick), any mode
     {

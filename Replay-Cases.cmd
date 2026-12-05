@@ -22,6 +22,8 @@ if not exist cases\*.case (
     goto :end
 )
 for %%e in (GHR.exe) do set "BUILD=%%~te %%~ze"
+rem AB is a speed run: live without its per-draw dev checks (play never pays them; plain replays keep them)
+if defined AB set KAMITE_NATIVE_CHECKS=0
 for %%f in (cases\*.case) do (
     set "OLD="
     if exist "%%f.build" set /p OLD=<"%%f.build"

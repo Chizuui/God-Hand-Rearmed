@@ -63,8 +63,11 @@ namespace kamite::render::native_render
             if (GSPcsx2Backend::Requested())
             {
                 GSPcsx2Backend::SetOption("native_picture", "1");
-                // live's per-draw dev checks: dev replays only (K, Dec 4); play never pays them
-                GSPcsx2Backend::SetOption("native_checks", g_live ? "1" : "0");
+                // live's per-draw dev checks: dev replays only (K, Dec 4); play never pays them. KAMITE_NATIVE_CHECKS=0:
+                // off in a replay too, so a speed run measures play's code (Replay-Cases-AB.cmd)
+                const char *checks = std::getenv("KAMITE_NATIVE_CHECKS");
+                const bool checks_off = checks && *checks == '0';
+                GSPcsx2Backend::SetOption("native_checks", g_live && !checks_off ? "1" : "0");
                 // The picture dump (rung5-map.md "The picture dump"; Replay-Picture-Dump.cmd): KAMITE_PIC_DUMP names a
                 // list file of "<case file>.<rate>: frames" lines; this replay's frames are saved as
                 // <case>.<rate>.pic.<frame>.png
@@ -108,7 +111,13 @@ namespace kamite::render::native_render
                      static_cast<unsigned long long>(ps2x::vu1hooks::nativeDrawsCut()));
         std::string text(size_t(1) << 20, '\0'); // the census can be long
         if (const uint32_t n = gsPcsx2NativeReport(text.data(), static_cast<uint32_t>(text.size())); n != 0u)
+        {
             std::fwrite(text.data(), 1, n < text.size() ? n : text.size() - 1u, file);
+            // the GS thread's CPU in the log too: an AB run's second replay rewrites render.txt (tools/perf/ab.py)
+            const size_t at = text.find("GS thread CPU: ");
+            if (at != std::string::npos)
+                std::fprintf(stderr, "[native] %.*s\n", static_cast<int>(text.find('\n', at) - at), text.c_str() + at);
+        }
         else
             std::fputs("pcsx2gs: no native draw report\n", file);
         // build 1d: the first native draws that differ from the GS's, as <case>.<rate>.render.<k>.{gs,native,diff}.png
