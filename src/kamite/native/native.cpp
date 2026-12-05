@@ -34,6 +34,11 @@
 
 extern uint64_t g_ps2xEeDeferred;   // EeScheduler.cpp: checkpoint cycles not yet accounted
 
+namespace kamite::game::objects
+{
+    void registerNatives(); // kamite/game/objects/om_modes.cpp (Native 60 FPS)
+}
+
 namespace kamite::native
 {
     namespace
@@ -258,6 +263,7 @@ namespace kamite::native
         motion::registerFunctions();
         collision::registerFunctions();
         cloth::registerFunctions();
+        kamite::game::objects::registerNatives(); // Native 60 FPS (claude/native-60-plan.md): the breakables' modes
         // Rung 3 step b's draw list (draw_list.h): live in every build unless KAMITE_NATIVE_DRAWLIST=0.
         draw_list::begin(runtime.memory().getRDRAM());
         // Rung 5's native draws (kamite/render/native_render.h): KAMITE_NATIVE_RENDER.

@@ -49,6 +49,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 SOURCES = os.path.join(HERE, "sources.csv")
 BASELINE = os.path.join(HERE, "decomp_rung4.txt")
 NATIVE_DIR = os.path.join(ROOT, "src", "kamite", "native")
+GAME_DIR = os.path.join(ROOT, "src", "kamite", "game")
 FUNCTIONS_CSV = os.path.join(ROOT, "recomp", "kamite_functions.csv")
 RUNG4 = ("motion", "collision", "cloth", "effects")
 
@@ -193,13 +194,21 @@ def load_sources():
 
 
 def registered_natives():
-    """The recompiled names registered by src/kamite/native/*.cpp (registerFunction / the add lambdas)."""
+    """The recompiled names registered by src/kamite/native/*.cpp (registerFunction / the add lambdas) and by the
+    readable game natives in src/kamite/game/ (Native 60 FPS: their registration tables name each function; every
+    string literal there that is a recompiled function's name counts)."""
     names = set()
     rx = re.compile(r'(?:NativeFunction(?:\s+\w+)?\s*\{|\badd\w*\()\s*"([^"]+)"')
     for name in sorted(os.listdir(NATIVE_DIR)):
         if name.endswith(".cpp"):
             with open(os.path.join(NATIVE_DIR, name), encoding="utf-8") as f:
                 names.update(rx.findall(f.read()))
+    known = set(recompiled_names().values())
+    for root, _, files in os.walk(GAME_DIR):
+        for name in sorted(files):
+            if name.endswith(".cpp"):
+                with open(os.path.join(root, name), encoding="utf-8") as f:
+                    names.update(n for n in re.findall(r'"(\w+)"', f.read()) if n in known)
     return names
 
 

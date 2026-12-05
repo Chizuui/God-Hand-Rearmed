@@ -139,3 +139,16 @@ func_00106218,0x00106218,asm,,,,,rung 4 cloth K1: fused on frame / record images
 func_001067B8,0x001067B8,asm,,,,,rung 4 cloth K1: fused (capVu0Acos / Atan2 exact, OuterProduct, 0x15AF30 with its dead frame, the thunk, ApplyMatrix)
 func_00106BF8,0x00106BF8,asm,,,,,rung 4 cloth K1: as 0x1067B8; the tangent case (libm asinf) declined up front (K, Dec 1: option 1)
 func_00104010,0x00104010,asm,,,,,rung 4 cloth K2: the step and its inline callees generated from the recompiled code (step_gen.py) in place on guest RAM; everything checked before the first write; ChkLine run ahead on an overlay and replayed (the floor path: shadow-only; 0x80 declined)
+func_00173E60,0x00173E60,decomp,func_00173E60,src/cod/00173e60.c,339845a,a976e6f42296,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_00174C28,0x00174C28,decomp,func_00174C28,src/cod/00173e60.c,339845a,b7e9f39c7e18,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_0017A180,0x0017A180,decomp,func_0017A180,src/cod/00173e60.c,339845a,8be66bb9bab6,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_0017CA90,0x0017CA90,decomp,func_0017CA90,src/cod/00173e60.c,339845a,872dc378a9f0,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_00181C98,0x00181C98,decomp,func_00181C98,src/cod/00173e60.c,339845a,f6a4d99cae40,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_00186E08,0x00186E08,decomp,func_00186E08,src/cod/00173e60.c,339845a,7f4475bd7c3e,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_0018B718,0x0018B718,decomp,func_0018B718,src/cod/00173e60.c,339845a,351ad0a3d8b9,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_0018C520,0x0018C520,decomp,func_0018C520,src/cod/00173e60.c,339845a,470b36f6d028,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_0018D310,0x0018D310,decomp,func_0018D310,src/cod/00173e60.c,339845a,bea1f34db09d,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_0018E0C8,0x0018E0C8,decomp,func_0018E0C8,src/cod/00173e60.c,339845a,079e9f8e4dea,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_00199440,0x00199440,decomp,func_00199440,src/cod/00173e60.c,339845a,61ca42cf9a3d,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_0019C9F8,0x0019C9F8,decomp,func_0019C9F8,src/cod/00173e60.c,339845a,302c3846ff01,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
+func_0019F528,0x0019F528,decomp,func_0019F528,src/cod/00173e60.c,339845a,37d65d6b7663,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C

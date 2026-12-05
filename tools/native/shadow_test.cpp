@@ -22,6 +22,12 @@
 #include "kamite/cloth_pace.h"            // cloth K2: the step's pace (the bench's)
 #include "kamite/texture_slots.h"
 #include "kamite/model_detail.h"
+#include "kamite/game/frame_rate.h"     // Native 60 FPS: the frame-rate module the game natives read
+#include "runtime/ps2_save_state.h"
+namespace kamite::game::objects
+{
+    void registerNatives(); // om_modes.cpp
+}
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
 
 #include <array>
@@ -253,6 +259,19 @@ KM_RECOMPILED(fRand1_1_0x31d020)
 KM_RECOMPILED(func_0030F518_0x30f518)
 KM_RECOMPILED(func_0030F348_0x30f348)
 KM_RECOMPILED(func_0030F2B0_0x30f2b0)
+KM_RECOMPILED(func_00173E60_0x173e60)
+KM_RECOMPILED(func_00174C28_0x174c28)
+KM_RECOMPILED(func_0017A180_0x17a180)
+KM_RECOMPILED(func_0017CA90_0x17ca90)
+KM_RECOMPILED(func_00181C98_0x181c98)
+KM_RECOMPILED(func_00186E08_0x186e08)
+KM_RECOMPILED(func_0018B718_0x18b718)
+KM_RECOMPILED(func_0018C520_0x18c520)
+KM_RECOMPILED(func_0018D310_0x18d310)
+KM_RECOMPILED(func_0018E0C8_0x18e0c8)
+KM_RECOMPILED(func_00199440_0x199440)
+KM_RECOMPILED(func_0019C9F8_0x19c9f8)
+KM_RECOMPILED(func_0019F528_0x19f528)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -399,6 +418,8 @@ PS2Runtime::RecompiledFunction ps2xHostHook(const char *name)
             return hook;
     return nullptr;
 }
+// frame_rate.cpp's save-state chunk (Native 60 FPS): never saved or loaded here.
+void ps2x::savestate::registerExtension(std::string, SaveFn, LoadFn) {}
 
 // The generated JAL (ps2_runtime.cpp callGuestFunctionAs): the callee's slot (its recompiled function, or the shadow
 // harness's entry when the nested checks route shadowed callees through it), the 8-cycle checkpoint first.
@@ -7896,8 +7917,44 @@ namespace
             call.dueAt = 0;
     }
 
+    // ---- Native 60 FPS: the breakables' modes (src/kamite/game/objects/om_modes.cpp) ------------------------------
+    // The object (a0) with its state bytes and the +0x654 timer; the game's frame counter (GameWork +0x210) on the
+    // frame-rate module's grid. Regime per call: 30 FPS (the fps60 patches off, k = 1), 60 FPS on a first half, 60 FPS on
+    // a second half (the recompiled function runs its fps60 hook: km_fps60_countdown_self below, frame_patches.cpp's).
+    void omCountdownSelf(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        int32_t v;
+        std::memcpy(&v, &ctx->r[2], 4);
+        const int64_t wide = kamite::game::rate::oddHalf(rdram) ? v : v - 1;
+        std::memcpy(&ctx->r[2], &wide, 8);
+    }
+    void setupOmModes(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
+    {
+        if (std::strcmp(fn.subsystem, "om_modes") != 0)
+            return;
+        const uint32_t obj = 0x80000u + 0x800u * static_cast<uint32_t>(g_rng() % 32u); // in kRegions (compared)
+        randomBytes(obj, 0x700u);
+        static const uint8_t phases[] = {0, 0, 1, 1, 1, 1, 2, 3, 0xFF};
+        g_ramA[obj + 0x2F5u] = g_ramB[obj + 0x2F5u] = phases[g_rng() % sizeof(phases)];
+        static const uint16_t timers[] = {0, 1, 1, 2, 3, 14, 15, 30, 0xFFFF, 0x7FFF, 0x8000, 0x8001};
+        const uint16_t timer = wild ? static_cast<uint16_t>(g_rng()) : timers[g_rng() % (sizeof(timers) / 2)];
+        std::memcpy(g_ramA + obj + 0x654u, &timer, 2);
+        std::memcpy(g_ramB + obj + 0x654u, &timer, 2);
+        setGpr(call.ctx, 4, obj | seg);
+        // the grid: the counter, the base one past it (restartGrid), then the counter on the half wanted
+        const uint32_t regime = static_cast<uint32_t>(g_rng() % 3u);
+        const uint32_t counterAt = 0x7474A0u + 0x210u;
+        const uint32_t c = static_cast<uint32_t>(g_rng());
+        setU32(counterAt, c);
+        kamite::game::rate::setFps60(regime != 0u);
+        kamite::game::rate::restartGrid(g_ramA);
+        setU32(counterAt, c + 1u + (regime == 2u ? 1u : 0u));
+        ps2xSetPatchFlag("fps60", regime != 0u);
+    }
+
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
+        ps2xSetPatchFlag("fps60", false); // 30 FPS unless a setup picks 60 (setupOmModes)
         randomContext(call.ctx);
         call.ctx.pc = fn.address;
         const uint32_t base = 0x10000u + 0x400u * static_cast<uint32_t>(g_rng() % 64u);
@@ -7946,6 +8003,7 @@ namespace
         setupSegment(fn, call, wild, seg);
         setupVolumes(fn, call, wild, seg);
         setupBend(fn, call, wild, seg);
+        setupOmModes(fn, call, wild, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -10628,6 +10686,8 @@ int main(int argc, char **argv)
     kamite::native::motion::registerFunctions();
     kamite::native::collision::registerFunctions();
     kamite::native::cloth::registerFunctions();
+    kamite::game::objects::registerNatives(); // Native 60 FPS: the breakables' modes
+    ps2xRegisterHostHook("km_fps60_countdown_self", &omCountdownSelf);
     registerClothHooks(); // K2: the recompiled step's fps60 hooks (the flag is set per call by setBenchPace)
     const NativeFunction &apply = g_natives[1];
     // Every native with its recompiled function.
@@ -10704,7 +10764,12 @@ int main(int argc, char **argv)
         {0x107360u, &func_00107360_0x107360},
         {0x106218u, &func_00106218_0x106218},
         {0x1067B8u, &func_001067B8_0x1067b8},
-        {0x106BF8u, &func_00106BF8_0x106bf8}};
+        {0x106BF8u, &func_00106BF8_0x106bf8},
+        {0x173E60u, &func_00173E60_0x173e60}, {0x174C28u, &func_00174C28_0x174c28}, {0x17A180u, &func_0017A180_0x17a180},
+        {0x17CA90u, &func_0017CA90_0x17ca90}, {0x181C98u, &func_00181C98_0x181c98}, {0x186E08u, &func_00186E08_0x186e08},
+        {0x18B718u, &func_0018B718_0x18b718}, {0x18C520u, &func_0018C520_0x18c520}, {0x18D310u, &func_0018D310_0x18d310},
+        {0x18E0C8u, &func_0018E0C8_0x18e0c8}, {0x199440u, &func_00199440_0x199440}, {0x19C9F8u, &func_0019C9F8_0x19c9f8},
+        {0x19F528u, &func_0019F528_0x19f528}};
     g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
     g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
     g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});

@@ -58,13 +58,17 @@ with kamite/git_commit.h):
        func_001321D8_0x1321d8 Adjust_theta_0x1f7d48 capVu0Sin_0x1f7ef0 strcmp_0x3a5678 func_0015AF30_0x15af30
        func_00107C68_0x107c68 func_00107360_0x107360 func_00106218_0x106218 func_001067B8_0x1067b8
        func_00106BF8_0x106bf8 func_00104010_0x104010 fRand0_1_0x31d000 fRand1_1_0x31d020 func_0030F518_0x30f518
-       func_0030F348_0x30f348 func_0030F2B0_0x30f2b0"
+       func_0030F348_0x30f348 func_0030F2B0_0x30f2b0
+       func_00173E60_0x173e60 func_00174C28_0x174c28 func_0017A180_0x17a180 func_0017CA90_0x17ca90
+       func_00181C98_0x181c98 func_00186E08_0x186e08 func_0018B718_0x18b718 func_0018C520_0x18c520
+       func_0018D310_0x18d310 func_0018E0C8_0x18e0c8 func_00199440_0x199440 func_0019C9F8_0x19c9f8
+       func_0019F528_0x19f528"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
         src/kamite/native/libvu0.cpp src/kamite/native/packet.cpp src/kamite/native/motion.cpp src/kamite/native/collision.cpp \
         src/kamite/native/cloth.cpp \
-        src/kamite/native/recording.cpp \
+        src/kamite/native/recording.cpp src/kamite/game/frame_rate.cpp src/kamite/game/objects/om_modes.cpp \
         src/kamite/texture_slots.cpp src/kamite/model_detail.cpp runtime/ps2xRuntime/src/lib/ps2_ee_float.cpp \
         /tmp/nt/*.o -o /tmp/nt/shadow_test
     /tmp/nt/shadow_test 20000 /tmp/nt/vectors.bin    # natives, footprints, invisibility, detection; writes vectors
@@ -542,3 +546,21 @@ folds. GCC / clang keep the empty asm. Sandbox: -DKAMITE_OPAQUE_MASK builds the 
 -DKAMITE_OPAQUE_VOLATILE the old one. K's A/B (Dec 3): no measurable difference (busy 19.35% vs 19.44%; the
 cloth step ~0.08% of the host thread either way).
 
+
+## Native 60 FPS: the game natives (src/kamite/game; claude/native-60-plan.md, Dec 5)
+
+Readable C++ from the decomp's C, the frame rate read from one module (src/kamite/game/frame_rate.h: k, tick). Fields go
+through views generated from the decomp's headers (src/kamite/game/view/, records listed in views.txt):
+
+    python3 -I tools/native/views.py /tmp/decomp     # needs clang; regenerate at each decomp name import
+
+It compiles every decomp header alone (mipsel layout, the EE's 64-bit long; the decomp's own layout checks must pass) and
+writes each listed record's named fields; unkNNN spans stay out (a native reads them raw, with a comment). The views read
+and write through the native's env (src/kamite/game/view/view.h), so RealEnv and ShadowEnv both work. Game natives
+register from their own files (one registration line in native.cpp per file); decomp_watch.py reads their names there.
+
+shadow_test: the om_modes natives (the breakables' mode 1, game/objects/om_modes.cpp) get setupOmModes: the object in
+kRegions with its phase and +0x654 timer, the frame counter on the module's grid, and one of three regimes per call (30
+FPS with the fps60 patches off, 60 FPS first half, 60 FPS second half: the recompiled function runs its
+km_fps60_countdown_self hook, frame_patches.cpp's rule). Planted bugs it catches (Dec 5): stepping on second halves, a
+missing back-edge charge, a missing store.
