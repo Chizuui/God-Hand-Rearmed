@@ -117,7 +117,7 @@ namespace kamite::game::objects
 
         void add(const char *name, uint32_t address, guest::Body real, bool (*shadow)(ShadowEnv &, R5900Context *))
         {
-            NativeFunction fn{name, address, "om_doors", false, real, shadow, nullptr};
+            NativeFunction fn{name, address, "om_doors", true, real, shadow, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls | NativeFunction::kRateFix;
             fn.returns = 0u;
             fn.size = 0xD8u;
@@ -126,7 +126,8 @@ namespace kamite::game::objects
     }
 
     // Native 60 FPS family "om_doors" (KAMITE_NATIVE_OM_DOORS; KAMITE_NATIVE_OFF=om_doors: the recompiled swing, at
-    // twice the speed at 60). Shadowed (proved at 30) until checked; on = the doors swing at the 30 FPS speed at 60.
+    // twice the speed at 60). Checked (K's AB of b910eec: 0 mismatches at 30): on by default, the doors swing at the
+    // 30 FPS speed at 60.
     void registerDoorNatives()
     {
         add("cGameObjTurnB_stepTurn", 0x1BC538u, &guest::onFiber<&turnOpen<RealEnv>>, &turnOpen<ShadowEnv>);

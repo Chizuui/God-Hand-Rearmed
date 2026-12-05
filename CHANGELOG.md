@@ -4,6 +4,8 @@ Newest first, one line per change; the code comments say how.
 
 ## December 5, 2026
 
+- Fixed doors swinging open and shut twice as fast at 60 FPS.
+- Fixed explosions and other short hit flashes being live half as long at 60 FPS.
 - Performance: the barrel's hit recoil (the moment after a hit in which it takes no damage) runs as native code that handles the frame rate itself.
 - Performance: the barrel and the breakable door break apart in native code.
 - Scenery and characters are now drawn by the port's own renderer on Vulkan (Direct3D 11 unchanged).
