@@ -401,6 +401,10 @@ namespace kamite::game::objects
             NativeFunction fn{c.mode1, c.mode1Address, "om_modes", c.checked, &hitRecoil<RealEnv>, &hitRecoil<ShadowEnv>,
                               nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
+            // a checked one's km_fps60_countdown_self patch is deleted (decision 7): the native alone carries the
+            // tick rule, so the harness compares it at 30 (kRateFix) and the 60 rule is checked as two halves = a frame
+            if (c.checked)
+                fn.flags |= NativeFunction::kRateFix;
             fn.returns = 0u;
             kamite::native::registerFunction(fn);
         }

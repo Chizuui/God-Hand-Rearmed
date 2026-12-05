@@ -29,6 +29,7 @@
 namespace kamite::game::objects
 {
     void registerNatives(); // om_modes.cpp
+    void registerDoorNatives(); // cOmDoor.cpp
 }
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
 
@@ -289,6 +290,9 @@ KM_RECOMPILED(func_0018E128_0x18e128)
 KM_RECOMPILED(func_001994A0_0x1994a0)
 KM_RECOMPILED(func_0019CA58_0x19ca58)
 KM_RECOMPILED(func_0019F588_0x19f588)
+KM_RECOMPILED(cGameObjTurnB_stepTurn_0x1bc538) // the doors' swing (kRateFix) and their leaf
+KM_RECOMPILED(cGameObjTurn_stepTurn_0x1bc610)
+KM_RECOMPILED(Turn_dest_dir_0x2da1f8)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -8001,8 +8005,9 @@ namespace
         std::memcpy(g_ramA + obj + 0x654u, &timer, 2);
         std::memcpy(g_ramB + obj + 0x654u, &timer, 2);
         setGpr(call.ctx, 4, obj | seg);
-        // the grid: the counter, the base one past it (restartGrid), then the counter on the half wanted
-        const uint32_t regime = static_cast<uint32_t>(g_rng() % 3u);
+        // the grid: the counter, the base one past it (restartGrid), then the counter on the half wanted (kRateFix: 30,
+        // the original no longer has the 60 rule: checkRateFix checks it)
+        const uint32_t regime = (fn.flags & NativeFunction::kRateFix) ? (static_cast<void>(g_rng()), 0u) : static_cast<uint32_t>(g_rng() % 3u);
         const uint32_t counterAt = 0x7474A0u + 0x210u;
         const uint32_t c = static_cast<uint32_t>(g_rng());
         setU32(counterAt, c);
@@ -8019,7 +8024,7 @@ namespace
     // the call shows. The natives run on their fibers (kamite/game/guest_call.cpp) against the recompiled originals.
     struct GuestCallLog
     {
-        uint32_t target, a[8], f12, pos[3];
+        uint32_t target, a[8], f12, pos[3], f13, f14;
         bool operator==(const GuestCallLog &o) const { return std::memcmp(this, &o, sizeof(*this)) == 0; }
     };
     std::vector<GuestCallLog> g_guestLog;
@@ -8043,6 +8048,8 @@ namespace
         for (int i = 0; i < 8; ++i)
             l.a[i] = gpr32(ctx, 4 + i);
         std::memcpy(&l.f12, &ctx->f[12], 4);
+        std::memcpy(&l.f13, &ctx->f[13], 4);
+        std::memcpy(&l.f14, &ctx->f[14], 4);
         if (l.target == 0x306838u)
             std::memcpy(l.pos, rdram + (l.a[3] & PS2_RAM_MASK), 12);
         g_guestLog.push_back(l);
@@ -8158,6 +8165,26 @@ namespace
         g_getPosResult = g_rng() % 4u == 0u ? sp - 0x120u : vec | seg;
         g_speedRate = g_rng() % 2u ? 0.5f : 1.0f;
         setU32(kGuestMarker, 0u);
+        // the doors (cOmDoor): step, actor id, rot.y and the two goal headings (sometimes there, or within a step)
+        static const uint8_t steps[] = {0, 0, 1, 1, 1, 2};
+        g_ramA[obj + 0x2F6u] = g_ramB[obj + 0x2F6u] = steps[g_rng() % sizeof(steps)];
+        static const uint16_t actors[] = {0x314, 0x354, 0x300, 0x420};
+        const uint16_t actor = actors[g_rng() % 4u];
+        std::memcpy(g_ramA + obj + 0x2FEu, &actor, 2);
+        std::memcpy(g_ramB + obj + 0x2FEu, &actor, 2);
+        const float rotY = (static_cast<float>(g_rng() % 20001u) - 10000.0f) / 3183.1f;
+        setF32(obj + 0x104u, rotY);
+        for (uint32_t goal : {0x638u, 0x640u})
+        {
+            const uint32_t pick = static_cast<uint32_t>(g_rng() % 4u);
+            setF32(obj + goal, pick == 0u ? rotY : pick == 1u ? rotY + 0.05f : (static_cast<float>(g_rng() % 20001u) - 10000.0f) / 3183.1f);
+        }
+        if (fn.flags & NativeFunction::kRateFix) // compared at 30 (the 60 rule: checkRateFix)
+        {
+            kamite::game::rate::setFps60(false);
+            kamite::game::rate::restartGrid(g_ramA);
+            ps2xSetPatchFlag("fps60", false);
+        }
         // the recompiled matrix helpers' ELF tables: MtxInitRotVec's jump table, Adjust_theta_vec's
         static constexpr uint32_t kCases[6] = {0x147788u, 0x1477B0u, 0x1477D8u, 0x147810u, 0x147848u, 0x147880u};
         for (uint32_t k = 0; k < 6u; ++k)
@@ -8503,6 +8530,84 @@ namespace
         std::printf("%-26s guest calls: %d ran straight, %d parked, %d with a callee stopped, %d declined, %d lockstep matched "
                     "(%d parks inside a recompiled callee: not resumable here)\n",
                     fn.name, ran, parked, stopped, declined, lockstepped, inCallee);
+    }
+
+    // kRateFix natives at 60 (the doors' swing): the native's two updates of a 30 FPS frame (first half, second half)
+    // against the recompiled original's one update at 30, from the same state: the same heading (within 2 ulps: the
+    // half steps round apart), the same state bytes, one door sound.
+    void checkRateFix(const NativeFunction &fn, Recompiled recompiled, int calls)
+    {
+        int compared = 0, arrivals = 0, late = 0;
+        for (int i = 0; i < calls; ++i)
+        {
+            Call call;
+            setupCall(fn, call, false);
+            call.dueAt = 0;
+            uint32_t obj;
+            std::memcpy(&obj, &call.ctx.r[4], 4);
+            obj &= PS2_RAM_MASK;
+            std::vector<uint8_t> input;
+            saveRam(input, g_ramA);
+            g_guestLog.clear();
+            const Outcome original = runFrom(call, [&](R5900Context *ctx) { recompiled(g_ramA, ctx, g_rt); });
+            const size_t sounds30 = std::count_if(g_guestLog.begin(), g_guestLog.end(), [](const GuestCallLog &l) { return l.target == 0x2CBA48u; });
+            restoreRam(g_ramB, input);
+            g_guestLog.clear();
+            const uint32_t counterAt = 0x7474A0u + 0x210u;
+            const uint32_t c = static_cast<uint32_t>(g_rng());
+            kamite::game::rate::setFps60(true);
+            std::memcpy(g_ramB + counterAt, &c, 4);
+            kamite::game::rate::restartGrid(g_ramB); // the next counter value is a first half
+            bool accepted = true;
+            for (int half = 0; half < 2 && accepted; ++half)
+            {
+                if (half == 1 && g_ramB[obj + 0x2F5u] == 0u && g_ramB[obj + 0x2F6u] == 0u)
+                    break; // arrived on the first half: the door's dispatcher runs phase 0's handler next, not this one
+                const uint32_t now = c + 1u + static_cast<uint32_t>(half);
+                std::memcpy(g_ramB + counterAt, &now, 4);
+                runFrom(call, [&](R5900Context *ctx) {
+                    kamite::native::RealEnv env{g_ramB, g_rt};
+                    accepted = kamite::native::runNative(fn, fn.runReal, env, ctx);
+                });
+            }
+            kamite::game::rate::setFps60(false);
+            if (!accepted)
+                continue;
+            ++compared;
+            float a, b;
+            std::memcpy(&a, g_ramA + obj + 0x104u, 4);
+            std::memcpy(&b, g_ramB + obj + 0x104u, 4);
+            uint32_t ab, bb;
+            std::memcpy(&ab, &a, 4), std::memcpy(&bb, &b, 4);
+            const int64_t ka = (ab & 0x80000000u) ? -static_cast<int64_t>(ab & 0x7FFFFFFFu) : ab,
+                          kb = (bb & 0x80000000u) ? -static_cast<int64_t>(bb & 0x7FFFFFFFu) : bb;
+            const bool near = (ka > kb ? ka - kb : kb - ka) <= 2 || std::fabs(a - b) < 1e-6f;
+            const bool bytes = std::memcmp(g_ramA + obj + 0x2F4u, g_ramB + obj + 0x2F4u, 4) == 0;
+            const size_t sounds60 = std::count_if(g_guestLog.begin(), g_guestLog.end(), [](const GuestCallLog &l) { return l.target == 0x2CBA48u; });
+            arrivals += g_ramA[obj + 0x2F5u] == 0u ? 1 : 0;
+            // arrived at one rate, an ulp or two off the goal at the other (the half steps round apart): that one
+            // arrives an update later (half a 30 FPS frame); counted, not a failure
+            auto cleared = [&](const uint8_t *ram) { return ram[obj + 0x2F4u] == 0u && ram[obj + 0x2F5u] == 0u && ram[obj + 0x2F6u] == 0u; };
+            if (near && !bytes && cleared(g_ramA) != cleared(g_ramB))
+            {
+                ++late;
+                continue;
+            }
+            if (!near || !bytes || sounds30 != sounds60)
+            {
+                char text[200];
+                uint32_t sa, sb;
+                std::memcpy(&sa, g_ramA + obj + 0x2F4u, 4), std::memcpy(&sb, g_ramB + obj + 0x2F4u, 4);
+                std::snprintf(text, sizeof(text), "%s call %d: two halves at 60 != one frame at 30 (heading %.7f / %.7f, "
+                                                  "state %08X / %08X, sounds %zu / %zu)",
+                              fn.name, i, a, b, sa, sb, sounds30, sounds60);
+                fail(text);
+            }
+            (void)original;
+        }
+        resetRam();
+        std::printf("%-26s rate fix: %d frames compared (two halves at 60 = one frame at 30), %d arrived, %d arriving an "
+                    "update apart (the halves round an ulp off the goal)\n", fn.name, compared, arrivals, late);
     }
 
     void checkNative(const NativeFunction &fn, Recompiled recompiled, int calls)
@@ -11061,6 +11166,7 @@ int main(int argc, char **argv)
     kamite::native::collision::registerFunctions();
     kamite::native::cloth::registerFunctions();
     kamite::game::objects::registerNatives(); // Native 60 FPS: the breakables' modes
+    kamite::game::objects::registerDoorNatives(); // Native 60 FPS: the doors' swing
     ps2xRegisterHostHook("km_fps60_countdown_self", &omCountdownSelf);
     ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &omCountdownLoad); // the breaks' phase 2 (batch 2)
     addGuestStubs();
@@ -11150,7 +11256,9 @@ int main(int argc, char **argv)
         {0x179470u, &func_00179470_0x179470}, {0x17A1E0u, &func_0017A1E0_0x17a1e0}, {0x17CAF0u, &func_0017CAF0_0x17caf0},
         {0x181CF8u, &func_00181CF8_0x181cf8}, {0x186E68u, &func_00186E68_0x186e68}, {0x18B778u, &func_0018B778_0x18b778},
         {0x18C580u, &func_0018C580_0x18c580}, {0x18D370u, &func_0018D370_0x18d370}, {0x18E128u, &func_0018E128_0x18e128},
-        {0x1994A0u, &func_001994A0_0x1994a0}, {0x19CA58u, &func_0019CA58_0x19ca58}, {0x19F588u, &func_0019F588_0x19f588}};
+        {0x1994A0u, &func_001994A0_0x1994a0}, {0x19CA58u, &func_0019CA58_0x19ca58}, {0x19F588u, &func_0019F588_0x19f588},
+        {0x1BC538u, &cGameObjTurnB_stepTurn_0x1bc538}, {0x1BC610u, &cGameObjTurn_stepTurn_0x1bc610},
+        {0x2DA1F8u, &Turn_dest_dir_0x2da1f8}};
     g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
     g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
     g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});
@@ -11288,6 +11396,8 @@ int main(int argc, char **argv)
                                 tested.runReal = o.runReal, tested.runShadow = o.runShadow;
                     kamite::native::shadow::add(tested, recompiledOf(fn));
                     checkGuestNative(tested, recompiledOf(fn), calls);
+                    if (tested.flags & NativeFunction::kRateFix)
+                        checkRateFix(tested, recompiledOf(fn), calls);
                     if (std::getenv("KM_GUEST_DETECT"))
                     {
                         const kamite::native::shadow::Stats *st = kamite::native::shadow::stats(fn.address);
@@ -11297,7 +11407,11 @@ int main(int argc, char **argv)
                     }
                 }
                 else
+                {
                     checkNative(fn, recompiledOf(fn), calls);
+                    if (fn.flags & NativeFunction::kRateFix)
+                        checkRateFix(fn, recompiledOf(fn), calls);
+                }
             }
         std::printf(g_failures ? "%d FAILURES\n" : "all passed\n", g_failures);
         return g_failures ? 1 : 0;
@@ -11352,6 +11466,9 @@ int main(int argc, char **argv)
     for (const NativeFunction &fn : g_natives)
         if (guest(fn))
             checkGuestNative(fn, recompiledOf(fn), calls);
+    for (const NativeFunction &fn : g_natives)
+        if (fn.flags & NativeFunction::kRateFix)
+            checkRateFix(fn, recompiledOf(fn), calls);
     // Nested: RotMatrix shadowed while the ecossin it calls is shadowed too (its own frame); every native that calls
     // another (CameraMatrix, NormalLightMatrix, the wrappers, the queue) with its callees shadowed too.
     g_nested = true;

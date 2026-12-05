@@ -3990,11 +3990,8 @@ address = "0x0018B8BC"
 hook = "km_fps60_om_cd_s1_654_2"
 flag = "fps60"
 replace = true
-[[patches.hooks]] # func_0018C520 lhu +0x654
-address = "0x0018C558"
-hook = "km_fps60_countdown_self"
-flag = "fps60"
-replace = true
+# (func_0018C520's +0x654 countdown, 0x18C558: the native's tick rule since 09e2006, live at both rates in K's
+# 60NATIVE_BARREL_PUNCHING batch, Dec 5; native-60-plan.md decision 7)
 [[patches.hooks]] # func_0018C580 lhu +0x654
 address = "0x0018C6A0"
 hook = "km_fps60_countdown_self"

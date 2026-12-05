@@ -65,14 +65,15 @@ with kamite/git_commit.h):
        func_0019F528_0x19f528 func_001793D0_0x1793d0 func_00173EC0_0x173ec0 func_00174C88_0x174c88
        func_00179470_0x179470 func_0017A1E0_0x17a1e0 func_0017CAF0_0x17caf0 func_00181CF8_0x181cf8
        func_00186E68_0x186e68 func_0018B778_0x18b778 func_0018C580_0x18c580 func_0018D370_0x18d370
-       func_0018E128_0x18e128 func_001994A0_0x1994a0 func_0019CA58_0x19ca58 func_0019F588_0x19f588"
+       func_0018E128_0x18e128 func_001994A0_0x1994a0 func_0019CA58_0x19ca58 func_0019F588_0x19f588
+       cGameObjTurnB_stepTurn_0x1bc538 cGameObjTurn_stepTurn_0x1bc610 Turn_dest_dir_0x2da1f8"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
         src/kamite/native/libvu0.cpp src/kamite/native/packet.cpp src/kamite/native/motion.cpp src/kamite/native/collision.cpp \
         src/kamite/native/cloth.cpp \
         src/kamite/native/recording.cpp src/kamite/game/frame_rate.cpp src/kamite/game/objects/om_modes.cpp \
-        src/kamite/game/guest_call.cpp -Ithirdparty/minicoro \
+        src/kamite/game/guest_call.cpp src/kamite/game/objects/cOmDoor.cpp -Ithirdparty/minicoro \
         src/kamite/texture_slots.cpp src/kamite/model_detail.cpp runtime/ps2xRuntime/src/lib/ps2_ee_float.cpp \
         /tmp/nt/*.o -o /tmp/nt/shadow_test
     /tmp/nt/shadow_test 20000 /tmp/nt/vectors.bin    # natives, footprints, invisibility, detection; writes vectors

@@ -313,6 +313,10 @@ namespace kamite::native
         //    callee that yields or waits parks the fiber, and the thread comes back to it through a return trampoline.
         //    The harness checks it in lockstep (shadow.cpp): segment by segment, each callee run once, for real.
         static constexpr uint32_t kGuestCalls = 4u;
+        //  - kRateFix (Native 60 FPS, plan decision 11): the native fixes a 60 FPS rule the original lacks (its [fr] lines
+        //    differ from the recompiled code at k > 1). The harness compares it at k = 1 (30 FPS) only, where it is the
+        //    decomp's logic; at 60 the cases' 30-vs-60 comparison is its proof.
+        static constexpr uint32_t kRateFix = 8u;
         static constexpr uint32_t kDefaultDeadStack = 64u * 1024u;
         // kRenderPath: which of v0 / v1 (their low 64 bits) and f0 are the function's result (a void function: none;
         // the rest of their bytes are scratch then). Default: all three, the conservative reading.

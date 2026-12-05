@@ -433,7 +433,8 @@ def main():
             if line.startswith("#"):
                 continue
             f = line.split()
-            if len(f) < 9:
+            # the summary rows only (name 0xADDRESS calls ...): a mismatch's detail lines are indented text
+            if len(f) < 9 or line[:1].isspace() or not f[1].startswith("0x") or not f[2].isdigit():
                 continue
             t = totals.setdefault(f[0], [0] * 6)
             for i, col in enumerate((2, 3, 4, 5, 6, 8)):

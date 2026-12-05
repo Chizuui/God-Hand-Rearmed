@@ -14,8 +14,10 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <xmmintrin.h>
 
 #include "minicoro.h" // its implementation is in kamite/game/guest_call.cpp
+#include "kamite/game/frame_rate.h" // kRateFix: compared at k = 1 only
 #include "runtime/ee_scheduler.h"
 
 #if defined(_WIN32)
@@ -455,6 +457,7 @@ namespace kamite::native::shadow
             uint32_t kinds = 0;
             int calls = 0;
             std::string notes; // the first differing segment, for the summary
+            unsigned int mxcsr = 0; // the resumer's float mode, set on the fiber at each start / resume
         };
         Lockstep *g_lock = nullptr;
 
@@ -463,6 +466,7 @@ namespace kamite::native::shadow
         void lockstepMain(mco_coro *co)
         {
             Lockstep &ls = *static_cast<Lockstep *>(mco_get_user_data(co));
+            _mm_setcsr(ls.mxcsr); // the game thread's float mode (a Windows fiber starts with the default one)
             ls.ran = kamite::native::runNative(ls.slot->fn, ls.slot->fn.runShadow, ls.env, &ls.frame->native);
             ls.done = true;
         }
@@ -475,6 +479,7 @@ namespace kamite::native::shadow
             ls.ints = ints;
             ls.floats = floats;
             mco_yield(ls.co);
+            _mm_setcsr(ls.mxcsr); // resumed: the resumer's float mode (Windows fibers switch it)
         }
 
         void interceptorEntry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
@@ -501,6 +506,7 @@ namespace kamite::native::shadow
         void resumeNative(Lockstep &ls)
         {
             ls.pending = false;
+            ls.mxcsr = _mm_getcsr();
             mco_resume(ls.co);
         }
 
@@ -668,6 +674,7 @@ namespace kamite::native::shadow
 
             ls.segCycles = realCycles();
             ls.segCharged = 0;
+            ls.mxcsr = _mm_getcsr();
             mco_resume(ls.co); // to the native's first guest call, or its end
             if (ls.done && !ls.ran)
             {
@@ -769,6 +776,12 @@ namespace kamite::native::shadow
                 std::error_code ec;
                 std::filesystem::create_directories(std::filesystem::path(g_output).parent_path(), ec);
                 std::filesystem::remove(g_output + ".native.bin", ec); // a previous run's
+            }
+            if ((slot.fn.flags & NativeFunction::kRateFix) && kamite::game::rate::k() != 1u) // fixed at 60: proved at 30
+            {
+                ++stats.skipped;
+                slot.held(rdram, ctx, runtime);
+                return;
             }
             if (slot.fn.flags & NativeFunction::kGuestCalls)
             {
