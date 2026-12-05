@@ -137,10 +137,11 @@ namespace kamite::game::objects
             uint32_t sound;     // cSnd_SeCall's se
             uint32_t parts;     // the debris loop's bound (parts 1 .. parts - 1)
             uint32_t debris;    // the class's debris set-up helper (func_XXXXXXXX(self))
+            bool checked = false; // calls at both rates, 0 mismatches, and the live forced-park run ram = (on by default)
         };
         // The 14 classes' mode 2 (native-60-map.md's table; the sources differ only in these columns).
         constexpr BreakClass kBreak[] = {
-            {"cOl0e", "func_00173EC0", 0x173EC0u, 0xCBu, 0xFu, 6u, 0x174448u},
+            {"cOl0e", "func_00173EC0", 0x173EC0u, 0xCBu, 0xFu, 6u, 0x174448u, true},
             {"cOl10", "func_00174C88", 0x174C88u, 7u, 0u, 13u, 0x175220u},
             {"cOl18", "func_00179470", 0x179470u, 0xCCu, 1u, 6u, 0x1799F8u},
             {"cOl19", "func_0017A1E0", 0x17A1E0u, 7u, 0u, 9u, 0x17A778u},
@@ -148,7 +149,7 @@ namespace kamite::game::objects
             {"cOl2d", "func_00181CF8", 0x181CF8u, 0xCBu, 6u, 6u, 0x182280u},
             {"cOm00", "func_00186E68", 0x186E68u, 0xCCu, 0xFu, 6u, 0x1873F0u},
             {"cOm08", "func_0018B778", 0x18B778u, 7u, 0u, 9u, 0x18BD10u},
-            {"cOm09", "func_0018C580", 0x18C580u, 7u, 0u, 9u, 0x18CB18u},
+            {"cOm09", "func_0018C580", 0x18C580u, 7u, 0u, 9u, 0x18CB18u, true},
             {"cOm0a", "func_0018D370", 0x18D370u, 0xCBu, 0xFu, 6u, 0x18D8F8u},
             {"cOm0b", "func_0018E128", 0x18E128u, 0xCCu, 0xFu, 6u, 0x18E6B0u},
             {"cOm24", "func_001994A0", 0x1994A0u, 7u, 0u, 9u, 0x199A38u},
@@ -374,7 +375,7 @@ namespace kamite::game::objects
         template <int I>
         void registerBreak()
         {
-            NativeFunction fn{kBreak[I].mode2, kBreak[I].mode2Address, "om_modes", false, &guest::onFiber<&breakReal<I>>,
+            NativeFunction fn{kBreak[I].mode2, kBreak[I].mode2Address, "om_modes", kBreak[I].checked, &guest::onFiber<&breakReal<I>>,
                               &breakShadow<I>, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls;
             fn.returns = 0u;
@@ -391,6 +392,10 @@ namespace kamite::game::objects
     // Native 60 FPS family "om_modes" (KAMITE_NATIVE_OM_MODES; KAMITE_NATIVE_OFF=om_modes: the recompiled functions with
     // their patches). Each is shadowed until cases call it at both rates with 0 mismatches; then checked (on by default).
     // cOm09 (taru): K's BREAKABLES_NATIVE60FPS case, Dec 5 (15 / 15 at 30, 30 / 30 at 60).
+    // The breaks of cOl0e and cOm09 (K's AB of b910eec: 158 + 251 and 92 + 182 matched at 30 + 60; the forced-park run
+    // of 21b8ee7 with every om_modes native live: ram = on all): checked with their countdown patches kept, so the
+    // native = the patched original at both rates. Deleting them (kRateFix) waits for F1 / F2's fixes in the natives:
+    // the patched timing has F1, so two halves at 60 != one frame at 30 by design until then.
     void registerNatives()
     {
         for (const Class &c : kClasses)
