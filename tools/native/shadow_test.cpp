@@ -23,6 +23,8 @@
 #include "kamite/texture_slots.h"
 #include "kamite/model_detail.h"
 #include "kamite/game/frame_rate.h"     // Native 60 FPS: the frame-rate module the game natives read
+#include "kamite/game/guest_call.h"     // Native 60 FPS batch 2: natives on fibers (guest calls)
+#include "runtime/ee_scheduler.h"       // EeDispatcherTransfer (a callee that waits), the scheduler stub
 #include "runtime/ps2_save_state.h"
 namespace kamite::game::objects
 {
@@ -272,6 +274,21 @@ KM_RECOMPILED(func_0018E0C8_0x18e0c8)
 KM_RECOMPILED(func_00199440_0x199440)
 KM_RECOMPILED(func_0019C9F8_0x19c9f8)
 KM_RECOMPILED(func_0019F528_0x19f528)
+KM_RECOMPILED(func_001793D0_0x1793d0) // batch 2: cOl18's mode 1 and the 14 breaks (they call guest code)
+KM_RECOMPILED(func_00173EC0_0x173ec0)
+KM_RECOMPILED(func_00174C88_0x174c88)
+KM_RECOMPILED(func_00179470_0x179470)
+KM_RECOMPILED(func_0017A1E0_0x17a1e0)
+KM_RECOMPILED(func_0017CAF0_0x17caf0)
+KM_RECOMPILED(func_00181CF8_0x181cf8)
+KM_RECOMPILED(func_00186E68_0x186e68)
+KM_RECOMPILED(func_0018B778_0x18b778)
+KM_RECOMPILED(func_0018C580_0x18c580)
+KM_RECOMPILED(func_0018D370_0x18d370)
+KM_RECOMPILED(func_0018E128_0x18e128)
+KM_RECOMPILED(func_001994A0_0x1994a0)
+KM_RECOMPILED(func_0019CA58_0x19ca58)
+KM_RECOMPILED(func_0019F588_0x19f588)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -476,6 +493,35 @@ bool PS2Runtime::callGuestFunctionIndirect(uint8_t *rdram, R5900Context *ctx, ui
     return callGuestFunction(rdram, ctx, targetPc, sourcePc, fallthroughPc);
 }
 
+// The function table, for guest_call.cpp's trampolines and the lockstep harness's interceptor (shadow.cpp): g_callees.
+bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+{
+    // in place when the address is there (the lockstep swaps slots on every call: g_callees must not grow)
+    for (auto it = g_callees.rbegin(); it != g_callees.rend(); ++it)
+        if (it->first == address)
+        {
+            it->second = func;
+            calleeIndex()[address] = func;
+            return true;
+        }
+    g_callees.push_back({address, func});
+    return true;
+}
+bool PS2Runtime::hasFunction(uint32_t address) const { return calleeIndex().count(address) != 0u; }
+PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+{
+    const auto it = calleeIndex().find(address);
+    return it == calleeIndex().end() ? nullptr : it->second;
+}
+// The scheduler, as guest_call.cpp and the lockstep read it: one thread, never unwinding (a zeroed object).
+namespace
+{
+    alignas(EeScheduler) unsigned char g_schedulerStorage[sizeof(EeScheduler)] = {};
+}
+EeScheduler &PS2Runtime::eeScheduler() { return *reinterpret_cast<EeScheduler *>(g_schedulerStorage); }
+int EeScheduler::currentThreadId() const noexcept { return 1; }
+const char *(*g_ps2xSaveStateBlocker)() = nullptr; // ps2_save_state.cpp's (not linked)
+
 // native.cpp is not linked: collect the registrations here.
 static std::vector<kamite::native::NativeFunction> g_natives;
 void kamite::native::registerFunction(const NativeFunction &function) { g_natives.push_back(function); }
@@ -655,6 +701,11 @@ namespace
     {
         std::memcpy(g_ramA + at, &v, 4);
         std::memcpy(g_ramB + at, &v, 4);
+    }
+    void setF32(uint32_t at, float f)
+    {
+        std::memcpy(g_ramA + at, &f, 4);
+        std::memcpy(g_ramB + at, &f, 4);
     }
     void randomBytes(uint32_t at, uint32_t size)
     {
@@ -7928,6 +7979,15 @@ namespace
         const int64_t wide = kamite::game::rate::oddHalf(rdram) ? v : v - 1;
         std::memcpy(&ctx->r[2], &wide, 8);
     }
+    // km_fps60_om_cd_s1_654_2 (frame_patches.cpp countdownLoadAny<s1, 0x654, v0, 2>): the breaks' phase 2 load.
+    void omCountdownLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        uint32_t base, value = 0;
+        std::memcpy(&base, &ctx->r[17], 4);
+        std::memcpy(&value, rdram + ((base + 0x654u) & PS2_RAM_MASK), 2);
+        const uint64_t v = kamite::game::rate::oddHalf(rdram) && value != 0u ? value + 1u : value;
+        std::memcpy(&ctx->r[2], &v, 8);
+    }
     void setupOmModes(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
     {
         if (std::strcmp(fn.subsystem, "om_modes") != 0)
@@ -7950,6 +8010,160 @@ namespace
         kamite::game::rate::restartGrid(g_ramA);
         setU32(counterAt, c + 1u + (regime == 2u ? 1u : 0u));
         ps2xSetPatchFlag("fps60", regime != 0u);
+    }
+
+    // ---- Native 60 FPS batch 2: natives that call guest code (NativeFunction::kGuestCalls) ---------------------------
+    // The breaks' (and cOl18's recoil's) callees: stubs at their addresses (getPos, the effect, the sound, the debris
+    // set-up, the break flags, the part flag, the speed rate), the recompiled matrix helpers. Each stub logs its call
+    // (target, a0-a3 / t0-t3, f12, the effect's position) and changes RAM, so the order of the caller's writes around
+    // the call shows. The natives run on their fibers (kamite/game/guest_call.cpp) against the recompiled originals.
+    struct GuestCallLog
+    {
+        uint32_t target, a[8], f12, pos[3];
+        bool operator==(const GuestCallLog &o) const { return std::memcmp(this, &o, sizeof(*this)) == 0; }
+    };
+    std::vector<GuestCallLog> g_guestLog;
+    float g_speedRate = 0.5f;
+    uint32_t g_getPosResult = 0;
+    int g_stubYieldAt = 0;     // native runs: the Nth stub call stops part-way (resumed through kStubResume)
+    bool g_stubThrow = false;  // ... by throwing EeDispatcherTransfer (a wait) instead of returning
+    uint32_t g_stubRa = 0;
+    constexpr uint32_t kStubGetPos = 0x00FFF000u, kStubResume = 0x00FFF010u;
+    constexpr uint32_t kGuestMarker = 0x0F8000u; // a word the stubs bump (in kRegions)
+    uint32_t gpr32(const R5900Context *ctx, int r)
+    {
+        uint32_t v;
+        std::memcpy(&v, &ctx->r[r], 4);
+        return v;
+    }
+    void logGuestCall(uint8_t *rdram, R5900Context *ctx)
+    {
+        GuestCallLog l{};
+        l.target = ctx->pc;
+        for (int i = 0; i < 8; ++i)
+            l.a[i] = gpr32(ctx, 4 + i);
+        std::memcpy(&l.f12, &ctx->f[12], 4);
+        if (l.target == 0x306838u)
+            std::memcpy(l.pos, rdram + (l.a[3] & PS2_RAM_MASK), 12);
+        g_guestLog.push_back(l);
+        uint32_t m;
+        std::memcpy(&m, rdram + kGuestMarker, 4);
+        m = m * 31u + l.target;
+        std::memcpy(rdram + kGuestMarker, &m, 4);
+    }
+    void stubFinish(R5900Context *ctx)
+    {
+        const uint32_t ra = gpr32(ctx, 31);
+        if (g_stubYieldAt > 0 && --g_stubYieldAt == 0)
+        {
+            g_stubRa = ra;
+            ctx->pc = kStubResume;
+            if (g_stubThrow)
+                throw EeDispatcherTransfer{};
+            return;
+        }
+        ctx->pc = ra;
+    }
+    void stubResume(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->pc = g_stubRa; }
+    void stubGetPos(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        logGuestCall(rdram, ctx);
+        setGpr(*ctx, 2, g_getPosResult);
+        stubFinish(ctx);
+    }
+    // the effect, the sound, the debris set-up, the break flags: logged; the object's step byte and +0x5B0 touched (the
+    // caller's own writes after the call must land over them)
+    void stubObject(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        logGuestCall(rdram, ctx);
+        const uint32_t obj = (ctx->pc == 0x2CBA48u ? gpr32(ctx, 7) : gpr32(ctx, 4)) & PS2_RAM_MASK;
+        if (ctx->pc != 0x306838u && obj + 0x5B4u < (1u << 20))
+        {
+            rdram[obj + 0x2F6u] = 0xAAu;
+            rdram[obj + 0x5B0u] |= 4u;
+        }
+        stubFinish(ctx);
+    }
+    void stubPartActive(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        logGuestCall(rdram, ctx);
+        setGpr(*ctx, 2, rdram[(gpr32(ctx, 4) + 0x54u) & PS2_RAM_MASK]);
+        stubFinish(ctx);
+    }
+    void stubSpeedRate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        logGuestCall(rdram, ctx);
+        ctx->f[0] = g_speedRate;
+        stubFinish(ctx);
+    }
+    void stubPartOff(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        logGuestCall(rdram, ctx);
+        rdram[(gpr32(ctx, 4) + 0x54u) & PS2_RAM_MASK] = static_cast<uint8_t>(gpr32(ctx, 5));
+        stubFinish(ctx);
+    }
+    void addGuestStubs()
+    {
+        g_callees.push_back({kStubGetPos, &stubGetPos});
+        g_callees.push_back({kStubResume, &stubResume});
+        for (uint32_t a : {0x306838u, 0x2CBA48u, 0x1B7908u, 0x174448u, 0x175220u, 0x1799F8u, 0x17A778u, 0x17D078u, 0x182280u,
+                           0x1873F0u, 0x18BD10u, 0x18CB18u, 0x18D8F8u, 0x18E6B0u, 0x199A38u, 0x19CFE0u, 0x19FB20u})
+            g_callees.push_back({a, &stubObject});
+        g_callees.push_back({0x173900u, &stubPartActive});
+        g_callees.push_back({0x292F50u, &stubSpeedRate});
+        g_callees.push_back({0x16F640u, &stubPartOff});
+    }
+
+    // The object a break / cOl18's recoil works on: state bytes, timer, partNum, the debris records (flags, matrix
+    // pointers into the region, floats), the vtable's getPos slot; sp and the getPos result (sometimes sp - 0x120,
+    // the frame itself: the original's `r == sp` test).
+    void setupGuest(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
+    {
+        if (!(fn.flags & NativeFunction::kGuestCalls))
+            return;
+        const uint32_t obj = 0x40000u + 0x1000u * static_cast<uint32_t>(g_rng() % 32u);
+        randomBytes(obj, 0xC00u);
+        static const uint8_t phases[] = {0, 0, 0, 1, 1, 2, 2, 3, 0xFF};
+        g_ramA[obj + 0x2F5u] = g_ramB[obj + 0x2F5u] = phases[g_rng() % sizeof(phases)];
+        static const uint16_t timers[] = {0, 1, 1, 2, 3, 14, 15, 30, 0xFFFF, 0x7FFF, 0x8000};
+        const uint16_t timer = wild ? static_cast<uint16_t>(g_rng()) : timers[g_rng() % (sizeof(timers) / 2)];
+        std::memcpy(g_ramA + obj + 0x654u, &timer, 2);
+        std::memcpy(g_ramB + obj + 0x654u, &timer, 2);
+        static const uint8_t parts[] = {0, 1, 2, 5, 6, 7, 8, 9, 12, 13, 14, 255};
+        g_ramA[obj + 0x2B4u] = g_ramB[obj + 0x2B4u] = parts[g_rng() % sizeof(parts)];
+        for (uint32_t i = 1; i < 13u; ++i)
+        {
+            const uint32_t rec = obj + 0x6C0u + 0x60u * (i - 1u);
+            for (uint32_t k = 0; k < 0x50u; k += 4u)
+            {
+                const float f = (static_cast<float>(g_rng() % 2001u) - 1000.0f) / (wild ? 7.0f : 300.0f);
+                setF32(rec + k, f);
+            }
+            setU32(rec + 0x50u, (0x70000u + 0x40u * i) | seg); // the part's matrix
+            g_ramA[rec + 0x54u] = g_ramB[rec + 0x54u] = static_cast<uint8_t>(g_rng() % 3u == 0u ? 0u : 1u);
+            setF32(rec + 0x58u, -static_cast<float>(g_rng() % 100u) / 1000.0f);
+            if (g_rng() % 6u == 0u)
+                setF32(rec + 0x24u, -999.99f); // the part about to switch off
+        }
+        const uint32_t vt = 0x78000u;
+        setU32(obj + 0x214u, vt | seg);
+        setU32(vt + 0x80u, static_cast<uint32_t>(g_rng() % 0x40u)); // delta (s16) + index
+        setU32(vt + 0x84u, kStubGetPos);
+        const uint32_t sp = 0xF0000u + 0x100u * static_cast<uint32_t>(g_rng() % 16u);
+        setGpr(call.ctx, 29, sp | (g_rng() % 4u == 0u ? 0x80000000u : 0u));
+        setGpr(call.ctx, 4, obj | seg);
+        const uint32_t vec = 0x79000u + 0x10u * static_cast<uint32_t>(g_rng() % 16u);
+        for (uint32_t k = 0; k < 16u; k += 4u)
+            setF32(vec + k, (static_cast<float>(g_rng() % 2001u) - 1000.0f) / 10.0f);
+        g_getPosResult = g_rng() % 4u == 0u ? sp - 0x120u : vec | seg;
+        g_speedRate = g_rng() % 2u ? 0.5f : 1.0f;
+        setU32(kGuestMarker, 0u);
+        // the recompiled matrix helpers' ELF tables: MtxInitRotVec's jump table, Adjust_theta_vec's
+        static constexpr uint32_t kCases[6] = {0x147788u, 0x1477B0u, 0x1477D8u, 0x147810u, 0x147848u, 0x147880u};
+        for (uint32_t k = 0; k < 6u; ++k)
+            setU32(0x41EA00u + 4u * k, kCases[k]);
+        for (uint32_t i = 0; i < 12u; ++i)
+            setU32(0x3BF110u + 4u * i, kThetaTable[i]);
     }
 
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
@@ -8004,6 +8218,7 @@ namespace
         setupVolumes(fn, call, wild, seg);
         setupBend(fn, call, wild, seg);
         setupOmModes(fn, call, wild, seg);
+        setupGuest(fn, call, wild, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -8147,6 +8362,148 @@ namespace
     }
 
     // ---- 1 + 2: natives against the recompiled functions; footprints ---------------------------------------------
+    // The native's real run (a fiber; parks resumed by a scheduler loop: pc dispatched through the function table until
+    // the caller's ra) against the recompiled original (no checkpoint due), three ways: straight (everything compared,
+    // the cycles too), with a checkpoint due part-way (a park), with a stub that stops part-way or waits (the callee
+    // yields / throws). Then the lockstep harness on the same calls (shadow.cpp): 0 mismatches, and a wrong native
+    // (cOl18's recoil in a break's place) caught.
+    void checkGuestNative(const NativeFunction &fn, Recompiled recompiled, int calls)
+    {
+        int ran = 0, declined = 0, parked = 0, stopped = 0, lockstepped = 0, inCallee = 0;
+        for (int i = 0; i < calls; ++i)
+        {
+            Call call;
+            const bool wild = (i % 4) == 3;
+            setupCall(fn, call, wild);
+            call.dueAt = 0;
+            std::vector<uint8_t> input;
+            saveRam(input, g_ramA);
+            const uint32_t marker0 = 0u;
+            (void)marker0;
+            g_guestLog.clear();
+            const Outcome original = runFrom(call, [&](R5900Context *ctx) { recompiled(g_ramA, ctx, g_rt); });
+            const std::vector<GuestCallLog> originalLog = g_guestLog;
+            std::vector<uint8_t> after;
+            saveRam(after, g_ramA);
+            for (int way = 0; way < 3; ++way)
+            {
+                restoreRam(g_ramB, input);
+                g_guestLog.clear();
+                Call run = call;
+                g_stubYieldAt = 0;
+                g_stubThrow = false;
+                if (way == 1) // early checkpoints: the stub calls' and the loop's (a park inside a recompiled callee
+                    run.dueAt = 1 + static_cast<int>(g_rng() % 4u); // can't be resumed here: counted apart)
+                if (way == 2)
+                {
+                    g_stubYieldAt = 1 + static_cast<int>(g_rng() % static_cast<uint32_t>(std::max<size_t>(1, originalLog.size())));
+                    g_stubThrow = g_rng() % 2u == 0u;
+                }
+                bool accepted = false, unresumable = false;
+                Outcome native = runFrom(run, [&](R5900Context *ctx) {
+                    kamite::native::RealEnv env{g_ramB, g_rt};
+                    try
+                    {
+                        accepted = kamite::native::runNative(fn, fn.runReal, env, ctx);
+                    }
+                    catch (const EeDispatcherTransfer &)
+                    {
+                        accepted = true;
+                    }
+                    if (std::getenv("KM_GUEST_TRACE"))
+                        std::printf("    way %d after the native: pc %08X parked %d\n", way, ctx->pc, kamite::game::guest::parked());
+                    for (int guard = 0; accepted && ctx->pc != 0x00123450u && guard < 1000000; ++guard)
+                    {
+                        if (std::getenv("KM_GUEST_TRACE"))
+                            std::printf("      dispatch %08X\n", ctx->pc);
+                        const auto it = calleeIndex().find(ctx->pc);
+                        if (it == calleeIndex().end()) // a recompiled callee's resume label: no resume entries here
+                        {
+                            unresumable = true;
+                            kamite::game::guest::abandonParked();
+                            break;
+                        }
+                        try
+                        {
+                            it->second(g_ramB, ctx, g_rt);
+                        }
+                        catch (const EeDispatcherTransfer &)
+                        {
+                        }
+                    }
+                });
+                g_stubYieldAt = 0;
+                if (!accepted)
+                {
+                    ++declined;
+                    break; // a decline: the same for all three ways
+                }
+                if (unresumable)
+                {
+                    ++inCallee;
+                    continue;
+                }
+                if (way == 0)
+                    ++ran;
+                if (way != 0) // a park adds dispatches the straight run has not: the cycles are compared straight only
+                {
+                    native.charged = original.charged;
+                    native.checkpointCalls = original.checkpointCalls;
+                    if (kamite::game::guest::parked() != 0)
+                        fail("guest native: a native still parked after its caller's ra");
+                    (way == 1 ? parked : stopped) += 1;
+                }
+                if (!sameOutcomeFor(fn, call, original, native) || !(g_guestLog == originalLog))
+                {
+                    char text[200];
+                    std::snprintf(text, sizeof(text), "%s call %d (%s): native %s the original (%zu / %zu guest calls)", fn.name,
+                                  i, way == 0 ? "straight" : way == 1 ? "parked at a checkpoint" : "a callee stopped",
+                                  g_guestLog == originalLog ? "!= (state)" : "!= (calls)", g_guestLog.size(), originalLog.size());
+                    fail(text);
+                    if (std::getenv("KM_DIFF"))
+                    {
+                        for (const Region &r : kRegions)
+                            for (uint32_t b = 0; b < r.size; ++b)
+                                if (g_ramA[r.begin + b] != g_ramB[r.begin + b] &&
+                                    !kamite::native::deadStackByte(fn, call.ctx, r.begin + b))
+                                {
+                                    std::printf("    ram %06X original %02X native %02X\n", r.begin + b, g_ramA[r.begin + b],
+                                                g_ramB[r.begin + b]);
+                                    break;
+                                }
+                        std::printf("    cycles %llu / %llu, checkpoints %d / %d\n",
+                                    static_cast<unsigned long long>(original.charged),
+                                    static_cast<unsigned long long>(native.charged), original.checkpointCalls,
+                                    native.checkpointCalls);
+                    }
+                    break;
+                }
+            }
+            // The lockstep harness: the native beside the recompiled original, callees once, for real.
+            if (i % 2 == 0)
+            {
+                restoreRam(g_ramB, input);
+                g_guestLog.clear();
+                const kamite::native::shadow::Stats *st = kamite::native::shadow::stats(fn.address);
+                const uint64_t mismatchesBefore = st ? st->mismatches : 0u, matchedBefore = st ? st->matched : 0u;
+                const Outcome shadowed = runFrom(call, [&](R5900Context *ctx) { kamite::native::shadow::entry(g_ramB, ctx, g_rt); });
+                if (!sameOutcome(original, shadowed) || !(g_guestLog == originalLog))
+                    fail("guest native: the lockstep harness changed the original's outcome");
+                if (st && st->mismatches != mismatchesBefore)
+                {
+                    char text[160];
+                    std::snprintf(text, sizeof(text), "%s call %d: the lockstep harness reported a mismatch", fn.name, i);
+                    fail(text);
+                }
+                if (st && st->matched != matchedBefore)
+                    ++lockstepped;
+            }
+        }
+        std::printf("%-26s guest calls: %d ran straight, %d parked, %d with a callee stopped, %d declined, %d lockstep matched "
+                    "(%d parks inside a recompiled callee: not resumable here)\n",
+                    fn.name, ran, parked, stopped, declined, lockstepped, inCallee);
+    }
+
     void checkNative(const NativeFunction &fn, Recompiled recompiled, int calls)
     {
         int ran = 0, declined = 0, declinedOrdinary = 0, early = 0, interrupted = 0;
@@ -10688,6 +11045,8 @@ int main(int argc, char **argv)
     kamite::native::cloth::registerFunctions();
     kamite::game::objects::registerNatives(); // Native 60 FPS: the breakables' modes
     ps2xRegisterHostHook("km_fps60_countdown_self", &omCountdownSelf);
+    ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &omCountdownLoad); // the breaks' phase 2 (batch 2)
+    addGuestStubs();
     registerClothHooks(); // K2: the recompiled step's fps60 hooks (the flag is set per call by setBenchPace)
     const NativeFunction &apply = g_natives[1];
     // Every native with its recompiled function.
@@ -10769,7 +11128,12 @@ int main(int argc, char **argv)
         {0x17CA90u, &func_0017CA90_0x17ca90}, {0x181C98u, &func_00181C98_0x181c98}, {0x186E08u, &func_00186E08_0x186e08},
         {0x18B718u, &func_0018B718_0x18b718}, {0x18C520u, &func_0018C520_0x18c520}, {0x18D310u, &func_0018D310_0x18d310},
         {0x18E0C8u, &func_0018E0C8_0x18e0c8}, {0x199440u, &func_00199440_0x199440}, {0x19C9F8u, &func_0019C9F8_0x19c9f8},
-        {0x19F528u, &func_0019F528_0x19f528}};
+        {0x19F528u, &func_0019F528_0x19f528},
+        {0x1793D0u, &func_001793D0_0x1793d0}, {0x173EC0u, &func_00173EC0_0x173ec0}, {0x174C88u, &func_00174C88_0x174c88},
+        {0x179470u, &func_00179470_0x179470}, {0x17A1E0u, &func_0017A1E0_0x17a1e0}, {0x17CAF0u, &func_0017CAF0_0x17caf0},
+        {0x181CF8u, &func_00181CF8_0x181cf8}, {0x186E68u, &func_00186E68_0x186e68}, {0x18B778u, &func_0018B778_0x18b778},
+        {0x18C580u, &func_0018C580_0x18c580}, {0x18D370u, &func_0018D370_0x18d370}, {0x18E128u, &func_0018E128_0x18e128},
+        {0x1994A0u, &func_001994A0_0x1994a0}, {0x19CA58u, &func_0019CA58_0x19ca58}, {0x19F588u, &func_0019F588_0x19f588}};
     g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
     g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
     g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});
@@ -10879,7 +11243,7 @@ int main(int argc, char **argv)
     {
         const char *only = std::getenv("KM_ONLY"); // one native's bench only
         for (const NativeFunction &fn : g_natives)
-            if (!only || std::strcmp(fn.name, only) == 0)
+            if ((!only || std::strcmp(fn.name, only) == 0) && !(fn.flags & NativeFunction::kGuestCalls))
                 bench(fn, recompiledOf(fn));
         return 0;
     }
@@ -10890,7 +11254,34 @@ int main(int argc, char **argv)
     {
         for (const NativeFunction &fn : g_natives)
             if (std::strcmp(fn.name, only) == 0)
-                checkNative(fn, recompiledOf(fn), calls);
+            {
+                if (fn.flags & NativeFunction::kGuestCalls)
+                {
+                    kamite::native::shadow::Settings settings;
+                    settings.output = &testOutput;
+                    settings.header = &testHeader;
+                    settings.cycles = &testCycles;
+                    kamite::native::shadow::begin(settings);
+                    // KM_GUEST_DETECT=<another guest native>: its bodies in this one's place (another effect, sound or
+                    // part count): the straight runs and the lockstep harness must both report it
+                    NativeFunction tested = fn;
+                    if (const char *other = std::getenv("KM_GUEST_DETECT"))
+                        for (const NativeFunction &o : g_natives)
+                            if (std::strcmp(o.name, other) == 0)
+                                tested.runReal = o.runReal, tested.runShadow = o.runShadow;
+                    kamite::native::shadow::add(tested, recompiledOf(fn));
+                    checkGuestNative(tested, recompiledOf(fn), calls);
+                    if (std::getenv("KM_GUEST_DETECT"))
+                    {
+                        const kamite::native::shadow::Stats *st = kamite::native::shadow::stats(fn.address);
+                        std::printf("detection: %d failures, lockstep mismatches %llu (both expected > 0)\n", g_failures,
+                                    static_cast<unsigned long long>(st ? st->mismatches : 0u));
+                        return g_failures > 0 && st && st->mismatches > 0 ? 0 : 1;
+                    }
+                }
+                else
+                    checkNative(fn, recompiledOf(fn), calls);
+            }
         std::printf(g_failures ? "%d FAILURES\n" : "all passed\n", g_failures);
         return g_failures ? 1 : 0;
     }
@@ -10930,15 +11321,20 @@ int main(int argc, char **argv)
     }
     // K2's step runs on the cases' whole RAM (the k2 mode), not on these setups' regions
     auto k2 = [](const NativeFunction &fn) { return fn.address == 0x104010u; };
+    // Natives that call guest code (batch 2) have their own checks (fibers, parks, the lockstep harness)
+    auto guest = [](const NativeFunction &fn) { return (fn.flags & NativeFunction::kGuestCalls) != 0u; };
     for (const NativeFunction &fn : g_natives)
-        if (!k2(fn))
+        if (!k2(fn) && !guest(fn))
             checkNative(fn, recompiledOf(fn), calls);
     for (const NativeFunction &fn : g_natives)
         if (!overridden(fn) && !k2(fn))
             kamite::native::shadow::add(fn, recompiledOf(fn));
     for (const NativeFunction &fn : g_natives)
-        if (!overridden(fn) && !k2(fn))
+        if (!overridden(fn) && !k2(fn) && !guest(fn))
             checkInvisible(fn, recompiledOf(fn), calls);
+    for (const NativeFunction &fn : g_natives)
+        if (guest(fn))
+            checkGuestNative(fn, recompiledOf(fn), calls);
     // Nested: RotMatrix shadowed while the ecossin it calls is shadowed too (its own frame); every native that calls
     // another (CameraMatrix, NormalLightMatrix, the wrappers, the queue) with its callees shadowed too.
     g_nested = true;

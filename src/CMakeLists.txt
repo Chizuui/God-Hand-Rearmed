@@ -43,6 +43,7 @@ set(KAMITE_HOST_SOURCES
     kamite/frame_patches.cpp
     kamite/game/frame_rate.cpp
     kamite/game/objects/om_modes.cpp
+    kamite/game/guest_call.cpp
     kamite/frame_wait.cpp
     kamite/game_options.cpp
     kamite/character_mods.cpp
@@ -414,7 +415,8 @@ endif()
 target_include_directories(kamite PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_BINARY_DIR}/kamite_generated"
-    "${KAMITE_GENERATED_DIR}")
+    "${KAMITE_GENERATED_DIR}"
+    "${CMAKE_SOURCE_DIR}/thirdparty/minicoro") # minicoro.h: kamite/game/guest_call.cpp, kamite/native/shadow.cpp
 target_link_libraries(kamite PRIVATE kamite_game_code ps2_runtime)
 target_compile_definitions(kamite PRIVATE KAMITE_RUNTIME_HAS_SET_HEADLESS=${KAMITE_RUNTIME_HAS_SET_HEADLESS})
 

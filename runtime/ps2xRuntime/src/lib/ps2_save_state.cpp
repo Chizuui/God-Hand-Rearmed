@@ -617,6 +617,10 @@ void ps2xGsResetSignalState();                  // ps2_memory.cpp
 void ps2xGsResetAsyncReadback();                // gs/gs_threaded_backend.cpp
 void ps2xSchedulerResetGsTransientState() noexcept; // Kernel/EeScheduler.cpp
 
+// A host layer that holds guest state outside the file (Kamite's fibers for natives that call guest code,
+// src/kamite/game/guest_call.cpp: a parked native's C++ stack): non-null = no safe point now, with the reason.
+const char *(*g_ps2xSaveStateBlocker)() = nullptr;
+
 bool EeScheduler::serviceStateRequests()
 {
     using namespace ps2x::savestate;
@@ -662,6 +666,9 @@ bool EeScheduler::serviceStateRequests()
         else if (item.resumeCompletion || item.wait.completion)
             blocker = "thread " + std::to_string(id) + " waits on a host completion";
     }
+    if (blocker.empty() && g_ps2xSaveStateBlocker)
+        if (const char *why = g_ps2xSaveStateBlocker())
+            blocker = why;
     if (blocker.empty())
     {
         ps2x::asyncvif::sync(mem);

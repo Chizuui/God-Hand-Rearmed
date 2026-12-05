@@ -62,13 +62,17 @@ with kamite/git_commit.h):
        func_00173E60_0x173e60 func_00174C28_0x174c28 func_0017A180_0x17a180 func_0017CA90_0x17ca90
        func_00181C98_0x181c98 func_00186E08_0x186e08 func_0018B718_0x18b718 func_0018C520_0x18c520
        func_0018D310_0x18d310 func_0018E0C8_0x18e0c8 func_00199440_0x199440 func_0019C9F8_0x19c9f8
-       func_0019F528_0x19f528"
+       func_0019F528_0x19f528 func_001793D0_0x1793d0 func_00173EC0_0x173ec0 func_00174C88_0x174c88
+       func_00179470_0x179470 func_0017A1E0_0x17a1e0 func_0017CAF0_0x17caf0 func_00181CF8_0x181cf8
+       func_00186E68_0x186e68 func_0018B778_0x18b778 func_0018C580_0x18c580 func_0018D370_0x18d370
+       func_0018E128_0x18e128 func_001994A0_0x1994a0 func_0019CA58_0x19ca58 func_0019F588_0x19f588"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
         src/kamite/native/libvu0.cpp src/kamite/native/packet.cpp src/kamite/native/motion.cpp src/kamite/native/collision.cpp \
         src/kamite/native/cloth.cpp \
         src/kamite/native/recording.cpp src/kamite/game/frame_rate.cpp src/kamite/game/objects/om_modes.cpp \
+        src/kamite/game/guest_call.cpp -Ithirdparty/minicoro \
         src/kamite/texture_slots.cpp src/kamite/model_detail.cpp runtime/ps2xRuntime/src/lib/ps2_ee_float.cpp \
         /tmp/nt/*.o -o /tmp/nt/shadow_test
     /tmp/nt/shadow_test 20000 /tmp/nt/vectors.bin    # natives, footprints, invisibility, detection; writes vectors
@@ -79,6 +83,8 @@ with kamite/git_commit.h):
     /tmp/nt/shadow_test rerun <case>.<rate>.native.bin   # a replay's saved mismatches, again here
     /tmp/nt/shadow_test vectors /tmp/nt/vectors.bin      # the maths vectors alone
     KM_ONLY=<name> KM_DIFF=1 /tmp/nt/shadow_test 3000   # one native's checks only, with the differing fields
+    KM_ONLY=func_0018C580 KM_GUEST_DETECT=func_00173EC0 /tmp/nt/shadow_test 100   # a guest-call native (kGuestCalls:
+        # fibers, parks, the lockstep harness) with another one's bodies: exit 0 = both checks caught it
 
 The maths alone on every path (SSE, plain C++, NEON under qemu):
 

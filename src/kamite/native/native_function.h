@@ -90,6 +90,19 @@ namespace kamite::native
         void unmark() const;
     };
 
+    struct RealEnv;
+    struct ShadowEnv;
+}
+
+namespace kamite::game::guest
+{
+    // kamite/game/guest_call.cpp: a guest call / a back-edge charge of a native on a fiber (NativeFunction::kGuestCalls).
+    void call(kamite::native::RealEnv &env, R5900Context *ctx, uint32_t target, bool indirect);
+    void backEdge(kamite::native::RealEnv &env, uint32_t cycles);
+}
+
+namespace kamite::native
+{
     // native.cpp: the entry observers of `address` (FunctionHooks::observeEntry), run by a native that runs an observed
     // function inline where the guest call would have entered it (K's pick, Nov 21).
     void runEntryObservers(uint32_t address, uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime);
@@ -121,6 +134,9 @@ namespace kamite::native
         bool atEnd = false;
         uint64_t owed = 0;   // atEnd: cycles summed so far (loops apart)
         uint64_t loops = 0;  // atEnd: backward branches so far
+        // kGuestCalls (kamite/game/guest_call.h): the native runs on a fiber; its context.
+        bool fiber = false;
+        R5900Context *ctx = nullptr;
         bool checkpoint(uint32_t cycles)
         {
             if (atEnd)
@@ -131,7 +147,19 @@ namespace kamite::native
                     owed += cycles;
                 return false;
             }
+            if (fiber) // a due back-edge parks the fiber (the thread carries on later): the native goes on
+            {
+                kamite::game::guest::backEdge(*this, cycles);
+                return false;
+            }
             return runtime->eeCheckpointDue(cycles);
+        }
+        // kGuestCalls: a guest call (the jal / jalr; 8 cycles first). The native has set the arguments and sp as the
+        // original has them at its call; this returns once the callee has returned (its results in ctx: v0 / v1 / f0 /
+        // f1), the fiber parked in between if a checkpoint came due or the callee yielded or waited.
+        void callGuest(R5900Context *c, uint32_t target, bool indirect = false, int = 8, int = 0)
+        {
+            kamite::game::guest::call(*this, c, target, indirect);
         }
         bool call() // EeScheduler::kGuestDispatchCycles
         {
@@ -225,6 +253,17 @@ namespace kamite::native
         }
         // The shadow run leaves observers to the real call (they act on the real RAM).
         void observe(uint32_t, R5900Context *) {}
+        // kGuestCalls: a guest call (8 cycles). The lockstep harness (shadow.cpp) parks the native here and runs the
+        // callee once, for real, inside the original; tools set their own (shadow_test's stub callees).
+        // ints / floats: the argument registers the call passes (a0-a3, t0-t3; f12-f19), the ones the harness compares.
+        void (*guestCall)(ShadowEnv &env, R5900Context *ctx, uint32_t target, bool indirect, int ints, int floats) = nullptr;
+        void *user = nullptr; // guestCall's state
+        void callGuest(R5900Context *c, uint32_t target, bool indirect = false, int ints = 8, int floats = 0)
+        {
+            charged += 8u;
+            ++checkpoints;
+            guestCall(*this, c, target, indirect, ints, floats);
+        }
     };
 
     // A context field the comparison leaves out (with the reason, which the summary prints).
@@ -253,6 +292,7 @@ namespace kamite::native
         uint32_t deadStack = 0; // kRenderPath: the bytes below the entry sp that are dead after the call (0 = 64 KB)
         uint32_t returns = kReturnsV0 | kReturnsV1 | kReturnsF0; // kRenderPath: the return registers compared
         uint32_t maxRanges = 0; // a recorded footprint's range limit (0 = Recording::kMaxRecordedRanges); more is skipped
+        uint32_t size = 0;      // kGuestCalls: the original's size in bytes (the lockstep shadow knows its calls by ra)
 
         // K's answer 2 on the method (Nov 21), for render-path natives (packets, object fields: what the game keeps):
         //  - kRenderPath: the harness compares what lasts: guest RAM outside the call's dead stack, v0 / v1's low 64
@@ -267,6 +307,12 @@ namespace kamite::native
         //    Proven by one K build (every .ram.bin identical); else back to the original's checkpoints.
         static constexpr uint32_t kRenderPath = 1u;
         static constexpr uint32_t kChargeAtEnd = 2u;
+        //  - kGuestCalls (Native 60 FPS batch 2, claude/native-60-map.md "Batch 2 design"): the native calls recompiled
+        //    guest code (env.callGuest). Its real run is on a fiber (kamite/game/guest_call.h) and charges as the
+        //    original: 8 cycles before each guest call, 32 at each back-edge (never kChargeAtEnd); a due checkpoint or a
+        //    callee that yields or waits parks the fiber, and the thread comes back to it through a return trampoline.
+        //    The harness checks it in lockstep (shadow.cpp): segment by segment, each callee run once, for real.
+        static constexpr uint32_t kGuestCalls = 4u;
         static constexpr uint32_t kDefaultDeadStack = 64u * 1024u;
         // kRenderPath: which of v0 / v1 (their low 64 bits) and f0 are the function's result (a void function: none;
         // the rest of their bytes are scratch then). Default: all three, the conservative reading.

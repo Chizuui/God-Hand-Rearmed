@@ -15,6 +15,9 @@
 #include <string>
 #include <vector>
 
+#include "minicoro.h" // its implementation is in kamite/game/guest_call.cpp
+#include "runtime/ee_scheduler.h"
+
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -424,6 +427,338 @@ namespace kamite::native::shadow
                 writeSummary();
         }
 
+        // ---- the lockstep check (NativeFunction::kGuestCalls: natives that call guest code; native-60-map.md "Batch 2
+        // design") ----------------------------------------------------------------------------------------------------
+        // The native runs on a fiber, on the scratch (a recorded footprint: first touches filled from the real RAM),
+        // up to its first guest call, where it parks. The original then runs for real with the slot of the callee the
+        // native asked for swapped for interceptorEntry; when the original calls it from its own body (ra inside it),
+        // the segments are compared (the call's argument registers and sp, the bytes the native touched outside the
+        // callee's stack, the cycles since the last call), the callee runs once, for real, its effects are copied
+        // into the scratch and its results (v0 / v1 / f0 / f1) into the native's context, and the native runs on to
+        // its next call. At the original's end the whole call is compared as a plain check is. A call the original or
+        // a callee stopped part-way (a yield, a wait) is counted as interrupted, not compared.
+        struct Lockstep
+        {
+            Slot *slot = nullptr;
+            Frame *frame = nullptr;
+            uint8_t *rdram = nullptr;
+            PS2Runtime *runtime = nullptr;
+            mco_coro *co = nullptr;
+            ShadowEnv env{nullptr};
+            bool ran = false, done = false, interrupted = false;
+            bool pending = false; // the native waits at a guest call
+            uint32_t target = 0;
+            int ints = 0, floats = 0;
+            uint64_t segCycles = 0, segCharged = 0; // the real cycles / the native's charge at the segment's start
+            uint32_t installed = 0;                 // the slot swapped for interceptorEntry (0 = none)
+            PS2Runtime::RecompiledFunction saved = nullptr;
+            uint32_t kinds = 0;
+            int calls = 0;
+            std::string notes; // the first differing segment, for the summary
+        };
+        Lockstep *g_lock = nullptr;
+
+        uint64_t realCycles() { return g_settings.cycles ? g_settings.cycles() : 0u; }
+
+        void lockstepMain(mco_coro *co)
+        {
+            Lockstep &ls = *static_cast<Lockstep *>(mco_get_user_data(co));
+            ls.ran = kamite::native::runNative(ls.slot->fn, ls.slot->fn.runShadow, ls.env, &ls.frame->native);
+            ls.done = true;
+        }
+
+        void lockstepCall(ShadowEnv &env, R5900Context *, uint32_t target, bool, int ints, int floats)
+        {
+            Lockstep &ls = *static_cast<Lockstep *>(env.user);
+            ls.pending = true;
+            ls.target = target;
+            ls.ints = ints;
+            ls.floats = floats;
+            mco_yield(ls.co);
+        }
+
+        void interceptorEntry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+
+        void install(Lockstep &ls)
+        {
+            if (!ls.runtime->hasFunction(ls.target))
+            {
+                ls.installed = 0;
+                return;
+            }
+            ls.saved = ls.runtime->lookupFunction(ls.target);
+            ls.installed = ls.target;
+            ls.runtime->registerFunction(ls.target, &interceptorEntry);
+        }
+        void uninstall(Lockstep &ls)
+        {
+            if (ls.installed != 0u)
+                ls.runtime->registerFunction(ls.installed, ls.saved);
+            ls.installed = 0;
+        }
+
+        // The native runs on to its next guest call (or its end).
+        void resumeNative(Lockstep &ls)
+        {
+            ls.pending = false;
+            mco_resume(ls.co);
+        }
+
+        // At a call: the argument registers and sp, the native's bytes outside the callee's stack, the cycles.
+        void compareSegment(Lockstep &ls, const R5900Context *real)
+        {
+            const R5900Context &n = ls.frame->native;
+            uint32_t kinds = 0;
+            char line[200];
+            std::string notes;
+            auto reg32 = [](const R5900Context &c, int r) {
+                uint32_t v;
+                std::memcpy(&v, &c.r[r], 4);
+                return v;
+            };
+            static const int kInts[8] = {4, 5, 6, 7, 8, 9, 10, 11};
+            for (int i = 0; i < ls.ints && i < 8; ++i)
+                if (reg32(n, kInts[i]) != reg32(*real, kInts[i]))
+                {
+                    kinds |= kCtx;
+                    std::snprintf(line, sizeof(line), "    arg r%d native %08X / real %08X\n", kInts[i], reg32(n, kInts[i]),
+                                  reg32(*real, kInts[i]));
+                    notes += line;
+                }
+            for (int i = 0; i < ls.floats && i < 8; ++i)
+                if (std::memcmp(&n.f[12 + i], &real->f[12 + i], 4) != 0)
+                {
+                    kinds |= kCtx;
+                    notes += "    arg f" + std::to_string(12 + i) + " differs\n";
+                }
+            const uint32_t sp = reg32(*real, 29);
+            if (reg32(n, 29) != sp)
+            {
+                kinds |= kCtx;
+                std::snprintf(line, sizeof(line), "    sp native %08X / real %08X\n", reg32(n, 29), sp);
+                notes += line;
+            }
+            const uint32_t spRam = sp & PS2_RAM_MASK;
+            for (const Footprint::Range &r : ls.frame->rec.ranges)
+                for (uint32_t b = 0; b < r.size; ++b)
+                {
+                    const uint32_t at = r.address + b;
+                    if (g_scratch[at] == ls.rdram[at] || at < spRam) // below sp: the callee's stack
+                        continue;
+                    kinds |= kRam;
+                    std::snprintf(line, sizeof(line), "    ram +%08X native %02X / real %02X\n", at, g_scratch[at],
+                                  ls.rdram[at]);
+                    notes += line;
+                    break;
+                }
+            const uint64_t nativeSeg = ls.env.charged - ls.segCharged, realSeg = realCycles() - ls.segCycles;
+            if (nativeSeg != realSeg)
+            {
+                kinds |= kCycles;
+                std::snprintf(line, sizeof(line), "    cycles native %llu / real %llu\n",
+                              static_cast<unsigned long long>(nativeSeg), static_cast<unsigned long long>(realSeg));
+                notes += line;
+            }
+            if (kinds != 0u && ls.kinds == 0u)
+            {
+                std::snprintf(line, sizeof(line), "  call %llu: at guest call %d (0x%08X):\n",
+                              static_cast<unsigned long long>(ls.slot->stats.calls), ls.calls, ls.target);
+                ls.notes = line + notes;
+            }
+            ls.kinds |= kinds;
+        }
+
+        void interceptorEntry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            Lockstep *ls = g_lock;
+            const uint32_t target = ctx->pc;
+            uint32_t ra;
+            std::memcpy(&ra, &ctx->r[31], 4);
+            if (!ls || ls->installed != target)
+            {
+                std::fprintf(stderr, "[native-shadow] lockstep interceptor entered at 0x%08X with nothing swapped there\n",
+                             target);
+                runtime->requestStop();
+                return;
+            }
+            const bool ours = ls->pending && target == ls->target && ra - ls->slot->fn.address < ls->slot->fn.size;
+            const PS2Runtime::RecompiledFunction callee = ls->saved;
+            if (!ours) // a nested call of the same function, from a callee: as it is
+            {
+                callee(rdram, ctx, runtime);
+                return;
+            }
+            ++ls->calls;
+            compareSegment(*ls, ctx);
+            uninstall(*ls);
+            try
+            {
+                callee(rdram, ctx, runtime); // once, for real
+            }
+            catch (...)
+            {
+                ls->interrupted = true;
+                throw;
+            }
+            if (ctx->pc != ra || runtime->eeScheduler().unwinding() || runtime->eeScheduler().transferPending())
+            {
+                ls->interrupted = true; // the callee stopped part-way: the original unwinds now
+                return;
+            }
+            // The callee's effects into the scratch (the native's touches so far matched the real RAM), its results
+            // into the native's context.
+            for (const Footprint::Range &r : ls->frame->rec.ranges)
+                std::memcpy(g_scratch + r.address, rdram + r.address, r.size);
+            R5900Context &n = ls->frame->native;
+            std::memcpy(&n.r[2], &ctx->r[2], sizeof(n.r[2]));
+            std::memcpy(&n.r[3], &ctx->r[3], sizeof(n.r[3]));
+            n.f[0] = ctx->f[0];
+            n.f[1] = ctx->f[1];
+            ls->segCycles = realCycles();
+            ls->segCharged = ls->env.charged;
+            resumeNative(*ls);
+            if (ls->pending)
+                install(*ls);
+        }
+
+        void lockstep(Slot &slot, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            Stats &stats = slot.stats;
+            if (g_lock || g_depth >= kMaxDepth) // one lockstep at a time
+            {
+                ++stats.skipped;
+                slot.held(rdram, ctx, runtime);
+                return;
+            }
+            Frame &f = g_frames[g_depth];
+            std::memcpy(static_cast<void *>(&f.before), ctx, sizeof(R5900Context));
+            std::memcpy(static_cast<void *>(&f.native), ctx, sizeof(R5900Context));
+            f.rec.reset(rdram, slot.fn.maxBytes, slot.fn.maxRanges);
+            f.strayed = false;
+
+            Lockstep ls;
+            ls.slot = &slot;
+            ls.frame = &f;
+            ls.rdram = rdram;
+            ls.runtime = runtime;
+            ls.env.ram = g_scratch;
+            ls.env.loopCycles = g_settings.loopCycles;
+            ls.env.record = &f.rec;
+            ls.env.guestCall = &lockstepCall;
+            ls.env.user = &ls;
+            mco_desc desc = mco_desc_init(&lockstepMain, 0u);
+            desc.user_data = &ls;
+            if (mco_create(&ls.co, &desc) != MCO_SUCCESS)
+            {
+                ++stats.skipped;
+                slot.held(rdram, ctx, runtime);
+                return;
+            }
+            auto clearScratch = [&] {
+                for (const Footprint::Range &r : f.rec.ranges)
+                    std::memset(g_scratch + r.address, 0, r.size);
+                f.rec.unmark();
+            };
+            auto finish = [&] {
+                uninstall(ls);
+                g_lock = nullptr;
+                mco_destroy(ls.co);
+                clearScratch();
+            };
+
+            ls.segCycles = realCycles();
+            ls.segCharged = 0;
+            mco_resume(ls.co); // to the native's first guest call, or its end
+            if (ls.done && !ls.ran)
+            {
+                finish();
+                ++stats.declined;
+                slot.held(rdram, ctx, runtime);
+                return;
+            }
+            g_lock = &ls;
+            if (ls.pending)
+                install(ls);
+            ++g_depth;
+            try
+            {
+                slot.held(rdram, ctx, runtime); // the real call, its callees intercepted
+            }
+            catch (...)
+            {
+                --g_depth;
+                finish();
+                ++stats.interrupted;
+                throw;
+            }
+            --g_depth;
+            uninstall(ls);
+            g_lock = nullptr;
+
+            uint32_t ra;
+            std::memcpy(&ra, &f.before.r[31], 4);
+            if (ls.interrupted || ctx->pc != ra)
+            {
+                mco_destroy(ls.co);
+                clearScratch();
+                ++stats.interrupted;
+                maybeWriteSummary();
+                return;
+            }
+            ++stats.checked;
+            if (f.rec.overflow)
+            {
+                mco_destroy(ls.co);
+                clearScratch();
+                --stats.checked;
+                ++stats.skipped;
+                return;
+            }
+            uint32_t kinds = ls.kinds;
+            if (!ls.done) // the native still waits at a call the original never made
+            {
+                kinds |= kCtx;
+                if (ls.notes.empty())
+                    ls.notes = "  call " + std::to_string(stats.calls) + ": the native's guest call " +
+                               std::to_string(ls.calls + 1) + " was never made by the original\n";
+            }
+            // The whole call, as a plain check compares it (the last segment's cycles in the total).
+            f.ranges = f.rec.ranges;
+            f.offsets.resize(f.ranges.size());
+            for (size_t i = 0; i < f.ranges.size(); ++i)
+                f.offsets[i] = f.ranges[i].address;
+            f.in = f.rec.in;
+            f.total = f.rec.bytes;
+            f.nativeBytes.resize(f.total);
+            for (int i = 0, at = 0; i < static_cast<int>(f.ranges.size()); at += static_cast<int>(f.ranges[i].size), ++i)
+                std::memcpy(f.nativeBytes.data() + at, g_scratch + f.offsets[i], f.ranges[i].size);
+            f.charged = ls.env.charged;
+            f.checkpoints = ls.env.checkpoints;
+            const uint64_t lastNative = ls.env.charged - ls.segCharged, lastReal = realCycles() - ls.segCycles;
+            const uint64_t realTotal = f.charged - lastNative + lastReal; // the earlier segments matched or are noted
+            kinds |= compare(slot, f, ctx, rdram, realTotal);
+            mco_destroy(ls.co);
+            clearScratch();
+            if (kinds == 0u)
+                ++stats.matched;
+            else
+            {
+                ++stats.mismatches;
+                stats.mismatchCtx += (kinds & kCtx) ? 1u : 0u;
+                stats.mismatchRam += (kinds & kRam) ? 1u : 0u;
+                stats.mismatchCycles += (kinds & kCycles) ? 1u : 0u;
+                if (stats.saved < g_settings.savedPerFunction)
+                {
+                    ++stats.saved;
+                    save(slot, f, ctx, rdram, realTotal, kinds);
+                    slot.details += ls.notes;
+                    slot.details += describe(slot, f, ctx, rdram, realTotal, kinds);
+                    writeSummary();
+                }
+            }
+            maybeWriteSummary();
+        }
+
         void check(Slot &slot, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             Stats &stats = slot.stats;
@@ -434,6 +769,11 @@ namespace kamite::native::shadow
                 std::error_code ec;
                 std::filesystem::create_directories(std::filesystem::path(g_output).parent_path(), ec);
                 std::filesystem::remove(g_output + ".native.bin", ec); // a previous run's
+            }
+            if (slot.fn.flags & NativeFunction::kGuestCalls)
+            {
+                lockstep(slot, rdram, ctx, runtime);
+                return;
             }
             if (g_depth >= kMaxDepth || (slot.fn.every > 1u && stats.calls % slot.fn.every != 0u))
             {
@@ -606,6 +946,9 @@ namespace kamite::native::shadow
                              slot.fn.name, slot.fn.deadStack ? slot.fn.deadStack : NativeFunction::kDefaultDeadStack);
             if (slot.fn.flags & NativeFunction::kChargeAtEnd)
                 std::fprintf(f, "# %s charged at end: interrupted %llu (the original stopped at its own checkpoint)\n",
+                             slot.fn.name, static_cast<unsigned long long>(slot.stats.interrupted));
+            if (slot.fn.flags & NativeFunction::kGuestCalls)
+                std::fprintf(f, "# %s lockstep (guest calls): interrupted %llu (the original or a callee stopped part-way)\n",
                              slot.fn.name, static_cast<unsigned long long>(slot.stats.interrupted));
             if (!slot.details.empty())
                 std::fprintf(f, "\n%s 0x%08X mismatches:\n%s", slot.fn.name, slot.fn.address, slot.details.c_str());
