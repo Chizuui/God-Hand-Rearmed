@@ -963,8 +963,9 @@ struct PendingNativeDraw
 };
 inline thread_local PendingNativeDraw t_pendingNativeDraw;
 inline std::atomic<bool> g_nativeDrawTransport{false};
+inline std::atomic<uint32_t> g_nativeDrawPrograms{0xFFFFFFFFu}; // setNativeDrawPrograms
 inline std::atomic<uint64_t> g_nativeDrawsSent{0}, g_nativeDrawsCut{0};
-inline std::atomic<uint64_t> g_nativeDrawsSentBy[4], g_nativeDrawsCutBy[4]; // by program (NativeDraw::program & 3)
+inline std::atomic<uint64_t> g_nativeDrawsSentBy[8], g_nativeDrawsCutBy[8]; // by program (NativeDraw::program & 7)
 
 inline void VU1Interpreter::finishXgkick()
 {
@@ -1003,7 +1004,7 @@ inline void VU1Interpreter::finishXgkick()
             appendNativeDrawPacket(joined, t_pendingNativeDraw.draw);
             joined.insert(joined.end(), m_xgkick.packet.data(), m_xgkick.packet.data() + m_xgkick.totalBytes);
             g_nativeDrawsSent.fetch_add(1u, std::memory_order_relaxed);
-            g_nativeDrawsSentBy[t_pendingNativeDraw.draw.program & 3u].fetch_add(1u, std::memory_order_relaxed);
+            g_nativeDrawsSentBy[t_pendingNativeDraw.draw.program & 7u].fetch_add(1u, std::memory_order_relaxed);
             if (m_activeMemory)
                 m_activeMemory->submitGifPacket(GifPathId::Path1, joined.data(), static_cast<uint32_t>(joined.size()));
             else if (m_activeGs)
@@ -1012,7 +1013,7 @@ inline void VU1Interpreter::finishXgkick()
             return;
         }
         g_nativeDrawsCut.fetch_add(1u, std::memory_order_relaxed);
-        g_nativeDrawsCutBy[t_pendingNativeDraw.draw.program & 3u].fetch_add(1u, std::memory_order_relaxed);
+        g_nativeDrawsCutBy[t_pendingNativeDraw.draw.program & 7u].fetch_add(1u, std::memory_order_relaxed);
     }
     if (m_activeMemory)
     {

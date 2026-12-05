@@ -26,7 +26,6 @@ namespace kamite::render::native_render
         // KAMITE_NATIVE_RENDER (the live grill's Q10): live or unset = live everywhere (K, Dec 5: play too, from the
         // characters milestone on); shadow = the diff (dev builds); 0 = GS-only. pcsx2gs draws natively only on Vulkan:
         // with Direct3D 11 (PS2X_PCSX2_API=dx11) the GS draws everything and no records are made.
-        (void)devReplay;
         const char *value = std::getenv("KAMITE_NATIVE_RENDER");
         const std::string mode = value ? value : "";
         const char *api = std::getenv("PS2X_PCSX2_API");
@@ -36,6 +35,10 @@ namespace kamite::render::native_render
         g_shadow = mode == "shadow";
 #endif
         ps2x::vu1hooks::setNativeDrawTransport(g_shadow || g_live);
+        // Clip scenery (rung5-map.md "Clip scenery grilled"): live in dev replays (and with an explicit =live, K's and
+        // the testers' check) until K's run proves it; play leaves it to the GS meanwhile
+        if (!devReplay && mode != "live")
+            ps2x::vu1hooks::setNativeDrawPrograms(~(1u << kNativeDrawClipScenery));
         if ((g_shadow || g_live) && GSPcsx2Backend::Requested())
             GSPcsx2Backend::SetOption("native_render", g_shadow ? "shadow" : "live");
         if (!mode.empty() || g_live)
@@ -118,14 +121,16 @@ namespace kamite::render::native_render
         if (!file)
             return;
         using namespace ps2x::vu1hooks;
-        std::fprintf(file, "sent %llu (scenery %llu, characters %llu, specular %llu), cut by the near-geometry filter %llu (scenery %llu, "
-                           "characters %llu, specular %llu)\n",
+        std::fprintf(file, "sent %llu (scenery %llu, characters %llu, specular %llu, clip %llu), cut by the near-geometry filter %llu "
+                           "(scenery %llu, characters %llu, specular %llu, clip %llu)\n",
                      static_cast<unsigned long long>(nativeDrawsSent()), static_cast<unsigned long long>(nativeDrawsSentBy(kNativeDrawScenery)),
                      static_cast<unsigned long long>(nativeDrawsSentBy(kNativeDrawCharacter)),
                      static_cast<unsigned long long>(nativeDrawsSentBy(kNativeDrawCharacterSpecular)),
+                     static_cast<unsigned long long>(nativeDrawsSentBy(kNativeDrawClipScenery)),
                      static_cast<unsigned long long>(nativeDrawsCut()), static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawScenery)),
                      static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacter)),
-                     static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacterSpecular)));
+                     static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacterSpecular)),
+                     static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawClipScenery)));
         std::string text(size_t(1) << 20, '\0'); // the census can be long
         if (const uint32_t n = gsPcsx2NativeReport(text.data(), static_cast<uint32_t>(text.size())); n != 0u)
         {

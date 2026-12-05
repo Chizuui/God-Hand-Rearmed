@@ -70,20 +70,25 @@ namespace pcsx2gs::native
 	// Batching (K, Dec 4; rung5-map.md "Batching"): a native draw is the GS's own draw of a run of records, as the GS
 	// merges their packets; a record joins the open batch when its packet has ended (a flush at its start is the batch's).
 	// Draw classes (render.txt's split by native program; the characters build, K's grill Dec 5): a batch's class is its
-	// records' programs (bit 1 << program: the strip 1, the plain character program 2, character + specular 3).
+	// records' programs (bit 1 << program: the strip 1, the plain character program 2, character + specular 3, clip
+	// scenery 4).
 	enum DrawClass : u8
 	{
 		K_SCENERY,
 		K_CHARACTERS,
 		K_SPECULAR,
+		K_CLIP,
 		K_MIXED, // records of several programs, or of another program
 		K_CLASSES
 	};
-	inline constexpr const char* kClassNames[K_CLASSES] = {"scenery", "characters", "specular", "mixed"};
+	inline constexpr const char* kClassNames[K_CLASSES] = {"scenery", "characters", "specular", "clip", "mixed"};
 	inline u8 ClassOf(u32 programs)
 	{
-		return programs == 2u ? K_SCENERY : programs == 4u ? K_CHARACTERS : programs == 8u ? K_SPECULAR : K_MIXED;
+		return programs == 2u ? K_SCENERY : programs == 4u ? K_CHARACTERS : programs == 8u ? K_SPECULAR : programs == 16u ? K_CLIP : K_MIXED;
 	}
+	// The primitives a record's packet may set (its PRIM write): clip scenery's pieces are fans, everything else strips.
+	// The GS buffers both into one draw (the same class: no flush between them, GSState::TestDrawChanged).
+	inline bool StripOrFan(u32 prim) { return prim == GS_TRIANGLESTRIP || prim == GS_TRIANGLEFAN; }
 	u8 BatchClass();                            // the open batch's, from the records that joined it so far
 	void BatchBegin();                          // a new batch (pcsx2gs_native_draw, or a flush inside a record's packet)
 	void RecordBegin(const Pcsx2GsNativeDraw& draw); // pcsx2gs_native_draw: the record, kept aside until its packet ends
@@ -141,6 +146,7 @@ namespace pcsx2gs::native
 		GSVector4i xyof, cull;
 		bool nativeres;
 		u8 gs_state; // T_GS_STATE when the GS has such a state
+		u32 prim;    // the GS's primitive at the packet (m_env.PRIM.PRIM: what its VertexKick kicks)
 	};
 	struct QueueKicked // the record in the queue: what the GS's queue becomes
 	{
@@ -152,6 +158,7 @@ namespace pcsx2gs::native
 		float last_q = 0.0f;           // its Q as sent (m_q)
 		const Pcsx2GsNativeVertex* rec = nullptr; // the record's vertices
 		u32 count = 0;
+		bool fan = false;              // a fan: VertexKick keeps the first vertex's XY (xyhead)
 	};
 	u8 KickRecord(const QueueAt& at, QueueKicked& out); // T_NONE: kicked; else the GS parses the packet
 	bool QueueOn();                                       // the open batch keeps a queue (live)

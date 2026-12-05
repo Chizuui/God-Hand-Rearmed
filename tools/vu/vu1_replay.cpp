@@ -441,7 +441,8 @@ int main(int argc, char **argv)
     {
         // nativedraw <trace>: rung 5's record check: every native draw a native program hands over (runtime/
         // ps2_native_draw.h) against the GIF packet its kick sends, decoded the GS's way (PACKED STQ / RGBAQ /
-        // XYZF2 with the ADC bit), field for field; and every native run's packets that got no record, by shape.
+        // XYZF2 with the ADC bit), field for field; and every native run's packets that got no record, by shape. A
+        // packet with no vertex (clip scenery's tag-only PRIM write, NLOOP 0) is expected to have none.
         vu1NativeRegistry().mode = 1;
         kamite::render::registerNativeVu1Programs();
         g_native = true;
@@ -449,8 +450,9 @@ int main(int argc, char **argv)
         ps2x::vu1hooks::setNativeDrawSink(
             [](void *, const NativeDraw &d) { drawn.emplace_back(d, std::vector<NativeDrawVertex>(d.vertices, d.vertices + d.count)); },
             nullptr);
-        uint64_t records = 0, recordRuns = 0, unrecorded = 0, differ = 0, vertices = 0, adcs = 0;
+        uint64_t records = 0, recordRuns = 0, unrecorded = 0, differ = 0, vertices = 0, adcs = 0, tagOnly = 0;
         std::map<uint32_t, uint64_t> byProgram, unrecordedAt;
+        std::map<std::pair<uint32_t, uint32_t>, std::pair<uint64_t, uint64_t>> byPrim; // (program, prim type): records, vertices
         for (size_t i = 0; i < runs.size(); ++i)
         {
             std::vector<uint8_t> &code = images[runs[i].hash];
@@ -468,17 +470,31 @@ int main(int argc, char **argv)
                 continue;
             }
             ++recordRuns;
-            // a record per packet, in order
-            if (drawn.size() != fast.packets.size())
+            // a record per packet with vertices, in order
+            std::vector<size_t> carrying;
+            for (size_t k = 0; k < fast.packets.size(); ++k)
+            {
+                uint64_t tag = 0;
+                if (fast.packets[k].size() >= 8u)
+                    std::memcpy(&tag, fast.packets[k].data(), 8);
+                if ((tag & 0x7FFFu) == 0u)
+                    ++tagOnly;
+                else
+                    carrying.push_back(k);
+            }
+            if (drawn.size() != carrying.size())
             {
                 ++differ;
-                std::printf("run %zu: %zu records, %zu packets\n", i, drawn.size(), fast.packets.size());
+                std::printf("run %zu: %zu records, %zu packets with vertices\n", i, drawn.size(), carrying.size());
                 continue;
             }
             for (size_t k = 0; k < drawn.size(); ++k)
             {
                 const NativeDraw &d = drawn[k].first;
-                const std::vector<uint8_t> &pk = fast.packets[k];
+                const std::vector<uint8_t> &pk = fast.packets[carrying[k]];
+                auto &bp = byPrim[{d.program, d.hasPrim ? static_cast<uint32_t>(d.prim & 7u) : 8u}];
+                ++bp.first;
+                bp.second += d.count;
                 ++records;
                 ++byProgram[d.program];
                 uint64_t lo, hi;
@@ -513,12 +529,17 @@ int main(int argc, char **argv)
                 differ += bad ? 1u : 0u;
             }
         }
-        std::printf("native draws: %llu records in %llu runs (%llu vertices, %llu ADC), %llu differ; %llu native runs without a record\n",
+        std::printf("native draws: %llu records in %llu runs (%llu vertices, %llu ADC), %llu differ; %llu native runs without a record; "
+                    "%llu packets with no vertex\n",
                     static_cast<unsigned long long>(records), static_cast<unsigned long long>(recordRuns),
                     static_cast<unsigned long long>(vertices), static_cast<unsigned long long>(adcs),
-                    static_cast<unsigned long long>(differ), static_cast<unsigned long long>(unrecorded));
+                    static_cast<unsigned long long>(differ), static_cast<unsigned long long>(unrecorded),
+                    static_cast<unsigned long long>(tagOnly));
         for (const auto &[program, n] : byProgram)
             std::printf("  program %u: %llu records\n", program, static_cast<unsigned long long>(n));
+        for (const auto &[key, n] : byPrim)
+            std::printf("  program %u prim %u (8: none): %llu records, %llu vertices\n", key.first, key.second,
+                        static_cast<unsigned long long>(n.first), static_cast<unsigned long long>(n.second));
         for (const auto &[pc, n] : unrecordedAt)
             std::printf("  no record: entry %04x, %llu runs\n", pc, static_cast<unsigned long long>(n));
         return differ ? 1 : 0;

@@ -221,13 +221,15 @@ namespace
 		// the open batch's records (batching, K Dec 4: the GS's own draw of their packets), one after another
 		std::vector<Pcsx2GsNativeVertex> rec;
 		std::vector<u32> rec_starts; // where each record begins in rec
-		bool has_prim = false;       // every record's packet writes PRIM (the GS's queue restarts at each)
+		std::vector<u8> rec_fan;     // each record's PRIM: a fan (clip scenery's pieces), else a strip
+		bool has_prim = false;       // every record's packet writes PRIM, a strip or a fan (the GS's queue restarts at each)
 		u32 program = 0;             // the open record's
 		u32 batch_programs = 0;      // the batch's records' programs (bit 1 << program): its class (ClassOf)
 		bool open = false;
 		// the record whose packet is on its way (joins the batch at RecordEnd: a flush at its start is the batch's)
 		std::vector<Pcsx2GsNativeVertex> cur;
 		bool cur_prim = false;
+		bool cur_fan = false;
 		bool cur_open = false;
 		u64 records = 0;
 		u64 batch_sizes[7] = {}; // batches by records: 1, 2, 3-4, 5-8, 9-16, 17-32, 33+
@@ -316,7 +318,7 @@ namespace
 	State s;
 	Kicked s_kick; // the batch's queue (KickCached)
 
-	// ---- the GS's vertex queue for the packet (GSState::VertexKick, triangle strips) ----
+	// ---- the GS's vertex queue for the packet (GSState::VertexKick, triangle strips and fans) ----
 
 	GSVertex ToGSVertex(const Pcsx2GsNativeVertex& r)
 	{
@@ -338,19 +340,27 @@ namespace
 	// One vertex into a strip queue, as GSState::VertexKick<GS_TRIANGLESTRIP> does: the strip's triangles the GS keeps
 	// (off the scissor, no pixel centre, degenerate: culled; the vertex's ADC bit: no triangle) and its vertex buffer
 	// with the copy-down VertexKick does when culled triangles leave a gap. x / y: the vertex's 12.4 XY minus XYOFFSET.
+	// fan: VertexKick<GS_TRIANGLEFAN> instead: each triangle is (the fan's first vertex, the last two), a culled one
+	// moves nothing, a kept one sets next to the tail (no copy-down).
 	struct StripQueue
 	{
 		u32 head = 0, tail = 0, next = 0, xy_tail = 0;
 		u32 grow = 0; // the highest tail at VertexKick's growth checks (0: none reached)
 		s32 ring[4][2] = {};
+		s32 xyhead[2] = {}; // a fan's first vertex (VertexKick's xyhead: kept when tail == head)
 	};
 
 	inline void KickOne(StripQueue& q, GSVertex* buf, std::vector<u16>& idx, const GSVertex& v, bool adc, s32 x, s32 y,
-		const GSVector4i& cull, bool nativeres)
+		const GSVector4i& cull, bool nativeres, bool fan)
 	{
 		buf[q.tail] = v;
 		q.ring[q.xy_tail & 3][0] = x;
 		q.ring[q.xy_tail & 3][1] = y;
+		if (fan && q.tail == q.head)
+		{
+			q.xyhead[0] = x;
+			q.xyhead[1] = y;
+		}
 		q.tail++;
 		q.xy_tail++;
 		if (q.tail - q.head < 3)
@@ -361,7 +371,7 @@ namespace
 		{
 			const s32* v0 = q.ring[(q.xy_tail - 1) & 3];
 			const s32* v1 = q.ring[(q.xy_tail - 2) & 3];
-			const s32* v2 = q.ring[(q.xy_tail - 3) & 3];
+			const s32* v2 = fan ? q.xyhead : q.ring[(q.xy_tail - 3) & 3];
 			s32 b[4] = {std::min({v0[0], v1[0], v2[0]}), std::min({v0[1], v1[1], v2[1]}),
 				std::max({v0[0], v1[0], v2[0]}), std::max({v0[1], v1[1], v2[1]})};
 			if (nativeres)
@@ -389,7 +399,16 @@ namespace
 		}
 		if (skip)
 		{
-			q.head++;
+			if (!fan)
+				q.head++;
+			return;
+		}
+		if (fan)
+		{
+			idx.push_back(static_cast<u16>(q.head));
+			idx.push_back(static_cast<u16>(q.tail - 2));
+			idx.push_back(static_cast<u16>(q.tail - 1));
+			q.next = q.tail;
 			return;
 		}
 		if (q.next < q.head)
@@ -430,6 +449,7 @@ namespace
 		StripQueue q;
 		const GSVector4i& cull = ctx.scissor.cull;
 		size_t record = 0;
+		bool fan = false;
 		const auto restart = [&](size_t i) {
 			// every record starting here (an empty one too), as each packet's PRIM write does
 			for (; record < s.rec_starts.size() && s.rec_starts[record] == i; record++)
@@ -437,6 +457,7 @@ namespace
 				if (out.idx.empty())
 					q.next = 0;
 				q.head = q.tail = q.next;
+				fan = s.rec_fan[record] != 0;
 			}
 		};
 		for (size_t i = 0; i < s.rec.size(); i++)
@@ -444,7 +465,7 @@ namespace
 			restart(i);
 			const Pcsx2GsNativeVertex& r = s.rec[i];
 			KickOne(q, out.buf.data(), out.idx, ToGSVertex(r), r.adc != 0, static_cast<s32>(r.x) - xyof.x,
-				static_cast<s32>(r.y) - xyof.y, cull, nativeres);
+				static_cast<s32>(r.y) - xyof.y, cull, nativeres, fan);
 		}
 		restart(s.rec.size()); // records with no vertex at the end
 		out.next = q.next;
@@ -843,6 +864,7 @@ void pcsx2gs::native::BatchBegin()
 {
 	s.rec.clear();
 	s.rec_starts.clear();
+	s.rec_fan.clear();
 	s.kick_valid = false;
 	s.has_prim = true;
 	s.batch_programs = 0;
@@ -868,7 +890,9 @@ void pcsx2gs::native::BatchBegin()
 void pcsx2gs::native::RecordBegin(const Pcsx2GsNativeDraw& draw)
 {
 	s.cur.assign(draw.vertices, draw.vertices + draw.count);
-	s.cur_prim = draw.has_prim != 0;
+	// a strip or a fan (clip scenery's pieces): any other primitive is no record the queue can mirror
+	s.cur_prim = draw.has_prim != 0 && StripOrFan(static_cast<u32>(draw.prim & 7u));
+	s.cur_fan = s.cur_prim && (draw.prim & 7u) == GS_TRIANGLEFAN;
 	s.cur_open = true;
 	s.cur_tried = false;
 	s.cur_kicked = false;
@@ -891,6 +915,7 @@ void pcsx2gs::native::RecordEnd()
 		s.q_valid = false;
 	}
 	s.rec_starts.push_back(static_cast<u32>(s.rec.size()));
+	s.rec_fan.push_back(s.cur_fan ? 1u : 0u);
 	s.rec.insert(s.rec.end(), s.cur.begin(), s.cur.end());
 	s.kick_valid = false;
 	s.has_prim = s.has_prim && s.cur_prim;
@@ -925,6 +950,8 @@ u8 pcsx2gs::native::KickRecord(const QueueAt& at, QueueKicked& out)
 		why = T_COUNT;
 	else if (at.gs_state)
 		why = T_GS_STATE;
+	else if (at.prim != (s.cur_fan ? GS_TRIANGLEFAN : GS_TRIANGLESTRIP))
+		why = T_STATE; // the GS kicks another primitive than the record's packet set
 	else if (!s.q_valid || s.q_records != s.rec_starts.size())
 		why = T_QUEUE;
 	else if (at.idx != s.q_idx.size() || at.next != start || at.head != start || at.tail != start)
@@ -957,7 +984,7 @@ u8 pcsx2gs::native::KickRecord(const QueueAt& at, QueueKicked& out)
 		v = ToGSVertex(r);
 		v.UV = at.uv; // the handler carries m_v.UV into every vertex
 		KickOne(q, s.q_buf.data(), s.q_idx, v, r.adc != 0, static_cast<s32>(r.x) - at.xyof.x, static_cast<s32>(r.y) - at.xyof.y,
-			at.cull, at.nativeres);
+			at.cull, at.nativeres, s.cur_fan);
 	}
 	s.q_head = q.head;
 	s.q_tail = q.tail;
@@ -983,6 +1010,7 @@ u8 pcsx2gs::native::KickRecord(const QueueAt& at, QueueKicked& out)
 	out.last_q = s.cur[n - 1].q;
 	out.rec = s.cur.data();
 	out.count = n;
+	out.fan = s.cur_fan;
 	return T_NONE;
 }
 
@@ -1153,7 +1181,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	}
 	if (!gs.tex_path_plain)
 		return Declined(D_TEXTURE_PATH);
-	if (prim.PRIM != GS_TRIANGLESTRIP || !prim.TME || prim.FST || prim.AA1)
+	if (!StripOrFan(prim.PRIM) || !prim.TME || prim.FST || prim.AA1)
 		return Declined(D_PRIM);
 	if (env.PABE.PABE || env.DTHE.DTHE || !env.COLCLAMP.CLAMP || ctx.FBA.FBA)
 		return Declined(D_ENV);
@@ -1788,7 +1816,7 @@ void pcsx2gs::native::NoDraw(const GSDrawingContext& ctx, const GIFRegPRIM& prim
 	if (!s.open || s.hooks != 0)
 		return;
 	++s.nodraw_pairs;
-	if (!s.has_prim || prim.PRIM != GS_TRIANGLESTRIP || scissor_invalid)
+	if (!s.has_prim || !StripOrFan(prim.PRIM) || scissor_invalid)
 		return;
 	const Kicked& k = KickCached(ctx, xyof, nativeres);
 	if (k.idx.empty())
@@ -2124,6 +2152,7 @@ void pcsx2gs::native::End()
 	s.open = false;
 	s.rec.clear();
 	s.rec_starts.clear();
+	s.rec_fan.clear();
 	s.kick_valid = false;
 }
 

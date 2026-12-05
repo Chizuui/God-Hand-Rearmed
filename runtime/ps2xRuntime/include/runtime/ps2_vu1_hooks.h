@@ -34,6 +34,9 @@ namespace ps2x::vu1hooks
     // front of its own packet as the side packet (runtime/ps2_native_draw.h), unless the PATH1 filter changed that packet
     // (counted: nativeDrawsCut). Takes precedence over setNativeDrawSink.
     void setNativeDrawTransport(bool on);
+    // The programs whose records the transport sends (bit 1 << NativeDraw::program; default all): a draw class not yet
+    // proven live in play stays the GS's there (its records dropped, its packets plain).
+    void setNativeDrawPrograms(uint32_t mask);
     [[nodiscard]] uint64_t nativeDrawsSent();
     [[nodiscard]] uint64_t nativeDrawsCut();
     [[nodiscard]] uint64_t nativeDrawsSentBy(uint32_t program); // the same by NativeDraw::program (kNativeDrawScenery, ...)

@@ -1515,7 +1515,7 @@ void GSState::GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u3
 	// pcsx2gs (Kamite): rung 5's B (the tech deck's rung5-map.md "B grill"): a live native record's packet: the GS takes
 	// its vertices from the native queue, its own queue left exactly as the loop below would leave it (compat/
 	// NativeRender.cpp HW::Take); else (the check, or the queue isn't where the batch expects) the loop parses it
-	if constexpr (prim == GS_TRIANGLESTRIP && !auto_flush)
+	if constexpr ((prim == GS_TRIANGLESTRIP || prim == GS_TRIANGLEFAN) && !auto_flush) // clip scenery's pieces: fans
 	{
 		if (pcsx2gs::g_nativeTake && pcsx2gs::NativeTake(*this, size / 3))
 			return;
@@ -1547,7 +1547,7 @@ void GSState::GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u3
 
 	m_q = r[-3].STQ.Q; // remember the last one, STQ outputs this to the temp Q each time
 
-	if constexpr (prim == GS_TRIANGLESTRIP && !auto_flush)
+	if constexpr ((prim == GS_TRIANGLESTRIP || prim == GS_TRIANGLEFAN) && !auto_flush)
 	{
 		if (pcsx2gs::g_nativeTakeCheck) // pcsx2gs (Kamite): B's check: the parse against the native queue's record
 			pcsx2gs::NativeTakeCheck(*this);

@@ -79,6 +79,48 @@ namespace kamite::render
         inline void setReg(VU1State &st, int r, Vec4 v) { kamite::render::store(st.vf[r], v); }
         inline int32_t s16(int32_t v) { return static_cast<int16_t>(v); }
 
+        // ---- rung 5: the native records (runtime/ps2_native_draw.h) -------------------------------------------------
+
+        // A vertex as the GS takes it from the three qwords the program writes (PACKED STQ, RGBAQ, XYZF2), field for
+        // field; w: the XYZF qword's .w as written (fog in bits 4-11, the ADC bit 15).
+        inline NativeDrawVertex drawVertex(const Vec4 &stq, const Vec4 &rgba, const Vec4 &xyzf, uint32_t w)
+        {
+            NativeDrawVertex d;
+            d.s = lane<0>(stq);
+            d.t = lane<1>(stq);
+            d.q = lane<2>(stq);
+            d.rgba = (laneBits<0>(rgba) & 0xFFu) | (laneBits<1>(rgba) & 0xFFu) << 8 | (laneBits<2>(rgba) & 0xFFu) << 16 |
+                     (laneBits<3>(rgba) & 0xFFu) << 24;
+            d.x = static_cast<uint16_t>(laneBits<0>(xyzf));
+            d.y = static_cast<uint16_t>(laneBits<1>(xyzf));
+            d.z = (laneBits<2>(xyzf) >> 4) & 0xFFFFFFu;
+            d.fog = static_cast<uint8_t>(w >> 4);
+            d.adc = static_cast<uint8_t>((w >> 15) & 1u);
+            d.pad = 0;
+            return d;
+        }
+
+        // The record stands for a packet only in the shape it decodes: PACKED, NLOOP = the vertices, registers STQ,
+        // RGBAQ, XYZF2 (the strip's tag and the pieces' alike). Any other shape: no record, the GS alone draws it.
+        inline void sendRecord(Vu1NativeRun &r, const uint8_t *tagQword, uint32_t kickPc, const NativeDrawVertex *vertices,
+                               int32_t count)
+        {
+            uint64_t tag = 0, regs = 0;
+            std::memcpy(&tag, tagQword, 8);
+            std::memcpy(&regs, tagQword + 8, 8);
+            if ((tag & 0x7FFFu) != static_cast<uint32_t>(count) || ((tag >> 58) & 3u) != 0u || ((tag >> 60) & 0xFu) != 3u ||
+                (regs & 0xFFFu) != 0x412u)
+                return;
+            NativeDraw d;
+            d.program = kNativeDrawClipScenery;
+            d.kickPc = kickPc;
+            d.hasPrim = ((tag >> 46) & 1u) != 0u;
+            d.prim = (tag >> 47) & 0x7FFu;
+            d.count = static_cast<uint32_t>(count);
+            d.vertices = vertices;
+            r.draw(r.drawUser, d);
+        }
+
         // Loaded by the init program (0x0000) from data qwords 0..15 and kept in registers across runs.
         struct Constants
         {
@@ -274,6 +316,8 @@ namespace kamite::render
             Vec4 vf06{}, vf18{}, vf19{}, vf20{}, vf22{}, acc{};
             bool wroteVf06 = false, wroteVf20 = false, wroteAcc = false;
             LastFmac last;
+            static constexpr int32_t kMaxPiece = (kPolyB - kPolyA) / 3; // what buffer A holds (a clipped triangle: 9 at most)
+            NativeDrawVertex drawn[kMaxPiece];
 
             void kick(int32_t at, uint32_t pc)
             {
@@ -413,6 +457,8 @@ namespace kamite::render
                     return;
                 }
                 mem.setWord(kPolyPacketQword, 0, static_cast<uint32_t>(s16(count + 0x8000)) & 0xFFFFu);
+                // rung 5: the piece's record (a fan: the tag's PRIM)
+                const bool record = r.draw && count <= kMaxPiece;
                 const Vec4 fogBase = splat<3>(norm(mem.load(kFogBaseQword)));
                 const Vec4 fogScaleRaw = mem.load(kFogScaleQword);
                 const Vec4 fogScale = splat<3>(norm(fogScaleRaw));
@@ -439,11 +485,15 @@ namespace kamite::render
                     mem.put(kPolyPacketQword + 2 + 3 * j, rgba);
                     mem.put(kPolyPacketQword + 1 + 3 * j, stq);
                     mem.put(kPolyPacketQword + 3 + 3 * j, xyzf);
+                    if (record)
+                        drawn[j] = drawVertex(stq, rgba, xyzf, laneBits<3>(xyzf));
                     q = reciprocal(lane<3>(hn), divSticky);
                     last = {LastFmac::Madd, nextPart, m[3], splat<3>(p)};
                     h = hn;
                     cycles += 25;
                 }
+                if (record)
+                    sendRecord(r, mem.qw(kPolyPacketQword), kPolyKickPc, drawn, count);
                 kick(kPolyPacketQword, kPolyKickPc);
                 cycles += 8;
                 acc = nextPart;
@@ -769,9 +819,22 @@ namespace kamite::render
                         (lane<3>(norm(nextScreenH)) == 0.0f ? 0x20u : 0u) | divSticky;
             st.pc = kEndPc;
 
-            // 0x0340: the strip's packet (after the clipper's last piece has gone)
+            // 0x0340: the strip's packet (after the clipper's last piece has gone); rung 5: its record first
             if (cycles < kickDone)
                 cycles = kickDone;
+            if (r.draw)
+            {
+                NativeDrawVertex drawn[kMaxVertices];
+                for (int32_t i = 0; i < count; ++i)
+                {
+                    const Placed &v = placed[i];
+                    const uint32_t w = v.path != Draw
+                                           ? static_cast<uint32_t>(s16(static_cast<int32_t>(laneBits<3>(v.xyzf))) + k.adcBit) & 0xFFFFu
+                                           : laneBits<3>(v.xyzf);
+                    drawn[i] = drawVertex(v.stq, v.rgba, v.xyzf, w);
+                }
+                sendRecord(r, mem.qw(out), kKickPc, drawn, count);
+            }
             r.kick(r.user, static_cast<uint32_t>(out), kKickPc);
             r.cycles = cycles + 2u * stripQwords - 1u;
             return true;

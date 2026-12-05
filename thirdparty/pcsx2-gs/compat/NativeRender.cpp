@@ -427,7 +427,7 @@ namespace
 		g_nt.pair = g_pair;
 		g_nt.built = true;
 		g_nt.ok = false;
-		if (!prim || prim->PRIM != GS_TRIANGLESTRIP)
+		if (!prim || !StripOrFan(prim->PRIM))
 			return;
 		if (!pcsx2gs::native::Vertices(ctx, xyof, nativeres, g_nt.buf, g_nt.idx) || g_nt.idx.empty())
 			return;
@@ -1206,7 +1206,7 @@ namespace
 			return X_STATE;
 		if (c.gsc || GSConfig.SkipDrawEnd > 0 || c.skip > 0) // IsBadFrame
 			return X_STATE;
-		if (prim.PRIM != GS_TRIANGLESTRIP || !prim.TME || prim.FST || prim.AA1)
+		if (!StripOrFan(prim.PRIM) || !prim.TME || prim.FST || prim.AA1)
 			return X_PRIM;
 		// (the depth-of-field skip and the lone black point: sprites and points only)
 		if (GSLocalMemory::m_psm[ctx.FRAME.PSM].bpp == 16) // DetectTextureShuffle's frame
@@ -2433,10 +2433,11 @@ bool pcsx2gs::native::HW::Take(GSState& s, u32 count, bool check)
 	at.xyof = s.m_xyof;
 	at.cull = s.m_context->scissor.cull;
 	at.nativeres = s.m_nativeres;
-	// what VertexKick<GS_TRIANGLESTRIP, false> does beyond the queue's own steps: the draw buffering hack's overlap
-	// flush, the 24-bit depth hack, AA1's widened bounds, an invalid scissor culling everything
+	// what VertexKick<GS_TRIANGLESTRIP / GS_TRIANGLEFAN, false> does beyond the queue's own steps: the draw buffering
+	// hack's overlap flush, the 24-bit depth hack, AA1's widened bounds, an invalid scissor culling everything
 	at.gs_state = (GSConfig.UserHacks_DrawBuffering || GSConfig.UserHacks_Limit24BitDepth != GSLimit24BitDepth::Disabled ||
 					  s.m_scissor_invalid || s.PRIM->AA1) ? T_GS_STATE : T_NONE;
+	at.prim = s.m_env.PRIM.PRIM;
 	QueueKicked k;
 	if (KickRecord(at, k) != T_NONE)
 		return false;
@@ -2476,6 +2477,8 @@ bool pcsx2gs::native::HW::Take(GSState& s, u32 count, bool check)
 	ib.tail = k.idx1;
 	for (u32 i = count > 4 ? count - 4 : 0; i < count; i++)
 		vb.xy[(vb.xy_tail + i) & 3] = RingXY(s.m_xyof, k.rec[i]);
+	if (k.fan) // the fan's first vertex came with tail == head (the packet's PRIM restart)
+		vb.xyhead = RingXY(s.m_xyof, k.rec[0]);
 	vb.xy_tail += count;
 	s.m_v = k.last;
 	s.m_q = k.last_q;
@@ -2527,6 +2530,8 @@ void pcsx2gs::native::HW::TakeCheck(GSState& s)
 	differ[F_XY] = vb.xy_tail != g_tc.xy_tail0 + k.count;
 	for (int i = 0; i < 4; i++)
 		differ[F_XY] |= !vb.xy[i].eq(xy[i]);
+	if (k.fan)
+		differ[F_XY] |= !vb.xyhead.eq(RingXY(s.m_xyof, k.rec[0]));
 	if (differ[F_XY])
 		TakeNote("xy ring");
 	u32 q_gs, q_b;
