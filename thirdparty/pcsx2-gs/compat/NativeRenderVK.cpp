@@ -50,6 +50,8 @@ struct KamiteNativeVK
 	static u32 VertexStart(GSDeviceVK* d) { return d->m_vertex.start; }
 	static u32 IndexStart(GSDeviceVK* d) { return d->m_index.start; }
 	static VkSampler Sampler(GSDeviceVK* d, GSHWDrawConfig::SamplerSelector sel) { return d->GetSampler(sel); }
+	// a draw with no texture binds the device's placeholder, as the GS does (the shader's TFX 4 samples nothing)
+	static GSTextureVK* NullTexture(GSDeviceVK* d) { return d->m_null_texture.get(); }
 	// the framebuffer's targets (GSDeviceVK::RenderHW's render pass restart check reads them)
 	static GSTextureVK* CurrentRT(GSDeviceVK* d) { return d->m_current_render_target; }
 	static GSTextureVK* CurrentDS(GSDeviceVK* d) { return d->m_current_depth_target; }
@@ -184,7 +186,7 @@ namespace
 			u32 color : 1;  // colour written
 			u32 blend_const : 1; // the stored alpha through the blend constant (0101 without the RT alpha correction)
 			u32 no_rt : 1;  // a depth-only render pass (no colour attachment): a draw with no colour target
-			u32 hl2 : 1;    // TEX0.TFX HIGHLIGHT2 (else MODULATE): N_TFX 3
+			u32 tfx : 2;    // 0 MODULATE, 1 HIGHLIGHT2 (N_TFX 3), 2 no texture (N_TFX 4)
 		};
 		u32 key;
 	};
@@ -652,7 +654,7 @@ namespace
 		std::snprintf(defs, sizeof(defs),
 			"#define N_IIP %u\n#define N_PERSP_COLOR %u\n#define N_ZFLOOR %u\n#define N_ZCLAMP %u\n#define N_ATST %u\n"
 			"#define N_BLEND %u\n#define N_RTA %u\n#define N_FOG %u\n#define N_AF %u\n#define N_LOD %u\n#define N_TFX %u\n",
-			k.iip, k.persp, k.zfloor, k.zclamp, k.atst, k.blend, k.rta, k.fog, k.af, k.lod, k.hl2 ? 3u : 0u);
+			k.iip, k.persp, k.zfloor, k.zclamp, k.atst, k.blend, k.rta, k.fog, k.af, k.lod, k.tfx == 1 ? 3u : k.tfx == 2 ? 4u : 0u);
 		const VkShaderModule vs = g_vulkan_shader_cache->GetVertexShader(Header() + "#define VERTEX_SHADER 1\n" + defs + s.draw_src);
 		const VkShaderModule fs = g_vulkan_shader_cache->GetFragmentShader(Header() + "#define FRAGMENT_SHADER 1\n" + defs + s.draw_src);
 		VkPipeline pipe = VK_NULL_HANDLE;
@@ -1021,7 +1023,7 @@ namespace
 	{
 		GSTextureVK* rt = static_cast<GSTextureVK*>(gs.rt);
 		GSTextureVK* const ds = static_cast<GSTextureVK*>(gs.ds);
-		GSTextureVK* const tex = static_cast<GSTextureVK*>(gs.tex);
+		GSTextureVK* const tex = gs.tex ? static_cast<GSTextureVK*>(gs.tex) : KamiteNativeVK::NullTexture(dev);
 		const GSDrawingContext& ctx = *gs.ctx;
 		const GSDrawingEnvironment& env = *gs.env;
 		dev->IASetVertexBuffer(verts.data(), sizeof(GSVertex), verts.size());
@@ -1138,8 +1140,10 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_NO_PRIM);
 	// no colour target: the depth-only draw (live; the derivation mirrors Draw's no_rt path)
 	const bool no_rt = gs.live && gs.no_rt && !gs.rt;
-	if ((!gs.rt && !no_rt) || !gs.ds || !gs.tex || (gs.rt && gs.rt->GetFormat() != GSTexture::Format::Color) ||
-		gs.ds->GetFormat() != GSTexture::Format::DepthStencil || gs.tex->GetFormat() != GSTexture::Format::Color)
+	// no texture (live: Draw's m_process_texture false): nothing bound but the placeholder
+	const bool no_tex = gs.live && gs.no_texture && !gs.tex;
+	if ((!gs.rt && !no_rt) || !gs.ds || (!gs.tex && !no_tex) || (gs.rt && gs.rt->GetFormat() != GSTexture::Format::Color) ||
+		gs.ds->GetFormat() != GSTexture::Format::DepthStencil || (gs.tex && gs.tex->GetFormat() != GSTexture::Format::Color))
 	{
 		// split by site (the 456 of d5fc8b2's run); and whether the draw has the alpha-only signature (0101 with the
 		// draw's alpha max 0: Cd unchanged), the decline run 1 named
@@ -1159,7 +1163,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_DEPTH);
 	// MODULATE (the GS's DECAL for an all-0x80 vertex colour is the same arithmetic) or HIGHLIGHT2 (character +
 	// specular: the vertex alpha added to the colour), the texture's alpha (TCC 1)
-	if ((ctx.TEX0.TFX != TFX_MODULATE && ctx.TEX0.TFX != TFX_HIGHLIGHT2) || !ctx.TEX0.TCC)
+	if (!no_tex && ((ctx.TEX0.TFX != TFX_MODULATE && ctx.TEX0.TFX != TFX_HIGHLIGHT2) || !ctx.TEX0.TCC))
 		return Declined(D_TFX);
 	if (gs.alpha_max > 128)
 		return Declined(D_ALPHA_OVER);
@@ -1461,7 +1465,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	base.fog = prim.FGE;
 	base.af = gs.sw_aniso > 1 ? std::min<u32>(gs.sw_aniso, 31) : 0;
 	base.lod = gs.automatic_lod;
-	base.hl2 = ctx.TEX0.TFX == TFX_HIGHLIGHT2;
+	base.tfx = no_tex ? 2u : ctx.TEX0.TFX == TFX_HIGHLIGHT2 ? 1u : 0u;
 	base.ztst = test.ZTST;
 	base.color = 1;
 	base.blend_const = blend == B_MIX && !gs.rta_correction;
@@ -1576,7 +1580,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	dev->IASetVertexBuffer(verts.data(), sizeof(GSVertex), verts.size());
 	dev->IASetIndexBuffer(idx.data(), idx.size());
 
-	GSTextureVK* const tex = static_cast<GSTextureVK*>(gs.tex);
+	GSTextureVK* const tex = gs.tex ? static_cast<GSTextureVK*>(gs.tex) : KamiteNativeVK::NullTexture(dev);
 	GSTextureVK* const srt = static_cast<GSTextureVK*>(s.scratch_rt);
 	GSTextureVK* const sds = static_cast<GSTextureVK*>(s.scratch_ds);
 	dev->EndRenderPass();

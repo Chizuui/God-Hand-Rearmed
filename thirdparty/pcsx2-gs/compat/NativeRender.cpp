@@ -1284,8 +1284,11 @@ namespace
 		// (a channel shuffle needs sprites)
 		if (c.split_clear || c.split_texture_shuffle)
 			return X_STATE;
-		if (!process_texture)
-			return X_NO_TEXTURE_USED;
+		// No texture (rung 5 "no texture used", K Dec 5): Draw goes on without a source (its m_process_texture false: the
+		// texture is off, or (below) the draw needs nothing from it), the shader's TFX 4 (the vertex colour)
+		bool have_src = process_texture;
+		n.no_texture = process_texture ? 0 : 1;
+		n.src_FRAME = cc.FRAME; // GetTargetSize's frame (m_cached_ctx.FRAME), with or without a source
 		// no colour target (a frame fully masked, or a draw that leaves the colour as it is: IsRTWritten): the GS's Draw
 		// goes on with the depth target alone; mirrored live (the characters' depth-only pass, rung5-map.md "Characters
 		// C2"; KAMITE_NATIVE_NO_RT=0: to the GS); the shadow's capture has no colour sites for it
@@ -1293,19 +1296,23 @@ namespace
 		if (no_ds || (no_rt && !no_rt_native))
 			return X_NO_TARGETS;
 
-		// the texture: the source lookup's inputs
-		if (r.mipmap && d.IsMipMapDraw())
-			return X_MIPMAP;
+		// the texture: the source lookup's inputs (Draw's `if (m_process_texture)` block)
 		const GIFRegTEX0 TEX0 = cc.TEX0;
 		const GIFRegCLAMP MIP_CLAMP = cc.CLAMP;
+		TexMinMaxResult tmm = {};
+		bool possible_shuffle = false; // the shuffle target needs a 16-bit frame, the channel shuffle sprites
+		SourceView src;
+		if (have_src)
+		{
+		if (r.mipmap && d.IsMipMapDraw())
+			return X_MIPMAP;
 		if (MIP_CLAMP.WMS == CLAMP_REGION_REPEAT || MIP_CLAMP.WMT == CLAMP_REGION_REPEAT)
 			return X_REGION;
-		const TexMinMaxResult tmm = d.TexMinMax(TEX0, MIP_CLAMP, t.IsLinear());
+		tmm = d.TexMinMax(TEX0, MIP_CLAMP, t.IsLinear());
 		if (GSConfig.UserHacks_EstimateTextureRegion && (prim.FST || (MIP_CLAMP.WMS == CLAMP_CLAMP && MIP_CLAMP.WMT == CLAMP_CLAMP)) &&
 			TEX0.TW >= 9 && TEX0.TH >= 9 && MIP_CLAMP.WMS < CLAMP_REGION_CLAMP && MIP_CLAMP.WMT < CLAMP_REGION_CLAMP &&
 			((t.m_max.t >= GSVector4(512.0f)).mask() & 0x3) == 0)
 			return X_CONFIG;
-		bool possible_shuffle = false; // the shuffle target needs a 16-bit frame, the channel shuffle sprites
 		const bool need_aem_color = tex_psm.trbpp <= 24 && tex_psm.pal == 0 &&
 									((d.NeedsBlending() && ctx.ALPHA.C == 0) || d.DiscardingDstAlpha()) && cc.TEXA.AEM;
 		const u32 color_mask = (t.m_max.c > GSVector4i::zero()).mask();
@@ -1323,7 +1330,14 @@ namespace
 		n.req_color = req_color;
 		n.req_alpha = req_alpha;
 		if (!req_color && !req_alpha)
-			return X_NO_TEXTURE_USED;
+		{
+			// Draw: m_process_texture = false, possible_shuffle = false (the source block ends here)
+			have_src = false;
+			possible_shuffle = false;
+			n.no_texture = 2;
+		}
+		else
+		{
 		if (tex_psm.depth)
 			return X_DEPTH_SOURCE;
 		n.site = S_SRC_IN;
@@ -1337,10 +1351,8 @@ namespace
 		n.hash_lod_range = GSVector2i(0, 0);
 		n.possible_shuffle = possible_shuffle;
 		n.linear = t.IsLinear();
-		n.src_FRAME = cc.FRAME;
 
 		// ---- the source: the cache's answer ----
-		SourceView src;
 		if (!o.Source(n, src))
 			return X_GS_ELSEWHERE;
 		if (!src.id)
@@ -1378,6 +1390,8 @@ namespace
 			if (no_rt && no_ds)
 				return X_LATE_CANCEL;
 		}
+		} // the source (req_color || req_alpha)
+		} // have_src
 		n.site = S_ALPHA2;
 		n.ate_after = cc.TEST.ATE;
 		n.fm2 = fm;
@@ -1406,7 +1420,7 @@ namespace
 				height = std::max<int>(ctx.scissor.in.w, height);
 			int width = std::min(std::max<int>(cc.FRAME.FBW, 1) * 64, ctx.scissor.in.z);
 			// IsPageCopy (with a source): a page copy's size follows its source
-			if (prim.TME && next->TEX0.TBP0 == (cc.TEX0.TBP0 + 0x20) && next->FRAME.FBP == (cc.FRAME.FBP + 0x1) && d.NextDrawMatchesShuffle(*next))
+			if (have_src && prim.TME && next->TEX0.TBP0 == (cc.TEX0.TBP0 + 0x20) && next->FRAME.FBP == (cc.FRAME.FBP + 0x1) && d.NextDrawMatchesShuffle(*next))
 				return X_PAGE_COPY;
 			width = Common::AlignUpPow2(width, frame_psm.pgs.x);
 			height = Common::AlignUpPow2(height, frame_psm.pgs.y);
@@ -1438,6 +1452,8 @@ namespace
 			const bool is_recursive = cc.FRAME.Block() == cc.TEX0.TBP0;
 			if (tex_size.x == 0 || tex_size.y == 0 || draw_size.x == 0 || draw_size.y == 0)
 				scale_draw = 0;
+			else if (!have_src)
+				scale_draw = -1;
 			else
 			{
 				const bool no_resize = (std::abs(draw_size.x - tex_size.x) <= 1 && std::abs(draw_size.y - tex_size.y) <= 1);
@@ -1459,7 +1475,7 @@ namespace
 			if (target_scale > 1.0f && scale_draw > 0)
 				return X_SCALING;
 			const GSVector2i res = r.resolution;
-			if (scale_draw == -1 &&
+			if (scale_draw == -1 && have_src &&
 				((static_cast<int>(cc.FRAME.FBW * 64) <= (res.x >> 1) &&
 					 (GSVector4i(t.m_min.p).xyxy() == GSVector4i(t.m_min.t).xyxy()).alltrue() &&
 					 (GSVector4i(t.m_max.p).xyxy() == GSVector4i(t.m_max.t).xyxy()).alltrue()) ||
@@ -1473,6 +1489,12 @@ namespace
 		n.scale_draw = scale_draw;
 		n.scaled_copy = scaled_copy;
 		n.downscale_source = false;
+
+		if (!have_src && tex_is_rt)
+		{
+			preserve_rt_rgb = (!no_rt && (!d.DiscardingDstRGB() || not_writing_to_all));
+			preserve_rt_alpha = (!no_rt && (!d.DiscardingDstAlpha() || not_writing_to_all));
+		}
 
 		// ---- the depth target ----
 		GIFRegTEX0 ZBUF_TEX0;
@@ -1531,7 +1553,7 @@ namespace
 			n.site = S_RT_IN;
 			n.rt_TEX0 = FRAME_TEX0;
 			n.rt_size = t_size;
-			n.rt_scale = ((src.scale != 1) && (GSConfig.UserHacks_NativeScaling == GSNativeScaling::Normal || GSConfig.UserHacks_NativeScaling == GSNativeScaling::NormalUpscaled) && !possible_shuffle) ?
+			n.rt_scale = ((have_src && src.scale != 1) && (GSConfig.UserHacks_NativeScaling == GSNativeScaling::Normal || GSConfig.UserHacks_NativeScaling == GSNativeScaling::NormalUpscaled) && !possible_shuffle) ?
 							 r.upscale :
 							 target_scale;
 			n.rt_fm = fm;
@@ -1566,6 +1588,7 @@ namespace
 		}
 
 		// ---- after the lookups (DetectTextureShuffleSecondPass: a 32-bit frame is none) ----
+		if (have_src)
 		{
 			const int tw = 1 << TEX0.TW, th = 1 << TEX0.TH;
 			const GSVector2i unscaled_size = src.unscaled;
@@ -1679,7 +1702,7 @@ namespace
 			return X_FRAME;
 		if (!no_rt && cc.FRAME.FBMSK != 0)
 			return X_FRAME; // EmulateTextureShuffleAndFbmask (a colour target only): colour mask all on, no fbmask emulation only when unmasked
-		if (srd.texture == rt.texture || srd.texture == ds.texture)
+		if (have_src && (srd.texture == rt.texture || srd.texture == ds.texture))
 			return X_HAZARD;
 		const int afail_type = cc.TEST.GetAFAIL(cc.FRAME.PSM);
 		if (cc.TEST.ATE && ((afail_type != AFAIL_FB_ONLY && afail_type != AFAIL_RGB_ONLY) || !d.NeedsBlending() || !d.UsingAs()))
@@ -1753,7 +1776,10 @@ namespace
 		u8 wms_out = 0, wmt_out = 0, tfx = 0;
 		u32 sw_aniso = 0;
 		bool ltf = false, adjs = false, adjt = false, point_sampler = false, manual_lod = false, automatic_lod = false, gen_mips = false;
-		GSVector2 st_scale;
+		GSVector2 st_scale(0.0f, 0.0f);
+		if (!have_src)
+			tfx = 4; // DrawPrims without a texture: m_conf.ps.tfx = 4 (the vertex colour)
+		else
 		{
 			const GSTextureCache::SourceRegion source_region{srd.region};
 			const GSVector2i unscaled_size = srd.unscaled;
@@ -2693,6 +2719,8 @@ namespace
 	{
 		u64 pairs = 0, drawn = 0, nothing = 0, vk_declined = 0, other = 0; // other: a second Draw, blend 1001
 		u64 drawn_no_rt = 0; // of drawn: no colour target (the depth-only pass)
+		u64 drawn_no_tex[2] = {}; // of drawn: no texture (Draw's m_process_texture false): the texture off / not needed
+		u64 vk_declined_no_tex = 0; // of the native shader's declines: no texture
 		u64 declined[X_COUNT] = {};
 	};
 	LiveClass g_live_by[pcsx2gs::native::K_CLASSES];
@@ -3000,7 +3028,8 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	GsDraw g;
 	g.rt = o.rt ? o.rt->m_texture : nullptr; // none: the depth-only draw (Draw's no_rt path)
 	g.ds = o.ds->m_texture;
-	g.tex = o.src->m_texture;
+	g.tex = o.src ? o.src->m_texture : nullptr; // none: no texture (TFX 4)
+	g.no_texture = n.no_texture != 0;
 	g.no_rt = n.no_rt_draw;
 	g.sampler.key = n.sampler;
 	g.sw_aniso = n.sw_aniso;
@@ -3035,6 +3064,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	{
 		++g_live.vk_declined;
 		++L.vk_declined;
+		L.vk_declined_no_tex += n.no_texture != 0;
 		return hand_back(X_COUNT);
 	}
 
@@ -3044,7 +3074,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	if (rt)
 		rt->ResizeTexture(n.new_w, n.new_h);
 	ds->ResizeTexture(n.new_w, n.new_h);
-	if (n.gen_mips && o.src->m_texture)
+	if (n.gen_mips && o.src && o.src->m_texture)
 		o.src->m_texture->GenerateMipmapsIfNeeded();
 	ApplyView(rt, n.rt_post);
 	ApplyView(ds, n.ds_post);
@@ -3053,12 +3083,14 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 		// the plan into the targets as the bookkeeping left them (Nothing: Precise Depth learned at the plan)
 		g.rt = rt ? rt->m_texture : nullptr;
 		g.ds = ds->m_texture;
-		g.tex = o.src->m_texture;
+		g.tex = o.src ? o.src->m_texture : nullptr;
 		if (pcsx2gs::native::Submit(g) != DrawResult::Drawn)
 			LiveNote("the native draw's plan was not there to submit (pair " + std::to_string(g_pair) + ")");
 		++g_live.drawn;
 		++L.drawn;
 		L.drawn_no_rt += n.no_rt_draw;
+		if (n.no_texture)
+			++L.drawn_no_tex[n.no_texture - 1];
 	}
 	else
 	{
@@ -3090,7 +3122,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	r.m_channel_shuffle_src_valid = GSVector4i::zero();
 	r.m_channel_shuffle = false;
 	r.m_texture_shuffle = GSRendererHW::TextureShuffleInfo();
-	r.m_process_texture = n.process_texture;
+	r.m_process_texture = n.process_texture && n.no_texture == 0; // Draw drops it when the draw needs nothing from it
 	r.m_downscale_source = false;
 	r.m_in_target_draw = false;
 	r.m_target_offset = 0;
@@ -3219,10 +3251,12 @@ std::string pcsx2gs::native::Report1e()
 			const LiveClass& L = g_live_by[c];
 			if (!L.pairs)
 				continue;
-			std::snprintf(line, sizeof(line), "  live %s: %llu pairs; drawn %llu (no colour target %llu), nothing to draw %llu; native shader "
-				"%llu; second Draw / blend 1001 %llu; declined:", kClassNames[c], static_cast<unsigned long long>(L.pairs),
-				static_cast<unsigned long long>(L.drawn), static_cast<unsigned long long>(L.drawn_no_rt), static_cast<unsigned long long>(L.nothing),
-				static_cast<unsigned long long>(L.vk_declined), static_cast<unsigned long long>(L.other));
+			std::snprintf(line, sizeof(line), "  live %s: %llu pairs; drawn %llu (no colour target %llu; no texture: off %llu, not needed %llu), "
+				"nothing to draw %llu; native shader %llu (no texture %llu); second Draw / blend 1001 %llu; declined:", kClassNames[c],
+				static_cast<unsigned long long>(L.pairs), static_cast<unsigned long long>(L.drawn), static_cast<unsigned long long>(L.drawn_no_rt),
+				static_cast<unsigned long long>(L.drawn_no_tex[0]), static_cast<unsigned long long>(L.drawn_no_tex[1]),
+				static_cast<unsigned long long>(L.nothing), static_cast<unsigned long long>(L.vk_declined),
+				static_cast<unsigned long long>(L.vk_declined_no_tex), static_cast<unsigned long long>(L.other));
 			text += line;
 			bool any = false;
 			for (u32 i = 1; i < X_COUNT; i++)

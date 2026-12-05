@@ -29,7 +29,8 @@ namespace pcsx2gs::native
 		// borrowed (step 1e replaces these with our own lookups)
 		GSTexture* rt = nullptr;
 		GSTexture* ds = nullptr;
-		GSTexture* tex = nullptr;
+		GSTexture* tex = nullptr; // null with no_texture
+		bool no_texture = false; // Draw's m_process_texture false: the shader's TFX 4 (the vertex colour), nothing sampled
 		GSHWDrawConfig::SamplerSelector sampler;
 		u32 sw_aniso = 0;
 		bool automatic_lod = false;

@@ -15,7 +15,7 @@
 //
 // Macros (NativeRenderVK.cpp): N_IIP (0: every vertex has the same colour, passed flat as tfx.glsl's PS_IIP 0), N_PERSP_COLOR, N_ZFLOOR, N_ZCLAMP, N_ATST (0 none, 1 pass: discard what fails, 2 the
 // failing pixels: discard what passes), N_BLEND (0 none, 1 0101, 2 0201, 3 1201), N_RTA, N_FOG, N_AF (anisotropy, 0 /
-// 1 = none), N_LOD (0 none, 1 automatic), N_TFX (0 MODULATE, 3 HIGHLIGHT2; TCC 1).
+// 1 = none), N_LOD (0 none, 1 automatic), N_TFX (0 MODULATE, 3 HIGHLIGHT2; TCC 1; 4 no texture: the vertex colour).
 
 layout(push_constant) uniform NativePC
 {
@@ -210,9 +210,13 @@ vec4 sample_color(vec2 st)
 
 vec4 ps_color()
 {
+	vec4 C = N_VERTEX_COLOR;
+#if N_TFX == 4
+	// no texture (tfx.glsl's TFX 4): the vertex colour, unclamped
+	vec4 C_out = C;
+#else
 	vec2 st = v_t.xy / v_t.w;
 	vec4 T = sample_color(st);
-	vec4 C = N_VERTEX_COLOR;
 
 	// tfx (tfx.glsl's, TCC 1): MODULATE, or HIGHLIGHT2 (the vertex alpha added to the colour, the texture's alpha)
 	vec4 C_out = trunc((C * T) / 128.0f);
@@ -221,6 +225,7 @@ vec4 ps_color()
 	C_out.a = T.a;
 #endif
 	C_out = min(C_out, 255.0f);
+#endif
 
 #if N_FOG
 	C_out.rgb = trunc(mix(FogColor_AREF.rgb, C_out.rgb, (v_t.z * 255.0f) / 256.0f));
