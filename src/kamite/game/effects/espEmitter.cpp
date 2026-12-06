@@ -506,13 +506,14 @@ namespace kamite::game::effects
         }
     }
 
-    // Native 60 FPS family "esp_move" (EspAnim.cpp). Not checked yet: shadowed.
+    // Native 60 FPS family "esp_move" (EspAnim.cpp). Checked (Dec 6): K's replay of 047619c, 0 mismatches and 0
+    // declined at 30 and 60 (func_003029C0 160,796 calls compared, the ring 1,219).
     // (An emitter with live particles, about half of them, unwinds the recompiled original: cNode_clearActiveRecursive's call to
     // itself is a goto there. The lockstep counts those as interrupted; the sandbox compares them: esp_emitter_test.inc.)
     void registerEmitterNatives()
     {
         auto add = [](const char *name, uint32_t address, uint32_t size, bool (*real)(RealEnv &, R5900Context *), bool (*shadow)(ShadowEnv &, R5900Context *)) {
-            NativeFunction fn{name, address, "esp_move", false, real, shadow, nullptr};
+            NativeFunction fn{name, address, "esp_move", true, real, shadow, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls;
             fn.returns = 0u;
             fn.size = size;
