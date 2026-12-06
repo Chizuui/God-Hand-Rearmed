@@ -8,6 +8,7 @@ Newest first, one line per change; the code comments say how.
 - Performance: the enemy manager's update (enemy timers, the speed rate) runs as native code that handles the frame rate itself.
 - Performance: enemies' hit reactions are dispatched by native code that handles the frame rate itself.
 - Performance: the base enemy hit reaction runs as native code that handles the frame rate itself.
+- Performance: the particles of every effect (their fade, size, spin and movement) are stepped by native code that handles the frame rate itself.
 - Performance: on Vulkan the scenery and characters the port draws itself no longer also go through the PS2 graphics path.
 
 ## December 5, 2026

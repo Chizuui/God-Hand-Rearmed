@@ -968,10 +968,11 @@ namespace kamite::game::effects
     }
 
     // Native 60 FPS family "esp_move" (KAMITE_NATIVE_ESP_MOVE; KAMITE_NATIVE_OFF=esp_move: the recompiled functions with their
-    // patches). Not checked yet: shadowed.
+    // patches). Checked (Dec 6): K's replay of c4622a2, 3,320,768 calls
+    // compared at 30 and 60 (30 cases each), 0 mismatches, 0 declined.
     void registerMoveNatives()
     {
-        NativeFunction fn{"func_002FBED0", kAddress, "esp_move", false, &espStep<RealEnv>, &espStep<ShadowEnv>, nullptr};
+        NativeFunction fn{"func_002FBED0", kAddress, "esp_move", true, &espStep<RealEnv>, &espStep<ShadowEnv>, nullptr};
         fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
         fn.returns = 0u;
         kamite::native::registerFunction(fn);
