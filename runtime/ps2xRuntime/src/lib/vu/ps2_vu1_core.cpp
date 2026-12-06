@@ -1702,8 +1702,6 @@ bool VU1InterpreterAccess::runNative(VU1Interpreter &vu, Vu1NativeProgram progra
         // rung 5: keep the record for the kick it stands for (finishXgkick sends it in front of the packet)
         run.draw = [](void *, const NativeDraw &d)
         {
-            if (((g_nativeDrawPrograms.load(std::memory_order_relaxed) >> (d.program & 31u)) & 1u) == 0u)
-                return; // a class not live here: no record, the plain packet
             PendingNativeDraw &p = t_pendingNativeDraw;
             p.vertices.assign(d.vertices, d.vertices + d.count);
             p.draw = d;
@@ -2195,7 +2193,6 @@ namespace ps2x::vu1hooks
     }
 
     void setNativeDrawTransport(bool on) { g_nativeDrawTransport.store(on, std::memory_order_relaxed); }
-    void setNativeDrawPrograms(uint32_t mask) { g_nativeDrawPrograms.store(mask, std::memory_order_relaxed); }
     uint64_t nativeDrawsSent() { return g_nativeDrawsSent.load(std::memory_order_relaxed); }
     uint64_t nativeDrawsCut() { return g_nativeDrawsCut.load(std::memory_order_relaxed); }
     uint64_t nativeDrawsSentBy(uint32_t program) { return g_nativeDrawsSentBy[program & 7u].load(std::memory_order_relaxed); }

@@ -963,7 +963,6 @@ struct PendingNativeDraw
 };
 inline thread_local PendingNativeDraw t_pendingNativeDraw;
 inline std::atomic<bool> g_nativeDrawTransport{false};
-inline std::atomic<uint32_t> g_nativeDrawPrograms{0xFFFFFFFFu}; // setNativeDrawPrograms
 inline std::atomic<uint64_t> g_nativeDrawsSent{0}, g_nativeDrawsCut{0};
 inline std::atomic<uint64_t> g_nativeDrawsSentBy[8], g_nativeDrawsCutBy[8]; // by program (NativeDraw::program & 7)
 
