@@ -39,8 +39,12 @@ namespace kamite::render::native_render
             GSPcsx2Backend::SetOption("native_render", g_shadow ? "shadow" : "live");
         // Step 6a (rung5-map.md "6a map"): the record path (live records applied from the record, their packets dropped)
         // in dev replays until K's clean run, or in play with KAMITE_NATIVE_RENDER=live (remove this gate once it passes)
+        // Step 6b: the side packets go alone (the GS side applies each record itself), behind the same gate
         if (g_live && (devReplay || mode == "live") && GSPcsx2Backend::Requested())
+        {
             GSPcsx2Backend::SetOption("native_record_path", "1");
+            ps2x::vu1hooks::setNativeDrawOmit(true);
+        }
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());
@@ -140,6 +144,7 @@ namespace kamite::render::native_render
                      static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacter)),
                      static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacterSpecular)),
                      static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawClipScenery)));
+        std::fprintf(file, "packets omitted (step 6b: the record alone) %llu\n", static_cast<unsigned long long>(nativeDrawsOmitted()));
         std::string text(size_t(1) << 20, '\0'); // the census can be long
         if (const uint32_t n = gsPcsx2NativeReport(text.data(), static_cast<uint32_t>(text.size())); n != 0u)
         {

@@ -963,6 +963,8 @@ struct PendingNativeDraw
 };
 inline thread_local PendingNativeDraw t_pendingNativeDraw;
 inline std::atomic<bool> g_nativeDrawTransport{false};
+inline std::atomic<bool> g_nativeDrawOmit{false}; // step 6b: the record alone, no packet behind it (setNativeDrawOmit)
+inline std::atomic<uint64_t> g_nativeDrawsOmitted{0};
 inline std::atomic<uint64_t> g_nativeDrawsSent{0}, g_nativeDrawsCut{0};
 inline std::atomic<uint64_t> g_nativeDrawsSentBy[8], g_nativeDrawsCutBy[8]; // by program (NativeDraw::program & 7)
 
@@ -984,24 +986,35 @@ inline void VU1Interpreter::finishXgkick()
     const bool native = t_pendingNativeDraw.valid && t_pendingNativeDraw.draw.kickPc == m_xgkick.kickPc;
     t_pendingNativeDraw.valid = false;
     thread_local std::vector<uint8_t> original;
-    if (native)
-        original.assign(m_xgkick.packet.data(), m_xgkick.packet.data() + m_xgkick.totalBytes);
     // The game's PATH1 filter (ps2_vu1_hooks.h): may change the packet in place and add packets after it.
+    const ps2x::vu1hooks::Path1Filter filter = m_activeVuData ? ps2x::vu1hooks::path1Filter() : nullptr;
+    if (native && filter) // with no filter the packet stays as the program made it: nothing to compare
+        original.assign(m_xgkick.packet.data(), m_xgkick.packet.data() + m_xgkick.totalBytes);
     thread_local std::vector<uint8_t> before, extra;
     before.clear();
     extra.clear();
-    if (const ps2x::vu1hooks::Path1Filter filter = ps2x::vu1hooks::path1Filter(); filter && m_activeVuData)
+    if (filter)
         filter(m_xgkick.packet.data(), m_xgkick.totalBytes, m_xgkick.sourceAddress, m_activeVuData, m_activeVuDataSize,
                m_xgkick.kickPc, before, extra);
     if (native)
     {
-        if (before.empty() && extra.empty() && std::memcmp(original.data(), m_xgkick.packet.data(), m_xgkick.totalBytes) == 0)
+        if (!filter || (before.empty() && extra.empty() &&
+                        std::memcmp(original.data(), m_xgkick.packet.data(), m_xgkick.totalBytes) == 0))
         {
-            // The side packet and the packet as one submit: nothing can come between them.
+            // The side packet and the packet as one submit: nothing can come between them. Step 6b: the side packet
+            // alone, marked, when the GS side applies records itself (setNativeDrawOmit; the tag shape the record
+            // already guarantees, and the record's tag being this packet's).
+            const bool omit = g_nativeDrawOmit.load(std::memory_order_relaxed) &&
+                              m_xgkick.totalBytes == 16u + 48u * t_pendingNativeDraw.draw.count &&
+                              std::memcmp(m_xgkick.packet.data(), t_pendingNativeDraw.draw.tag, 16) == 0;
             thread_local std::vector<uint8_t> joined;
             joined.clear();
+            t_pendingNativeDraw.draw.packetOmitted = omit;
             appendNativeDrawPacket(joined, t_pendingNativeDraw.draw);
-            joined.insert(joined.end(), m_xgkick.packet.data(), m_xgkick.packet.data() + m_xgkick.totalBytes);
+            if (omit)
+                g_nativeDrawsOmitted.fetch_add(1u, std::memory_order_relaxed);
+            else
+                joined.insert(joined.end(), m_xgkick.packet.data(), m_xgkick.packet.data() + m_xgkick.totalBytes);
             g_nativeDrawsSent.fetch_add(1u, std::memory_order_relaxed);
             g_nativeDrawsSentBy[t_pendingNativeDraw.draw.program & 7u].fetch_add(1u, std::memory_order_relaxed);
             if (m_activeMemory)

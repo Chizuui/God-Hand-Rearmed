@@ -20,6 +20,8 @@ RENDER = re.compile(r"\[native\] render: (\w+)")
 DIGEST = re.compile(r"\[native\] gs digest: .*[\\/](.*?\.case)\.(30|60)\.gs\.bin")
 CPU = re.compile(r"\[native\] GS thread CPU: ([\d.]+) M cycles over (\d+) frames")
 THREAD = re.compile(r'\s+thread \d+ "GSThread": busy ([\d.]+)% of (\d+) samples')
+# every sampled thread's CPU (pc_sampler, rung 5 step 6): the game / VU side's share shows here, not on the GS thread
+ANYTHREAD = re.compile(r'\s+thread \d+ "([^"]+)": busy [\d.]+% of \d+ samples, cpu ([\d.]+) M cycles')
 FUNC = re.compile(r"\s{6}([\d.]+)%  (.*)")
 
 
@@ -35,7 +37,7 @@ def main():
     runs = {}  # (case, rate, mode) -> dict
     for a, b in zip(starts, starts[1:]):
         mode = RENDER.match(lines[a]).group(1)
-        r = {"cpu": 0.0, "frames": 0, "s": 0, "busy": 0.0, "f": collections.Counter()}
+        r = {"cpu": 0.0, "frames": 0, "s": 0, "busy": 0.0, "f": collections.Counter(), "t": collections.Counter()}
         key = None
         i = a
         while i < b:
@@ -47,6 +49,9 @@ def main():
             if m:
                 r["cpu"] += float(m.group(1)) * 1e6
                 r["frames"] += int(m.group(2))
+            m = ANYTHREAD.match(l)
+            if m:
+                r["t"][m.group(1)] += float(m.group(2)) * 1e6
             m = THREAD.match(l)
             if m:
                 s = int(m.group(2))
@@ -66,7 +71,7 @@ def main():
         cases = sorted({k[0] for k in runs if k[1] == rate and (k[0], rate, "live") in runs and (k[0], rate, "off") in runs})
         if not cases:
             continue
-        tot = {m: {"cpu": 0.0, "frames": 0, "s": 0, "busy": 0.0, "f": collections.Counter()} for m in ("off", "live")}
+        tot = {m: {"cpu": 0.0, "frames": 0, "s": 0, "busy": 0.0, "f": collections.Counter(), "t": collections.Counter()} for m in ("off", "live")}
         dcpu, dbusy = [], []
         for c in cases:
             o, l = runs[(c, rate, "off")], runs[(c, rate, "live")]
@@ -75,6 +80,7 @@ def main():
                 for k in ("cpu", "frames", "s", "busy"):
                     t[k] += r[k]
                 t["f"].update(r["f"])
+                t["t"].update(r["t"])
             if o["frames"] and l["frames"]:
                 dcpu.append(l["cpu"] / l["frames"] / 1e3 - o["cpu"] / o["frames"] / 1e3)
             if o["s"] and l["s"]:
@@ -95,6 +101,15 @@ def main():
             print(f"    per case: {stats(dcpu)}")
         else:
             print("  GS thread CPU: no '[native] GS thread CPU' lines (a build before the counter)")
+        if o["frames"] and l["frames"] and (o["t"] or l["t"]):
+            print("  every thread's CPU, k cycles a frame (pc sampler; GS-only / live / difference):")
+            names = sorted(set(o["t"]) | set(l["t"]), key=lambda n: -(o["t"][n] + l["t"][n]))
+            so = sum(o["t"].values()) / o["frames"] / 1e3
+            sl = sum(l["t"].values()) / l["frames"] / 1e3
+            print(f"    {'all sampled threads':28s} {so:9.1f} {sl:9.1f} {sl - so:+9.1f} ({100 * (sl - so) / so if so else 0:+.1f}%)")
+            for n in names[:8]:
+                a, b = o["t"][n] / o["frames"] / 1e3, l["t"][n] / l["frames"] / 1e3
+                print(f"    {n[:28]:28s} {a:9.1f} {b:9.1f} {b - a:+9.1f}")
         bo, bl = 100 * o["busy"] / o["s"], 100 * l["busy"] / l["s"]
         print(f"  GS thread busy % (sampled)        {bo:9.2f} {bl:9.2f} {bl - bo:+9.2f}")
         print(f"    per case: {stats(dbusy)}")

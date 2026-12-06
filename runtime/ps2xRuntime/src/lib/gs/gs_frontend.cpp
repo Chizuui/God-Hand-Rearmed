@@ -907,6 +907,34 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
         thread_local std::vector<NativeDrawVertex> vertices;
         if (const uint32_t side = nativeDrawPacketSize(data, sizeBytes, &draw, &vertices))
         {
+            if (draw.packetOmitted)
+            {
+                // Step 6b: no packet behind the record. The skim's whole work for its tag (a PACKED tag of vertex data
+                // only): Q, PRE's PRIM, the debug history. A GIF continuation still open or the full parse needs the
+                // packet's bytes: it is rebuilt and goes as before (the back end told a packet follows).
+                const uint64_t tagLo = draw.tag[0];
+                const uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFFu);
+                if (g_gifCont.active || !m_rawGif || gsFullParse())
+                {
+                    thread_local std::vector<uint8_t> rebuilt;
+                    rebuilt.clear();
+                    appendNativeDrawRebuiltPacket(rebuilt, draw);
+                    draw.packetOmitted = false;
+                    m_backend->NativeDrawBegin(draw);
+                    processGIFPacket(rebuilt.data(), static_cast<uint32_t>(rebuilt.size()));
+                    m_backend->NativeDrawEnd();
+                    return;
+                }
+                m_curQ = 1.0f;
+                recordGifTagDebugEventUnlocked(16u + 48u * draw.count, nloop, static_cast<uint8_t>((tagLo >> 58) & 0x3u),
+                                               static_cast<uint32_t>((tagLo >> 60) & 0xFu));
+                if (((tagLo >> 46) & 1u) != 0u)
+                    writeRegisterUnlocked(GS_REG_PRIM, (tagLo >> 47) & 0x7FF);
+                m_backend->NativeDrawBegin(draw);
+                m_backend->NativeDrawEnd();
+                m_backend->Flush();
+                return;
+            }
             m_backend->NativeDrawBegin(draw);
             if (sizeBytes > side)
                 processGIFPacket(data + side, sizeBytes - side);

@@ -148,6 +148,7 @@ namespace kamite::pcsampler
             std::string name;
             uint32_t samples = 0, busy = 0;
             std::unordered_map<DWORD64, uint32_t> rips;
+            ULONG64 cycles = 0; // QueryThreadCycleTime at the last report (rung 5 step 6: ab.py's per-thread CPU)
         };
         std::vector<ThreadSample> g_threads;
 
@@ -706,6 +707,13 @@ namespace kamite::pcsampler
                         const auto top = sorted(functions);
                         out << "\n  thread " << t.id << (t.name.empty() ? std::string() : " \"" + t.name + "\"") << ": busy "
                             << (1000 * busy / std::max(1u, t.samples)) / 10.0 << "% of " << t.samples << " samples";
+                        // the cycles it ran since the last report (waits and other programs left out; tools/perf/ab.py)
+                        ULONG64 cycles = 0;
+                        if (QueryThreadCycleTime(t.handle, &cycles))
+                        {
+                            out << ", cpu " << (cycles - t.cycles) / 100000 / 10.0 << " M cycles";
+                            t.cycles = cycles;
+                        }
                         if (busy * 20u < t.samples) // mostly idle: the busy share is enough
                         {
                             t.rips.clear();

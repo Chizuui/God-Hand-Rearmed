@@ -53,6 +53,34 @@ using NativeDrawSink = void (*)(void *user, const NativeDraw &draw);
 constexpr uint64_t kNativeDrawMagic = 0x3257415244564E4Bull; // "KNVDRAW2" (step 6: the tag and the omitted bit)
 constexpr uint32_t kNativeDrawHeadWords = 6u;
 
+// Step 6b: the packet a record stands for, rebuilt (the tag, then PACKED STQ / RGBAQ / XYZF2 per vertex, every bit the
+// GS reads: ST, Q, RGBA's four low bytes, X, Y, Z (bits 68-91), F (100-107), ADC (111)); for the front end when the
+// stream needs the packet's bytes after all (a GIF continuation open, the full parse). pcsx2gs builds the same.
+inline void appendNativeDrawRebuiltPacket(std::vector<uint8_t> &out, const NativeDraw &draw)
+{
+    const size_t at = out.size();
+    out.resize(at + 16u + 48u * static_cast<size_t>(draw.count));
+    uint8_t *p = out.data() + at;
+    std::memcpy(p, draw.tag, 16);
+    p += 16;
+    for (uint32_t i = 0; i < draw.count; ++i)
+    {
+        const NativeDrawVertex &r = draw.vertices[i];
+        uint32_t sb, tb, qb;
+        std::memcpy(&sb, &r.s, 4);
+        std::memcpy(&tb, &r.t, 4);
+        std::memcpy(&qb, &r.q, 4);
+        const uint64_t w[6] = {sb | static_cast<uint64_t>(tb) << 32, qb,
+                               (r.rgba & 0xFFu) | static_cast<uint64_t>((r.rgba >> 8) & 0xFFu) << 32,
+                               ((r.rgba >> 16) & 0xFFu) | static_cast<uint64_t>(r.rgba >> 24) << 32,
+                               r.x | static_cast<uint64_t>(r.y) << 32,
+                               static_cast<uint64_t>(r.z & 0xFFFFFFu) << 4 | static_cast<uint64_t>(r.fog) << 36 |
+                                   static_cast<uint64_t>(r.adc ? 1u : 0u) << 47};
+        std::memcpy(p, w, 48);
+        p += 48;
+    }
+}
+
 inline uint32_t nativeDrawPacketBytes(uint32_t count)
 {
     const uint32_t words = kNativeDrawHeadWords + (28u * count + 7u) / 8u;
