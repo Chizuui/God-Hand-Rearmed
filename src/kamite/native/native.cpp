@@ -39,6 +39,10 @@ namespace kamite::game::objects
     void registerNatives(); // kamite/game/objects/om_modes.cpp (Native 60 FPS)
     void registerDoorNatives(); // kamite/game/objects/cOmDoor.cpp (Native 60 FPS: the doors' swing)
 }
+namespace kamite::game::enemies
+{
+    void registerEnemyNatives(); // kamite/game/enemies/cEmManage.cpp (Native 60 FPS: the enemy core)
+}
 
 namespace kamite::native
 {
@@ -266,6 +270,7 @@ namespace kamite::native
         cloth::registerFunctions();
         kamite::game::objects::registerNatives(); // Native 60 FPS (claude/native-60-plan.md): the breakables' modes
         kamite::game::objects::registerDoorNatives(); // Native 60 FPS: the doors' swing
+        kamite::game::enemies::registerEnemyNatives(); // Native 60 FPS: the enemy core (batch A: cEmManage_Main)
         // Rung 3 step b's draw list (draw_list.h): live in every build unless KAMITE_NATIVE_DRAWLIST=0.
         draw_list::begin(runtime.memory().getRDRAM());
         // Rung 5's native draws (kamite/render/native_render.h): KAMITE_NATIVE_RENDER.

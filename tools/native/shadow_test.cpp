@@ -31,6 +31,10 @@ namespace kamite::game::objects
     void registerNatives(); // om_modes.cpp
     void registerDoorNatives(); // cOmDoor.cpp
 }
+namespace kamite::game::enemies
+{
+    void registerEnemyNatives(); // cEmManage.cpp
+}
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
 
 #include <array>
@@ -293,6 +297,7 @@ KM_RECOMPILED(func_0019F588_0x19f588)
 KM_RECOMPILED(cGameObjTurnB_stepTurn_0x1bc538) // the doors' swing (kRateFix) and their leaf
 KM_RECOMPILED(cGameObjTurn_stepTurn_0x1bc610)
 KM_RECOMPILED(Turn_dest_dir_0x2da1f8)
+KM_RECOMPILED(cEmManage_Main_0x290250) // Native 60 FPS batch A: the enemy manager's update (kGuestCalls)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -8126,7 +8131,7 @@ namespace
     // the frame itself: the original's `r == sp` test).
     void setupGuest(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
     {
-        if (!(fn.flags & NativeFunction::kGuestCalls))
+        if (!(fn.flags & NativeFunction::kGuestCalls) || std::strcmp(fn.subsystem, "em_core") == 0)
             return;
         const uint32_t obj = 0x40000u + 0x1000u * static_cast<uint32_t>(g_rng() % 32u);
         randomBytes(obj, 0xC00u);
@@ -8193,6 +8198,188 @@ namespace
             setU32(0x3BF110u + 4u * i, kThetaTable[i]);
     }
 
+    // ---- Native 60 FPS batch A: the enemy manager's update (src/kamite/game/enemies/cEmManage.cpp) ------------------
+    // cEmManage_Main's callees as stubs (logged, each touching what the caller reads or writes around it, so the order
+    // shows): func_00294AD8 changes a wait, a flag source and a kept pointer; Getplayer returns a pointer; SetMotionStep
+    // logs the enemy's speedRate (written in the jal's delay slot) and changes the manager's rate and the next slot's
+    // enemy; func_00291D48 logs the manager's rate (reset in its delay slot). The recompiled original runs its fps60
+    // hooks (sandbox copies of frame_patches.cpp's below) on the frame-rate module's grid and rate state.
+    uint32_t g_emManager = 0, g_emPlayer = 0;
+    void emCountdown(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // km_fps60_countdown (buttonTimer)
+    {
+        int32_t v;
+        std::memcpy(&v, &ctx->r[3], 4);
+        const int64_t wide = kamite::game::rate::oddHalf(rdram) ? v : v - 1;
+        std::memcpy(&ctx->r[2], &wide, 8);
+    }
+    template <uint32_t Offset>
+    void emCountdownLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // countdownLoad<s0, Offset>
+    {
+        uint32_t base, value = 0;
+        std::memcpy(&base, &ctx->r[16], 4);
+        std::memcpy(&value, rdram + ((base + Offset) & PS2_RAM_MASK), 4);
+        const uint32_t v = kamite::game::rate::oddHalf(rdram) && value != 0u ? value + 1u : value;
+        const uint64_t wide = v; // SET_GPR_U32
+        std::memcpy(&ctx->r[2], &wide, 8);
+    }
+    uint32_t emCounter(const uint8_t *rdram)
+    {
+        uint32_t c;
+        std::memcpy(&c, rdram + 0x7476B0u, 4);
+        return c;
+    }
+    void emRateRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // managerRateRead
+    {
+        const uint32_t counter = emCounter(rdram);
+        const bool tick = !kamite::game::rate::oddHalf(rdram);
+        float held;
+        if (kamite::game::rate::enemyRateHeld(tick, counter, held))
+        {
+            ctx->f[1] = held;
+            return;
+        }
+        uint32_t base;
+        std::memcpy(&base, &ctx->r[16], 4);
+        std::memcpy(&ctx->f[1], rdram + ((base + 0x548u) & PS2_RAM_MASK), 4);
+        kamite::game::rate::enemyRateTick(tick, counter, ctx->f[1]);
+    }
+    void emRateReset(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // managerRateReset
+    {
+        float held;
+        if (kamite::game::rate::enemyRateHeld(!kamite::game::rate::oddHalf(rdram), emCounter(rdram), held))
+            return;
+        uint32_t base;
+        std::memcpy(&base, &ctx->r[16], 4);
+        std::memcpy(rdram + ((base + 0x548u) & PS2_RAM_MASK), &ctx->f[0], 4);
+    }
+    void stubEm(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        const uint32_t target = ctx->pc, m = g_emManager & PS2_RAM_MASK;
+        logGuestCall(rdram, ctx);
+        GuestCallLog &l = g_guestLog.back();
+        // what the callee takes (its ABI: the lockstep compares the same): a0 (none for Getplayer), f12 for SetMotionStep
+        for (int i = target == 0x2DB6B0u ? 0 : 1; i < 8; ++i)
+            l.a[i] = 0u;
+        if (target != 0x158288u)
+            l.f12 = 0u;
+        l.f13 = l.f14 = 0u;
+        if (target == 0x158288u) // SetMotionStep: the enemy's speedRate as the call sees it
+        {
+            const uint32_t em = l.a[0] & PS2_RAM_MASK;
+            std::memcpy(l.pos, rdram + em + 0x5A8u, 4);
+            rdram[em + 0x5B0u] ^= 0x5Au;
+            if ((em >> 11) & 1u) // the manager's rate changed by a callee: re-read per enemy
+            {
+                float r;
+                std::memcpy(&r, rdram + m + 0x548u, 4);
+                r += 0.125f;
+                std::memcpy(rdram + m + 0x548u, &r, 4);
+            }
+        }
+        else if (target == 0x291D48u) // the rate as reset before the call
+            std::memcpy(l.pos, rdram + m + 0x548u, 4);
+        else if (target == 0x294AD8u) // a wait, a flag source, a kept pointer changed first (by the pad byte +0x534)
+        {
+            const uint8_t v = rdram[m + 0x534u];
+            if (v & 1u)
+            {
+                rdram[m + 0x53Bu] = static_cast<uint8_t>(v % 3u);
+                rdram[m + 0x5A3u] = (v & 2u) ? 3u : v;
+                std::memset(rdram + m + 0x560u + 4u * ((v >> 2) & 1u), 0, 4);
+            }
+        }
+        else if (target == 0x2DB6B0u)
+            setGpr(*ctx, 2, g_emPlayer);
+        stubFinish(ctx);
+    }
+    void addEmStubs()
+    {
+        for (uint32_t a : {0x294AD8u, 0x2DB6B0u, 0x125F38u, 0x158288u, 0x291D48u, 0x292F68u})
+            g_callees.push_back({a, &stubEm});
+        ps2xRegisterHostHook("km_fps60_countdown", &emCountdown);
+        ps2xRegisterHostHook("km_fps60_countdown_em510", &emCountdownLoad<0x510u>);
+        ps2xRegisterHostHook("km_fps60_countdown_em514", &emCountdownLoad<0x514u>);
+        ps2xRegisterHostHook("km_fps60_countdown_em530", &emCountdownLoad<0x530u>);
+        ps2xRegisterHostHook("km_fps60_em_rate_read", &emRateRead);
+        ps2xRegisterHostHook("km_fps60_em_rate_reset", &emRateReset);
+    }
+    // The manager (a0) with its waits, kept pointers, flag sources, rate and list (its own slots, linked in any order),
+    // up to 12 enemies (some dead, some missing); GameWork's stop flags, time scale and frame counter; the regime
+    // (30 FPS, 60 on the tick, 60 after it, with or without a tick rate held).
+    void setupEmCore(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
+    {
+        if (std::strcmp(fn.subsystem, "em_core") != 0)
+            return;
+        const uint32_t m = 0xA0000u + 0x800u * static_cast<uint32_t>(g_rng() % 8u);
+        randomBytes(m, 0x5B8u);
+        g_emManager = m | seg;
+        constexpr uint32_t kActors = 12u, kActor0 = 0xB0000u, kActorStride = 0x800u;
+        for (uint32_t i = 0; i < kActors; ++i)
+        {
+            const uint32_t a = kActor0 + kActorStride * i;
+            randomBytes(a + 0x240u, 0x20u);
+            setU32(a + 0x250u, static_cast<uint32_t>(g_rng()) & (g_rng() % 3u == 0u ? 0xFFFFFFFFu : 0x7FFFFFFFu));
+            setF32(a + 0x5A8u, -7.0f);
+            setU32(a + 0x5B0u, 0u);
+        }
+        auto actor = [&]() -> uint32_t {
+            const uint32_t pick = static_cast<uint32_t>(g_rng() % (kActors + 3u));
+            return pick >= kActors ? 0u : (kActor0 + kActorStride * pick) | seg;
+        };
+        for (uint32_t off = 0x560u; off < 0x598u; off += 4u) // unk560[5], specialEm[5], unk588[4]
+            setU32(m + off, actor());
+        setU32(m + 0x5ACu, actor()), setU32(m + 0x5B0u, actor()); // the bombs
+        static const uint32_t words[] = {0u, 0u, 1u, 2u, 3u, 60u, 0xFFFFFFFFu, 0x80000000u};
+        for (uint32_t off : {0x510u, 0x514u, 0x530u})
+            setU32(m + off, wild ? static_cast<uint32_t>(g_rng()) : words[g_rng() % 8u]);
+        static const uint8_t bytes[] = {0u, 0u, 1u, 2u, 3u, 0x7Fu, 0x80u, 0xFFu};
+        for (uint32_t off = 0x538u; off < 0x542u; ++off)
+            if (off != 0x53Eu && off != 0x53Fu)
+                g_ramA[m + off] = g_ramB[m + off] = wild ? static_cast<uint8_t>(g_rng()) : bytes[g_rng() % 8u];
+        static const uint16_t halves[] = {0u, 0u, 1u, 2u, 0x7FFFu, 0x8000u, 0xFFFFu};
+        const uint16_t h = halves[g_rng() % 7u];
+        std::memcpy(g_ramA + m + 0x542u, &h, 2), std::memcpy(g_ramB + m + 0x542u, &h, 2);
+        static const float waits[] = {0.0f, -0.0f, 1.0f, 0.25f, -3.0f, 30.0f, 1e-39f};
+        setF32(m + 0x544u, waits[g_rng() % 7u]);
+        static const float rates[] = {1.0f, 0.5f, 0.3f, 0.0f, 2.0f, 1e-39f, 3.4e38f};
+        setF32(m + 0x548u, rates[g_rng() % 7u]);
+        for (uint32_t off : {0x5A3u, 0x5A4u, 0x5A5u})
+            g_ramA[m + off] = g_ramB[m + off] = static_cast<uint8_t>(g_rng() % 2u ? 3u : g_rng() % 4u);
+        // the list: n of the manager's own slots in a random order (top, next, em)
+        const uint32_t n = static_cast<uint32_t>(g_rng() % 9u);
+        uint32_t order[64];
+        for (uint32_t i = 0; i < 64u; ++i)
+            order[i] = i;
+        for (uint32_t i = 0; i < n; ++i)
+            std::swap(order[i], order[i + g_rng() % (64u - i)]);
+        setU32(m + 0x500u, n ? (m + 0x14u * order[0]) | seg : 0u);
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const uint32_t slot = m + 0x14u * order[i];
+            setU32(slot + 4u, i + 1u < n ? (m + 0x14u * order[i + 1u]) | seg : 0u);
+            setU32(slot + 8u, g_rng() % 6u == 0u ? 0u : (kActor0 + kActorStride * static_cast<uint32_t>(g_rng() % kActors)) | seg);
+        }
+        g_emPlayer = static_cast<uint32_t>(g_rng());
+        // GameWork: stop flags (STP_EM now and then), time scale, the counter on the regime's grid
+        setU32(0x747A78u, static_cast<uint32_t>(g_rng()) & (g_rng() % 8u == 0u ? 0xFFFFFFFFu : 0xBFFFFFFFu));
+        static const float scales[] = {1.0f, 1.0f, 0.5f, 0.25f, 1.5f, 0.0f};
+        setF32(0x747A14u, scales[g_rng() % 6u]);
+        const uint32_t regime = static_cast<uint32_t>(g_rng() % 3u);
+        const uint32_t counterAt = 0x7474A0u + 0x210u;
+        const uint32_t c = static_cast<uint32_t>(g_rng());
+        setU32(counterAt, c);
+        kamite::game::rate::setFps60(regime != 0u);
+        kamite::game::rate::restartGrid(g_ramA);
+        setU32(counterAt, c + 1u + (regime == 2u ? 1u : 0u));
+        ps2xSetPatchFlag("fps60", regime != 0u);
+        if (regime == 2u && g_rng() % 3u != 0u) // the tick before handed a rate out
+            kamite::game::rate::enemyRateTick(true, c + 1u, rates[g_rng() % 7u]);
+        const uint32_t sp = 0xF0000u + 0x100u * static_cast<uint32_t>(g_rng() % 16u);
+        setGpr(call.ctx, 29, sp | (g_rng() % 4u == 0u ? 0x80000000u : 0u));
+        setGpr(call.ctx, 4, m | seg);
+        setU32(kGuestMarker, 0u);
+    }
+
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
         ps2xSetPatchFlag("fps60", false); // 30 FPS unless a setup picks 60 (setupOmModes)
@@ -8246,6 +8433,7 @@ namespace
         setupBend(fn, call, wild, seg);
         setupOmModes(fn, call, wild, seg);
         setupGuest(fn, call, wild, seg);
+        setupEmCore(fn, call, wild, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -11167,9 +11355,11 @@ int main(int argc, char **argv)
     kamite::native::cloth::registerFunctions();
     kamite::game::objects::registerNatives(); // Native 60 FPS: the breakables' modes
     kamite::game::objects::registerDoorNatives(); // Native 60 FPS: the doors' swing
+    kamite::game::enemies::registerEnemyNatives(); // Native 60 FPS batch A: cEmManage_Main
     ps2xRegisterHostHook("km_fps60_countdown_self", &omCountdownSelf);
     ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &omCountdownLoad); // the breaks' phase 2 (batch 2)
     addGuestStubs();
+    addEmStubs(); // batch A: cEmManage_Main's callees and fps60 hooks
     registerClothHooks(); // K2: the recompiled step's fps60 hooks (the flag is set per call by setBenchPace)
     const NativeFunction &apply = g_natives[1];
     // Every native with its recompiled function.
@@ -11258,7 +11448,7 @@ int main(int argc, char **argv)
         {0x18C580u, &func_0018C580_0x18c580}, {0x18D370u, &func_0018D370_0x18d370}, {0x18E128u, &func_0018E128_0x18e128},
         {0x1994A0u, &func_001994A0_0x1994a0}, {0x19CA58u, &func_0019CA58_0x19ca58}, {0x19F588u, &func_0019F588_0x19f588},
         {0x1BC538u, &cGameObjTurnB_stepTurn_0x1bc538}, {0x1BC610u, &cGameObjTurn_stepTurn_0x1bc610},
-        {0x2DA1F8u, &Turn_dest_dir_0x2da1f8}};
+        {0x2DA1F8u, &Turn_dest_dir_0x2da1f8}, {0x290250u, &cEmManage_Main_0x290250}};
     g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
     g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
     g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});

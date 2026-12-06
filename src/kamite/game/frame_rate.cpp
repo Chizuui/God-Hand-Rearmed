@@ -66,6 +66,28 @@ namespace kamite::game::rate
         return g_counterBase;
     }
 
+    // cEmManage's rate (moved here unchanged from frame_patches.cpp's managerRateRead / Reset, Dec 6: the native reads
+    // it too). Not in save states, as before.
+    namespace
+    {
+        uint32_t g_enemyRateAt = ~0u;
+        float g_enemyRate = 0.5f;
+    }
+
+    bool enemyRateHeld(bool tick, uint32_t counter, float &rate)
+    {
+        if (tick || g_enemyRateAt + 1u != counter)
+            return false;
+        rate = g_enemyRate;
+        return true;
+    }
+
+    void enemyRateTick(bool tick, uint32_t counter, float rate)
+    {
+        if (tick)
+            g_enemyRate = rate, g_enemyRateAt = counter;
+    }
+
     void setFps60(bool on)
     {
         g_fps60 = on;

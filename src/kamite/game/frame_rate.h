@@ -33,6 +33,15 @@ namespace kamite::game::rate
     // The counter value the grid counts from (frame_patches' seqFrameStart tests the coming update's half).
     uint32_t counterBase();
 
+    // cEmManage_Main's speed rate (manager +0x548, handed to every listed enemy, then reset): the tick hands out the
+    // manager's rate and resets it; the k - 1 updates after it hand out the tick's rate and leave +0x548 alone, so a
+    // rate set during any update of a 30 FPS frame reaches the enemies on the next tick, as at 30 (frame_patches.cpp
+    // km_fps60_em_rate_read / _reset, the native in game/enemies/cEmManage.cpp). Game thread.
+    // true (and `rate`) on an update after a tick that handed a rate out (`counter` = the game's frame counter).
+    bool enemyRateHeld(bool tick, uint32_t counter, float &rate);
+    // A tick's rate as handed out (kept for the updates after it). Callers: k > 1 only.
+    void enemyRateTick(bool tick, uint32_t counter, float rate);
+
     // ---- upkeep: frame_patches.cpp only ----
     // The 60 FPS mode in effect this frame (frame_patches' g_fps60, mirrored at each change).
     void setFps60(bool on);

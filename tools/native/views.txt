@@ -3,3 +3,7 @@
 cVec
 cObj
 cOmBase
+cEmManage
+cEmList
+cEmSlot
+cEmActor

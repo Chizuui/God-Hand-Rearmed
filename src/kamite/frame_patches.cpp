@@ -2335,24 +2335,26 @@ namespace kamite
         // in frame k + 1. At 60 a rate set on the tick reached them on the second half, a vblank early (shockwave30,
         // Nov 1: the enemies slowed one vblank after Gene instead of one 30 FPS frame). The second half hands out what
         // the tick did and leaves +0x548 alone, so the tick's and the second half's calls reach the next tick, as the
-        // 30 FPS frame's call reaches the next frame. For k: hold on the k-1 frames after the tick.
-        uint32_t g_managerRateAt = ~0u;
-        float g_managerRate = 0.5f;
+        // 30 FPS frame's call reaches the next frame. For k: hold on the k-1 frames after the tick. The rule's state
+        // lives in the frame-rate module (rate::enemyRateHeld / enemyRateTick), shared with the native
+        // (game/enemies/cEmManage.cpp, Native 60 FPS batch A).
         void managerRateRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces lwc1 f1,0x548(s0)
         {
             const uint32_t counter = gameFrames(rdram);
-            if (thinkSkipped(rdram) && g_managerRateAt + 1u == counter)
+            const bool tick = !thinkSkipped(rdram);
+            float held;
+            if (game::rate::enemyRateHeld(tick, counter, held))
             {
-                ctx->f[1] = g_managerRate;
+                ctx->f[1] = held;
                 return;
             }
             ctx->f[1] = ramF32(rdram, GPR_U32(ctx, 16) + 0x548u);
-            if (!thinkSkipped(rdram))
-                g_managerRate = ctx->f[1], g_managerRateAt = counter;
+            game::rate::enemyRateTick(tick, counter, ctx->f[1]);
         }
         void managerRateReset(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces swc1 f0,0x548(s0)
         {
-            if (thinkSkipped(rdram) && g_managerRateAt + 1u == gameFrames(rdram))
+            float held;
+            if (game::rate::enemyRateHeld(!thinkSkipped(rdram), gameFrames(rdram), held))
                 return;
             setRamF32(rdram, GPR_U32(ctx, 16) + 0x548u, ctx->f[0]);
         }

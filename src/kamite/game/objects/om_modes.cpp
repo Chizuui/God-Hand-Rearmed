@@ -17,7 +17,6 @@
 
 #include "ps2_runtime_macros.h"
 
-#include <initializer_list>
 #include <utility>
 
 namespace kamite::game::objects
@@ -80,42 +79,6 @@ namespace kamite::game::objects
         constexpr uint32_t kMtxMulScaleVec = 0x147BF8u;        // MtxMulScaleVec(m, m, scale)
         constexpr uint32_t kMtxCopy = 0x147528u;               // MtxCopy(dst, m)
         constexpr uint32_t kPartOff = 0x16F640u;               // Obj0000_Set_Byte_54(record, 0)
-
-        // A guest frame like the original's: sp moved down by its prologue, back at the end; the stack bytes the
-        // original addresses (buffers passed to callees) at the same offsets. The saved registers are not written:
-        // the native keeps its state in C++, the callees preserve the guest's (the bytes are the call's dead stack).
-        template <class Env>
-        struct GuestFrame
-        {
-            Env &env;
-            R5900Context *ctx;
-            uint32_t entrySp, entryRa, sp, spRam;
-            GuestFrame(Env &e, R5900Context *c, uint32_t size)
-                : env(e), ctx(c), entrySp(ee::u32(c, ee::sp)), entryRa(ee::u32(c, ee::ra)), sp(entrySp - size), spRam(0)
-            {
-            }
-            bool fits(uint32_t size) { return kamite::native::plainRam(sp, size, spRam); }
-            void enter() { ee::setS32(ctx, ee::sp, sp); }
-            // jr ra: the caller's sp and ra back (the original restores them from its frame)
-            bool leave()
-            {
-                ee::setS32(ctx, ee::sp, entrySp);
-                ee::setS32(ctx, ee::ra, entryRa);
-                return returnToCaller(ctx);
-            }
-        };
-
-        // A guest call: its integer arguments (EABI: a0-a3, t0-t3) set as the original's delay slots leave them, then
-        // the jal / jalr (`floats`: how many of f12.. it also passes, set by the native before).
-        template <class Env>
-        KM_NATIVE_INLINE void call(Env &env, R5900Context *ctx, uint32_t target, std::initializer_list<uint32_t> values,
-                                   int floats = 0, bool indirect = false)
-        {
-            int reg = ee::a0;
-            for (const uint32_t v : values)
-                ee::setS32(ctx, reg++, v);
-            env.callGuest(ctx, target, indirect, static_cast<int>(values.size()), floats);
-        }
 
         // The recompiled code's FPU / VU0 arithmetic (ps2_runtime_macros.h), as the original's instructions do it.
         KM_NATIVE_INLINE float fmul(float a, float b) { return FPU_MUL_S(a, b); }

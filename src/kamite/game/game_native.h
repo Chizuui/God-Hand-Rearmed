@@ -9,6 +9,8 @@
 #include "kamite/native/ee_ctx.h"
 #include "kamite/native/native_function.h"
 
+#include <initializer_list>
+
 namespace kamite::game
 {
     namespace ee = kamite::native::ee;
@@ -16,10 +18,15 @@ namespace kamite::game
     // The update that does the 30 FPS frame's discrete work (frame_rate.h). The game's frame counter is read through
     // the env, so the shadow harness records it as read and offline tests can set either half.
     template <class Env>
-    KM_NATIVE_INLINE bool tick(Env &env)
+    KM_NATIVE_INLINE uint32_t frameCounter(Env &env)
     {
         constexpr uint32_t counter = GameWork::address(GameWork::kFrameCount) & PS2_RAM_MASK;
-        return rate::subStepAt(ee::read32(env, counter)) == 0u;
+        return ee::read32(env, counter);
+    }
+    template <class Env>
+    KM_NATIVE_INLINE bool tick(Env &env)
+    {
+        return rate::subStepAt(frameCounter(env)) == 0u;
     }
 
     // Retail's cycle charges (the recompiler's model: a back-edge is a checkpoint, a jal 8 cycles): a native charges
@@ -42,5 +49,42 @@ namespace kamite::game
     KM_NATIVE_INLINE bool recordAt(uint32_t address, uint32_t size, uint32_t &offset)
     {
         return kamite::native::plainRam(address, size, offset);
+    }
+
+    // ---- kGuestCalls natives (guest_call.h; moved here from om_modes.cpp, Dec 6) ----
+    // A guest frame like the original's: sp moved down by its prologue, back at the end; the stack bytes the original
+    // addresses (buffers passed to callees) at the same offsets. The saved registers are not written: the native keeps
+    // its state in C++, the callees preserve the guest's (the bytes are the call's dead stack).
+    template <class Env>
+    struct GuestFrame
+    {
+        Env &env;
+        R5900Context *ctx;
+        uint32_t entrySp, entryRa, sp, spRam;
+        GuestFrame(Env &e, R5900Context *c, uint32_t size)
+            : env(e), ctx(c), entrySp(ee::u32(c, ee::sp)), entryRa(ee::u32(c, ee::ra)), sp(entrySp - size), spRam(0)
+        {
+        }
+        bool fits(uint32_t size) { return kamite::native::plainRam(sp, size, spRam); }
+        void enter() { ee::setS32(ctx, ee::sp, sp); }
+        // jr ra: the caller's sp and ra back (the original restores them from its frame)
+        bool leave()
+        {
+            ee::setS32(ctx, ee::sp, entrySp);
+            ee::setS32(ctx, ee::ra, entryRa);
+            return returnToCaller(ctx);
+        }
+    };
+
+    // A guest call: its integer arguments (EABI: a0-a3, t0-t3) set as the original's delay slots leave them, then
+    // the jal / jalr (`floats`: how many of f12.. it also passes, set by the native before).
+    template <class Env>
+    KM_NATIVE_INLINE void call(Env &env, R5900Context *ctx, uint32_t target, std::initializer_list<uint32_t> values,
+                               int floats = 0, bool indirect = false)
+    {
+        int reg = ee::a0;
+        for (const uint32_t v : values)
+            ee::setS32(ctx, reg++, v);
+        env.callGuest(ctx, target, indirect, static_cast<int>(values.size()), floats);
     }
 }

@@ -544,12 +544,19 @@ namespace kamite::native::shadow
                 std::snprintf(line, sizeof(line), "    sp native %08X / real %08X\n", reg32(n, 29), sp);
                 notes += line;
             }
+            // The callee's stack: the dead-stack window right below its sp (deadStackByte's rule). Until Dec 6 every byte
+            // below sp was skipped: wherever the stack sits above the objects (the sandbox's setups; in the game, not yet
+            // checked) every object write a native made before a guest call went uncompared, and the callee's effects
+            // are copied over the native's bytes after it, so the end compare never saw them either (batch A's planted
+            // bugs: 6 of 13 missed).
             const uint32_t spRam = sp & PS2_RAM_MASK;
+            const uint32_t window = ls.slot->fn.deadStack ? ls.slot->fn.deadStack : NativeFunction::kDefaultDeadStack;
+            auto calleeStack = [&](uint32_t at) { return spRam >= window ? at - (spRam - window) < window : at < spRam; };
             for (const Footprint::Range &r : ls.frame->rec.ranges)
                 for (uint32_t b = 0; b < r.size; ++b)
                 {
                     const uint32_t at = r.address + b;
-                    if (g_scratch[at] == ls.rdram[at] || at < spRam) // below sp: the callee's stack
+                    if (g_scratch[at] == ls.rdram[at] || calleeStack(at))
                         continue;
                     kinds |= kRam;
                     std::snprintf(line, sizeof(line), "    ram +%08X native %02X / real %02X\n", at, g_scratch[at],

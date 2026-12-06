@@ -26,6 +26,7 @@ namespace kamite::game
         inline constexpr uint32_t kLangData = 0x558u;   // decomp: langData, the language data file (core_usa.bin)
         inline constexpr uint32_t kVblankDivider = 0x569u; // decomp: unk569; ours: vblanks per game frame (1 = 60/s)
         inline constexpr uint32_t kLanguage = 0x56Cu;   // decomp: language (0 = Japanese)
+        inline constexpr uint32_t kTimeScale = 0x574u;  // decomp: timeScale (float, 1.0 at boot; cEmManage_Main reads it)
         inline constexpr uint32_t kSaveFlags = 0x588u;  // decomp: pad588; ours: bit 0x200000 = Hard unlocked
         inline constexpr uint32_t kDebugFlags = 0x594u; // decomp: debugFlags
         inline constexpr uint32_t kRoom = 0x5B0u;       // decomp: room (u16, the current room id)
