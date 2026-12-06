@@ -49,12 +49,14 @@ namespace kamite::native::effect_draws
             const Draw &q = r.draw;
             constexpr uint64_t kAd = 0xEu, kEop = 1ull << 15, kOneReg = 1ull << 60;
             const uint64_t pre = 1ull << 46 | static_cast<uint64_t>(q.prim) << 47;
-            uint64_t before[14] = {5u | kEop | pre | kOneReg, kAd, q.clamp, 0x08u, q.test, 0x47u, q.zbuf, 0x4Eu, q.alpha, 0x42u, q.tex0, 0x06u};
+            uint64_t before[16] = {5u | kEop | pre | kOneReg, kAd, q.clamp, 0x08u, q.test, 0x47u, q.zbuf, 0x4Eu, q.alpha, 0x42u, q.tex0, 0x06u};
             uint64_t after[8] = {1u | kEop | kOneReg, kAd, q.zbufAfter, 0x4Eu};
             uint32_t first = 5u, last = 1u; // registers in each
             const auto put = [](uint64_t *to, uint32_t &n, uint64_t value, uint64_t reg) { ++to[0], to[2u * ++n] = value, to[2u * n + 1u] = reg; };
             if (q.ownFrame)
                 put(before, first, q.frame, 0x4Cu), put(after, last, q.frameAfter, 0x4Cu);
+            if (q.ownTex1)
+                put(before, first, q.tex1, 0x14u);
             if (q.primAfter != 0u)
                 put(after, last, q.primAfter, 0x00u);
             NativeDraw draw;
@@ -84,8 +86,9 @@ namespace kamite::native::effect_draws
         {
             uint64_t reg[0x64] = {}, seen[2] = {}, tag[2];
             std::memcpy(tag, packet, 16);
-            if (tag[1] != static_cast<uint64_t>(0x50000000u | (size / 16u - 1u)) << 32) // NOP, DIRECT: all of it
-                return false;
+            const uint32_t first = static_cast<uint32_t>(tag[1]);
+            if ((first != 0u && first != 0x11000000u) || (tag[1] >> 32) != (0x50000000u | (size / 16u - 1u)))
+                return false; // not NOP or FLUSH (nothing to wait for here: VU1 has run), then DIRECT with all of it
             const auto has = [&](uint32_t r) { return ((seen[r >> 6] >> (r & 63u)) & 1u) != 0u; };
             uint32_t prim = 0u, n = 0u, ended = 0u; // ended: FRAME (1) and ZBUF (2) written after the vertices
             for (uint32_t at = 16u; at < size;)
@@ -107,7 +110,7 @@ namespace kamite::native::effect_draws
                     uint64_t w[2];
                     std::memcpy(w, packet + at, 16);
                     const bool vertex = w[1] == 5u || w[1] == 0xDu, state = w[1] == 0x4Cu || w[1] == 0x4Eu;
-                    if (!vertex && !state && w[1] != 1u && w[1] != 2u && (n != 0u || (w[1] != 8u && w[1] != 0x47u && w[1] != 0x42u && w[1] != 6u)))
+                    if (!vertex && !state && w[1] != 1u && w[1] != 2u && (n != 0u || (w[1] != 8u && w[1] != 0x47u && w[1] != 0x42u && w[1] != 6u && w[1] != 0x14u)))
                         return false;
                     const uint32_t r = static_cast<uint32_t>(w[1]);
                     reg[r] = w[0], seen[r >> 6] |= 1ull << (r & 63u);
@@ -121,7 +124,7 @@ namespace kamite::native::effect_draws
                         return false;
                     if (n == 0u)
                     {
-                        d.ownFrame = has(0x4Cu);
+                        d.ownFrame = has(0x4Cu), d.ownTex1 = has(0x14u), d.tex1 = reg[0x14];
                         if (!has(8u) || !has(0x47u) || !has(0x4Eu) || !has(0x42u) || !has(6u) || !has(1u) || !has(2u) ||
                             ((prim & ~8u) != 0x54u && (prim & ~8u) != 0x53u))
                             return false;

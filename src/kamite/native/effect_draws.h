@@ -3,7 +3,8 @@
 // The effects rung (rung 6, the tech deck's claude/effects-map.md): the effects' native draws. A native effect writer
 // (effects_billboard.inc, effects_trail.inc) makes a record beside the PS2 packet it writes: the GS state the draw needs
 // and its vertices. The rare writers that stay recompiled (the aura, esp01 / 08 / 22 / 37) and a shadowed one's original
-// get theirs from the finished packet when it is queued (queuedPacket). The draw list carries the record's number with the packet through the DMA walk (draw_list.h,
+// get theirs from the finished packet when it is queued (queuedPacket), and so do the characters' blob shadows
+// (cObjBase_KageDraw). The draw list carries the record's number with the packet through the DMA walk (draw_list.h,
 // ps2_listed_packets.h); where the VU thread would run the packet, it sends the record instead: the registers, the native
 // draw's side packet (ps2_native_draw.h, program 5) and the registers the packet puts back. The PS2 packet is still
 // written and then not read (K, Dec 6), until the whole chain goes; with the records off (Direct3D 11,
@@ -23,7 +24,8 @@ namespace kamite::native::effect_draws
         uint32_t prim = 0x54u; // a strip, textured, blended; 0x5C: a colour a vertex (Gouraud)
         uint64_t frame = 0u, clamp = 0u, test = 0u, zbuf = 0u, alpha = 0u, tex0 = 0u;
         uint64_t zbufAfter = 0u, frameAfter = 0u;
-        bool ownFrame = true;    // false: drawn with the FRAME in place (esp22 writes none)
+        bool ownFrame = true, ownTex1 = false; // false: drawn with the FRAME / TEX1 in place
+        uint64_t tex1 = 0u;                    // the blob shadows'
         uint32_t primAfter = 0u; // a triangle list's packet, drawn as a strip: the PRIM it leaves; 0: its own
         const NativeDrawVertex *v = nullptr; // the writer's own (copied by queued)
         uint32_t count = 0u;

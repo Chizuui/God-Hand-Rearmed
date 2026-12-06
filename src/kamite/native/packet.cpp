@@ -1594,9 +1594,10 @@ namespace kamite::native::packet
             {
                 env.call(); // jal func_0014FF00
                 linkPacket(env, q.plan, e::u32(ctx, e::a3));
-                // an effect writer's packet (0x2FF748 calls here last, the packet whole): as a native draw (effect_draws.h)
+                // an effect writer's packet (0x2FF748) or an object's blob shadows (cObjBase_KageDraw), whole by now: as a native
+                // draw (effect_draws.h)
                 if constexpr (std::is_same_v<Env, RealEnv>)
-                    if (effect_draws::g_readPackets && e::u32(ctx, e::ra) == 0x2FF894u)
+                    if (effect_draws::g_readPackets && (e::u32(ctx, e::ra) == 0x2FF894u || e::u32(ctx, e::ra) == 0x14F8CCu))
                     {
                         const uint32_t packet = e::u32(ctx, e::a3);
                         uint32_t off, halfOff;

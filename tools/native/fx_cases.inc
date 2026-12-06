@@ -13,7 +13,7 @@
             uint64_t xyz, st, rgbaq;
             bool adc;
         };
-        uint64_t before[6] = {}, after[2] = {};
+        uint64_t before[7] = {}, after[2] = {};
         uint32_t prim = 0xFFFu, drawn = 0xFFFu; // the PRIM it leaves; its own (a triangle list counts as a strip drawing each third vertex)
         std::vector<Vertex> v;
         uint64_t reg[0x64] = {};
@@ -25,8 +25,8 @@
             if (v.empty())
                 drawn = (prim & 7u) == 3u ? prim + 1u : prim;
             if (v.empty())
-                for (uint32_t i = 0; i < 6u; ++i)
-                    before[i] = reg[std::array<uint32_t, 6>{0x4Cu, 8u, 0x47u, 0x4Eu, 0x42u, 6u}[i]];
+                for (uint32_t i = 0; i < 7u; ++i)
+                    before[i] = reg[std::array<uint32_t, 7>{0x4Cu, 8u, 0x47u, 0x4Eu, 0x42u, 6u, 0x14u}[i]];
             v.push_back({xyz, reg[2], reg[1], adc});
         }
         // PACKED tags: A+D (the packets), or ST / RGBAQ / XYZF2 (a record's vertices)
@@ -406,6 +406,14 @@
                     }
                     if (!ramSame())
                         differ("fx: RAM after the round", particles.empty() ? kPool : particles[0]);
+                    // the blob shadows' packets as they lie in RAM (cObjBase_KageDraw's, 0x750 bytes, one a half an object)
+                    for (uint32_t at = 0x100000u; round == 0 && at + 0x750u <= kRam; at += 16u)
+                        if (rd(at + 8u) == 0x11000000u && rd(at + 12u) == 0x50000074u && rd(at + 0x10u) == 0x8073u && rd(at + 0x58u) == 0x4Eu && rd(at + 0x748u) == 0x4Eu) // (not a freed one, written over)
+                        {
+                            dl::g_listedRecord = 0u;
+                            kamite::native::effect_draws::queuedPacket(at, g_ramA + at, 0x750u, 0u);
+                            ++s.drawn, ++s.kinds["blob shadows"], checkRecord(at, at, "blob shadows", true);
+                        }
                     // the writers that stay recompiled (RAM A alone): the record read from the packet at the queue call. Each
                     // class's own particles; esp01's and esp22's writers on a few billboards too (no case here draws one)
                     struct Other
