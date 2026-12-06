@@ -168,5 +168,10 @@ namespace pcsx2gs::native
 	const GSVertex* QueueVertices();                      // [0, the queue's tail); null with no live batch
 	const u16* QueueIndices(u32& count);
 	const Pcsx2GsNativeVertex* RecordVertices(u32& count); // the open record's vertices; null with none
+	// a batch closing with virtual vertices (no triangle kept): its queue kept aside instead of copied (Detach); dropped
+	// once nothing can read it (a new virtual run, or materialised)
+	void QueueDetach();
+	bool QueueDetached();
+	void QueueDetachedDrop();
 	enum MaterialiseWhy : u8 { M_CLOSE, M_MIXED, M_HANDBACK, M_TRACE, M_DUMP, M_COUNT };
 }

@@ -1399,10 +1399,10 @@ namespace
     // kept no triangle.
     void nativeBatchClose(bool prim_flushed)
     {
-        // step 6: taken records still in the native queue (a batch that kept no triangle): into the GS's buffers before
-        // the queue goes
+        // step 6: taken records still in the native queue (a batch that kept no triangle): the queue kept aside, copied
+        // into the GS's buffers only if something reads them before the next record's PRIM restart drops them
         if (g_gs_renderer && g_gs_renderer->m_km_virtual)
-            g_gs_renderer->KamiteMaterialise(pcsx2gs::native::M_CLOSE);
+            pcsx2gs::native::QueueDetach();
         if (pcsx2gs::g_nativeShadowPair && pcsx2gs::native::BatchRecords() != 0u)
         {
             ++g_nativeDrawsPerPair[g_nativePairDraws < 2u ? g_nativePairDraws : 2u];

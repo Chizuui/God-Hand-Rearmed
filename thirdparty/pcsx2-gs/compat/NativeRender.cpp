@@ -2425,8 +2425,13 @@ bool pcsx2gs::native::HW::Take(GSState& s, u32 count)
 		s.GrowVertexBuffer();
 	// step 6: virtual contents: the vertices and indices stay in the native queue until something reads them
 	// (GSState::KamiteMaterialise; K's check run of ac64b5e poisoned this region: no reader missed)
+	// a closed batch's detached queue still behind the GS's vertices: whatever of it the GS's queue still holds first
+	// (after this record's PRIM restart usually nothing: the copy is empty)
+	if (s.m_km_virtual && QueueDetached())
+		s.KamiteMaterialise(M_CLOSE);
 	if (!s.m_km_virtual)
 	{
+		QueueDetachedDrop();
 		s.m_km_virtual = true;
 		s.m_km_virtual_v = k.start;
 		s.m_km_virtual_i = k.idx0;
@@ -2467,7 +2472,7 @@ void pcsx2gs::native::HW::Materialise(GSState& s, u8 why)
 	++g_take.materialised[why < M_COUNT ? why : M_CLOSE];
 	if (!qv || ib.tail > qidx)
 	{
-		++g_take.materialise_lost; // never by design (the batch's close materialises first): a bug to read in render.txt
+		++g_take.materialise_lost; // never by design (a closed batch's queue is detached, not dropped): a bug to read
 		return;
 	}
 	if (vb.tail > s.m_km_virtual_v)
@@ -2478,6 +2483,7 @@ void pcsx2gs::native::HW::Materialise(GSState& s, u8 why)
 	}
 	if (ib.tail > s.m_km_virtual_i)
 		std::memcpy(&ib.buff[s.m_km_virtual_i], &qi[s.m_km_virtual_i], (ib.tail - s.m_km_virtual_i) * sizeof(u16));
+	QueueDetachedDrop();
 }
 
 const u8* pcsx2gs::native::HW::Rebuild(const u64* tag, const Pcsx2GsNativeVertex* v, u32 count, bool with_tag)
@@ -3141,7 +3147,7 @@ std::string pcsx2gs::native::Report1e()
 	if (g_take.virtual_takes || g_take.rebuilt)
 	{
 		// step 6 (rung5-map.md "6a map"): the record path's virtual takes, what read them, rebuilt packets
-		static constexpr const char* kWhy[M_COUNT] = {"batch close", "mixed (a parsed vertex joined)", "hand-back", "the GS's own trace", "dump"};
+		static constexpr const char* kWhy[M_COUNT] = {"a closed batch's (detached)", "mixed (a parsed vertex joined)", "hand-back", "the GS's own trace", "dump"};
 		std::snprintf(line, sizeof(line), "step 6: virtual takes %llu; materialised %llu vertices (lost %llu):",
 			static_cast<unsigned long long>(g_take.virtual_takes), static_cast<unsigned long long>(g_take.materialised_vertices),
 			static_cast<unsigned long long>(g_take.materialise_lost));

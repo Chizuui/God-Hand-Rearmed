@@ -265,6 +265,11 @@ namespace
 		GSVector4i q_xyof, q_cull;
 		u32 q_head = 0, q_tail = 0, q_next = 0, q_records = 0;
 		std::vector<GSVertex> q_buf; // kept storage: no allocation per batch
+		// step 6: a closed batch's queue still backing the GS's virtual vertices (a batch that kept no triangle: its
+		// vertices dead unless a packet continues the strip without a PRIM restart); swapped out at the close, never
+		// copied unless something reads them (HW::Materialise)
+		std::vector<GSVertex> q_detached;
+		bool q_detached_on = false;
 		std::vector<u16> q_idx;
 		bool cur_tried = false, cur_kicked = false; // the open record's packet reached the handler / was kicked
 		u32 cur_kick_serial = 0;                    // ... into the queue of this batch
@@ -440,6 +445,113 @@ namespace
 		idx.push_back(static_cast<u16>(q.head + 2));
 		q.head++;
 		q.next = q.head + 2;
+	}
+
+	// The live queue's record kick (KickRecord; rung5-map.md "Step 6 speed"): what KickOne does for each vertex of one
+	// record, inlined and specialised for fan / native resolution: the vertex built in place, the indices through a
+	// pointer into storage sized beforehand, the same arithmetic. Same results as KickOne vertex for vertex (proven
+	// offline, Dec 6: 400,000 random records, 8.2 M vertices, 2.3 M kept triangles, 0 differences). ip: the next slot.
+	template <bool fan, bool nativeres>
+	__forceinline void KickRun(StripQueue& q, GSVertex* RESTRICT buf, u16*& ip, const Pcsx2GsNativeVertex* RESTRICT rec,
+		u32 n, s32 xo, s32 yo, u32 uv, const GSVector4i& cullv)
+	{
+		const s32 cull[4] = {cullv.x, cullv.y, cullv.z, cullv.w};
+		s32 ring[4][2];
+		std::memcpy(ring, q.ring, sizeof(ring));
+		s32 hx = q.xyhead[0], hy = q.xyhead[1];
+		u32 head = q.head, tail = q.tail, next = q.next, xy_tail = q.xy_tail, grow = q.grow;
+		for (u32 i = 0; i < n; i++)
+		{
+			const Pcsx2GsNativeVertex& r = rec[i];
+			u32 sb, tb, qb;
+			std::memcpy(&sb, &r.s, 4);
+			std::memcpy(&tb, &r.t, 4);
+			std::memcpy(&qb, &r.q, 4);
+			if (qb == 0)
+				qb = 0x00800000u;
+			GSVertex& d = buf[tail];
+			d.m[0] = GSVector4i(static_cast<int>(sb), static_cast<int>(tb), static_cast<int>(r.rgba), static_cast<int>(qb));
+			d.m[1] = GSVector4i(static_cast<int>(r.x | static_cast<u32>(r.y) << 16), static_cast<int>(r.z & 0x00FFFFFFu),
+				static_cast<int>(uv), static_cast<int>(r.fog));
+			const s32 x = static_cast<s32>(r.x) - xo, y = static_cast<s32>(r.y) - yo;
+			ring[xy_tail & 3][0] = x;
+			ring[xy_tail & 3][1] = y;
+			if (fan && tail == head)
+			{
+				hx = x;
+				hy = y;
+			}
+			tail++;
+			xy_tail++;
+			if (tail - head < 3)
+				continue;
+			grow = std::max(grow, tail);
+			bool skip = r.adc != 0;
+			if (!skip)
+			{
+				const s32* v0 = ring[(xy_tail - 1) & 3];
+				const s32* v1 = ring[(xy_tail - 2) & 3];
+				const s32 v2x = fan ? hx : ring[(xy_tail - 3) & 3][0];
+				const s32 v2y = fan ? hy : ring[(xy_tail - 3) & 3][1];
+				s32 b0 = std::min(std::min(v0[0], v1[0]), v2x), b1 = std::min(std::min(v0[1], v1[1]), v2y);
+				s32 b2 = std::max(std::max(v0[0], v1[0]), v2x), b3 = std::max(std::max(v0[1], v1[1]), v2y);
+				if constexpr (nativeres)
+				{
+					b0 = (b0 + 0xF) & ~0xF;
+					b1 = (b1 + 0xF) & ~0xF;
+					b2 = ((b2 - 1) & ~0xF) + 1;
+					b3 = ((b3 - 1) & ~0xF) + 1;
+				}
+				else
+				{
+					b2 -= (b2 & 0xF) == 0;
+					b3 -= (b3 & 0xF) == 0;
+				}
+				const s32 i0 = std::max(b0, cull[0]), i1 = std::max(b1, cull[1]);
+				const s32 i2 = std::min(b2 + 1, cull[2]), i3 = std::min(b3 + 1, cull[3]);
+				skip = !(i0 < i2 && i1 < i3) | !(b0 < b2 && b1 < b3) |
+					   (v0[0] == v1[0] && v0[1] == v1[1]) | (v1[0] == v2x && v1[1] == v2y) | (v0[0] == v2x && v0[1] == v2y);
+			}
+			if (skip)
+			{
+				if (!fan)
+					head++;
+				continue;
+			}
+			if constexpr (fan)
+			{
+				ip[0] = static_cast<u16>(head);
+				ip[1] = static_cast<u16>(tail - 2);
+				ip[2] = static_cast<u16>(tail - 1);
+				ip += 3;
+				next = tail;
+			}
+			else
+			{
+				if (next < head)
+				{
+					buf[next + 0] = buf[head + 0];
+					buf[next + 1] = buf[head + 1];
+					buf[next + 2] = buf[head + 2];
+					head = next;
+					tail = next + 3;
+				}
+				ip[0] = static_cast<u16>(head + 0);
+				ip[1] = static_cast<u16>(head + 1);
+				ip[2] = static_cast<u16>(head + 2);
+				ip += 3;
+				head++;
+				next = head + 2;
+			}
+		}
+		std::memcpy(q.ring, ring, sizeof(ring));
+		q.xyhead[0] = hx;
+		q.xyhead[1] = hy;
+		q.head = head;
+		q.tail = tail;
+		q.next = next;
+		q.xy_tail = xy_tail;
+		q.grow = grow;
 	}
 
 	// GSVertexTrace::CorrectDepthTrace (triangles): every vertex in the buffer at FlushPrim, [0, tail), including the ones
@@ -997,15 +1109,19 @@ u8 pcsx2gs::native::KickRecord(const QueueAt& at, QueueKicked& out)
 	StripQueue q;
 	q.head = q.tail = q.next = start;
 	const u32 idx0 = static_cast<u32>(s.q_idx.size());
-	GSVertex v;
-	for (u32 i = 0; i < n; i++)
-	{
-		const Pcsx2GsNativeVertex& r = s.cur[i];
-		v = ToGSVertex(r);
-		v.UV = at.uv; // the handler carries m_v.UV into every vertex
-		KickOne(q, s.q_buf.data(), s.q_idx, v, r.adc != 0, static_cast<s32>(r.x) - at.xyof.x, static_cast<s32>(r.y) - at.xyof.y,
-			at.cull, at.nativeres, s.cur_fan);
-	}
+	// at most one triangle a vertex: the indices go through a pointer, the storage trimmed after
+	s.q_idx.resize(idx0 + 3u * n);
+	u16* ip = s.q_idx.data() + idx0;
+	const s32 xo = at.xyof.x, yo = at.xyof.y;
+	if (s.cur_fan)
+		at.nativeres ? KickRun<true, true>(q, s.q_buf.data(), ip, s.cur.data(), n, xo, yo, at.uv, at.cull)
+					 : KickRun<true, false>(q, s.q_buf.data(), ip, s.cur.data(), n, xo, yo, at.uv, at.cull);
+	else
+		at.nativeres ? KickRun<false, true>(q, s.q_buf.data(), ip, s.cur.data(), n, xo, yo, at.uv, at.cull)
+					 : KickRun<false, false>(q, s.q_buf.data(), ip, s.cur.data(), n, xo, yo, at.uv, at.cull);
+	s.q_idx.resize(static_cast<size_t>(ip - s.q_idx.data()));
+	GSVertex v = ToGSVertex(s.cur[n - 1]);
+	v.UV = at.uv; // the handler carries m_v.UV into every vertex
 	s.q_head = q.head;
 	s.q_tail = q.tail;
 	s.q_next = q.next;
@@ -1036,13 +1152,31 @@ u8 pcsx2gs::native::KickRecord(const QueueAt& at, QueueKicked& out)
 
 const GSVertex* pcsx2gs::native::QueueVertices()
 {
+	if (s.q_detached_on)
+		return s.q_detached.data();
 	return s.open && s.q_on ? s.q_buf.data() : nullptr;
 }
 
 const u16* pcsx2gs::native::QueueIndices(u32& count)
 {
-	count = s.open && s.q_on ? static_cast<u32>(s.q_idx.size()) : 0u;
+	count = !s.q_detached_on && s.open && s.q_on ? static_cast<u32>(s.q_idx.size()) : 0u;
 	return count ? s.q_idx.data() : nullptr;
+}
+
+void pcsx2gs::native::QueueDetach()
+{
+	s.q_buf.swap(s.q_detached);
+	s.q_detached_on = true;
+}
+
+bool pcsx2gs::native::QueueDetached()
+{
+	return s.q_detached_on;
+}
+
+void pcsx2gs::native::QueueDetachedDrop()
+{
+	s.q_detached_on = false;
 }
 
 const Pcsx2GsNativeVertex* pcsx2gs::native::RecordVertices(u32& count)
