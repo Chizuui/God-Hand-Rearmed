@@ -120,8 +120,8 @@ namespace kamite::olivia_player
             {177, "atk_backfist_strike", Role::None, -1, 1.0f},
             {282, "atk_pimp_hand", Role::None, -1, 1.0f}, // Pimp Hand / Pimp Smack / Godly Smack
             {200, "atk_high_kick", Role::None, -1, 1.0f},
-            {471, "atk_heel_drop_b", Role::None, -1, 1.0f}, // K's disc pick (Dec 3), her own steps; the earlier atk_heel_drop kept in resources
-            {336, "atk_reverse_sweep", Role::None, -1, 1.0f},
+            {471, "atk_heel_drop", Role::None, -1, 1.0f},   // K's pick (Dec 6): her kick held at its top over his hover (his 15-27), dropping on his 29
+            {336, "atk_reverse_sweep", Role::None, -1, 1.0f}, // K's pick (Dec 6): mirrored to his leg, her own travel (1.0 m forward; his 0.3 back)
             {267, "atk_left_roundhouse", Role::None, -1, 1.0f},
             {360, "atk_hand_plant_kick", Role::None, -1, 1.0f},
             {75, "atk_low_kick", Role::None, -1, 1.0f}, // Low Kick / Godly Low Kick
