@@ -313,16 +313,18 @@ namespace kamite::game::enemies
     }
 
     // Native 60 FPS family "em_core" (KAMITE_NATIVE_EM_CORE; KAMITE_NATIVE_OFF=em_core: the recompiled functions with
-    // their hooks). Shadowed until cases call them at both rates with 0 mismatches.
+    // their hooks). Checked (Dec 6): shadowed at both rates with 0 mismatches (6e08938: mode 1 1993 calls at 30 / 2790 at
+    // 60, mode 2 3312 / 6865), then live in K's replay of af69ba8: every .ram.bin = the reference but Elvis fire ring 30
+    // (the merge's, unchanged).
     void registerDispatchNatives()
     {
-        NativeFunction mode1{"func_0024C0F0", 0x24C0F0u, "em_core", false, &guest::onFiber<&hitReactionMain<RealEnv>>,
+        NativeFunction mode1{"func_0024C0F0", 0x24C0F0u, "em_core", true, &guest::onFiber<&hitReactionMain<RealEnv>>,
                              &hitReactionMain<ShadowEnv>, nullptr};
         mode1.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls;
         mode1.returns = 0u;
         mode1.size = 0x2D8u;
         kamite::native::registerFunction(mode1);
-        NativeFunction mode2{"func_0025E600", 0x25E600u, "em_core", false, &guest::onFiber<&mode2Main<RealEnv>>,
+        NativeFunction mode2{"func_0025E600", 0x25E600u, "em_core", true, &guest::onFiber<&mode2Main<RealEnv>>,
                              &mode2Main<ShadowEnv>, nullptr};
         mode2.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls;
         mode2.returns = 0u;
