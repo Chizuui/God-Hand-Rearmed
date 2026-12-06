@@ -8,3 +8,7 @@ cEmList
 cEmSlot
 cEmActor
 cEm00
+# the effects (rung 6 draws them, the Native 60 FPS line moves them): a particle slot, an emitter slot, their node
+cNode
+EspAnim
+espEmitter
