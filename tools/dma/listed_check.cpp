@@ -433,7 +433,8 @@ int main(int argc, char **argv)
                 listPackets(halfNow, &h, &tl, &tg, 1u, Source::Queue);
                 uint32_t t = 0u;
                 bool shadow = true;
-                return g_lookup(h, tg, t, shadow) && t == tl ? !shadow : false;
+                uint32_t record = 0u;
+                return g_lookup(h, tg, t, shadow, record) && t == tl ? !shadow : false;
             };
             g_reuse.clear();
             const bool first = inPlace(fin), second = inPlace(fin), third = inPlace(fin);
@@ -449,7 +450,8 @@ int main(int argc, char **argv)
                     listPackets(halfNow, &h2, &tl2, &tg2, 1u, Source::Queue);
                 uint32_t t = 0u;
                 bool shadow = true;
-                return g_lookup(h2, tg2, t, shadow) && t == tl2 ? !shadow : false;
+                uint32_t record = 0u;
+                return g_lookup(h2, tg2, t, shadow, record) && t == tl2 ? !shadow : false;
             };
             const bool t1 = queue2(fin, 1), t2 = queue2(fin, 1), t3 = queue2(fin, 2), t4 = queue2(fin, 1);
             std::printf("    reuse rule, twice in a frame: %s/%s, then twice %s, after %s\n", t1 ? "in place" : "copied",
@@ -486,6 +488,58 @@ int main(int argc, char **argv)
         kamite::native::draw_list::g_genSlots[0].clear();
         kamite::native::draw_list::g_genSlots[1].clear();
         kamite::native::draw_list::g_on = false;
+    }
+    // The effects rung: one-tag packets (head = tail) listed with a record, between copied tags; walked uncached, then twice
+    // with the cache, then with the links changed (the next frame's chain): each its own live segment with its record, its
+    // bytes the tag's upper half and the payload, the chain around them whole.
+    {
+        namespace dl = kamite::native::draw_list;
+        std::vector<uint8_t> &ram = ::g_rdram;
+#ifdef _WIN32
+        _putenv_s("KAMITE_NATIVE_DRAWLIST", "");
+#else
+        unsetenv("KAMITE_NATIVE_DRAWLIST");
+#endif
+        dl::begin(ram.data());
+        g_cache = {};
+        auto tag = [&](uint32_t at, uint32_t qwc, uint32_t id, uint32_t to) {
+            const uint64_t v = qwc | id << 28 | static_cast<uint64_t>(to) << 32, up = 0x5000001700000000ull;
+            std::memcpy(ram.data() + at, &v, 8), std::memcpy(ram.data() + at + 8u, &up, 8);
+            return v;
+        };
+        const uint32_t slot = 0x200000u, end = 0x201000u, a1 = 0x4A6E10u, a2 = a1 + 0x180u, plain = 0x202000u;
+        for (uint32_t i = 0; i < 0x1000u; ++i)
+            ram[a1 + i] = static_cast<uint8_t>(i * 7u);
+        tag(end, 0u, 7u, 0u);
+        bool ok = true;
+        for (int frame = 0; frame < 4; ++frame) // 0 uncached, 1-2 cached, 3 the other order
+        {
+            const uint32_t x = frame == 3 ? a2 : a1, y = frame == 3 ? a1 : a2;
+            tag(slot, 0u, 2u, x), tag(plain, 1u, 2u, y);
+            const uint64_t tags[2] = {tag(x, 0x17u, 2u, plain), tag(y, 0x17u, 2u, end)};
+            const uint32_t heads[2] = {x, y}, records[2] = {11u + static_cast<uint32_t>(frame), 22u};
+            dl::listPackets(1u, nullptr, nullptr, nullptr, 0u);
+            dl::listPackets(0u, heads, heads, tags, 2u, dl::Source::Proven, records);
+            std::vector<ps2x::dma::ChainPiece> pieces, in;
+            std::vector<ps2x::listed::Mark> marks;
+            ps2x::listed::Segments segs;
+            ps2x::dma::ChainWalk w;
+            w.tagAddr = slot;
+            size_t bytes = 0;
+            ok = ok && ps2x::dma::walkChain(w, false, true, ram.data(), g_spr.data(), translate, pieces, bytes, g_lookup, &marks, &in,
+                                            frame ? &g_cache : nullptr);
+            ps2x::listed::takeLive(pieces, in, marks, segs);
+            ok = ok && bytes == 8u + 24u + 8u && segs.segments.size() == 2u && segs.pieces.size() == 2u;
+            for (uint32_t i = 0; ok && i < 2u; ++i)
+            {
+                const ps2x::listed::Segment &g = segs.segments[i];
+                const ps2x::listed::Piece &pc = segs.pieces[g.pieceBegin];
+                ok = g.live && g.closed && g.head == heads[i] && g.record == records[i] && g.start == (i ? 32u : 8u) &&
+                     g.pieceEnd == g.pieceBegin + 1u && pc.src == ram.data() + heads[i] + 8u && pc.len == 0x178u;
+            }
+        }
+        std::printf("one-tag packets with records: %s\n", ok ? "ok" : "WRONG");
+        failures += !ok;
     }
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;

@@ -6,9 +6,11 @@
 
 #include "kamite/native/native.h"
 #include "kamite/native/draw_list.h"
+#include "kamite/native/effect_draws.h"
 #include "kamite/native/undo_log.h"
 #include "kamite/native/ee_ctx.h"
 #include "kamite/native/libvu0_core.h"
+#include "kamite/native/motion_core.h"
 #include "kamite/texture_slots.h"
 
 #include <algorithm>
@@ -1461,6 +1463,13 @@ namespace kamite::native::packet
                         // changes, electricity_check's, are copied by draw_list::rewriting's mark)
                         draw_list::listPackets(e::read32(env, halfOff), &off, &tail, &head, 1u, draw_list::Source::Queue);
                     }
+                }
+                // (a shadowed effect writer's packet, one tag: listed with the record its native made, effect_draws.h)
+                else if (effect_draws::g_pendingPacket != 0u && effect_draws::g_pendingPacket == (packet & PS2_RAM_MASK))
+                {
+                    uint32_t off, halfOff;
+                    if (plainRam(packet, 0x180u, off) && plainRam(kFrameHalf, 4u, halfOff))
+                        effect_draws::takePending(e::read32(env, halfOff), env.at(off, 0x180u));
                 }
         }
 
@@ -5836,6 +5845,8 @@ namespace kamite::native::packet
             returnToCaller(ctx);
             return true;
         }
+
+#include "kamite/native/effects_billboard.inc"
     }
 
     void registerFunctions()
@@ -5964,6 +5975,16 @@ namespace kamite::native::packet
             fn.returns = 0u; // void
             fn.maxBytes = 1u << 20;
             fn.maxRanges = 16384u;
+            registerFunction(fn);
+        }
+        // The effects rung (rung 6), step 1: the particles' billboard writer, its whole subtree inline on a Journal.
+        // Shadowed until K's replay proves it.
+        {
+            auto fn = NativeFunction{"func_002FEC38", kBillboard, "effects", false, &billboard<RealEnv>, &billboard<ShadowEnv>,
+                                     nullptr};
+            fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
+            fn.returns = 0u; // void
+            fn.deadStack = kBillboardWindow;
             registerFunction(fn);
         }
     }

@@ -1217,7 +1217,7 @@ namespace
 
     const char *nativeProgramName(uint32_t program)
     {
-        return program == 1u ? "scenery" : program == 2u ? "characters" : program == 3u ? "specular" : program == 4u ? "clip" : "other";
+        return program == 1u ? "scenery" : program == 2u ? "characters" : program == 3u ? "specular" : program == 4u ? "clip" : program == 5u ? "effects" : "other";
     }
 
     std::string nativeCensusText(const CensusKey &k)
@@ -1614,12 +1614,13 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
     char line[512];
     std::snprintf(line, sizeof(line),
                   "native draws %llu (vertices %llu; scenery %llu (vertices %llu), characters %llu (vertices %llu), specular %llu "
-                  "(vertices %llu), clip %llu (vertices %llu)), unpaired %llu\n",
+                  "(vertices %llu), clip %llu (vertices %llu), effects %llu (vertices %llu)), unpaired %llu\n",
                   static_cast<unsigned long long>(g_nativeStats.draws), static_cast<unsigned long long>(g_nativeStats.vertices),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[1]), static_cast<unsigned long long>(g_nativeStats.verticesBy[1]),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[2]), static_cast<unsigned long long>(g_nativeStats.verticesBy[2]),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[3]), static_cast<unsigned long long>(g_nativeStats.verticesBy[3]),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[4]), static_cast<unsigned long long>(g_nativeStats.verticesBy[4]),
+                  static_cast<unsigned long long>(g_nativeStats.byProgram[5]), static_cast<unsigned long long>(g_nativeStats.verticesBy[5]),
                   static_cast<unsigned long long>(g_nativeStats.unpaired));
     text += line;
     // batching's check (K, Dec 4): the GS's draws (FlushPrim with triangles) since the start, any mode; live draws as

@@ -195,11 +195,13 @@ namespace ps2x::dma
                 headNext = false;
                 uint32_t tail = 0u;
                 bool shadowOnly = false;
-                if (open < 0 && lookup(currentTagAddr, tag, tail, shadowOnly))
+                uint32_t record = 0u;
+                if (open < 0 && lookup(currentTagAddr, tag, tail, shadowOnly, record))
                 {
                     marks->push_back(ps2x::listed::Mark{currentTagAddr, tail, static_cast<uint32_t>(total), 0u, false});
                     open = static_cast<int>(marks->size()) - 1;
                     marks->back().live = listedPieces && !shadowOnly;
+                    marks->back().record = record;
                     if (listedPieces)
                         marks->back().pieceBegin = static_cast<uint32_t>(openPiece = listedPieces->size());
                     if (cache && !tagInSPR && tagAddr < PS2_RDRAM_SIZE)

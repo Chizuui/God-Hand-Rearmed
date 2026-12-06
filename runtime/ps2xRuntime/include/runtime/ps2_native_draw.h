@@ -39,6 +39,7 @@ enum : uint32_t
     kNativeDrawCharacter = 2, // the plain character program (src/kamite/render/character_skin.cpp)
     kNativeDrawCharacterSpecular = 3, // character + specular (src/kamite/render/character_specular.cpp)
     kNativeDrawClipScenery = 4, // clip scenery: its strip and each clipped piece (a fan; src/kamite/render/clip_scenery.cpp)
+    kNativeDrawEffects = 5, // the effects' billboards (the game's side: src/kamite/native/effect_draws.cpp; no VU1 program)
 };
 
 // Called by a native VU1 program for each packet it kicks, before the kick (shadow: the GS still draws the packet).

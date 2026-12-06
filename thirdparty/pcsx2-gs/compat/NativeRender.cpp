@@ -1698,14 +1698,18 @@ namespace
 		o.SourceDraw(srd);
 		if (cc.TEST.DATE)
 			return X_FRAME;
-		if (!no_rt && cc.FRAME.FBMSK != 0)
-			return X_FRAME; // EmulateTextureShuffleAndFbmask (a colour target only): colour mask all on, no fbmask emulation only when unmasked
+		// EmulateTextureShuffleAndFbmask (a colour target only): no fbmask emulation when every channel is all on or all off;
+		// here unmasked, or the alpha kept (the effects rung's particles: FBMSK FF000000 in the draw's own FRAME)
+		const bool alpha_masked = !no_rt && cc.FRAME.FBMSK == 0xFF000000u && ctx.FRAME.FBMSK == 0xFF000000u && cc.FRAME.PSM == PSMCT32;
+		if (!no_rt && cc.FRAME.FBMSK != 0 && !alpha_masked)
+			return X_FRAME;
 		if (have_src && (srd.texture == rt.texture || srd.texture == ds.texture))
 			return X_HAZARD;
 		const int afail_type = cc.TEST.GetAFAIL(cc.FRAME.PSM);
 		if (cc.TEST.ATE && ((afail_type != AFAIL_FB_ONLY && afail_type != AFAIL_RGB_ONLY) || !d.NeedsBlending() || !d.UsingAs()))
 			d.CorrectATEAlpha(cc.TEST.ATST, static_cast<int>(cc.TEST.AREF));
-		// CalculateAlphaRange (colour mask on, no fbmask: fb_mask 0; no colour target: the depth target's part only)
+		// CalculateAlphaRange (colour mask on, no fbmask: fb_mask 0, or 0xFF with the alpha masked; no colour target: the depth
+		// target's part only)
 		int rt_new_alpha_min = rt.alpha_min, rt_new_alpha_max = rt.alpha_max;
 		{
 			const int fba_value = d.denv.CTXT[d.denv.PRIM.CTXT].FBA.FBA * 128;
@@ -1715,7 +1719,7 @@ namespace
 				const int s_alpha_min = d.Alpha().min | fba_value;
 				const bool full_cover = false; // gaps
 				const u32 alpha_mask = (GSLocalMemory::m_psm[rt.TEX0.PSM].fmsk & 0xFF000000) >> 24;
-				const u32 fb_mask = 0;
+				const u32 fb_mask = alpha_masked ? 0xFFu : 0u;
 				if ((fb_mask & alpha_mask) == 0)
 				{
 					rt_new_alpha_max = std::max(s_alpha_max, rt_new_alpha_max);
@@ -1744,13 +1748,13 @@ namespace
 				ds.alpha_min &= 128;
 			}
 		}
-		// DetermineAlphaScaling (colour mask wa on, no fbmask; no colour target: nothing)
+		// DetermineAlphaScaling (no fbmask; colour mask wa off: no decorrection; no colour target: nothing)
 		bool can_scale_rt_alpha = false, new_scale_rt_alpha = false;
 		if (!no_rt)
 		{
 			const bool needs_ad = ctx.ALPHA.C == 1 && rt.alpha_min != rt.alpha_max && rt.alpha_max > 128;
 			can_scale_rt_alpha = !needs_ad && (GSUtil::GetChannelMask(cc.FRAME.PSM) & 0x8) && rt_new_alpha_max <= 128;
-			if (rt_new_alpha_max > 128)
+			if (!alpha_masked && rt_new_alpha_max > 128)
 			{
 				if (rt.last_draw == c.s_n)
 				{
@@ -1887,7 +1891,7 @@ namespace
 				if (ctx.ALPHA.C == 1)
 					return X_BLEND_AD;
 			}
-			else if (can_scale_rt_alpha && !new_scale_rt_alpha)
+			else if (can_scale_rt_alpha && !new_scale_rt_alpha && !alpha_masked)
 			{
 				new_scale_rt_alpha = false /* full cover */ || rt.last_draw >= c.s_n;
 			}

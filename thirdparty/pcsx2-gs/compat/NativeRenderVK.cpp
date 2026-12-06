@@ -136,6 +136,7 @@ namespace
 		B_MIX,  // 0101
 		B_ADD,  // 0201
 		B_MUL,  // 1201
+		B_DARK, // 2101 (the effects' darkening particles): Cd (1 - As)
 	};
 	enum AlphaMode : u32
 	{
@@ -176,7 +177,7 @@ namespace
 			u32 zfloor : 1;
 			u32 zclamp : 1;
 			u32 atst : 2;   // 0 none, 1 pass, 2 the failing pixels
-			u32 blend : 2;  // Blend
+			u32 blend : 3;  // Blend
 			u32 rta : 1;
 			u32 fog : 1;
 			u32 af : 5;     // anisotropy (0 / 1 = none)
@@ -187,6 +188,7 @@ namespace
 			u32 blend_const : 1; // the stored alpha through the blend constant (0101 without the RT alpha correction)
 			u32 no_rt : 1;  // a depth-only render pass (no colour attachment): a draw with no colour target
 			u32 tfx : 2;    // 0 MODULATE, 1 HIGHLIGHT2 (N_TFX 3), 2 no texture (N_TFX 4)
+			u32 keep_alpha : 1; // the stored alpha masked (FBMSK FF000000: the effects' particles)
 		};
 		u32 key;
 	};
@@ -835,7 +837,7 @@ namespace
 				VK_COMPARE_OP_NEVER, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_GREATER};
 			gpb.SetDepthState(k.ztst != ZTST_ALWAYS || k.zwe, k.zwe, ztst[k.ztst]);
 			const VkColorComponentFlags mask = k.color ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-															 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT) :
+															 VK_COLOR_COMPONENT_B_BIT | (k.keep_alpha ? 0 : VK_COLOR_COMPONENT_A_BIT)) :
 														 0;
 			if (k.no_rt)
 				gpb.ClearBlendAttachments(); // no colour attachment in the pass
@@ -852,6 +854,10 @@ namespace
 					break;
 				case B_MUL:
 					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
+						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+					break;
+				case B_DARK: // the shader's alpha = As / 128, its colour unused
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
 						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
 					break;
 				default:
@@ -1359,7 +1365,9 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_PRIM);
 	if (env.PABE.PABE || env.DTHE.DTHE || !env.COLCLAMP.CLAMP || ctx.FBA.FBA)
 		return Declined(D_ENV);
-	if (!no_rt && (ctx.FRAME.PSM != PSMCT32 || ctx.FRAME.FBMSK != 0))
+	// unmasked, or the stored alpha kept (the effects rung's particles)
+	const bool keep_alpha = !no_rt && ctx.FRAME.FBMSK == 0xFF000000u;
+	if (!no_rt && (ctx.FRAME.PSM != PSMCT32 || (ctx.FRAME.FBMSK != 0 && !keep_alpha)))
 		return Declined(D_FRAME);
 	if (GSLocalMemory::m_psm[ctx.ZBUF.PSM].fmt != 2 || !ctx.TEST.ZTE || ctx.TEST.ZTST == ZTST_NEVER)
 		return Declined(D_DEPTH);
@@ -1367,7 +1375,9 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	// specular: the vertex alpha added to the colour), the texture's alpha (TCC 1)
 	if (!no_tex && ((ctx.TEX0.TFX != TFX_MODULATE && ctx.TEX0.TFX != TFX_HIGHLIGHT2) || !ctx.TEX0.TCC))
 		return Declined(D_TFX);
-	if (gs.alpha_max > 128)
+	// As above 1.0: only the additive blend with the alpha kept (the shader's trunc(Cs As), then ONE / ONE: the GS's own
+	// accumulation path whatever As)
+	if (gs.alpha_max > 128 && !(keep_alpha && prim.ABE && ctx.ALPHA.A == 0 && ctx.ALPHA.B == 2 && ctx.ALPHA.C == 0 && ctx.ALPHA.D == 1))
 		return Declined(D_ALPHA_OVER);
 
 	Blend blend = B_NONE;
@@ -1384,6 +1394,8 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 			blend = B_ADD;
 		else if (a.A == 1 && a.B == 2 && a.C == 0 && a.D == 1)
 			blend = B_MUL;
+		else if (a.A == 2 && a.B == 1 && a.C == 0 && a.D == 1 && keep_alpha)
+			blend = B_DARK;
 		else if (a.A == 1 && a.B == 0 && a.C == 0 && a.D == 1)
 			return Declined(D_BLEND_1001);
 		else
@@ -1460,8 +1472,15 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		if (eq_z && ctx.TEST.ZTE && ctx.TEST.ZTST > ZTST_ALWAYS)
 			eq_z = k.z_bits_const;
 	}
+	// flat shading: a triangle's colour is one vertex's; the same on all three (the effects' merged particles, each with
+	// its own colour) whichever vertex the GPU takes
 	if (!prim.IIP && !eq_rgba)
-		return Declined(D_FLAT);
+		for (size_t i = 0; i + 2 < k.idx.size(); i += 3)
+		{
+			const u32 c = k.buf[k.idx[i]].RGBAQ.U32[0];
+			if (k.buf[k.idx[i + 1]].RGBAQ.U32[0] != c || k.buf[k.idx[i + 2]].RGBAQ.U32[0] != c)
+				return Declined(D_FLAT);
+		}
 
 	// the draw's vertices (kept storage) and GSState::FlushPrim's texel rounding of flat-depth STQ draws on them (the
 	// indices only point below next)
@@ -1670,7 +1689,8 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	base.tfx = no_tex ? 2u : ctx.TEX0.TFX == TFX_HIGHLIGHT2 ? 1u : 0u;
 	base.ztst = test.ZTST;
 	base.color = 1;
-	base.blend_const = blend == B_MIX && !gs.rta_correction;
+	base.keep_alpha = keep_alpha;
+	base.blend_const = blend == B_MIX && !gs.rta_correction && !keep_alpha;
 	PipeKey pass[2];
 	u32 npass = 1;
 	pass[0] = base;

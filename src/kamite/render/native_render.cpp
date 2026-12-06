@@ -1,5 +1,7 @@
 #include "kamite/render/native_render.h"
 
+#include "kamite/native/effect_draws.h"
+
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/ps2_vu1_hooks.h"
 
@@ -23,7 +25,6 @@ namespace kamite::render::native_render
 
     void begin(bool devReplay)
     {
-        (void)devReplay; // step 6's gate removed (K, Dec 6): the same in play and dev replays
         // KAMITE_NATIVE_RENDER (the live grill's Q10): live or unset = live everywhere (K, Dec 5: play too, from the
         // characters milestone on); shadow = the diff (dev builds); 0 = GS-only. pcsx2gs draws natively only on Vulkan:
         // with Direct3D 11 (PS2X_PCSX2_API=dx11) the GS draws everything and no records are made.
@@ -41,6 +42,9 @@ namespace kamite::render::native_render
         // Step 6 (rung5-map.md "6a map", "6b built"; K's AB of af69ba8 proved it, Dec 6): the side packets go alone and the
         // GS side applies each record itself
         ps2x::vu1hooks::setNativeDrawOmit(g_live && GSPcsx2Backend::Requested());
+        // The effects rung (effects-map.md): the particles' records in dev replays, or with KAMITE_NATIVE_RENDER=live, until
+        // K's replays prove them (the rest: the same in play and dev replays since step 6's gate went, K, Dec 6)
+        native::effect_draws::enable((g_shadow || (g_live && (devReplay || mode == "live"))) && GSPcsx2Backend::Requested(), g_live);
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());
@@ -124,6 +128,7 @@ namespace kamite::render::native_render
                      static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacterSpecular)),
                      static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawClipScenery)));
         std::fprintf(file, "packets omitted (step 6b: the record alone) %llu\n", static_cast<unsigned long long>(nativeDrawsOmitted()));
+        native::effect_draws::report(file);
         std::string text(size_t(1) << 20, '\0'); // the census can be long
         if (const uint32_t n = gsPcsx2NativeReport(text.data(), static_cast<uint32_t>(text.size())); n != 0u)
         {

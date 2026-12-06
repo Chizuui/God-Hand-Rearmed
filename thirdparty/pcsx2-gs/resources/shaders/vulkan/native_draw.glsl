@@ -11,10 +11,11 @@
 //           BLEND_HW 1 for 1201), zfloor / zclamp, the RT alpha correction.
 // The blend's fixed-function part (NativeRenderVK.cpp): 0101 ONE / ONE_MINUS_SRC_ALPHA with the shader's alpha = As /
 // 128 (the factor PCSX2 sends as the second colour), the stored alpha by a blend constant (As / 255 = As / 128 x 128 /
-// 255) or, with the RT alpha correction, as is; 0201 ONE / ONE; 1201 DST_COLOR / ONE with the shader's colour = As / 128.
+// 255) or, with the RT alpha correction, as is; 0201 ONE / ONE; 1201 DST_COLOR / ONE with the shader's colour = As / 128;
+// 2101 (the effects' darkening particles, the stored alpha masked) ZERO / ONE_MINUS_SRC_ALPHA with the alpha = As / 128.
 //
 // Macros (NativeRenderVK.cpp): N_IIP (0: every vertex has the same colour, passed flat as tfx.glsl's PS_IIP 0), N_PERSP_COLOR, N_ZFLOOR, N_ZCLAMP, N_ATST (0 none, 1 pass: discard what fails, 2 the
-// failing pixels: discard what passes), N_BLEND (0 none, 1 0101, 2 0201, 3 1201), N_RTA, N_FOG, N_AF (anisotropy, 0 /
+// failing pixels: discard what passes), N_BLEND (0 none, 1 0101, 2 0201, 3 1201, 4 2101), N_RTA, N_FOG, N_AF (anisotropy, 0 /
 // 1 = none), N_LOD (0 none, 1 automatic), N_TFX (0 MODULATE, 3 HIGHLIGHT2; TCC 1; 4 no texture: the vertex colour).
 
 layout(push_constant) uniform NativePC
@@ -266,7 +267,7 @@ void main()
 #endif
 
 	o_col0.rgb = C.rgb / 255.0f;
-#if N_BLEND == 1
+#if N_BLEND == 1 || N_BLEND == 4
 	o_col0.a = As; // the factor; the stored alpha comes from the blend's alpha channel
 #elif N_RTA
 	o_col0.a = C.a / 128.0f;

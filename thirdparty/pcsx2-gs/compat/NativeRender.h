@@ -71,20 +71,21 @@ namespace pcsx2gs::native
 	// merges their packets; a record joins the open batch when its packet has ended (a flush at its start is the batch's).
 	// Draw classes (render.txt's split by native program; the characters build, K's grill Dec 5): a batch's class is its
 	// records' programs (bit 1 << program: the strip 1, the plain character program 2, character + specular 3, clip
-	// scenery 4).
+	// scenery 4, the effects' billboards 5).
 	enum DrawClass : u8
 	{
 		K_SCENERY,
 		K_CHARACTERS,
 		K_SPECULAR,
 		K_CLIP,
+		K_EFFECTS,
 		K_MIXED, // records of several programs, or of another program
 		K_CLASSES
 	};
-	inline constexpr const char* kClassNames[K_CLASSES] = {"scenery", "characters", "specular", "clip", "mixed"};
+	inline constexpr const char* kClassNames[K_CLASSES] = {"scenery", "characters", "specular", "clip", "effects", "mixed"};
 	inline u8 ClassOf(u32 programs)
 	{
-		return programs == 2u ? K_SCENERY : programs == 4u ? K_CHARACTERS : programs == 8u ? K_SPECULAR : programs == 16u ? K_CLIP : K_MIXED;
+		return programs == 2u ? K_SCENERY : programs == 4u ? K_CHARACTERS : programs == 8u ? K_SPECULAR : programs == 16u ? K_CLIP : programs == 32u ? K_EFFECTS : K_MIXED;
 	}
 	// The primitives a record's packet may set (its PRIM write): clip scenery's pieces are fans, everything else strips.
 	// The GS buffers both into one draw (the same class: no flush between them, GSState::TestDrawChanged).

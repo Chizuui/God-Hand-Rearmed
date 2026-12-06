@@ -553,6 +553,15 @@ void PS2Memory::processVIF1Listed(const uint8_t *data, uint32_t sizeBytes, const
             processVIF1Data(data + pos, at - pos);
             pos = at;
         }
+        // The effects rung: a native draw's record stands for the packet (one DIRECT, its VIFcode the last one run)
+        if (s.record != 0u && s.closed && m_vif1PendingPath2ImageQwc == 0u)
+            if (const ps2x::listed::Replace replace = ps2x::listed::g_replace.load(std::memory_order_acquire))
+                if (replace(*this, s.record))
+                {
+                    vif1_regs.code = 0x50000017u;
+                    vif1_regs.num = 0u;
+                    continue;
+                }
         runListedPacket(listed, s.pieceBegin, s.pieceEnd);
     }
     if (sizeBytes > pos)

@@ -59,6 +59,13 @@ with kamite/git_commit.h):
        func_00107C68_0x107c68 func_00107360_0x107360 func_00106218_0x106218 func_001067B8_0x1067b8
        func_00106BF8_0x106bf8 func_00104010_0x104010 fRand0_1_0x31d000 fRand1_1_0x31d020 func_0030F518_0x30f518
        func_0030F348_0x30f348 func_0030F2B0_0x30f2b0
+       func_002FEC38_0x2fec38 func_002FE0D8_0x2fe0d8 func_002FE8A0_0x2fe8a0 func_002FDE60_0x2fde60
+       func_002FDDA8_0x2fdda8 func_002FF748_0x2ff748 func_00307118_0x307118 func_002D5080_0x2d5080
+       func_002B5E50_0x2b5e50 func_002B5E58_0x2b5e58 func_002B5E90_0x2b5e90 StoreVecFromFieldB0_2B6160_0x2b6160
+       CallThenReturnPlusB0_002B6420_2B61B0_0x2b61b0 cNode_setLocalScale_0x2b61d8 CopyVec16From20_B62E0_0x2b62e0
+       func_002B62F8_0x2b62f8 func_002B6328_0x2b6328 cNode_clearActiveRecursive_0x2b6370 func_002B6400_0x2b6400
+       cNode_updateWorldMatrix_0x2b6420 func_002B64C0_0x2b64c0 func_002B6510_0x2b6510 sceVu0AddVector_0x30a4a0
+       sceVu0FTOI4Vector_0x30a570
        func_00173E60_0x173e60 func_00174C28_0x174c28 func_0017A180_0x17a180 func_0017CA90_0x17ca90
        func_00181C98_0x181c98 func_00186E08_0x186e08 func_0018B718_0x18b718 func_0018C520_0x18c520
        func_0018D310_0x18d310 func_0018E0C8_0x18e0c8 func_00199440_0x199440 func_0019C9F8_0x19c9f8
@@ -515,6 +522,13 @@ declined call on real data with nothing planted counts as unexplained (g_clothPl
 sandbox probe copy of cloth.cpp). `<vectors>.clo`: cloth_core.h's pieces against the recompiled leaves (capVu0Atan2 /
 Acos, MtxInverse, OuterProduct, ApplyMatrix, capVu0Length / LengthSq, Adjust_theta, capVu0Sin), then whole segmentBody /
 volumeEntry runs for another compiler's build to reproduce.
+
+The effects' billboard writer, func_002FEC38 (the effects rung), is not in the call loop either: `fx <rounds>
+<case>.<rate>.snap.bin ...` (K's replays' RAM snapshots, never committed) draws every live particle of every snapshot by the
+recompiled function on RAM A and by the native on RAM B: round 0 as the game has them, the others with their fields changed
+at random; every call's context and cycles, all 32 MB after each round (KM_FX_EACH=1: after each call). Each drawn
+particle's record also goes through effect_draws.cpp (queued, or pending and taken by the queue's native), and what it
+would send to the GS must be the packet's own register writes. tools/native/fx_cases.inc.
 
 The cloth step itself, func_00104010 (rung 4 K2), is not in the call loop: its setups are whole guest RAMs. `k2
 [sequences] [steps]` with `KM_K2=<dir>` (a sandbox's step_cases.py output, never committed: NN.ram, a case's 32 MB of

@@ -15,6 +15,8 @@
 //   again, here; prints where they differ (and whether this host agrees with what the game saw).
 #include "kamite/native/native.h"
 #include "kamite/native/draw_list.h"
+#include "kamite/native/effect_draws.h"
+#include "runtime/ps2_listed_packets.h"
 #include "kamite/native/shadow.h"
 #include "kamite/native/libvu0_core.h"
 #include "kamite/native/collision_core.h" // C4: ChkLine's schedule for the setups
@@ -135,6 +137,31 @@ KM_RECOMPILED(copysignf_0x3a4f88)
 KM_RECOMPILED(func_0030AA40_0x30aa40)
 KM_RECOMPILED(func_0014C7E8_0x14c7e8)
 KM_RECOMPILED(cModel_Tag_set_rate_0x14ac90)
+// the effects rung: the billboard writer's subtree
+KM_RECOMPILED(func_002FEC38_0x2fec38)
+KM_RECOMPILED(func_002FE0D8_0x2fe0d8)
+KM_RECOMPILED(func_002FE8A0_0x2fe8a0)
+KM_RECOMPILED(func_002FDE60_0x2fde60)
+KM_RECOMPILED(func_002FDDA8_0x2fdda8)
+KM_RECOMPILED(func_002FF748_0x2ff748)
+KM_RECOMPILED(func_00307118_0x307118)
+KM_RECOMPILED(func_002D5080_0x2d5080)
+KM_RECOMPILED(func_002B5E50_0x2b5e50)
+KM_RECOMPILED(func_002B5E58_0x2b5e58)
+KM_RECOMPILED(func_002B5E90_0x2b5e90)
+KM_RECOMPILED(StoreVecFromFieldB0_2B6160_0x2b6160)
+KM_RECOMPILED(CallThenReturnPlusB0_002B6420_2B61B0_0x2b61b0)
+KM_RECOMPILED(cNode_setLocalScale_0x2b61d8)
+KM_RECOMPILED(CopyVec16From20_B62E0_0x2b62e0)
+KM_RECOMPILED(func_002B62F8_0x2b62f8)
+KM_RECOMPILED(func_002B6328_0x2b6328)
+KM_RECOMPILED(cNode_clearActiveRecursive_0x2b6370)
+KM_RECOMPILED(func_002B6400_0x2b6400)
+KM_RECOMPILED(cNode_updateWorldMatrix_0x2b6420)
+KM_RECOMPILED(func_002B64C0_0x2b64c0)
+KM_RECOMPILED(func_002B6510_0x2b6510)
+KM_RECOMPILED(sceVu0AddVector_0x30a4a0)
+KM_RECOMPILED(sceVu0FTOI4Vector_0x30a570)
 // rung 3 step b3 B: cModel_Tag_set_scr's subtree
 KM_RECOMPILED(func_0014D0E8_0x14d0e8)
 KM_RECOMPILED(func_00153B00_0x153b00)
@@ -399,6 +426,9 @@ void PS2Runtime::Store64(uint8_t *, R5900Context *, uint32_t, uint64_t)
 // An integer overflow (add / addi / sub) or a trap: counted, the function carries on as the generated code does; the
 // native must have declined that call (checkNative; cloth K1: Adjust_theta's add after cvt.w.s clamps).
 int g_signalled = 0;
+// The effects rung: what effect_draws.cpp's VU-thread side sends to the GS (the fx mode reads it back)
+std::vector<std::vector<uint8_t>> g_gifSent;
+void PS2Memory::submitGifPacket(GifPathId, const uint8_t *data, uint32_t size, bool, bool) { g_gifSent.emplace_back(data, data + size); }
 void PS2Runtime::SignalException(R5900Context *, PS2Exception) { ++g_signalled; }
 void PS2Runtime::requestStop() { g_stopRequested = true; }
 // func_00150F68's `break 7` (the natives decline before it): the recompiled function's only.
@@ -412,7 +442,12 @@ namespace kamite::native::draw_list
     bool g_on = false;
     uint32_t g_queueCaller = 0u;
     uint64_t g_uploadsUnlisted = 0u;
-    void listPackets(uint32_t, const uint32_t *, const uint32_t *, const uint64_t *, uint32_t, Source) {}
+    uint32_t g_listedRecord = 0u, g_listedHead = 0u; // the effects rung's fx mode (g_on there)
+    void listPackets(uint32_t, const uint32_t *heads, const uint32_t *, const uint64_t *, uint32_t count, Source, const uint32_t *records)
+    {
+        if (records && count)
+            g_listedRecord = records[0], g_listedHead = heads[0];
+    }
     void rewriting(uint32_t, uint32_t, uint32_t) {}
 }
 
@@ -11618,6 +11653,8 @@ void kmStepAuditMiss(uint32_t offset, uint32_t size, bool write)
 
 namespace
 {
+#include "fx_cases.inc"
+
     // KM_K2=<dir> (the sandbox's step_cases.py: NN.ram, the 32 MB of a case's guest RAM, and NN.cloths, "self work model
     // layout" per line): each cloth stepped `steps` times in a row from the case's state, each step from a random pace
     // (30 / 60 even / 60 odd), sp, callee-saved registers, and on two in three sequences (wild) its nodes nudged, the
@@ -12010,7 +12047,7 @@ int main(int argc, char **argv)
         {0x14D0E8u, &func_0014D0E8_0x14d0e8},    {0x153B00u, &func_00153B00_0x153b00},
         {0x2D81A0u, &func_002D81A0_0x2d81a0},    {0x14BEF8u, &cModel_nodeLayer_0x14bef8},
         {0x14B810u, &func_0014B810_0x14b810},    {0x14C6B8u, &cModel_queuePacket_0x14c6b8},
-        {0x14AAB8u, &cModel_Tag_set_scr_0x14aab8},
+        {0x14AAB8u, &cModel_Tag_set_scr_0x14aab8}, {0x2FEC38u, &func_002FEC38_0x2fec38},
         {0x1F7DA0u, &Adjust_theta_vec_0x1f7da0}, {0x1476D0u, &MtxInitTransVec_0x1476d0},
         {0x147728u, &MtxInitRotVec_0x147728},    {0x147A08u, &MtxInitScaleVec_0x147a08},
         {0x147B60u, &MtxMulRotVec_0x147b60},     {0x147BF8u, &MtxMulScaleVec_0x147bf8},
@@ -12072,6 +12109,17 @@ int main(int argc, char **argv)
     g_callees.push_back({0x30F348u, &func_0030F348_0x30f348});
     g_callees.push_back({0x30F2B0u, &func_0030F2B0_0x30f2b0});
     g_callees.push_back({0x151368u, &func_00151368_0x151368}); // callees only (no native)
+    for (const auto &[address, f] : std::initializer_list<std::pair<uint32_t, void (*)(uint8_t *, R5900Context *, PS2Runtime *)>>{
+             {0x2FE0D8u, &func_002FE0D8_0x2fe0d8}, {0x2FE8A0u, &func_002FE8A0_0x2fe8a0}, {0x2FDE60u, &func_002FDE60_0x2fde60},
+             {0x2FDDA8u, &func_002FDDA8_0x2fdda8}, {0x2FF748u, &func_002FF748_0x2ff748}, {0x307118u, &func_00307118_0x307118},
+             {0x2D5080u, &func_002D5080_0x2d5080}, {0x2B5E50u, &func_002B5E50_0x2b5e50}, {0x2B5E58u, &func_002B5E58_0x2b5e58},
+             {0x2B5E90u, &func_002B5E90_0x2b5e90}, {0x2B6160u, &StoreVecFromFieldB0_2B6160_0x2b6160},
+             {0x2B61B0u, &CallThenReturnPlusB0_002B6420_2B61B0_0x2b61b0}, {0x2B61D8u, &cNode_setLocalScale_0x2b61d8},
+             {0x2B62E0u, &CopyVec16From20_B62E0_0x2b62e0}, {0x2B62F8u, &func_002B62F8_0x2b62f8}, {0x2B6328u, &func_002B6328_0x2b6328},
+             {0x2B6370u, &cNode_clearActiveRecursive_0x2b6370}, {0x2B6400u, &func_002B6400_0x2b6400},
+             {0x2B6420u, &cNode_updateWorldMatrix_0x2b6420}, {0x2B64C0u, &func_002B64C0_0x2b64c0}, {0x2B6510u, &func_002B6510_0x2b6510},
+             {0x30A4A0u, &sceVu0AddVector_0x30a4a0}, {0x30A570u, &sceVu0FTOI4Vector_0x30a570}})
+        g_callees.push_back({address, f}); // the effects' billboard writer's callees (inline in its native)
     g_callees.push_back({0x309C30u, &Tim2CalcBufWidth_0x309c30});
     g_callees.push_back({0x31DE10u, &ps2___muldi3_0x31de10});
     g_callees.push_back({0x31CDC0u, &SearchDataByTwoNames_0x31cdc0});
@@ -12168,6 +12216,8 @@ int main(int argc, char **argv)
         writeVectors(argv[2], 20000);
         return 0;
     }
+    if (argc > 1 && std::strcmp(argv[1], "fx") == 0) // the effects rung: the billboard writer on the replays' whole RAM
+        return checkEffects(argc - 2, argv + 2);
     if (argc > 1 && std::strcmp(argv[1], "k2") == 0) // K2: the step on the cases' whole RAM (KM_K2)
         return checkStepCases(std::getenv("KM_K2"), argc > 2 ? std::atoi(argv[2]) : 3, argc > 3 ? std::atoi(argv[3]) : 12);
     if (argc > 2 && std::strcmp(argv[1], "rerun") == 0)
@@ -12259,7 +12309,8 @@ int main(int argc, char **argv)
         return g_failures ? 1 : 0;
     }
     // K2's step runs on the cases' whole RAM (the k2 mode), not on these setups' regions
-    auto k2 = [](const NativeFunction &fn) { return fn.address == 0x104010u; };
+    // (and the effects' billboard writer: the fx mode)
+    auto k2 = [](const NativeFunction &fn) { return fn.address == 0x104010u || fn.address == 0x2FEC38u; };
     // Natives that call guest code (batch 2) have their own checks (fibers, parks, the lockstep harness)
     auto guest = [](const NativeFunction &fn) { return (fn.flags & NativeFunction::kGuestCalls) != 0u; };
     for (const NativeFunction &fn : g_natives)

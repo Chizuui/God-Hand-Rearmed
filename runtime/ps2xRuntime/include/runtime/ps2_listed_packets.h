@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+class PS2Memory;
+
 namespace ps2x::listed
 {
     // The VIF executor's fallback count (PS2Memory::runListedPacket): listed packets whose rest had to be gathered
@@ -40,6 +42,7 @@ namespace ps2x::listed
         bool closed;         // false: the chain ended before its tail tag (shadow: end = start, no pieces; live: the
                              // bytes up to the chain's end)
         bool live = false;   // its bytes are not in the gathered chain (else a shadow packet: copied, and checked)
+        uint32_t record = 0u; // the native draw that stands for it (the effects rung: setReplace), 0: none
     };
 
     struct Segments
@@ -74,6 +77,7 @@ namespace ps2x::listed
         bool closed;
         uint32_t pieceBegin = 0u, pieceEnd = 0u; // live: its bytes, in the walker's listed pieces
         bool live = false;                       // its bytes went to the listed pieces (a live entry in a live walk)
+        uint32_t record = 0u;                    // the registry's native draw record for it, 0: none
     };
 
     // The walker's memory of listed packets (step b's cached decode): for each head, every tag the walk visited from the
@@ -100,11 +104,17 @@ namespace ps2x::listed
     // a listed packet, and where is its last tag? Asked for the chain's first tag and for every NEXT tag's target, on the
     // thread that starts the VIF1 DMA (the game thread). nullptr (the default, and always in releases): no marks.
     // shadow: the packet is listed for the shadow check only (a source not proven yet): the walker copies its bytes.
-    using Lookup = bool (*)(uint32_t headAddr, uint64_t headTag, uint32_t &tailAddr, bool &shadow);
+    // record: the native draw that stands for the packet (kamite's effect_draws), 0: none.
+    using Lookup = bool (*)(uint32_t headAddr, uint64_t headTag, uint32_t &tailAddr, bool &shadow, uint32_t &record);
     // live: leave the listed packets' bytes out of the gathered chain (else: copy everything, mark only)
     void setLookup(Lookup lookup, bool live);
     Lookup lookup();
     bool live();
+    // The VU thread, where a live packet with a record would run: sends the record's draw to the GS in its place; false:
+    // the packet runs as it is (nullptr, the default: always).
+    using Replace = bool (*)(PS2Memory &memory, uint32_t record);
+    inline std::atomic<Replace> g_replace{nullptr};
+    inline void setReplace(Replace replace) { g_replace.store(replace, std::memory_order_release); }
     // The cached decode (on by default with a lookup); its hits / misses so far (read on the game thread).
     void setCache(bool on);
     void cacheCounts(uint64_t &hits, uint64_t &misses);
@@ -153,7 +163,7 @@ namespace ps2x::listed
         {
             if (m.live)
             {
-                Segment s{m.head, m.start, m.start, static_cast<uint32_t>(out.pieces.size()), 0u, m.closed, true};
+                Segment s{m.head, m.start, m.start, static_cast<uint32_t>(out.pieces.size()), 0u, m.closed, true, m.record};
                 for (uint32_t i = m.pieceBegin; i < m.pieceEnd && i < listedPieces.size(); ++i)
                     out.pieces.push_back(Piece{listedPieces[i].src, static_cast<uint32_t>(listedPieces[i].len)});
                 s.pieceEnd = static_cast<uint32_t>(out.pieces.size());

@@ -42,6 +42,7 @@ namespace kamite::native::draw_list
             bool shadow = false; // a source not proven yet: copied and checked, not read in place
             uint8_t why = 0u;    // shadow: why it is copied (Why; the dev report's copied-bytes map)
             uint32_t caller = 0u; // Source::Queue: g_queueCaller at registration (dev report)
+            uint32_t record = 0u; // the native draw that stands for it (effect_draws.h), 0: none
         };
         // Why a registered packet is copied (dev report): the queue rule's first frames, a buffer queued in both halves /
         // twice a frame, a both-halves writer's mark (b3 B), a source still shadowed
@@ -162,7 +163,7 @@ namespace kamite::native::draw_list
             }
         }
 
-        bool lookup(uint32_t headAddr, uint64_t headTag, uint32_t &tailAddr, bool &shadow)
+        bool lookup(uint32_t headAddr, uint64_t headTag, uint32_t &tailAddr, bool &shadow, uint32_t &record)
         {
             if ((headAddr & 0xF0000000u) == 0x70000000u) // the scratchpad: never a listed packet
                 return false;
@@ -197,6 +198,7 @@ namespace kamite::native::draw_list
                 ++g_found;
                 tailAddr = tail;
                 shadow = e.shadow;
+                record = e.record;
                 return true;
             }
             return false;
@@ -205,7 +207,7 @@ namespace kamite::native::draw_list
     }
 
     void listPackets(uint32_t half, const uint32_t *heads, const uint32_t *tails, const uint64_t *headTags, uint32_t count,
-                     Source source)
+                     Source source, const uint32_t *records)
     {
         if (!g_on)
             return;
@@ -267,6 +269,7 @@ namespace kamite::native::draw_list
             e.shadow = shadow;
             e.why = why;
             e.caller = source == Source::Queue ? g_queueCaller : 0u;
+            e.record = records ? records[i] : 0u;
             ++(shadow ? g_registeredShadow : g_registered);
         }
     }
