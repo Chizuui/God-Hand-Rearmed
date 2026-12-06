@@ -27,6 +27,9 @@ is Euler (x, -y, -z)), the root's too.
 (their params his); the counts must match.
 --steps: his footstep sounds (id 70), in order, on her own clip's footsteps instead (the enemies' id 170 rows of the
 clip's SEQ, entry + 1, through --map backwards); the counts must match.
+--her-steps: for a SEQ of his that holds nothing but footsteps (id 70; no speed, attack or effect rows, no + 2 / + 3
+SEQ): the clip's own SEQ, its footsteps (170) as his (70) on the new clock, however many she takes (#294's dizzy loop,
+Dec 6: his 4 steps in 82 frames, her 7 in 111). Refused if either SEQ holds anything else.
 """
 import os, struct, sys
 import numpy as np
@@ -85,6 +88,9 @@ def main(argv):
     steps = '--steps' in a
     if steps:
         a.remove('--steps')
+    her_steps = '--her-steps' in a
+    if her_steps:
+        a.remove('--her-steps')
     mirror = '--mirror' in a
     if mirror:
         a.remove('--mirror')
@@ -190,6 +196,18 @@ def main(argv):
             raise SystemExit('--steps: his %d footsteps, her clip %d' % (len(rows), len(hers)))
         for r, f in zip(sorted(rows, key=lambda r: r['frame']), hers):
             struct.pack_into('<H', b, r['at'], f)
+        seqs[0] = bytes(b)
+    if her_steps:
+        back = lambda f: int(np.argmin(np.abs(t - f)))
+        mine, theirs = S.read(pl[slot + 1][1]), S.read(em[entry + 1][1])
+        if len(seqs) > 1 or any(mine[k] or theirs[k] for k in ('speed', 'attack', 'effect')) or \
+                any(r['sound'] != 70 for r in mine['sound']) or any(r['sound'] != 170 for r in theirs['sound']):
+            raise SystemExit('--her-steps: his SEQ must hold only footsteps (70) and hers only 170s')
+        if any(not amap[0][1] <= r['frame'] <= amap[-1][1] for r in theirs['sound']):
+            raise SystemExit('--her-steps: a footstep of hers outside the mapped clip')
+        b = bytearray(em[entry + 1][1])
+        for r in theirs['sound']:
+            struct.pack_into('<HH', b, r['at'], back(r['frame']), 70)
         seqs[0] = bytes(b)
     os.makedirs(out_dir, exist_ok=True)
     open(os.path.join(out_dir, name + '.mot'), 'wb').write(mot)

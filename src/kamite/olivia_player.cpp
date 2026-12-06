@@ -145,6 +145,7 @@ namespace kamite::olivia_player
             {92, "hit_92", Role::None, -1, 1.0f},      // his 41 frames
             {63, "move_63", Role::None, -1, 1.0f},     // her own 51 frames (his 42), hit at 16 (his 12)
             {193, "move_193", Role::None, -1, 1.0f},   // his 37 frames, hit at his 15, mirrored to his hand
+            {294, "hit_294", Role::None, -1, 1.0f},    // dizzy: her own 111-frame loop (his 82; both last = first), her 7 footsteps
         };
         // The entries her motions got (0: not made); fidget lists: 0 normal, 1 full gauge, 2 critical health, 3 unleashed.
         struct Her
