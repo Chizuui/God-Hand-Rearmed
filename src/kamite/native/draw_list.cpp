@@ -206,6 +206,12 @@ namespace kamite::native::draw_list
 
     }
 
+    void dropRecords()
+    {
+        for (Entry &e : g_table)
+            e.record = 0u;
+    }
+
     void listPackets(uint32_t half, const uint32_t *heads, const uint32_t *tails, const uint64_t *headTags, uint32_t count,
                      Source source, const uint32_t *records)
     {

@@ -3,6 +3,7 @@
 #include "kamite/native/draw_list.h"
 #include "runtime/ps2_listed_packets.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_save_state.h"
 
 #include <atomic>
 #include <cstring>
@@ -132,6 +133,7 @@ namespace kamite::native::effect_draws
         {
             g_quads.assign(kSlots, Quad{});
             ps2x::listed::setReplace(&replace);
+            ps2x::savestate::onLoaded(&draw_list::dropRecords);
         }
     }
 

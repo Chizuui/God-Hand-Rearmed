@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 6, 2026
 
+- Performance: the particles (fire, sparks, dust, hit flashes) are drawn by native code, and on Vulkan by the port's own renderer.
 - Performance: the enemy manager's update (enemy timers, the speed rate) runs as native code that handles the frame rate itself.
 - Performance: enemies' hit reactions are dispatched by native code that handles the frame rate itself.
 - Performance: the base enemy hit reaction runs as native code that handles the frame rate itself.

@@ -185,7 +185,7 @@ namespace
 			u32 zwe : 1;
 			u32 ztst : 2;   // ZTST
 			u32 color : 1;  // colour written
-			u32 blend_const : 1; // the stored alpha through the blend constant (0101 without the RT alpha correction)
+			u32 blend_const : 1; // the stored alpha through the blend constant (0101 / 2101 without the RT alpha correction)
 			u32 no_rt : 1;  // a depth-only render pass (no colour attachment): a draw with no colour target
 			u32 tfx : 2;    // 0 MODULATE, 1 HIGHLIGHT2 (N_TFX 3), 2 no texture (N_TFX 4)
 			u32 keep_alpha : 1; // the stored alpha masked (FBMSK FF000000: the effects' particles)
@@ -856,9 +856,10 @@ namespace
 					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
 						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
 					break;
-				case B_DARK: // the shader's alpha = As / 128, its colour unused
+				case B_DARK: // the shader's alpha = As / 128, its colour unused; the stored alpha as B_MIX's
 					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
-						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+						k.blend_const ? VK_BLEND_FACTOR_CONSTANT_COLOR : VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,
+						VK_BLEND_OP_ADD, mask);
 					break;
 				default:
 					gpb.SetBlendAttachment(0, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
@@ -1394,7 +1395,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 			blend = B_ADD;
 		else if (a.A == 1 && a.B == 2 && a.C == 0 && a.D == 1)
 			blend = B_MUL;
-		else if (a.A == 2 && a.B == 1 && a.C == 0 && a.D == 1 && keep_alpha)
+		else if (a.A == 2 && a.B == 1 && a.C == 0 && a.D == 1)
 			blend = B_DARK;
 		else if (a.A == 1 && a.B == 0 && a.C == 0 && a.D == 1)
 			return Declined(D_BLEND_1001);
@@ -1690,7 +1691,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	base.ztst = test.ZTST;
 	base.color = 1;
 	base.keep_alpha = keep_alpha;
-	base.blend_const = blend == B_MIX && !gs.rta_correction && !keep_alpha;
+	base.blend_const = (blend == B_MIX || blend == B_DARK) && !gs.rta_correction && !keep_alpha;
 	PipeKey pass[2];
 	u32 npass = 1;
 	pass[0] = base;

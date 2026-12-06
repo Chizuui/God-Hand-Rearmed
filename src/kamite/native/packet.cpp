@@ -5978,9 +5978,9 @@ namespace kamite::native::packet
             registerFunction(fn);
         }
         // The effects rung (rung 6), step 1: the particles' billboard writer, its whole subtree inline on a Journal.
-        // Shadowed until K's replay proves it.
+        // Checked: K's Build and Replay of c4622a2, 3.14 M calls at both rates, 0 mismatches, no decline.
         {
-            auto fn = NativeFunction{"func_002FEC38", kBillboard, "effects", false, &billboard<RealEnv>, &billboard<ShadowEnv>,
+            auto fn = NativeFunction{"func_002FEC38", kBillboard, "effects", true, &billboard<RealEnv>, &billboard<ShadowEnv>,
                                      nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u; // void

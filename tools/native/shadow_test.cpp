@@ -470,6 +470,10 @@ void PS2Runtime::Store64(uint8_t *, R5900Context *, uint32_t, uint64_t)
 int g_signalled = 0;
 // The effects rung: what effect_draws.cpp's VU-thread side sends to the GS (the fx mode reads it back)
 std::vector<std::vector<uint8_t>> g_gifSent;
+namespace ps2x::savestate
+{
+    void onLoaded(std::function<void()>) {}
+}
 void PS2Memory::submitGifPacket(GifPathId, const uint8_t *data, uint32_t size, bool, bool) { g_gifSent.emplace_back(data, data + size); }
 void PS2Runtime::SignalException(R5900Context *, PS2Exception) { ++g_signalled; }
 void PS2Runtime::requestStop() { g_stopRequested = true; }
@@ -484,6 +488,7 @@ namespace kamite::native::draw_list
     bool g_on = false;
     uint32_t g_queueCaller = 0u;
     uint64_t g_uploadsUnlisted = 0u;
+    void dropRecords() {}
     uint32_t g_listedRecord = 0u, g_listedHead = 0u; // the effects rung's fx mode (g_on there)
     void listPackets(uint32_t, const uint32_t *heads, const uint32_t *, const uint64_t *, uint32_t count, Source, const uint32_t *records)
     {

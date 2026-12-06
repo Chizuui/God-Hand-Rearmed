@@ -45,6 +45,8 @@ namespace kamite::native::draw_list
     // stand for them (effect_draws.h), or none.
     void listPackets(uint32_t half, const uint32_t *heads, const uint32_t *tails, const uint64_t *headTags, uint32_t count,
                      Source source = Source::Proven, const uint32_t *records = nullptr);
+    // A state was loaded (game thread): the packets in RAM are the state's, so no earlier record stands for one.
+    void dropRecords();
 
     // Rung 3 step b3 B (K, Nov 24): func_00155D60's native (game thread) before it changes a node packet's +0x30 in the
     // half the game is not building (cObj_setMeshValue / objScroll_Set_test write both halves; the other half's packet

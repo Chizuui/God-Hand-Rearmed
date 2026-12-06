@@ -42,9 +42,8 @@ namespace kamite::render::native_render
         // Step 6 (rung5-map.md "6a map", "6b built"; K's AB of af69ba8 proved it, Dec 6): the side packets go alone and the
         // GS side applies each record itself
         ps2x::vu1hooks::setNativeDrawOmit(g_live && GSPcsx2Backend::Requested());
-        // The effects rung (effects-map.md): the particles' records in dev replays, or with KAMITE_NATIVE_RENDER=live, until
-        // K's replays prove them (the rest: the same in play and dev replays since step 6's gate went, K, Dec 6)
-        native::effect_draws::enable((g_shadow || (g_live && (devReplay || mode == "live"))) && GSPcsx2Backend::Requested(), g_live);
+        (void)devReplay; // the same in play and dev replays (K, Dec 6)
+        native::effect_draws::enable((g_shadow || g_live) && GSPcsx2Backend::Requested(), g_live); // the effects rung
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());
