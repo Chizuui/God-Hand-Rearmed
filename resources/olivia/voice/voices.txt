@@ -5,6 +5,16 @@
 203 strike_dah.ogg
 204 strike6.ogg
 205 strain_huh.ogg
+206 pain2.ogg
+207 pain.ogg
+208 id208.ogg
+209 id209.ogg
+210 i_love_it.mp3
+211 nice.ogg
+212 yeah.ogg
+218 ha-hah1.mp3
+220 sweet.mp3
+221 cool_beans.mp3
 226 strike5.ogg
 227 strain3.ogg
 228 strain_long.ogg
