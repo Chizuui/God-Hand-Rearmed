@@ -24,6 +24,7 @@
 #include "kamite/model_detail.h"
 #include "kamite/game/frame_rate.h"     // Native 60 FPS: the frame-rate module the game natives read
 #include "kamite/game/guest_call.h"     // Native 60 FPS batch 2: natives on fibers (guest calls)
+#include "kamite/game/step_hold.h"      // Native 60 FPS batch B: the step hold (the frame-rate module)
 #include "runtime/ee_scheduler.h"       // EeDispatcherTransfer (a callee that waits), the scheduler stub
 #include "runtime/ps2_save_state.h"
 namespace kamite::game::objects
@@ -298,6 +299,8 @@ KM_RECOMPILED(cGameObjTurnB_stepTurn_0x1bc538) // the doors' swing (kRateFix) an
 KM_RECOMPILED(cGameObjTurn_stepTurn_0x1bc610)
 KM_RECOMPILED(Turn_dest_dir_0x2da1f8)
 KM_RECOMPILED(cEmManage_Main_0x290250) // Native 60 FPS batch A: the enemy manager's update (kGuestCalls)
+KM_RECOMPILED(func_0024C0F0_0x24c0f0) // batch B: the hit reactions' dispatchers (kGuestCalls, the step hold)
+KM_RECOMPILED(func_0025E600_0x25e600)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -591,7 +594,8 @@ namespace
                                    {0x45F000u, 0x40u}, // M5: _LIB_VERSION (0x45F024)
                                    {0x41D600u, 0x100u},  // collision C3: the solids' corner tables (0x41D630 / 0x41D640)
                                    {0x5CAE50u, 0x1A0u}, // C4: ChkLine's scroll D_005CAE50
-                                   {0x461600u, 0x3500u}}; // cloth K1: func_00106218's volume list (70 records)
+                                   {0x461600u, 0x3500u}, // cloth K1: func_00106218's volume list (70 records)
+                                   {0x3BF700u, 0x1A0u}}; // batch B: the dispatchers' phase tables (0x3BF738, 0x3BF878)
     constexpr uint32_t usedBytes()
     {
         uint32_t total = 0;
@@ -8308,7 +8312,7 @@ namespace
     // (30 FPS, 60 on the tick, 60 after it, with or without a tick rate held).
     void setupEmCore(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
     {
-        if (std::strcmp(fn.subsystem, "em_core") != 0)
+        if (fn.address != 0x290250u)
             return;
         const uint32_t m = 0xA0000u + 0x800u * static_cast<uint32_t>(g_rng() % 8u);
         randomBytes(m, 0x5B8u);
@@ -8380,6 +8384,260 @@ namespace
         setU32(kGuestMarker, 0u);
     }
 
+    // ---- Native 60 FPS batch B: the hit reactions' dispatchers (src/kamite/game/enemies/cEm00_dispatch.cpp) ---------
+    // Their callees as stubs (logged with what each takes, each changing a field the dispatcher reads after it, picked by
+    // a word of the object the stubs step: the order of the dispatcher's reads and writes around each call shows), the
+    // phase handlers as 8 stubs (they change the state word, motion, step, rate and frame flags handlerEnd records), the
+    // hold's repeats (moveMotion, the null speeds, the requests: host calls, they never stop part-way) and NoOp_100318.
+    // The originals run the module's own hooks (step_hold.cpp dispatchHook / handlerEnd: one implementation); the
+    // module's records are seeded per call and compared after every run (checkGuestNative).
+    uint32_t g_dispObj = 0;                          // the enemy's RAM offset
+    constexpr uint32_t kDispPad = 0x186Cu;           // the stubs' word (the dispatchers never touch it)
+    constexpr uint32_t kDispHandler0 = 0x00FFF200u;  // the phase handlers: 8 stubs, 8 bytes apart
+    constexpr uint32_t kDispRequests[3] = {0x1F7858u, 0x1F7900u, 0x1351D8u};
+    bool dispHostTarget(uint32_t t)
+    {
+        return t == kamite::game::rate::hold::kMoveMotion || t == kamite::game::rate::hold::kNullRotation ||
+               t == kamite::game::rate::hold::kNullSpeed || t == kDispRequests[0] || t == kDispRequests[1] ||
+               t == kDispRequests[2] || t == kamite::game::rate::hold::kSetSpeedRate;
+    }
+    int dispInts(uint32_t t)
+    {
+        if (t == 0x26A938u || t == 0x306200u)
+            return 3;
+        if (t == 0x2A87E8u)
+            return 2;
+        if (t == kDispRequests[0] || t == kDispRequests[1] || t == kDispRequests[2])
+            return 7;
+        return 1;
+    }
+    void stubDisp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        const uint32_t target = ctx->pc, o = g_dispObj;
+        logGuestCall(rdram, ctx);
+        GuestCallLog &l = g_guestLog.back();
+        for (int i = dispInts(target); i < 8; ++i)
+            l.a[i] = 0u;
+        const bool motion = target == kamite::game::rate::hold::kMoveMotion || target == kamite::game::rate::hold::kNullRotation ||
+                            target == kamite::game::rate::hold::kNullSpeed || target == kamite::game::rate::hold::kSetSpeedRate;
+        if (!motion)
+            l.f12 = 0u;
+        l.f13 = l.f14 = 0u;
+        uint64_t a0;
+        std::memcpy(&a0, &ctx->r[4], 8);
+        l.pos[0] = static_cast<uint32_t>(a0 >> 32); // a0's upper half: s0 as the caller passed it, or a sign extension
+        uint32_t pad;
+        std::memcpy(&pad, rdram + o + kDispPad, 4);
+        pad = pad * 1103515245u + 12345u;
+        std::memcpy(rdram + o + kDispPad, &pad, 4);
+        const uint32_t r = pad >> 8;
+        auto u32at = [&](uint32_t off, uint32_t v) { std::memcpy(rdram + o + off, &v, 4); };
+        auto rd32 = [&](uint32_t off) { uint32_t v; std::memcpy(&v, rdram + o + off, 4); return v; };
+        static const uint8_t phases[] = {2, 8, 1, 3, 0x27, 0x28};
+        static const int32_t emNos[] = {0x279, 0x260, 0x264, 0x265, 0x26A, 0x200};
+        switch (target)
+        {
+        case 0x26A938u: // EmThrower_throwHeld: the attached object, the effect handle
+            if (r & 1u) u32at(0x70Cu, r | 1u);
+            if (r & 2u) u32at(0x730u, (r & 4u) ? 0u : r | 1u);
+            break;
+        case 0x1C2318u: if (r & 1u) u32at(0x738u, r | 1u); break;     // a goto effect appears
+        case 0x1D0108u: if (r & 1u) u32at(0x16D4u, rd32(0x16D4u) ^ 0x20u); break;
+        case 0x26BB70u:
+            if (r & 1u) u32at(0x738u, r | 1u);
+            if (r & 2u) rdram[o + 0x2F5u] = phases[(r >> 2) % 6u];
+            break;
+        case 0x1D0408u: if (r & 1u) u32at(0x16D4u, rd32(0x16D4u) | 0x20u); if (r & 2u) u32at(0x738u, r | 1u); break;
+        case 0x306200u: // KillEffect: a phase, a goto effect (mode 1 releases it again after)
+            if (r & 1u) rdram[o + 0x2F5u] = phases[(r >> 1) % 6u];
+            if (r & 16u) u32at(0x738u, r | 1u);
+            break;
+        case 0x1D04D0u: if (r & 1u) u32at(0x564u, static_cast<uint32_t>(emNos[(r >> 1) % 6u])); break;
+        case 0x1D05C0u: if (r & 1u) u32at(0x564u, static_cast<uint32_t>(emNos[(r >> 1) % 6u])); break;
+        case 0x26B1E8u:
+        {
+            const int16_t hp = static_cast<int16_t>((r & 3u) == 0u ? 0 : (r & 3u) == 1u ? 1 : (r & 3u) == 2u ? -5 : 300);
+            std::memcpy(rdram + o + 0x54Au, &hp, 2);
+            if (r & 4u) rdram[o + 0x2F5u] = phases[(r >> 3) % 6u];
+            break;
+        }
+        case 0x26EA50u: // cEm00_stepFadeIn: 0, 1, the upper word only (bnel compares 64 bits), -1
+        {
+            static const uint64_t results[] = {0u, 0u, 1u, 0x100000000ull, ~0ull};
+            setGpr64(*ctx, 2, results[r % 5u]);
+            if (r & 8u) u32at(0x564u, (r & 16u) ? 0x26Au : 0x200u);
+            break;
+        }
+        case 0x157C18u: u32at(0x16D0u, rd32(0x16D0u) ^ 1u); break; // the repeats: the flags' OR comes after them
+        case 0x14F9F0u: u32at(0x104u, rd32(0x104u) + 1u); break;
+        case 0x14F928u: u32at(0x16D4u, rd32(0x16D4u) | 4u); break;
+        default:
+            if (target >= kDispHandler0 && target < kDispHandler0 + 0x40u) // a phase handler: what it leaves
+            {
+                if (r & 1u) u32at(0x2F4u, (r & 2u) ? rd32(0x2F4u) + 0x10000u : r); // a new step, or anything
+                if (r & 4u) u32at(0x428u, r >> 4);
+                if (r & 8u) u32at(0x444u, 0x3F000000u + (r & 0xFFFFu));
+                if (r & 16u) u32at(0x5A8u, 0x3F800000u ^ (r & 0x7FFFFu));
+                u32at(0x16D0u, rd32(0x16D0u) | (r & 0x77288B82u));
+                u32at(0x16D4u, rd32(0x16D4u) | ((r >> 3) & 0xFFB1DBBBu));
+            }
+            break;
+        }
+        if (dispHostTarget(target)) // a host call runs to its end
+            ctx->pc = gpr32(ctx, 31);
+        else
+            stubFinish(ctx);
+    }
+    void dispatchHookS0(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) // frame_patches' enemyStepHold<16>
+    {
+        kamite::game::rate::hold::dispatchHook(rdram, ctx, runtime, 16, 6, false);
+    }
+    void dispatchHandlerEnd(uint8_t *rdram, R5900Context *, PS2Runtime *) { kamite::game::rate::hold::handlerEnd(rdram); }
+    void addDispatchStubs()
+    {
+        for (uint32_t a : {0x26A938u, 0x1C2318u, 0x1D0108u, 0x26BB70u, 0x1D0408u, 0x306200u, 0x1D04D0u, 0x1D05C0u,
+                           0x26B1E8u, 0x26EA50u, 0x276478u, 0x2A87E8u, 0x157C18u, 0x14F9F0u, 0x14F928u, 0x1F7858u,
+                           0x1F7900u, 0x1351D8u, kamite::game::rate::hold::kNoOp, kamite::game::rate::hold::kSetSpeedRate})
+            g_callees.push_back({a, &stubDisp});
+        for (uint32_t i = 0; i < 8u; ++i)
+            g_callees.push_back({kDispHandler0 + 8u * i, &stubDisp});
+        ps2xRegisterHostHook("km_fps60_enemy_step_hold_s0", &dispatchHookS0);
+        ps2xRegisterHostHook("km_fps60_hold_handler_end", &dispatchHandlerEnd);
+    }
+    // The enemy (mode, phase, step, number, hp, the kept pointers, the flags), the mode's phase table (direct handlers
+    // and virtual ones through a vtable the object points to at two offsets), the regime (30, 60 on the tick, 60 held)
+    // and the module's records of the update before (the object's step record: none, a change its handler made, one made
+    // outside it, none at all; a fall-through store; the tick's moves with requests; its frame flags; the stacks; stale
+    // records for upkeep), so the hold is held, not held, from the tick or from the defaults.
+    void setupEmDispatch(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
+    {
+        if (fn.address != 0x24C0F0u && fn.address != 0x25E600u)
+            return;
+        namespace hold = kamite::game::rate::hold;
+        const bool mode1 = fn.address == 0x24C0F0u;
+        const uint32_t o = 0xC0000u + 0x2000u * static_cast<uint32_t>(g_rng() % 6u);
+        randomBytes(o, 0x1870u);
+        g_dispObj = o;
+        static const uint8_t phases1[] = {0, 1, 2, 2, 3, 8, 8, 0x27, 0x28, 0xFF};
+        static const uint8_t phases2[] = {0, 1, 2, 3, 4, 5, 0xFF};
+        const uint8_t phase = mode1 ? (wild ? static_cast<uint8_t>(g_rng() % 0x28u) : phases1[g_rng() % 10u])
+                                    : phases2[g_rng() % 7u];
+        static const uint8_t steps[] = {0, 0, 0, 1, 2, 5};
+        g_ramA[o + 0x2F4u] = g_ramB[o + 0x2F4u] = static_cast<uint8_t>(mode1 ? 1u : 2u);
+        g_ramA[o + 0x2F5u] = g_ramB[o + 0x2F5u] = phase;
+        g_ramA[o + 0x2F6u] = g_ramB[o + 0x2F6u] = steps[g_rng() % 6u];
+        static const int32_t emNos[] = {0x279, 0x260, 0x264, 0x265, 0x26A, 0x200, 0x266, 0x25F};
+        setU32(o + 0x564u, static_cast<uint32_t>(emNos[g_rng() % 8u]));
+        static const int16_t hps[] = {0, 1, -1, 50, -300};
+        const int16_t hp = hps[g_rng() % 5u];
+        std::memcpy(g_ramA + o + 0x54Au, &hp, 2), std::memcpy(g_ramB + o + 0x54Au, &hp, 2);
+        for (uint32_t off : {0x70Cu, 0x730u, 0x738u, 0x6F0u, 0x708u})
+            setU32(off + o, g_rng() % 2u ? 0u : static_cast<uint32_t>(g_rng()) | 1u);
+        if (g_rng() % 2u)
+            setU32(o + 0x16D4u, static_cast<uint32_t>(g_rng()) | 0x20u);
+        // the phase table: direct handlers (index < 0) or virtual ones (a vtable at the object's +0x214 / +0x6A0)
+        const uint32_t table = mode1 ? 0x3BF738u : 0x3BF878u, count = mode1 ? 0x28u : 5u;
+        const uint32_t vt = 0xD0000u + 0x1000u * static_cast<uint32_t>(g_rng() % 4u);
+        setU32(o + 0x214u, vt | seg), setU32(o + 0x6A0u, vt | seg);
+        for (uint32_t k = 0; k < 8u; ++k)
+        {
+            const int16_t d = static_cast<int16_t>(static_cast<int32_t>(g_rng() % 0x81u) - 0x40);
+            std::memcpy(g_ramA + vt + 8u * k, &d, 2), std::memcpy(g_ramB + vt + 8u * k, &d, 2);
+            setU32(vt + 8u * k + 4u, kDispHandler0 + 8u * static_cast<uint32_t>(g_rng() % 8u));
+        }
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint32_t e = table + 8u * i;
+            const int16_t d = static_cast<int16_t>(static_cast<int32_t>(g_rng() % 0x81u) - 0x40);
+            const bool direct = g_rng() % 2u;
+            const int16_t index = direct ? static_cast<int16_t>(-1 - static_cast<int32_t>(g_rng() % 2u))
+                                         : static_cast<int16_t>(1u + g_rng() % 8u);
+            std::memcpy(g_ramA + e, &d, 2), std::memcpy(g_ramB + e, &d, 2);
+            std::memcpy(g_ramA + e + 2u, &index, 2), std::memcpy(g_ramB + e + 2u, &index, 2);
+            if (direct)
+                setU32(e + 4u, kDispHandler0 + 8u * static_cast<uint32_t>(g_rng() % 8u));
+            else
+                setU32(e + 4u, g_rng() % 2u ? 0x214u : 0x6A0u); // delta2 (+ the union's other half)
+        }
+        // the regime and the counter (sometimes on an upkeep update: counter & 0x3FF == 0); held updates half the time
+        const uint32_t pickRegime = static_cast<uint32_t>(g_rng() % 4u);
+        const uint32_t regime = pickRegime > 2u ? 2u : pickRegime;
+        const uint32_t counterAt = 0x7474A0u + 0x210u;
+        uint32_t c = static_cast<uint32_t>(g_rng());
+        const uint32_t now0 = g_rng() % 6u == 0u ? (c & ~0x3FFu) + 0x400u : c + 1u + (regime == 2u ? 1u : 0u);
+        c = now0 - 1u - (regime == 2u ? 1u : 0u);
+        setU32(counterAt, c);
+        kamite::game::rate::setFps60(regime != 0u);
+        kamite::game::rate::restartGrid(g_ramA);
+        const uint32_t now = c + 1u + (regime == 2u ? 1u : 0u);
+        setU32(counterAt, now);
+        ps2xSetPatchFlag("fps60", regime != 0u);
+        // the module's records
+        hold::State &st = hold::state();
+        st = hold::State{};
+        const uint32_t key = o | seg;
+        uint32_t current;
+        std::memcpy(&current, g_ramA + o + 0x2F4u, 4);
+        uint32_t motion;
+        std::memcpy(&motion, g_ramA + o + 0x428u, 4);
+        const uint32_t other = current ^ (1u << (8u * (g_rng() % 4u)));
+        switch (g_rng() % 8u)
+        {
+        case 0: break; // a first dispatch
+        case 1: case 2: case 6: case 7: st.step[key] = hold::EnemyStep{other, now - 1u, motion, current}; break; // its handler changed it
+        case 3: st.step[key] = hold::EnemyStep{other, now - 1u, motion, other}; break;           // changed outside it
+        case 4: st.step[key] = hold::EnemyStep{current, now - 1u, motion, current}; break;        // no change
+        default: st.step[key] = hold::EnemyStep{other, now - 3u, motion, current}; break;         // stale
+        }
+        if (g_rng() % 4u == 0u) // a fall-through store on the tick (same mode and phase, the step it stored)
+            st.fallThrough[key] = hold::StepFallThrough{now - 1u, static_cast<uint8_t>(g_rng() % 2u ? (current >> 16) & 0xFFu : g_rng())};
+        if (g_rng() % 3u != 0u)
+        {
+            hold::HandlerMoves m{g_rng() % 6u == 0u ? now : now - 1u};
+            m.move = static_cast<uint8_t>(g_rng() % 4u), m.rot = static_cast<uint8_t>(g_rng() % 4u);
+            m.null = static_cast<uint8_t>(g_rng() % 4u), m.requests = static_cast<uint8_t>(g_rng() % 7u);
+            m.rotF12 = static_cast<float>(g_rng() % 200u) / 64.0f, m.nullF12 = static_cast<float>(g_rng() % 200u) / 32.0f;
+            for (int i = 0; i < m.requests; ++i)
+            {
+                m.request[i].fn = kDispRequests[g_rng() % 3u];
+                for (int a = 0; a < 7; ++a)
+                    m.request[i].args[a] = static_cast<uint32_t>(g_rng());
+            }
+            m.stepped = g_rng() % 4u != 0u;
+            m.motion = g_rng() % 3u ? motion : motion + 1u;
+            m.step = static_cast<float>(g_rng() % 100u) / 50.0f, m.rate = static_cast<float>(g_rng() % 100u) / 40.0f;
+            st.moves[key] = m;
+        }
+        if (g_rng() % 2u)
+        {
+            hold::EnemyFlags f{g_rng() % 6u == 0u ? now : now - 1u};
+            for (int i = 0; i < 2; ++i)
+                f.before[i] = static_cast<uint32_t>(g_rng()), f.added[i] = static_cast<uint32_t>(g_rng()) & hold::kEnemyFrameMask[i];
+            st.flags[key] = f;
+        }
+        st.handlerDepth = static_cast<int>(g_rng() % 9u);
+        for (int i = 0; i < 8; ++i)
+            st.handlerStack[i] = static_cast<uint32_t>(g_rng()), st.dispatchStack[i] = static_cast<uint32_t>(g_rng());
+        for (uint32_t k = 0; k < 3u; ++k) // other objects' records, some stale
+        {
+            const uint32_t at = now - static_cast<uint32_t>(g_rng() % 5u);
+            st.step[0x200000u + k] = hold::EnemyStep{1u, at, 2u, 3u};
+            st.moves[0x200000u + k] = hold::HandlerMoves{at};
+            st.flags[0x200000u + k] = hold::EnemyFlags{at};
+            st.fallThrough[0x200000u + k] = hold::StepFallThrough{at, 1u};
+        }
+        st.geneFlagsObj = static_cast<uint32_t>(g_rng() % 4u == 0u ? key : g_rng());
+        st.geneFlagsAt = now - 1u;
+        st.slowRateAt = now - 1u;
+        const uint32_t sp = 0xF0000u + 0x100u * static_cast<uint32_t>(g_rng() % 16u);
+        setGpr(call.ctx, 29, sp | (g_rng() % 4u == 0u ? 0x80000000u : 0u));
+        setGpr(call.ctx, 4, key);
+        if (g_rng() % 4u == 0u) // the caller's a0 with upper bits (the callees get s0 as it came)
+            setGpr64(call.ctx, 4, (static_cast<uint64_t>(g_rng()) << 32) | key);
+        setU32(o + kDispPad, static_cast<uint32_t>(g_rng()));
+        setU32(kGuestMarker, 0u);
+    }
+
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
         ps2xSetPatchFlag("fps60", false); // 30 FPS unless a setup picks 60 (setupOmModes)
@@ -8434,6 +8692,7 @@ namespace
         setupOmModes(fn, call, wild, seg);
         setupGuest(fn, call, wild, seg);
         setupEmCore(fn, call, wild, seg);
+        setupEmDispatch(fn, call, wild, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -8584,25 +8843,31 @@ namespace
     // (cOl18's recoil in a break's place) caught.
     void checkGuestNative(const NativeFunction &fn, Recompiled recompiled, int calls)
     {
-        int ran = 0, declined = 0, parked = 0, stopped = 0, lockstepped = 0, inCallee = 0;
+        int ran = 0, declined = 0, parked = 0, stopped = 0, lockstepped = 0, inCallee = 0, held = 0;
+        namespace hold = kamite::game::rate::hold;
         for (int i = 0; i < calls; ++i)
         {
             Call call;
             const bool wild = (i % 4) == 3;
+            hold::state() = hold::State{};
             setupCall(fn, call, wild);
             call.dueAt = 0;
             std::vector<uint8_t> input;
             saveRam(input, g_ramA);
-            const uint32_t marker0 = 0u;
-            (void)marker0;
+            // batch B: the step hold's records (seeded by the setup), back before every run and compared after it
+            const hold::State holdSeed = hold::state();
             g_guestLog.clear();
             const Outcome original = runFrom(call, [&](R5900Context *ctx) { recompiled(g_ramA, ctx, g_rt); });
             const std::vector<GuestCallLog> originalLog = g_guestLog;
+            const hold::State holdAfter = hold::state();
+            held += std::any_of(originalLog.begin(), originalLog.end(),
+                                [](const GuestCallLog &l) { return l.target == hold::kNoOp; }) ? 1 : 0;
             std::vector<uint8_t> after;
             saveRam(after, g_ramA);
             for (int way = 0; way < 3; ++way)
             {
                 restoreRam(g_ramB, input);
+                hold::state() = holdSeed;
                 g_guestLog.clear();
                 Call run = call;
                 g_stubYieldAt = 0;
@@ -8668,6 +8933,14 @@ namespace
                         fail("guest native: a native still parked after its caller's ra");
                     (way == 1 ? parked : stopped) += 1;
                 }
+                if (!(hold::state() == holdAfter))
+                {
+                    char text[200];
+                    std::snprintf(text, sizeof(text), "%s call %d (%s): the step hold's records differ from the original's",
+                                  fn.name, i, way == 0 ? "straight" : way == 1 ? "parked at a checkpoint" : "a callee stopped");
+                    fail(text);
+                    break;
+                }
                 if (!sameOutcomeFor(fn, call, original, native) || !(g_guestLog == originalLog))
                 {
                     char text[200];
@@ -8698,11 +8971,12 @@ namespace
             if (i % 2 == 0)
             {
                 restoreRam(g_ramB, input);
+                hold::state() = holdSeed;
                 g_guestLog.clear();
                 const kamite::native::shadow::Stats *st = kamite::native::shadow::stats(fn.address);
                 const uint64_t mismatchesBefore = st ? st->mismatches : 0u, matchedBefore = st ? st->matched : 0u;
                 const Outcome shadowed = runFrom(call, [&](R5900Context *ctx) { kamite::native::shadow::entry(g_ramB, ctx, g_rt); });
-                if (!sameOutcome(original, shadowed) || !(g_guestLog == originalLog))
+                if (!sameOutcome(original, shadowed) || !(g_guestLog == originalLog) || !(hold::state() == holdAfter))
                     fail("guest native: the lockstep harness changed the original's outcome");
                 if (st && st->mismatches != mismatchesBefore)
                 {
@@ -8715,9 +8989,10 @@ namespace
             }
         }
         resetRam(); // the last call's dead stacks differ between A and B (not compared above): the next check starts clean
+        hold::state() = hold::State{};
         std::printf("%-26s guest calls: %d ran straight, %d parked, %d with a callee stopped, %d declined, %d lockstep matched "
-                    "(%d parks inside a recompiled callee: not resumable here)\n",
-                    fn.name, ran, parked, stopped, declined, lockstepped, inCallee);
+                    "(%d parks inside a recompiled callee: not resumable here; %d held by the step hold)\n",
+                    fn.name, ran, parked, stopped, declined, lockstepped, inCallee, held);
     }
 
     // kRateFix natives at 60 (the doors' swing): the native's two updates of a 30 FPS frame (first half, second half)
@@ -11360,6 +11635,7 @@ int main(int argc, char **argv)
     ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &omCountdownLoad); // the breaks' phase 2 (batch 2)
     addGuestStubs();
     addEmStubs(); // batch A: cEmManage_Main's callees and fps60 hooks
+    addDispatchStubs(); // batch B: the dispatchers' callees, the hold's repeats and the module's own hooks
     registerClothHooks(); // K2: the recompiled step's fps60 hooks (the flag is set per call by setBenchPace)
     const NativeFunction &apply = g_natives[1];
     // Every native with its recompiled function.
@@ -11448,7 +11724,8 @@ int main(int argc, char **argv)
         {0x18C580u, &func_0018C580_0x18c580}, {0x18D370u, &func_0018D370_0x18d370}, {0x18E128u, &func_0018E128_0x18e128},
         {0x1994A0u, &func_001994A0_0x1994a0}, {0x19CA58u, &func_0019CA58_0x19ca58}, {0x19F588u, &func_0019F588_0x19f588},
         {0x1BC538u, &cGameObjTurnB_stepTurn_0x1bc538}, {0x1BC610u, &cGameObjTurn_stepTurn_0x1bc610},
-        {0x2DA1F8u, &Turn_dest_dir_0x2da1f8}, {0x290250u, &cEmManage_Main_0x290250}};
+        {0x2DA1F8u, &Turn_dest_dir_0x2da1f8}, {0x290250u, &cEmManage_Main_0x290250},
+        {0x24C0F0u, &func_0024C0F0_0x24c0f0}, {0x25E600u, &func_0025E600_0x25e600}};
     g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
     g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
     g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});

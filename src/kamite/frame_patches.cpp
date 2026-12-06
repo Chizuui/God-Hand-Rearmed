@@ -34,6 +34,7 @@
 // game frame.
 #include "kamite/frame_patches.h"
 #include "kamite/game/frame_rate.h"
+#include "kamite/game/step_hold.h"
 #include "kamite/cloth_pace.h"
 
 #include <cmath>
@@ -531,43 +532,41 @@ namespace kamite
         {
             SET_GPR_U32(ctx, Dst, thinkSkipped(rdram) ? GPR_U32(ctx, Slot) + 1u : frame30(rdram));
         }
-        // An enemy's state change (mode / phase / step, +0x2F4 word) takes effect the next game frame: at 30 that is the
-        // next 30 FPS frame, at 60 the next vblank, so every change made in the first half of a 30 FPS frame ran the new
-        // step a vblank early and the enemy's sequences drifted ahead (66sec case, Oct 31: +1 vblank per change, up to 6
-        // ahead between hits). On both ways into the mode-0 phase handler's jalr (func_0020F3C0 0x20FAE8 / 0x20FAEC;
-        // s1 = the enemy; a hook on the jalr itself recompiles to a jump to itself): in the second half of a 30 FPS
-        // frame, after a change seen since the first half, the handler is held for that vblank (a2 = NoOp_100318) as
-        // the 30 FPS game would.
-        struct EnemyStep
+        // The step hold (an object's state change made on a 30 FPS frame's first update takes effect on the next 30 FPS
+        // frame, Oct 31 - Nov 29): the frame-rate module, kamite/game/step_hold.{h,cpp} since Dec 6 (Native 60 FPS
+        // batch B), with its rules' comments. These are its hooks: the dispatch on Gene's (a2, jalr a3), mode 0's (s1)
+        // and the hit reactions' (s0; their natives call the module themselves) dispatchers, the recorders, handlerEnd.
+        template <int ObjReg, int FnReg = 6, bool Gene = false>
+        void enemyStepHold(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
-            uint32_t state = 0, counter = 0, motion = 0;
-            uint32_t after = 0; // the +0x2F4 word as the handler left it (handlerEnd; the entry's until then)
-        };
-        std::unordered_map<uint32_t, EnemyStep> g_enemyStep;
-        // A step store that runs straight on into the new step's code (Nov 29; tools/fps60/fallthrough_census.py, the
-        // generated block in kamite.toml): setup step 2k stores 2k + 1 and runs on, so at 30 that frame is already the
-        // new step's first. Held, the new step lost half a 30 FPS frame of its own work at every such change (a float
-        // timer by the rate, a move by the rate: LEVELDIE_DEMON_ORB's blink, phase 18 step 3, lasted 6 vblanks for 4;
-        // Elvis's DIE dash lost 0.96 m). An observer before each such store records the step it writes; a change the
-        // tick's handler ended on with that store is not held: the second half runs the new step's second half.
-        struct StepFallThrough
-        {
-            uint32_t counter = 0;
-            uint8_t step = 0;
-        };
-        std::unordered_map<uint32_t, StepFallThrough> g_stepFallThrough;
+            game::rate::hold::dispatchHook(rdram, ctx, runtime, ObjReg, FnReg, Gene);
+        }
         template <int Base, int Val>
         void stepFallThrough(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // before sb Val,0x2F6(Base)
         {
-            g_stepFallThrough[GPR_U32(ctx, Base)] = StepFallThrough{gameFrames(rdram), static_cast<uint8_t>(GPR_U32(ctx, Val))};
+            game::rate::hold::fallThroughStored(rdram, GPR_U32(ctx, Base), static_cast<uint8_t>(GPR_U32(ctx, Val)));
         }
-        // The tick's handler ended on a fall-through store: same mode and phase, the step it stored, nothing after.
-        bool fellThrough(uint32_t obj, uint32_t counter, uint32_t before, uint32_t state)
+        void moveMotionCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            const auto it = g_stepFallThrough.find(obj);
-            return it != g_stepFallThrough.end() && it->second.counter + 1u == counter &&
-                   (before & 0xFFFFu) == (state & 0xFFFFu) && ((state >> 16) & 0xFFu) == it->second.step;
+            game::rate::hold::motionCalled(rdram, 0, GPR_U32(ctx, 4), ctx->f[12]);
         }
+        void nullRotationCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            game::rate::hold::motionCalled(rdram, 1, GPR_U32(ctx, 4), ctx->f[12]);
+        }
+        void nullSpeedCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            game::rate::hold::motionCalled(rdram, 2, GPR_U32(ctx, 4), ctx->f[12]);
+        }
+        template <uint32_t Fn>
+        void actionRequested(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            uint32_t args[7];
+            for (int i = 0; i < 7; ++i)
+                args[i] = GPR_U32(ctx, 4 + i);
+            game::rate::hold::requestMade(rdram, Fn, args);
+        }
+        void handlerEnd(uint8_t *rdram, R5900Context *, PS2Runtime *) { game::rate::hold::handlerEnd(rdram); }
         // A guest function run to its end on a copy of the registers (game_options.cpp callGuest).
         void callGuest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t address, uint32_t a0, float f12)
         {
@@ -585,325 +584,6 @@ namespace kamite
             runtime->eeScheduler().endHostCall();
             *ctx = saved;
         }
-        // The held vblank is the second half of the 30 FPS frame in which the old step ran its last frame: the current
-        // motion (the old one, or the one the change set) goes on (moveMotion 0x157C18, cObjBase_addNullSpeed_Rotation
-        // 0x14F9F0 and cObjBase_addNullSpeed 0x14F928 at 1.0, as the walking and idle steps do every frame). Without it each change lost half a 30 FPS frame of root motion (66sec case: the grab
-        // lunge ended 0.1 m short, the grab put Gene 0.19 m off, and the other goon chose otherwise from there).
-        // The same hold on the hit reactions' dispatchers (Nov 1; the juggle case: the launch ran a vblank ahead of
-        // the 30 FPS run): mode 1 func_0024C0F0 (jalr a2 at 0x24C370: 0x24C368 / 0x24C36C) and mode 2 func_0025E600
-        // (jalr a2 at 0x25E770: 0x25E768 / 0x25E76C), the enemy in s0. g_enemyStep is shared, so a mode change (the
-        // hit itself, mode 0 -> 1) counts as a change wherever the next frame's dispatcher runs.
-        // Gene's state dispatcher func_0010B6B0 (jalr a3 at 0x10B748: 0x10B740 / 0x10B744, Gene in a2), Nov 1: each move
-        // of a mashed string starts with a one-frame step 0, 2 vblanks at 30 and 1 at 60, so his strings ran ~10%
-        // faster at 60 (statue case 2026-11-01_15-41-58: 42 vblanks ahead after 26 moves) and every change came a
-        // vblank early. Same hold; and his handlers read the pad's pressed edge (GameWork +0x08: the action chooser
-        // func_00123938 from 62 states, the mash states), which exists on one vblank only, so a press on a held vblank
-        // is carried into the next one instead of being lost.
-        uint32_t g_genePressCarry = 0, g_genePressAt = 0;
-        // Gene's slow-motion states call cEmManage_SetSpeedRate every frame (the roulette moves 0.1 / 0.05, the dodge's
-        // slow-mo; the manager's +0x548 and the effect / object rates fall back to normal every frame). The held vblank
-        // skips his handler, so the world ran one vblank at full speed after each such state change (Nov 1, case
-        // shockwave30: the enemies' rate 0.05, 0.5, 0.05 as Shockwave began). The hold repeats the last call.
-        uint32_t g_slowRateAt = 0, g_slowRateManager = 0;
-        float g_slowRateValue = 1.0f;
-        // What the tick's handler moved (Nov 2, 66sec: Gene 0.05 m off the 30 FPS run from his first attack on). The
-        // held vblank repeats the motion calls the handler made on the tick, with their f12, and only those: handlers
-        // differ (moveMotion alone at 0x10DAC0, addNullSpeed at 1.5 at 0x10DBCC). At 30 the one-frame step 0 of
-        // DB2FA0 steps its motion but applies no root motion; the hold's unconditional addNullSpeed moved Gene back
-        // 0.048 m. Recorded by hooks on the three functions' entries while a dispatcher's handler runs on a tick
-        // (handlerBegin in enemyStepHold, handlerEnd after the jalr returns); a held vblank with no record (the first
-        // after a load) keeps the old moveMotion + both at 1.0. For k: the same calls on each of the k-1 held frames.
-        // The same for the button-action requests a handler makes every frame (Nov 2, K: the pickup prompt flickers
-        // as Gene walks up to an object, 60 only): func_1F7858 / func_1F7900 put an entry in the list at 0x568288
-        // (button, message, the callback run on the press: the "B :Carry" prompt from the action chooser 0x124308 ->
-        // func_2DBD40 / func_2DBFB0), and func_1F75D0 releases every entry each frame. On a held vblank the handler
-        // didn't run, so the prompt (and a press on that vblank) was gone for a vblank after every state change. The
-        // hold makes the tick's requests again, with the same a0..t2. Enemy handlers' requests (0x237940.., the
-        // grab prompts) go the same way. And the body switches (Nov 3, T1's lunge cases): cCollisionSolidManage_SetActive
-        // (0x1351D8) from a handler turns its owner's body spheres off for the frame (lunges, grabs: 0x239D84 ..), after
-        // the update turned them on (Gene 0x1092D8, enemies 0x20952C); the body push now runs on the second half
-        // (bodyPush below), which a held handler left with the body on.
-        struct ActionRequest
-        {
-            uint32_t fn = 0;
-            uint32_t args[7] = {}; // a0..a3, t0..t2
-        };
-        struct HandlerMoves
-        {
-            uint32_t counter = 0;
-            uint8_t move = 0, rot = 0, null = 0, requests = 0;
-            float rotF12 = 1.0f, nullF12 = 1.0f;
-            ActionRequest request[6];
-            bool stepped = false;   // handlerEnd saw the tick's handler return: motion / step / rate below
-            uint32_t motion = 0;    // +0x428 as the handler left it
-            float step = 1.0f;      // +0x444 (SetMotionStep)
-            float rate = 1.0f;      // +0x5A8
-        };
-        std::unordered_map<uint32_t, HandlerMoves> g_handlerMoves;
-        uint32_t g_handlerStack[8] = {};
-        uint32_t g_dispatchStack[8] = {}; // the object of every dispatch, ticks and second halves alike
-        int g_handlerDepth = 0;
-        bool g_holdCalling = false;
-        HandlerMoves *tickMoves(uint8_t *rdram, uint32_t obj)
-        {
-            if (g_holdCalling || g_handlerDepth <= 0 || obj == 0u || g_handlerStack[g_handlerDepth - 1] != obj)
-                return nullptr;
-            auto it = g_handlerMoves.find(obj);
-            return it != g_handlerMoves.end() && it->second.counter == gameFrames(rdram) ? &it->second : nullptr;
-        }
-        void moveMotionCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
-        {
-            if (HandlerMoves *m = tickMoves(rdram, GPR_U32(ctx, 4)))
-                m->move = static_cast<uint8_t>(std::min(m->move + 1, 3));
-        }
-        void nullRotationCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
-        {
-            if (HandlerMoves *m = tickMoves(rdram, GPR_U32(ctx, 4)))
-                m->rot = static_cast<uint8_t>(std::min(m->rot + 1, 3)), m->rotF12 = ctx->f[12];
-        }
-        void nullSpeedCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
-        {
-            if (HandlerMoves *m = tickMoves(rdram, GPR_U32(ctx, 4)))
-                m->null = static_cast<uint8_t>(std::min(m->null + 1, 3)), m->nullF12 = ctx->f[12];
-        }
-        template <uint32_t Fn>
-        void actionRequested(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
-        {
-            if (g_holdCalling || g_handlerDepth <= 0 || g_handlerStack[g_handlerDepth - 1] == 0u)
-                return;
-            auto it = g_handlerMoves.find(g_handlerStack[g_handlerDepth - 1]);
-            if (it == g_handlerMoves.end() || it->second.counter != gameFrames(rdram) || it->second.requests >= 6u)
-                return;
-            ActionRequest &r = it->second.request[it->second.requests++];
-            r.fn = Fn;
-            for (int i = 0; i < 7; ++i)
-                r.args[i] = GPR_U32(ctx, 4 + i);
-        }
-        void callRequest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, const ActionRequest &r)
-        {
-            if (!runtime || !runtime->hasFunction(r.fn))
-                return;
-            PS2Runtime::RecompiledFunction fn = runtime->lookupFunction(r.fn);
-            if (!fn)
-                return;
-            const R5900Context saved = *ctx;
-            for (int i = 0; i < 7; ++i)
-                SET_GPR_U32(ctx, 4 + i, r.args[i]);
-            ctx->pc = r.fn; // a hooked function finds its hook by the pc (game_options.cpp callGuest)
-            runtime->eeScheduler().beginHostCall();
-            fn(rdram, ctx, runtime);
-            runtime->eeScheduler().endHostCall();
-            *ctx = saved;
-        }
-        // Gene's per-frame flags +0x15F4 (cleared every frame before his handler; the action chooser sets 0x400 and 0x100
-        // at 0x124108 / 0x1242BC, "an action is available"): the action button display (the "B :Carry" prompt) needs
-        // them, so on a held vblank the prompt vanished (Nov 2, K's video: off / on / off at each state change next to a
-        // pickup since d834476; case 2026-11-02_11-38-52 frames 145 and 147: 0x520 -> 0x20). The hold sets the bits the
-        // tick's handler added.
-        uint32_t g_geneFlagsObj = 0, g_geneFlagsAt = 0, g_geneFlagsBefore = 0, g_geneFlagsAdded = 0;
-        constexpr uint32_t kGeneFrameFlags = 0x15F4u;
-        // The enemies' per-frame flags (Nov 3, T1's "Female enemy grab (bitchslap attack)"): their update clears these
-        // bits of +0x16D0 / +0x16D4 every frame before the handler (func_00208BE0 0x209038..0x209068, masks 0x77288B82
-        // / 0xFFB1DBBB), and handlers set the ones they want for that frame. The slap grab (phase 88 func_00237F98)
-        // lowers her by (scale - 1) x 1.6 in step 0 and sets +0x16D0 bit 0x10000 every frame ("no floor snap", read at
-        // 0x209CA0 before func_001329C0): a held vblank after step 0 left the bit clear, the floor check put her back
-        // up 0.24 m and her hand closed above Gene's head for the whole grab. The hold sets the bits the tick's
-        // handler added, within the per-frame masks only.
-        struct EnemyFlags
-        {
-            uint32_t counter = 0, before[2] = {}, added[2] = {};
-        };
-        std::unordered_map<uint32_t, EnemyFlags> g_enemyFlags;
-        constexpr uint32_t kEnemyFrameFlags[2] = {0x16D0u, 0x16D4u};
-        constexpr uint32_t kEnemyFrameMask[2] = {~0x77288B82u, ~0xFFB1DBBBu}; // the bits the update clears every frame
-        // After a dispatcher's jalr returns (0x10B750, 0x20FAF8, 0x24C37C, 0x25E778).
-        void handlerEnd(uint8_t *rdram, R5900Context *, PS2Runtime *)
-        {
-            if (g_handlerDepth <= 0)
-                return;
-            const uint32_t obj = g_handlerStack[--g_handlerDepth];
-            if (const uint32_t any = g_dispatchStack[g_handlerDepth]; any != 0u)
-            {
-                auto st = g_enemyStep.find(any);
-                if (st != g_enemyStep.end() && st->second.counter == gameFrames(rdram))
-                    std::memcpy(&st->second.after, &ram8(rdram, any + 0x2F4u), sizeof(st->second.after));
-            }
-            if (obj != 0u)
-            {
-                auto mv = g_handlerMoves.find(obj);
-                if (mv != g_handlerMoves.end() && mv->second.counter == gameFrames(rdram))
-                {
-                    HandlerMoves &m = mv->second;
-                    m.stepped = true;
-                    std::memcpy(&m.motion, &ram8(rdram, obj + 0x428u), sizeof(m.motion));
-                    std::memcpy(&m.step, &ram8(rdram, obj + 0x444u), sizeof(m.step));
-                    std::memcpy(&m.rate, &ram8(rdram, obj + 0x5A8u), sizeof(m.rate));
-                }
-            }
-            if (obj != 0u && obj != g_geneFlagsObj)
-            {
-                auto it = g_enemyFlags.find(obj);
-                if (it != g_enemyFlags.end() && it->second.counter == gameFrames(rdram))
-                    for (int i = 0; i < 2; ++i)
-                    {
-                        uint32_t flags = 0;
-                        std::memcpy(&flags, &ram8(rdram, obj + kEnemyFrameFlags[i]), sizeof(flags));
-                        it->second.added[i] |= flags & ~it->second.before[i] & kEnemyFrameMask[i];
-                    }
-            }
-            if (obj != 0u && obj == g_geneFlagsObj && g_geneFlagsAt == gameFrames(rdram))
-            {
-                uint32_t flags = 0;
-                std::memcpy(&flags, &ram8(rdram, obj + kGeneFrameFlags), sizeof(flags));
-                g_geneFlagsAdded = flags & ~g_geneFlagsBefore;
-            }
-        }
-        template <int ObjReg, int FnReg = 6, bool CarryPress = false>
-        void enemyStepHold(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-        {
-            const uint32_t obj = GPR_U32(ctx, ObjReg);
-            const uint32_t pressedAt = game::GameWork::address(game::GameWork::kPadBtn);
-            if (CarryPress && g_genePressCarry != 0u && g_genePressAt + 1u == gameFrames(rdram))
-            {
-                uint32_t pressed = 0;
-                std::memcpy(&pressed, &ram8(rdram, pressedAt), sizeof(pressed));
-                pressed |= g_genePressCarry;
-                std::memcpy(&ram8(rdram, pressedAt), &pressed, sizeof(pressed));
-            }
-            if (CarryPress)
-                g_genePressCarry = 0u;
-            uint32_t state = 0, motion = 0;
-            std::memcpy(&state, &ram8(rdram, obj + 0x2F4u), sizeof(state));
-            std::memcpy(&motion, &ram8(rdram, obj + 0x428u), sizeof(motion));
-            const uint32_t counter = gameFrames(rdram);
-            EnemyStep &last = g_enemyStep[obj];
-            bool changed = last.counter + 1u == counter && last.state != state;
-            // Only a change the enemy's own handler made is held: at 30 it takes effect the next frame. A change made
-            // outside it since (a hit: the damage pass and the update set mode 1 / 2 or a guard's mode 0 reaction
-            // before the dispatch) takes effect in the same frame at 30, so it runs now: the reaction's step 0 reads
-            // the blow in the hit's own frame (Nov 1, K's demon counters: held, they launched sideways; Nov 3, T1's
-            // "Azel sweep broken": Azel's phase 112 step 0 turns toward the attacker, held it found no blow). Until
-            // Nov 29 that test was "step 0 with a take, +0x698", but +0x698 is the enemy's take unit for its whole life
-            // (func_1FE218 at its set-up, released only by func_00208858 on removal; ELVIS_1MINUTE_30FPS: 0x578140 in
-            // every snapshot), so no change into a step 0 was ever held: every new phase of every enemy began a vblank
-            // early after a first half (Elvis 0.1 s ahead of the 30 FPS run after 9 s).
-            if (!CarryPress && changed && state != last.after)
-                changed = false;
-            if (changed && state == last.after && fellThrough(obj, counter, last.state, state))
-                changed = false; // the new step already began on the tick (fall-through): its second half runs now
-            last = EnemyStep{state, counter, motion, state};
-            // The handler about to run (handlerEnd pops it); on a tick its motion calls are recorded for the hold.
-            if (g_handlerDepth >= 8)
-                g_handlerDepth = 0;
-            g_dispatchStack[g_handlerDepth] = obj;
-            g_handlerStack[g_handlerDepth++] = thinkSkipped(rdram) ? 0u : obj;
-            if (CarryPress && !thinkSkipped(rdram))
-            {
-                g_geneFlagsObj = obj;
-                g_geneFlagsAt = counter;
-                std::memcpy(&g_geneFlagsBefore, &ram8(rdram, obj + kGeneFrameFlags), sizeof(g_geneFlagsBefore));
-                g_geneFlagsAdded = 0u;
-            }
-            if (!CarryPress && !thinkSkipped(rdram))
-            {
-                EnemyFlags &f = g_enemyFlags[obj];
-                if (f.counter != counter) // a second dispatch in the same update adds to the first's record
-                {
-                    f = EnemyFlags{counter};
-                    for (int i = 0; i < 2; ++i)
-                        std::memcpy(&f.before[i], &ram8(rdram, obj + kEnemyFrameFlags[i]), sizeof(f.before[i]));
-                }
-            }
-            if (!thinkSkipped(rdram))
-            {
-                HandlerMoves &moves = g_handlerMoves[obj];
-                if (moves.counter != counter) // a second dispatch in the same update adds to the first's record
-                    moves = HandlerMoves{counter};
-            }
-            if (changed && thinkSkipped(rdram))
-            {
-                // Also when the change set a new motion (Nov 1): at 30 the frame that sets a motion steps it a whole
-                // frame (set before moveMotion), so the held half steps it too; skipping it started every such motion
-                // half a frame behind (Gene and enemies, all cases; the case csv's mframe is +0x41C, copied by
-                // Motion_seq_ctr before the step, so it shows each vblank's step one row later). Only the calls the
-                // tick's handler made (HandlerMoves, Nov 2).
-                auto rec = g_handlerMoves.find(obj);
-                g_holdCalling = true;
-                if (rec != g_handlerMoves.end() && rec->second.counter + 1u == counter)
-                {
-                    const HandlerMoves m = rec->second;
-                    // Gene's motion step and rate as the tick's handler left them (Nov 4, case 2026-11-03_14-53-38,
-                    // the phase 59 mash): his update resets +0x5A8 and the step to 1.0 every frame before the
-                    // dispatcher (func_00123460 0x1236AC, heat level 0) and each handler sets its own again. The held
-                    // vblank skips the handler, so the repeated moveMotion ran at 1.0 and the second-half snap cut
-                    // the frame (0.35 + 0.5 -> 0): his mash loop restarted and stayed a 30 FPS frame behind the held
-                    // enemy's for the whole mash. Every rated state change did the same in a smaller way (the run's
-                    // start at 1.3 / 1.6, the evade 1.3, the slow-mo 0.029). Same motion only. Enemies too (Nov 4,
-                    // same case after 5e99f09): cEmManage's update hands every enemy its step again before the hold,
-                    // so the held enemy's first frame in the mash loop ran at 1.0 instead of Gene's 0.7 and snapped.
-                    if (m.stepped && m.motion == motion)
-                    {
-                        setRamF32(rdram, obj + 0x444u, m.step);
-                        setRamF32(rdram, obj + 0x5A8u, m.rate);
-                    }
-                    for (int i = 0; i < m.move; ++i)
-                        callGuest(rdram, ctx, runtime, 0x157C18u, obj, 0.0f);
-                    for (int i = 0; i < m.rot; ++i)
-                        callGuest(rdram, ctx, runtime, 0x14F9F0u, obj, m.rotF12);
-                    for (int i = 0; i < m.null; ++i)
-                        callGuest(rdram, ctx, runtime, 0x14F928u, obj, m.nullF12);
-                    for (int i = 0; i < m.requests; ++i)
-                        callRequest(rdram, ctx, runtime, m.request[i]);
-                }
-                else
-                {
-                    callGuest(rdram, ctx, runtime, 0x157C18u, obj, 0.0f);
-                    callGuest(rdram, ctx, runtime, 0x14F9F0u, obj, 1.0f);
-                    callGuest(rdram, ctx, runtime, 0x14F928u, obj, 1.0f);
-                }
-                g_holdCalling = false;
-                if (!CarryPress)
-                {
-                    auto f = g_enemyFlags.find(obj);
-                    if (f != g_enemyFlags.end() && f->second.counter + 1u == counter)
-                        for (int i = 0; i < 2; ++i)
-                        {
-                            uint32_t flags = 0;
-                            std::memcpy(&flags, &ram8(rdram, obj + kEnemyFrameFlags[i]), sizeof(flags));
-                            flags |= f->second.added[i];
-                            std::memcpy(&ram8(rdram, obj + kEnemyFrameFlags[i]), &flags, sizeof(flags));
-                        }
-                }
-                if (CarryPress && obj == g_geneFlagsObj && g_geneFlagsAt + 1u == counter && g_geneFlagsAdded != 0u)
-                {
-                    uint32_t flags = 0;
-                    std::memcpy(&flags, &ram8(rdram, obj + kGeneFrameFlags), sizeof(flags));
-                    flags |= g_geneFlagsAdded;
-                    std::memcpy(&ram8(rdram, obj + kGeneFrameFlags), &flags, sizeof(flags));
-                }
-                SET_GPR_U32(ctx, FnReg, 0x100318u);
-                if (CarryPress && g_slowRateAt + 1u == counter && g_slowRateManager != 0u)
-                    callGuest(rdram, ctx, runtime, 0x292F38u, g_slowRateManager, g_slowRateValue);
-                if (CarryPress)
-                {
-                    std::memcpy(&g_genePressCarry, &ram8(rdram, pressedAt), sizeof(g_genePressCarry));
-                    g_genePressAt = counter;
-                }
-            }
-            if ((counter & 0x3FFu) == 0u)
-                for (auto it = g_enemyStep.begin(); it != g_enemyStep.end();)
-                    it = counter - it->second.counter > 2u ? g_enemyStep.erase(it) : std::next(it);
-            if ((counter & 0x3FFu) == 0u)
-                for (auto it = g_handlerMoves.begin(); it != g_handlerMoves.end();)
-                    it = counter - it->second.counter > 2u ? g_handlerMoves.erase(it) : std::next(it);
-            if ((counter & 0x3FFu) == 0u)
-                for (auto it = g_stepFallThrough.begin(); it != g_stepFallThrough.end();)
-                    it = counter - it->second.counter > 2u ? g_stepFallThrough.erase(it) : std::next(it);
-            if ((counter & 0x3FFu) == 0u)
-                for (auto it = g_enemyFlags.begin(); it != g_enemyFlags.end();)
-                    it = counter - it->second.counter > 2u ? g_enemyFlags.erase(it) : std::next(it);
-        }
-
         // moveMotion (0x157C18), the game's own 60 Hz code, at 60 (family 5b, Nov 1; case shockwave30: Shockwave's slow
         // window ended 2 frames early, the enemies' long motions 2-3 frames short in every Shockwave case).
         // 1. Speed keys: func_2C7FD0 sets +0x440 = 1.0 or the speed of the motion's key span holding frame +0x430 (u16
@@ -1770,7 +1450,7 @@ namespace kamite
         {
             pcsampler::noteMainContext(ctx);
             ++g_gameFrame;
-            g_handlerDepth = 0; // no dispatcher's handler spans a frame (a load or a rate switch left one open)
+            game::rate::hold::frameStart(); // no dispatcher's handler spans a frame (a load or a rate switch left one open)
             forgetStickAfterLoad();
             forgetRandAfterLoad(rdram);
             forgetClothAfterLoad(rdram);
@@ -2322,9 +2002,7 @@ namespace kamite
             const uint32_t caller = GPR_U32(ctx, 31);
             if (caller >= 0x108000u && caller < 0x128000u) // Gene's states (pl00)
             {
-                g_slowRateAt = gameFrames(rdram);
-                g_slowRateManager = GPR_U32(ctx, 4);
-                g_slowRateValue = ctx->f[12];
+                game::rate::hold::slowRateCalled(rdram, GPR_U32(ctx, 4), ctx->f[12]);
             }
             const float value = ctx->f[12] * 0.5f;
             std::memcpy(&ram8(rdram, GPR_U32(ctx, 4) + 0x548u), &value, sizeof(value));

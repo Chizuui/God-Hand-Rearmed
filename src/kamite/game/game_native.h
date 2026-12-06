@@ -87,4 +87,21 @@ namespace kamite::game
             ee::setS32(ctx, reg++, v);
         env.callGuest(ctx, target, indirect, static_cast<int>(values.size()), floats);
     }
+
+    // A call the original makes from a hook inside its body, not by a jal (the step hold's repeats, step_hold.h
+    // runHeld): the arguments set on the context as the hook sets them (a0.., and f12 when `floats` is 1), nothing
+    // charged, the whole context put back after, as the hook does.
+    template <class Env>
+    void hostCall(Env &env, R5900Context *ctx, uint32_t target, std::initializer_list<uint32_t> values, int floats = 0,
+                  float f12 = 0.0f)
+    {
+        const R5900Context saved = *ctx;
+        int reg = ee::a0;
+        for (const uint32_t v : values)
+            ee::setS32(ctx, reg++, v);
+        if (floats > 0)
+            ctx->f[12] = f12;
+        env.hostCall(ctx, target, static_cast<int>(values.size()), floats);
+        *ctx = saved;
+    }
 }

@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 6, 2026
+
+- Performance: the enemy manager's update (enemy timers, the speed rate) runs as native code that handles the frame rate itself.
+
 ## December 5, 2026
 
 - Fixed doors swinging open and shut twice as fast at 60 FPS.

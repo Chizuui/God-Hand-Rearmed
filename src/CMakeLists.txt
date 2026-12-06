@@ -42,9 +42,11 @@ set(KAMITE_HOST_SOURCES
     kamite/movie_watchdog.cpp
     kamite/frame_patches.cpp
     kamite/game/frame_rate.cpp
+    kamite/game/step_hold.cpp
     kamite/game/objects/om_modes.cpp
     kamite/game/objects/cOmDoor.cpp
     kamite/game/enemies/cEmManage.cpp
+    kamite/game/enemies/cEm00_dispatch.cpp
     kamite/game/guest_call.cpp
     kamite/frame_wait.cpp
     kamite/game_options.cpp
@@ -361,6 +363,7 @@ if(NOT MSVC)
                                 kamite/native/libvu0.cpp kamite/native/packet.cpp kamite/native/motion.cpp
                                 kamite/native/collision.cpp kamite/native/cloth.cpp kamite/game/objects/om_modes.cpp
                                 kamite/game/objects/cOmDoor.cpp kamite/game/enemies/cEmManage.cpp
+                                kamite/game/enemies/cEm00_dispatch.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 else()
     # The cloth step's native (rung 4 K2) carries the step's body as generated C++ (cloth_step_gen.inc, the step itself

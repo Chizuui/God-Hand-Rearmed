@@ -1,0 +1,342 @@
+// The step hold (step_hold.h). Moved from frame_patches.cpp (Dec 6, Native 60 FPS batch B): the same records, the same
+// tests in the same order, split into decide / commit; the comments that explain each rule moved with it.
+
+#include "kamite/game/step_hold.h"
+
+#include "kamite/game/frame_rate.h"
+#include "kamite/game_layout.h"
+#include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
+
+#include <cstring>
+#include <iterator>
+
+namespace kamite::game::rate::hold
+{
+    namespace
+    {
+        State g_state;
+        int g_hookCalls = 0;
+
+        uint32_t word(const uint8_t *rdram, uint32_t address)
+        {
+            uint32_t v;
+            std::memcpy(&v, rdram + (address & PS2_RAM_MASK), sizeof(v));
+            return v;
+        }
+        void setWord(uint8_t *rdram, uint32_t address, uint32_t v) { std::memcpy(rdram + (address & PS2_RAM_MASK), &v, sizeof(v)); }
+        uint32_t counterOf(const uint8_t *rdram) { return word(rdram, GameWork::address(GameWork::kFrameCount)); }
+        // The update after the 30 FPS frame's first (the hold only runs at k > 1, where this is frame_patches' oddHalf).
+        bool heldUpdate(uint32_t counter) { return subStepAt(counter) != 0u; }
+
+        // The tick's handler ended on a fall-through store: same mode and phase, the step it stored, nothing after.
+        bool fellThrough(uint32_t obj, uint32_t counter, uint32_t before, uint32_t state)
+        {
+            const auto it = g_state.fallThrough.find(obj);
+            return it != g_state.fallThrough.end() && it->second.counter + 1u == counter &&
+                   (before & 0xFFFFu) == (state & 0xFFFFu) && ((state >> 16) & 0xFFu) == it->second.step;
+        }
+
+        // The record of the handler running now, on a tick (else nullptr: a held update's repeats, or no handler).
+        HandlerMoves *tickMoves(const uint8_t *rdram, uint32_t obj)
+        {
+            State &s = g_state;
+            if (s.holdCalling || s.handlerDepth <= 0 || obj == 0u || s.handlerStack[s.handlerDepth - 1] != obj)
+                return nullptr;
+            auto it = s.moves.find(obj);
+            return it != s.moves.end() && it->second.counter == counterOf(rdram) ? &it->second : nullptr;
+        }
+
+        // A hook's host call: the guest function run to its end on the context as the hook found it (a0 / f12 or a0..t2
+        // set), the context put back after (game_options.cpp callGuest's way; a hooked function finds its hook by the pc).
+        struct HookCall
+        {
+            HookCall() { ++g_hookCalls; }
+            ~HookCall() { --g_hookCalls; }
+        };
+        template <class Set>
+        void hostCall(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t address, Set set)
+        {
+            if (!runtime || !runtime->hasFunction(address))
+                return;
+            PS2Runtime::RecompiledFunction fn = runtime->lookupFunction(address);
+            if (!fn)
+                return;
+            const R5900Context saved = *ctx;
+            set(ctx);
+            ctx->pc = address;
+            HookCall marker;
+            runtime->eeScheduler().beginHostCall();
+            fn(rdram, ctx, runtime);
+            runtime->eeScheduler().endHostCall();
+            *ctx = saved;
+        }
+
+        // The held update's work on the real RAM and context (the hooks).
+        struct HookAct
+        {
+            uint8_t *rdram;
+            R5900Context *ctx;
+            PS2Runtime *runtime;
+            uint32_t obj;
+            int fnReg;
+            void callsBegin() { heldCalls(true); }
+            void callsEnd() { heldCalls(false); }
+            uint32_t read32(uint32_t offset) { return word(rdram, obj + offset); }
+            void write32(uint32_t offset, uint32_t v) { setWord(rdram, obj + offset, v); }
+            void setF32(uint32_t offset, float v) { std::memcpy(rdram + ((obj + offset) & PS2_RAM_MASK), &v, sizeof(v)); }
+            void call(uint32_t fn, uint32_t a0, float f12)
+            {
+                hostCall(rdram, ctx, runtime, fn, [&](R5900Context *c) {
+                    SET_GPR_U32(c, 4, a0);
+                    c->f[12] = f12;
+                });
+            }
+            void request(const ActionRequest &r)
+            {
+                hostCall(rdram, ctx, runtime, r.fn, [&](R5900Context *c) {
+                    for (int i = 0; i < 7; ++i)
+                        SET_GPR_U32(c, 4 + i, r.args[i]);
+                });
+            }
+            void noop() { SET_GPR_U32(ctx, fnReg, kNoOp); }
+        };
+    }
+
+    State &state() { return g_state; }
+    bool inHookCall() { return g_hookCalls > 0; }
+
+    Plan decide(const Dispatch &d)
+    {
+        const State &s = g_state;
+        Plan p;
+        EnemyStep last{}; // a first dispatch of this object: the zeroed record frame_patches' map lookup made
+        if (const auto it = s.step.find(d.obj); it != s.step.end())
+            last = it->second;
+        const uint32_t counter = d.counter;
+        bool changed = last.counter + 1u == counter && last.state != d.state;
+        // Only a change the object's own handler made is held: at 30 it takes effect the next frame. A change made
+        // outside it since (a hit: the damage pass and the update set mode 1 / 2 or a guard's mode 0 reaction before
+        // the dispatch) takes effect in the same frame at 30, so it runs now: the reaction's step 0 reads the blow in
+        // the hit's own frame (Nov 1, K's demon counters: held, they launched sideways; Nov 3, T1's "Azel sweep
+        // broken": Azel's phase 112 step 0 turns toward the attacker, held it found no blow). Until Nov 29 that test
+        // was "step 0 with a take, +0x698", but +0x698 is the enemy's take unit for its whole life (func_1FE218 at its
+        // set-up, released only by func_00208858 on removal; ELVIS_1MINUTE_30FPS: 0x578140 in every snapshot), so no
+        // change into a step 0 was ever held: every new phase of every enemy began a vblank early after a first half
+        // (Elvis 0.1 s ahead of the 30 FPS run after 9 s). Gene's dispatcher holds every change (Nov 1).
+        if (!d.gene && changed && d.state != last.after)
+            changed = false;
+        if (changed && d.state == last.after && fellThrough(d.obj, counter, last.state, d.state))
+            changed = false; // the new step already began on the tick (fall-through): its second half runs now
+        p.held = changed && heldUpdate(counter);
+        if (!p.held)
+            return p;
+        // Also when the change set a new motion (Nov 1): at 30 the frame that sets a motion steps it a whole frame
+        // (set before moveMotion), so the held update steps it too; skipping it started every such motion half a frame
+        // behind (Gene and enemies, all cases). Only the calls the tick's handler made (HandlerMoves, Nov 2); none on
+        // record (the first update after a load): moveMotion + both null speeds at 1.0.
+        if (const auto rec = s.moves.find(d.obj); rec != s.moves.end() && rec->second.counter + 1u == counter)
+        {
+            p.fromTick = true;
+            p.moves = rec->second;
+            // Gene's motion step and rate as the tick's handler left them (Nov 4, case 2026-11-03_14-53-38, the phase
+            // 59 mash): his update resets +0x5A8 and the step to 1.0 every frame before the dispatcher (func_00123460
+            // 0x1236AC, heat level 0) and each handler sets its own again; held, the repeated moveMotion ran at 1.0 and
+            // the second-half snap cut the frame. Enemies too (same case after 5e99f09): cEmManage's update hands
+            // every enemy its step again before the hold. Same motion only.
+            p.setStep = p.moves.stepped && p.moves.motion == d.motion;
+        }
+        if (!d.gene)
+        {
+            if (const auto f = s.flags.find(d.obj); f != s.flags.end() && f->second.counter + 1u == counter)
+            {
+                p.enemyFlags = true;
+                p.flagsAdd[0] = f->second.added[0];
+                p.flagsAdd[1] = f->second.added[1];
+            }
+        }
+        else
+        {
+            // Gene's per-frame flags +0x15F4 (cleared every frame before his handler; the action chooser sets 0x400 and
+            // 0x100 at 0x124108 / 0x1242BC): the "B :Carry" prompt vanished on every held update next to a pickup (Nov
+            // 2, K's video; case 2026-11-02_11-38-52 frames 145 and 147: 0x520 -> 0x20). The bits the tick's handler added.
+            p.geneFlags = d.obj == s.geneFlagsObj && s.geneFlagsAt + 1u == counter && s.geneFlagsAdded != 0u;
+            p.geneFlagsAdd = s.geneFlagsAdded;
+            // Gene's slow-motion states call cEmManage_SetSpeedRate every frame (the roulette moves 0.1 / 0.05, the
+            // dodge's slow-mo); held, the world ran one update at full speed after each such state change (Nov 1, case
+            // shockwave30). The tick's call again.
+            p.slowRate = s.slowRateAt + 1u == counter && s.slowRateManager != 0u;
+            p.slowManager = s.slowRateManager;
+            p.slowValue = s.slowRateValue;
+        }
+        return p;
+    }
+
+    void genePressBefore(uint8_t *rdram, uint32_t counter)
+    {
+        State &s = g_state;
+        const uint32_t pressedAt = GameWork::address(GameWork::kPadBtn);
+        if (s.genePressCarry != 0u && s.genePressAt + 1u == counter)
+            setWord(rdram, pressedAt, word(rdram, pressedAt) | s.genePressCarry);
+        s.genePressCarry = 0u;
+    }
+
+    void begin(const Dispatch &d, uint8_t *rdram)
+    {
+        State &s = g_state;
+        const bool held = heldUpdate(d.counter);
+        s.step[d.obj] = EnemyStep{d.state, d.counter, d.motion, d.state};
+        // The handler about to run (handlerEnd pops it); on a tick its motion calls are recorded for the hold.
+        if (s.handlerDepth >= 8)
+            s.handlerDepth = 0;
+        s.dispatchStack[s.handlerDepth] = d.obj;
+        s.handlerStack[s.handlerDepth++] = held ? 0u : d.obj;
+        if (held)
+            return;
+        if (d.gene)
+        {
+            s.geneFlagsObj = d.obj;
+            s.geneFlagsAt = d.counter;
+            s.geneFlagsBefore = word(rdram, d.obj + kGeneFrameFlags);
+            s.geneFlagsAdded = 0u;
+        }
+        else
+        {
+            EnemyFlags &f = s.flags[d.obj];
+            if (f.counter != d.counter) // a second dispatch in the same update adds to the first's record
+            {
+                f = EnemyFlags{d.counter};
+                for (int i = 0; i < 2; ++i)
+                    f.before[i] = word(rdram, d.obj + kEnemyFrameFlags[i]);
+            }
+        }
+        HandlerMoves &moves = s.moves[d.obj];
+        if (moves.counter != d.counter) // a second dispatch in the same update adds to the first's record
+            moves = HandlerMoves{d.counter};
+    }
+
+    void heldCalls(bool on) { g_state.holdCalling = on; }
+
+    void afterHeld(const Dispatch &d, uint8_t *rdram)
+    {
+        if (!d.gene)
+            return;
+        g_state.genePressCarry = word(rdram, GameWork::address(GameWork::kPadBtn));
+        g_state.genePressAt = d.counter;
+    }
+
+    void upkeep(uint32_t counter)
+    {
+        if ((counter & 0x3FFu) != 0u)
+            return;
+        State &s = g_state;
+        for (auto it = s.step.begin(); it != s.step.end();)
+            it = counter - it->second.counter > 2u ? s.step.erase(it) : std::next(it);
+        for (auto it = s.moves.begin(); it != s.moves.end();)
+            it = counter - it->second.counter > 2u ? s.moves.erase(it) : std::next(it);
+        for (auto it = s.fallThrough.begin(); it != s.fallThrough.end();)
+            it = counter - it->second.counter > 2u ? s.fallThrough.erase(it) : std::next(it);
+        for (auto it = s.flags.begin(); it != s.flags.end();)
+            it = counter - it->second.counter > 2u ? s.flags.erase(it) : std::next(it);
+    }
+
+    void handlerEnd(uint8_t *rdram)
+    {
+        State &s = g_state;
+        if (s.handlerDepth <= 0)
+            return;
+        const uint32_t counter = counterOf(rdram);
+        const uint32_t obj = s.handlerStack[--s.handlerDepth];
+        if (const uint32_t any = s.dispatchStack[s.handlerDepth]; any != 0u)
+        {
+            auto st = s.step.find(any);
+            if (st != s.step.end() && st->second.counter == counter)
+                st->second.after = word(rdram, any + kState);
+        }
+        if (obj != 0u)
+        {
+            auto mv = s.moves.find(obj);
+            if (mv != s.moves.end() && mv->second.counter == counter)
+            {
+                HandlerMoves &m = mv->second;
+                m.stepped = true;
+                m.motion = word(rdram, obj + kMotion);
+                std::memcpy(&m.step, rdram + ((obj + kMotionStep) & PS2_RAM_MASK), sizeof(m.step));
+                std::memcpy(&m.rate, rdram + ((obj + kSpeedRate) & PS2_RAM_MASK), sizeof(m.rate));
+            }
+        }
+        if (obj != 0u && obj != s.geneFlagsObj)
+        {
+            auto it = s.flags.find(obj);
+            if (it != s.flags.end() && it->second.counter == counter)
+                for (int i = 0; i < 2; ++i)
+                    it->second.added[i] |= word(rdram, obj + kEnemyFrameFlags[i]) & ~it->second.before[i] & kEnemyFrameMask[i];
+        }
+        if (obj != 0u && obj == s.geneFlagsObj && s.geneFlagsAt == counter)
+            s.geneFlagsAdded = word(rdram, obj + kGeneFrameFlags) & ~s.geneFlagsBefore;
+    }
+
+    void dispatchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int objReg, int fnReg, bool gene)
+    {
+        const uint32_t counter = counterOf(rdram);
+        if (gene)
+            genePressBefore(rdram, counter);
+        Dispatch d;
+        d.obj = GPR_U32(ctx, objReg);
+        d.state = word(rdram, d.obj + kState);
+        d.motion = word(rdram, d.obj + kMotion);
+        d.counter = counter;
+        d.gene = gene;
+        const Plan p = decide(d);
+        begin(d, rdram);
+        if (p.held)
+        {
+            HookAct act{rdram, ctx, runtime, d.obj, fnReg};
+            runHeld(p, d.obj, act);
+            afterHeld(d, rdram);
+        }
+        upkeep(counter);
+    }
+
+    void motionCalled(uint8_t *rdram, int which, uint32_t obj, float f12)
+    {
+        HandlerMoves *m = tickMoves(rdram, obj);
+        if (!m)
+            return;
+        if (which == 0)
+            m->move = static_cast<uint8_t>(m->move + 1 < 3 ? m->move + 1 : 3);
+        else if (which == 1)
+            m->rot = static_cast<uint8_t>(m->rot + 1 < 3 ? m->rot + 1 : 3), m->rotF12 = f12;
+        else
+            m->null = static_cast<uint8_t>(m->null + 1 < 3 ? m->null + 1 : 3), m->nullF12 = f12;
+    }
+
+    void requestMade(uint8_t *rdram, uint32_t fn, const uint32_t args[7])
+    {
+        State &s = g_state;
+        if (s.holdCalling || s.handlerDepth <= 0 || s.handlerStack[s.handlerDepth - 1] == 0u)
+            return;
+        auto it = s.moves.find(s.handlerStack[s.handlerDepth - 1]);
+        if (it == s.moves.end() || it->second.counter != counterOf(rdram) || it->second.requests >= 6u)
+            return;
+        ActionRequest &r = it->second.request[it->second.requests++];
+        r.fn = fn;
+        for (int i = 0; i < 7; ++i)
+            r.args[i] = args[i];
+    }
+
+    void fallThroughStored(uint8_t *rdram, uint32_t obj, uint8_t step)
+    {
+        g_state.fallThrough[obj] = StepFallThrough{counterOf(rdram), step};
+    }
+
+    void slowRateCalled(uint8_t *rdram, uint32_t manager, float value)
+    {
+        g_state.slowRateAt = counterOf(rdram);
+        g_state.slowRateManager = manager;
+        g_state.slowRateValue = value;
+    }
+
+    void frameStart() { g_state.handlerDepth = 0; }
+}

@@ -18,6 +18,7 @@
 
 #include "minicoro.h" // its implementation is in kamite/game/guest_call.cpp
 #include "kamite/game/frame_rate.h" // kRateFix: compared at k = 1 only
+#include "kamite/game/step_hold.h"  // a hook's host call (the lockstep's host calls)
 #include "runtime/ee_scheduler.h"
 
 #if defined(_WIN32)
@@ -449,6 +450,7 @@ namespace kamite::native::shadow
             ShadowEnv env{nullptr};
             bool ran = false, done = false, interrupted = false;
             bool pending = false; // the native waits at a guest call
+            bool host = false;    // ... a host call (ShadowEnv::hostCall: the original makes it from a hook, not a jal)
             uint32_t target = 0;
             int ints = 0, floats = 0;
             uint64_t segCycles = 0, segCharged = 0; // the real cycles / the native's charge at the segment's start
@@ -475,6 +477,7 @@ namespace kamite::native::shadow
         {
             Lockstep &ls = *static_cast<Lockstep *>(env.user);
             ls.pending = true;
+            ls.host = env.host;
             ls.target = target;
             ls.ints = ints;
             ls.floats = floats;
@@ -594,7 +597,15 @@ namespace kamite::native::shadow
                 runtime->requestStop();
                 return;
             }
-            const bool ours = ls->pending && target == ls->target && ra - ls->slot->fn.address < ls->slot->fn.size;
+            // The original's own call: a jal from its body (ra inside it), or, for a native's host call, the original's hook
+            // making it (step_hold.h inHookCall) on the original's frame (sp = the native's: a hook in a callee has its own).
+            // Mode 1's dispatcher reaches its hold with no jal made (ra still its caller's), so ra can't tell those apart.
+            uint32_t sp, nativeSp;
+            std::memcpy(&sp, &ctx->r[29], 4);
+            std::memcpy(&nativeSp, &ls->frame->native.r[29], 4);
+            const bool fromBody = ls->host ? kamite::game::rate::hold::inHookCall() && sp == nativeSp
+                                           : ra - ls->slot->fn.address < ls->slot->fn.size;
+            const bool ours = ls->pending && target == ls->target && fromBody;
             const PS2Runtime::RecompiledFunction callee = ls->saved;
             if (!ours) // a nested call of the same function, from a callee: as it is
             {

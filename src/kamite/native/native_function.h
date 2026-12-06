@@ -99,6 +99,8 @@ namespace kamite::game::guest
     // kamite/game/guest_call.cpp: a guest call / a back-edge charge of a native on a fiber (NativeFunction::kGuestCalls).
     void call(kamite::native::RealEnv &env, R5900Context *ctx, uint32_t target, bool indirect);
     void backEdge(kamite::native::RealEnv &env, uint32_t cycles);
+    // ... and a hook's host call made by a native (RealEnv::hostCall).
+    void hostCall(kamite::native::RealEnv &env, R5900Context *ctx, uint32_t target);
 }
 
 namespace kamite::native
@@ -161,6 +163,11 @@ namespace kamite::native
         {
             kamite::game::guest::call(*this, c, target, indirect);
         }
+        // A call the original makes from a hook inside its body, not by a jal (the step hold's repeats:
+        // kamite/game/step_hold.h runHeld): nothing charged here; the callee runs to its end (beginHostCall: its
+        // checkpoints never unwind, their cycles still charged), as the hook ran it. The native sets the arguments and
+        // puts its context back after (game_native.h hostCall).
+        void hostCall(R5900Context *c, uint32_t target, int = 8, int = 0) { kamite::game::guest::hostCall(*this, c, target); }
         bool call() // EeScheduler::kGuestDispatchCycles
         {
             if (atEnd)
@@ -263,6 +270,15 @@ namespace kamite::native
             charged += 8u;
             ++checkpoints;
             guestCall(*this, c, target, indirect, ints, floats);
+        }
+        // A hook's host call (RealEnv::hostCall): nothing charged; the lockstep matches it against the original's hook
+        // making the same call (kamite/game/step_hold.h inHookCall), not against a jal from its body.
+        bool host = false; // the call guestCall is given is a host call
+        void hostCall(R5900Context *c, uint32_t target, int ints = 8, int floats = 0)
+        {
+            host = true;
+            guestCall(*this, c, target, false, ints, floats);
+            host = false;
         }
     };
 

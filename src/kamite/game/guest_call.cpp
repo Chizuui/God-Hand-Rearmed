@@ -271,6 +271,19 @@ namespace kamite::game::guest
             park(w);   // to the trampoline when the callee returns
     }
 
+    void hostCall(RealEnv &env, R5900Context *ctx, uint32_t target)
+    {
+        if (!env.runtime->hasFunction(target))
+            return;
+        const PS2Runtime::RecompiledFunction fn = env.runtime->lookupFunction(target);
+        if (!fn)
+            return;
+        ctx->pc = target; // a hooked function finds its hook by the pc
+        env.runtime->eeScheduler().beginHostCall();
+        fn(env.ram, ctx, env.runtime);
+        env.runtime->eeScheduler().endHostCall();
+    }
+
     void backEdge(RealEnv &env, uint32_t cycles)
     {
         if (!env.runtime->eeCheckpointDue(cycles))

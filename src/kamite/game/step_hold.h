@@ -1,0 +1,226 @@
+#pragma once
+
+#include <bit>
+#include <cstdint>
+#include <unordered_map>
+
+struct R5900Context;
+class PS2Runtime;
+
+// The step hold, part of the frame-rate module (Native 60 FPS batch B, claude/native-60-map.md "Grilled: batch B"):
+// moved unchanged from frame_patches.cpp (enemyStepHold .. handlerEnd, Oct 31 - Nov 29), split into a pure decision
+// and its commits so a shadowed native can decide without touching the module.
+//
+// An object's state change (mode / phase / step, the +0x2F4 word) takes effect the next game update: at 30 FPS that is
+// the next 30 FPS frame, at k = 2 the next update, so every change its handler made on a 30 FPS frame's first update
+// ran the new step an update early (66sec case, Oct 31: +1 vblank per change, up to 6 ahead between hits). On an
+// update after the frame's first (`held`: not the tick), after such a change, the dispatcher holds the handler for
+// that update as the 30 FPS game would: its jalr goes to NoOp_100318, and what the handler did every frame is done
+// again from the tick's record (frame_patches.cpp's comments, kept with each piece below). Four dispatchers read it:
+// Gene's func_0010B6B0 and mode 0's func_0020F3C0 through hooks (not matched in the decomp yet); the hit reactions'
+// mode 1 func_0024C0F0 and mode 2 func_0025E600 as natives (game/enemies/cEm00_dispatch.cpp). The hold runs at k > 1
+// only (the fps60 hooks; built and proven for k = 2).
+namespace kamite::game::rate::hold
+{
+    // The object's state as its last dispatch saw it (`after`: as the handler left it, handlerEnd; the entry's until then).
+    struct EnemyStep
+    {
+        uint32_t state = 0, counter = 0, motion = 0, after = 0;
+        bool operator==(const EnemyStep &) const = default;
+    };
+    // A step store that runs straight on into the new step's code (Nov 29; tools/fps60/fallthrough_census.py, the
+    // generated block in kamite.toml): setup step 2k stores 2k + 1 and runs on, so at 30 that frame is already the new
+    // step's first. A change the tick's handler ended on with such a store is not held: the update after runs the new
+    // step's second half (LEVELDIE_DEMON_ORB's blink, phase 18 step 3, lasted 6 vblanks for 4 before; Elvis's DIE dash
+    // lost 0.96 m).
+    struct StepFallThrough
+    {
+        uint32_t counter = 0;
+        uint8_t step = 0;
+        bool operator==(const StepFallThrough &) const = default;
+    };
+    // A button-action request a handler made (func_1F7858 / func_1F7900 / cCollisionSolidManage_SetActive) and its
+    // a0..a3, t0..t2.
+    struct ActionRequest
+    {
+        uint32_t fn = 0;
+        uint32_t args[7] = {};
+        bool operator==(const ActionRequest &) const = default;
+    };
+    // What the tick's handler did that a held update repeats (Nov 2, 66sec: Gene 0.05 m off the 30 FPS run from his
+    // first attack on): its motion calls (moveMotion 0x157C18, cObjBase_addNullSpeed_Rotation 0x14F9F0,
+    // cObjBase_addNullSpeed 0x14F928, with their f12; up to 3 each), its action requests (up to 6: the pickup prompt
+    // flickered as Gene walked up to an object, 60 only; the body switches, Nov 3), and the motion / step / rate it left
+    // (Nov 4, the phase 59 mash: a held update repeated moveMotion at 1.0 and the second-half snap cut the frame).
+    struct HandlerMoves
+    {
+        uint32_t counter = 0;
+        uint8_t move = 0, rot = 0, null = 0, requests = 0;
+        float rotF12 = 1.0f, nullF12 = 1.0f;
+        ActionRequest request[6];
+        bool stepped = false; // handlerEnd saw the tick's handler return: motion / step / rate below
+        uint32_t motion = 0;  // +0x428 as the handler left it
+        float step = 1.0f;    // +0x444 (SetMotionStep)
+        float rate = 1.0f;    // +0x5A8
+        bool operator==(const HandlerMoves &o) const
+        {
+            bool same = counter == o.counter && move == o.move && rot == o.rot && null == o.null &&
+                        requests == o.requests && stepped == o.stepped && motion == o.motion;
+            for (int i = 0; i < 6; ++i)
+                same = same && request[i] == o.request[i];
+            return same && std::bit_cast<uint32_t>(rotF12) == std::bit_cast<uint32_t>(o.rotF12) &&
+                   std::bit_cast<uint32_t>(nullF12) == std::bit_cast<uint32_t>(o.nullF12) &&
+                   std::bit_cast<uint32_t>(step) == std::bit_cast<uint32_t>(o.step) &&
+                   std::bit_cast<uint32_t>(rate) == std::bit_cast<uint32_t>(o.rate);
+        }
+    };
+    // The enemies' per-frame flag bits the tick's handler set (Nov 3, T1's "Female enemy grab (bitchslap attack)": their
+    // update clears these bits of +0x16D0 / +0x16D4 every frame before the handler; a held update left "no floor snap"
+    // clear and the slap grab's hand closed above Gene's head).
+    struct EnemyFlags
+    {
+        uint32_t counter = 0, before[2] = {}, added[2] = {};
+        bool operator==(const EnemyFlags &) const = default;
+    };
+
+    constexpr uint32_t kNoOp = 0x100318u;        // NoOp_100318: `jr ra; nop`, the held handler
+    constexpr uint32_t kMoveMotion = 0x157C18u;  // moveMotion(obj)
+    constexpr uint32_t kNullRotation = 0x14F9F0u; // cObjBase_addNullSpeed_Rotation(obj, f12)
+    constexpr uint32_t kNullSpeed = 0x14F928u;   // cObjBase_addNullSpeed(obj, f12)
+    constexpr uint32_t kSetSpeedRate = 0x292F38u; // cEmManage_SetSpeedRate(manager, f12)
+    constexpr uint32_t kMotionStep = 0x444u, kSpeedRate = 0x5A8u, kMotion = 0x428u, kState = 0x2F4u;
+    constexpr uint32_t kEnemyFrameFlags[2] = {0x16D0u, 0x16D4u};
+    constexpr uint32_t kEnemyFrameMask[2] = {~0x77288B82u, ~0xFFB1DBBBu}; // the bits the update clears every frame
+    constexpr uint32_t kGeneFrameFlags = 0x15F4u; // Gene's per-frame flags (the action chooser's "an action is available")
+
+    // The module's records (game thread). Tools read and set them through state() (shadow_test: seeded per check,
+    // compared after each run).
+    struct State
+    {
+        std::unordered_map<uint32_t, EnemyStep> step;
+        std::unordered_map<uint32_t, StepFallThrough> fallThrough;
+        std::unordered_map<uint32_t, HandlerMoves> moves;
+        std::unordered_map<uint32_t, EnemyFlags> flags;
+        uint32_t handlerStack[8] = {};  // the object whose handler runs (0 on a held update: nothing is recorded)
+        uint32_t dispatchStack[8] = {}; // the object of every dispatch, ticks and held updates alike
+        int handlerDepth = 0;
+        bool holdCalling = false; // a held update's repeats run: the recorders ignore them
+        uint32_t genePressCarry = 0, genePressAt = 0;
+        uint32_t slowRateAt = 0, slowRateManager = 0;
+        float slowRateValue = 1.0f;
+        uint32_t geneFlagsObj = 0, geneFlagsAt = 0, geneFlagsBefore = 0, geneFlagsAdded = 0;
+        bool operator==(const State &o) const
+        {
+            bool same = step == o.step && fallThrough == o.fallThrough && moves == o.moves && flags == o.flags &&
+                        handlerDepth == o.handlerDepth && holdCalling == o.holdCalling &&
+                        genePressCarry == o.genePressCarry && genePressAt == o.genePressAt &&
+                        slowRateAt == o.slowRateAt && slowRateManager == o.slowRateManager &&
+                        std::bit_cast<uint32_t>(slowRateValue) == std::bit_cast<uint32_t>(o.slowRateValue) &&
+                        geneFlagsObj == o.geneFlagsObj && geneFlagsAt == o.geneFlagsAt &&
+                        geneFlagsBefore == o.geneFlagsBefore && geneFlagsAdded == o.geneFlagsAdded;
+            for (int i = 0; i < 8; ++i)
+                same = same && handlerStack[i] == o.handlerStack[i] && dispatchStack[i] == o.dispatchStack[i];
+            return same;
+        }
+    };
+    State &state();
+
+    // ---- a dispatch: decide (pure), then the commits and the held update's work ----
+    // What the dispatcher has in hand at its jalr (read through its env: a shadowed native reads its scratch).
+    struct Dispatch
+    {
+        uint32_t obj = 0, state = 0, motion = 0, counter = 0;
+        bool gene = false; // Gene's dispatcher (the press carry, his frame flags, his slow-motion rate)
+    };
+    // What this update does (decide: reads the records, changes nothing).
+    struct Plan
+    {
+        bool held = false;        // the handler is held: the repeats below, then the jalr to kNoOp
+        bool fromTick = false;    // the tick's record (`moves`); else moveMotion + both null speeds at 1.0
+        HandlerMoves moves;
+        bool setStep = false;     // the tick's motion step and rate again (same motion)
+        bool enemyFlags = false;  // the per-frame bits the tick's handler set
+        uint32_t flagsAdd[2] = {};
+        bool geneFlags = false;
+        uint32_t geneFlagsAdd = 0;
+        bool slowRate = false;    // Gene: the tick's cEmManage_SetSpeedRate again
+        uint32_t slowManager = 0;
+        float slowValue = 1.0f;
+    };
+    Plan decide(const Dispatch &d);
+
+    // The commits (the hooks and RealEnv natives; never a shadow run: the original's hooks commit there).
+    // Gene: a press on the held update before is carried into this one (his handlers read the pad's pressed edge,
+    // which exists for one update only). Before the dispatch reads anything.
+    void genePressBefore(uint8_t *rdram, uint32_t counter);
+    // The dispatch's records (before the plan's work): its state, the handler stack, the tick's empty records.
+    void begin(const Dispatch &d, uint8_t *rdram);
+    // Around a held update's repeats: the recorders ignore the calls.
+    void heldCalls(bool on);
+    // After the plan's work: Gene's press on this held update, for the next.
+    void afterHeld(const Dispatch &d, uint8_t *rdram);
+    // Every 1024 updates: the records two updates old go.
+    void upkeep(uint32_t counter);
+    // After a dispatcher's handler returns (Gene 0x10B750, mode 0 0x20FAF8, mode 1 0x24C37C, mode 2 0x25E778; the
+    // natives call it there): pops the handler, records the state, motion, step, rate and frame flags it left.
+    void handlerEnd(uint8_t *rdram);
+
+    // The held update's work, one implementation for the hooks and the natives. Act: callsBegin() / callsEnd() (the
+    // commit heldCalls, or nothing in a shadow run), read32 / write32 / setF32 (an offset into the object), call(fn, a0,
+    // f12) and request(const ActionRequest &) (host calls: the hooks make them with callGuest, run to their end, the
+    // context put back after), noop() (the jalr goes to kNoOp).
+    template <class Act>
+    void runHeld(const Plan &p, uint32_t obj, Act &act)
+    {
+        act.callsBegin();
+        if (p.fromTick)
+        {
+            const HandlerMoves &m = p.moves;
+            if (p.setStep)
+            {
+                act.setF32(kMotionStep, m.step);
+                act.setF32(kSpeedRate, m.rate);
+            }
+            for (int i = 0; i < m.move; ++i)
+                act.call(kMoveMotion, obj, 0.0f);
+            for (int i = 0; i < m.rot; ++i)
+                act.call(kNullRotation, obj, m.rotF12);
+            for (int i = 0; i < m.null; ++i)
+                act.call(kNullSpeed, obj, m.nullF12);
+            for (int i = 0; i < m.requests; ++i)
+                act.request(m.request[i]);
+        }
+        else
+        {
+            act.call(kMoveMotion, obj, 0.0f);
+            act.call(kNullRotation, obj, 1.0f);
+            act.call(kNullSpeed, obj, 1.0f);
+        }
+        act.callsEnd();
+        if (p.enemyFlags)
+            for (int i = 0; i < 2; ++i)
+                act.write32(kEnemyFrameFlags[i], act.read32(kEnemyFrameFlags[i]) | p.flagsAdd[i]);
+        if (p.geneFlags)
+            act.write32(kGeneFrameFlags, act.read32(kGeneFrameFlags) | p.geneFlagsAdd);
+        act.noop();
+        if (p.slowRate)
+            act.call(kSetSpeedRate, p.slowManager, p.slowValue);
+    }
+
+    // ---- the hooks (frame_patches.cpp registers them) ----
+    // The dispatch hook on Gene's and mode 0's dispatchers (and the mode 1 / 2 originals while their natives are off or
+    // shadowed): the object in ObjReg, the handler in FnReg.
+    void dispatchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int objReg, int fnReg, bool gene);
+    // The recorders, while a dispatcher's handler runs on a tick: the motion calls (which: 0 moveMotion, 1 rotation,
+    // 2 null speed), an action request, a fall-through store.
+    void motionCalled(uint8_t *rdram, int which, uint32_t obj, float f12);
+    void requestMade(uint8_t *rdram, uint32_t fn, const uint32_t args[7]);
+    void fallThroughStored(uint8_t *rdram, uint32_t obj, uint8_t step);
+    // Gene's cEmManage_SetSpeedRate on this update (his slow-motion states call it every frame).
+    void slowRateCalled(uint8_t *rdram, uint32_t manager, float value);
+    // At each frame's start: no handler spans a frame (a load or a rate switch left one open).
+    void frameStart();
+
+    // A hook's host call is running (shadow.cpp's lockstep matches a shadowed native's hostCall against it).
+    bool inHookCall();
+}

@@ -211,15 +211,19 @@ namespace kamite::game::enemies
         }
     }
 
-    // Native 60 FPS family "em_core" (KAMITE_NATIVE_EM_CORE; KAMITE_NATIVE_OFF=em_core: the recompiled function with
-    // its patches). Shadowed until cases call it at both rates with 0 mismatches.
+    void registerDispatchNatives(); // cEm00_dispatch.cpp (batch B: the hit reactions' dispatchers)
+
+    // Native 60 FPS family "em_core" (KAMITE_NATIVE_EM_CORE; KAMITE_NATIVE_OFF=em_core: the recompiled functions with
+    // their patches). cEmManage_Main checked (Dec 6, batch B's push, K's grill: 0 mismatches over ~15.5k calls at 30
+    // and ~31k at 60 in K's replay of 7544b77, every .ram.bin = the reference but one the merge's).
     void registerEnemyNatives()
     {
-        NativeFunction fn{"cEmManage_Main", 0x290250u, "em_core", false, &guest::onFiber<&emManageMain<RealEnv>>,
+        NativeFunction fn{"cEmManage_Main", 0x290250u, "em_core", true, &guest::onFiber<&emManageMain<RealEnv>>,
                           &emManageMain<ShadowEnv>, nullptr};
         fn.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls;
         fn.returns = 0u;
         fn.size = 0x380u;
         kamite::native::registerFunction(fn);
+        registerDispatchNatives();
     }
 }
