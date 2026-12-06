@@ -783,10 +783,11 @@ namespace kamite::game::enemies
     }
 
     // Native 60 FPS family "em_core" (KAMITE_NATIVE_EM_CORE; KAMITE_NATIVE_OFF=em_core: the recompiled function with
-    // its hooks). Shadowed until cases call it at both rates with 0 mismatches.
+    // its hooks). Checked (Dec 6): shadowed with 0 mismatches at 30 in K's replay of 3849d98 (89 calls; no 60
+    // replay reached it) and at 60 in K's session in play (603 calls).
     void registerHitReactionNatives()
     {
-        NativeFunction fn{"cEm00_hitReaction", kAddress, "em_core", false, &guest::onFiber<&hitReaction<RealEnv>>,
+        NativeFunction fn{"cEm00_hitReaction", kAddress, "em_core", true, &guest::onFiber<&hitReaction<RealEnv>>,
                           &hitReaction<ShadowEnv>, nullptr};
         fn.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls;
         fn.returns = 0u;
