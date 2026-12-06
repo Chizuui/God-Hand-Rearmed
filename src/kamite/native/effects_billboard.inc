@@ -259,6 +259,28 @@ bool fxDepth(T &t, ExactOps &x, const motion::Mat4 &m, int32_t &depth, bool &off
     return true;
 }
 
+// A point pushed `dist` along the line from the eye to it (xyz; w = the point's): at + normalised (at - eye) * dist
+template <class T>
+bool fxPush(T &t, ExactOps &x, Vec4 at, Vec4 eye, float dist, Vec4 &np)
+{
+    const Vec4 d = blend<7>(at, sub(at, eye));
+    t.env.call(), t.env.call(); // jal 0x101E28, its jal capVu0Length
+    const float len = x.root(d);
+    Vec4 dir = bitsOf(0u, 0u, 0u, kOneBits);
+    if (!x.ok)
+        return false;
+    if (motion::fpuLess(bitsFloat(0u), len))
+    {
+        const float k = x.div(1.0f, len);
+        dir = bitsOf(floatBits(x.mul(lane<0>(d), k)), floatBits(x.mul(lane<1>(d), k)), floatBits(x.mul(lane<2>(d), k)), kOneBits);
+    }
+    if (!libvu0::finiteInputs(splat(dist)))
+        return false;
+    const Vec4 step = x.template vu<7>(mul(dir, splat(dist)));
+    np = x.template vu<7>(blend<7>(at, add(at, step)));
+    return x.ok;
+}
+
 // func_002FDE60: the particle pushed `dist` along the line from the eye to it: the pushed point's depth, and how far its Z
 // is from the particle's own (zoff, added to the corners' Z)
 template <class T>
@@ -280,21 +302,9 @@ bool fxPushedDepth(T &t, ExactOps &x, const motion::Mat4 &m, const uint32_t (&po
     const Vec4 at = bitsOf(pos[0], pos[1], pos[2], kOneBits), eye = txnQuad(t, cam + 0x210u);
     if (!t.ok || !libvu0::finiteInputs(at) || !libvu0::finiteXyz(eye))
         return false;
-    const Vec4 d = blend<7>(at, sub(at, eye)); // vsub.xyz over the vf0 the stack slot holds: w = 1
-    env.call(), env.call();                    // jal 0x101E28, its jal capVu0Length
-    const float len = x.root(d);
-    Vec4 dir = bitsOf(0u, 0u, 0u, kOneBits);
-    if (!x.ok)
+    Vec4 np;
+    if (!fxPush(t, x, at, eye, dist, np))
         return false;
-    if (motion::fpuLess(bitsFloat(0u), len))
-    {
-        const float k = x.div(1.0f, len);
-        dir = bitsOf(floatBits(x.mul(lane<0>(d), k)), floatBits(x.mul(lane<1>(d), k)), floatBits(x.mul(lane<2>(d), k)), kOneBits);
-    }
-    if (!libvu0::finiteInputs(splat(dist)))
-        return false;
-    const Vec4 step = x.template vu<7>(mul(dir, splat(dist)));
-    const Vec4 np = x.template vu<7>(blend<7>(at, add(at, step)));
     const motion::Mat4 toGs = fxMat(t, cam + 0x100u), toView = fxMat(t, cam + 0x140u);
     motion::Mat4 m2;
     fxChargeMultiply(env);
@@ -576,9 +586,74 @@ uint32_t fxLink(T &t, uint32_t self)
     return t.u32(link) == 0xCDCDCDCDu ? link : 0u;
 }
 
-// The body: false = decline. quad.packet stays 0 when nothing is drawn.
+// A particle's colour: * 128, clamped to 0..255; the alpha by the fade, or by the owner's model (its fades) unless free of it
 template <class T>
-bool billboardBody(T &t, uint32_t self, effect_draws::Quad &quad)
+uint32_t fxColour(T &t, ExactOps &x, uint32_t self, uint32_t flags, float fade)
+{
+    float c[4];
+    const float top = bitsFloat(0x437F0000u), zero = bitsFloat(0u);
+    for (uint32_t i = 0; i < 4u; ++i)
+    {
+        c[i] = x.mul(txnFloat(t, self + fx::kColour + 4u * i), bitsFloat(0x43000000u));
+        if (motion::fpuLess(c[i], zero))
+            c[i] = zero;
+        if (motion::fpuLess(top, c[i]))
+            c[i] = top;
+    }
+    const uint32_t owner = t.u32(self + fx::kOwner);
+    if (owner == 0u || (flags & fx::kOwnerFree))
+        c[3] = x.mul(c[3], fade);
+    else if (t.u32(owner + 0x250u) & 2u)
+        c[3] = zero;
+    else
+    {
+        float f = x.mul(txnFloat(t, owner + 0x24Cu), x.div(fpuFromSmallWord(t.u8(owner + 0x2B6u)), top));
+        f = x.mul(f, x.div(fpuFromSmallWord(t.u8(owner + 0x2B7u)), top));
+        f = x.mul(f, x.div(fpuFromSmallWord(t.u8(owner + 0x2BCu)), top));
+        c[3] = x.mul(c[3], f);
+    }
+    uint32_t rgba = 0u;
+    for (uint32_t i = 0; i < 4u; ++i)
+        rgba |= (static_cast<uint32_t>(fpuToWord(c[i])) & 0xFFu) << (8u * i);
+    return rgba;
+}
+
+// The GS state: FRAME (the stored alpha kept unless the definition says otherwise), Z always / by depth, Z written or not,
+// the blend by id (0x3002B0's table; false: an id the game prints an error for); what the packet restores
+template <class T>
+bool fxState(T &t, uint32_t self, uint32_t flags, bool zAlways, uint64_t zbuf, uint64_t tex0, effect_draws::Draw &draw)
+{
+    constexpr uint8_t kBlends[11] = {0x44, 0x48, 0xA1, 0x41, 0x49, 0x68, 0x09, 0x46, 0xA4, 0x42, 0x06};
+    const uint32_t blend = t.u8(self + fx::kBlend);
+    if (blend > 10u)
+        return false;
+    const int32_t screen = t.s32(kFxScreenWidth);
+    const int32_t up = screen > -1 ? screen : static_cast<int32_t>(static_cast<uint32_t>(screen) + 0x3Fu);
+    draw.frameAfter = (static_cast<uint64_t>(static_cast<int64_t>(up >> 6)) << 16) | 0x70u;
+    draw.frame = draw.frameAfter | ((t.u32(t.u32(self + fx::kData) + 4u) & 0x1000u) ? 0ull : 0xFF00000000000000ull);
+    draw.clamp = 0u;
+    draw.test = zAlways ? 0x3000Du : 0x5000Du;
+    draw.zbuf = zbuf | (static_cast<uint64_t>((flags & fx::kZWrite) ? 0u : 1u) << 32);
+    draw.zbufAfter = zbuf;
+    draw.alpha = 0x8000000000ull | kBlends[blend];
+    draw.tex0 = tex0;
+    return true;
+}
+
+// The particle's share of its life left, times its emitter's fade
+template <class T>
+float fxLifeFade(T &t, ExactOps &x, uint32_t self, float fade)
+{
+    if (const int32_t life = t.u8(self + fx::kLife); life != 0)
+        fade = x.mul(fade, x.div(fpuFromSmallWord(life - t.u8(self + fx::kAge)), fpuFromSmallWord(life)));
+    if (const uint32_t link = fxLink(t, self); link != 0u && (t.u32(link + 0x10u) & 2u))
+        fade = x.mul(fade, txnFloat(t, link + 8u));
+    return fade;
+}
+
+// The body: false = decline. draw.packet stays 0 when nothing is drawn.
+template <class T>
+bool billboardBody(T &t, uint32_t self, effect_draws::Draw &draw, NativeDrawVertex *vertices)
 {
     auto &env = t.env;
     ExactOps x;
@@ -626,10 +701,7 @@ bool billboardBody(T &t, uint32_t self, effect_draws::Quad &quad)
         if ((farBy - range) * 2 < order)
             fade = x.div(motion::absBits(fpuFromSmallWord(order - farBy * 2)), fpuFromSmallWord(range * 2));
     }
-    if (const int32_t life = t.u8(self + fx::kLife); life != 0)
-        fade = x.mul(fade, x.div(fpuFromSmallWord(life - t.u8(self + fx::kAge)), fpuFromSmallWord(life)));
-    if (const uint32_t link = fxLink(t, self); link != 0u && (t.u32(link + 0x10u) & 2u))
-        fade = x.mul(fade, txnFloat(t, link + 8u));
+    fade = fxLifeFade(t, x, self, fade);
 
     // the texture and the animation frame's UVs
     const int8_t cls = t.s8(self + fx::kClass);
@@ -651,32 +723,7 @@ bool billboardBody(T &t, uint32_t self, effect_draws::Quad &quad)
     if (flags & fx::kFlipV)
         v = x.add(v, dv), dv = motion::negBits(dv);
 
-    // the colour: * 128, clamped to 0..255; the alpha by the fade, or by the owner's model (its fades) unless free of it
-    float c[4];
-    const float top = bitsFloat(0x437F0000u), zero = bitsFloat(0u);
-    for (uint32_t i = 0; i < 4u; ++i)
-    {
-        c[i] = x.mul(txnFloat(t, self + fx::kColour + 4u * i), bitsFloat(0x43000000u));
-        if (motion::fpuLess(c[i], zero))
-            c[i] = zero;
-        if (motion::fpuLess(top, c[i]))
-            c[i] = top;
-    }
-    const uint32_t owner = t.u32(self + fx::kOwner);
-    if (owner == 0u || (flags & fx::kOwnerFree))
-        c[3] = x.mul(c[3], fade);
-    else if (t.u32(owner + 0x250u) & 2u)
-        c[3] = zero;
-    else
-    {
-        float f = x.mul(txnFloat(t, owner + 0x24Cu), x.div(fpuFromSmallWord(t.u8(owner + 0x2B6u)), top));
-        f = x.mul(f, x.div(fpuFromSmallWord(t.u8(owner + 0x2B7u)), top));
-        f = x.mul(f, x.div(fpuFromSmallWord(t.u8(owner + 0x2BCu)), top));
-        c[3] = x.mul(c[3], f);
-    }
-    uint32_t rgba = 0u;
-    for (uint32_t i = 0; i < 4u; ++i)
-        rgba |= (static_cast<uint32_t>(fpuToWord(c[i])) & 0xFFu) << (8u * i);
+    const uint32_t rgba = fxColour(t, x, self, flags, fade);
 
     env.call(); // jal PostInc
     const uint32_t packet = postIncBody(t, 0x180u);
@@ -686,24 +733,10 @@ bool billboardBody(T &t, uint32_t self, effect_draws::Quad &quad)
         return true;
     t.w32(kFxOpenTag, 0u);
 
-    // the GS state: FRAME (alpha kept unless the emitter's data says otherwise), Z always / by depth, Z written or not
-    constexpr uint8_t kBlends[11] = {0x44, 0x48, 0xA1, 0x41, 0x49, 0x68, 0x09, 0x46, 0xA4, 0x42, 0x06};
-    const uint32_t blend = t.u8(self + fx::kBlend);
-    if (blend > 10u) // the game prints an error
-        return false;
-    const int32_t screen = t.s32(kFxScreenWidth);
-    const int32_t up = screen > -1 ? screen : static_cast<int32_t>(static_cast<uint32_t>(screen) + 0x3Fu);
-    const uint64_t frameReg = (static_cast<uint64_t>(static_cast<int64_t>(up >> 6)) << 16) | 0x70u;
-    constexpr uint64_t kZbuf = 0x3A0000F8ull;
-    quad.frame = frameReg | ((t.u32(t.u32(self + fx::kData) + 4u) & 0x1000u) ? 0ull : 0xFF00000000000000ull);
-    quad.clamp = 0u;
-    quad.test = ((flags & fx::kZAlways) || cls == 4) ? 0x3000Du : 0x5000Du;
-    quad.zbuf = kZbuf | (static_cast<uint64_t>((flags & fx::kZWrite) ? 0u : 1u) << 32);
-    quad.alpha = 0x8000000000ull | kBlends[blend];
     env.call(); // jal 0x151368 (the row again)
-    quad.tex0 = tex0;
-    quad.frameAfter = frameReg;
-    quad.zbufAfter = kZbuf;
+    constexpr uint64_t kZbuf = 0x3A0000F8ull;
+    if (!fxState(t, self, flags, (flags & fx::kZAlways) || cls == 4, kZbuf, tex0, draw))
+        return false;
 
     int32_t p[4][4];
     float q[4];
@@ -712,8 +745,8 @@ bool billboardBody(T &t, uint32_t self, effect_draws::Quad &quad)
     const float u1 = x.add(u, du), v1 = x.add(v, dv);
     const float us[4] = {u, u1, u, u1}, vs[4] = {v, v, v1, v1};
     uint64_t w[48] = {0x10000017u, 0x5000001700000000ull, // the DMA tag (linked below), NOP, DIRECT 0x17
-                      (0x8152ull << 45) | 6u, 0xEu, quad.frame, 0x4Cu, quad.clamp, 8u, quad.test, 0x47u, quad.zbuf, 0x4Eu,
-                      quad.alpha, 0x42u, quad.tex0, 6u, (0x8000ull << 45) | 0x800Cu, 0xEu};
+                      (0x8152ull << 45) | 6u, 0xEu, draw.frame, 0x4Cu, draw.clamp, 8u, draw.test, 0x47u, draw.zbuf, 0x4Eu,
+                      draw.alpha, 0x42u, draw.tex0, 6u, (0x8000ull << 45) | 0x800Cu, 0xEu};
     for (uint32_t i = 0; i < 4u; ++i)
     {
         const float s = x.mul(us[i], q[i]), r = x.mul(vs[i], q[i]);
@@ -722,33 +755,37 @@ bool billboardBody(T &t, uint32_t self, effect_draws::Quad &quad)
         o[0] = floatBits(s) | static_cast<uint64_t>(floatBits(r)) << 32, o[1] = 2u;
         o[2] = rgba | static_cast<uint64_t>(floatBits(q[i])) << 32, o[3] = 1u;
         o[4] = static_cast<uint32_t>(p[i][0]) | static_cast<uint64_t>(static_cast<uint32_t>(p[i][1])) << 16 | static_cast<uint64_t>(z) << 32, o[5] = 5u;
-        quad.v[i] = NativeDrawVertex{s, r, q[i], rgba, static_cast<uint16_t>(p[i][0]), static_cast<uint16_t>(p[i][1]), z, 0u, 0u, 0u};
+        vertices[i] = NativeDrawVertex{s, r, q[i], rgba, static_cast<uint16_t>(p[i][0]), static_cast<uint16_t>(p[i][1]), z, 0u, 0u, 0u};
     }
-    const uint64_t tail[6] = {(0x8000ull << 45) | 0x8002u, 0xEu, kZbuf, 0x4Eu, frameReg, 0x4Cu};
+    const uint64_t tail[6] = {(0x8000ull << 45) | 0x8002u, 0xEu, kZbuf, 0x4Eu, draw.frameAfter, 0x4Cu};
     std::memcpy(w + 42, tail, sizeof(tail));
     t.write(packet, 0x180u, w);
     fxQueue(t, self, order, packet);
-    quad.packet = packet;
+    draw.packet = packet;
+    draw.count = 4u;
     return t.ok && x.ok;
 }
 
-template <class Env>
-bool billboard(Env &env, R5900Context *ctx)
+// An effect writer, void f(EspAnim *self): its body on a Journal, then its record (effect_draws.h)
+template <class Env, class Body>
+bool fxWriter(Env &env, R5900Context *ctx, uint32_t window, Body body)
 {
     if (!env.atEnd || !e::vf0Constant(ctx))
         return false;
     const uint32_t sp = e::u32(ctx, e::sp);
     uint32_t stackLow;
-    if ((sp & 0xFu) != 0u || !plainRam(sp - kBillboardWindow, kBillboardWindow, stackLow))
+    if ((sp & 0xFu) != 0u || !plainRam(sp - window, window, stackLow))
         return false;
-    Journal<Env> t(env, stackLow, stackLow + kBillboardWindow);
+    Journal<Env> t(env, stackLow, stackLow + window);
     if (!t.ok)
         return false;
     const bool listing = std::is_same_v<Env, RealEnv> && draw_list::g_on;
     ListCollect uploads;
     CollectScope uploadScope(listing ? &uploads : nullptr);
-    effect_draws::Quad quad;
-    if (!billboardBody(t, e::u32(ctx, e::a0), quad) || !t.ok)
+    static NativeDrawVertex vertices[effect_draws::kMaxVertices]; // the game thread's
+    effect_draws::Draw draw;
+    draw.v = vertices;
+    if (!body(t, e::u32(ctx, e::a0), draw, vertices) || !t.ok)
         return false;
     t.commit();
     if constexpr (std::is_same_v<Env, RealEnv>)
@@ -761,11 +798,16 @@ bool billboard(Env &env, R5900Context *ctx)
             if (t.ok)
                 draw_list::listPackets(t.u32(kFrameHalf), uploads.head, uploads.tail, headTag, uploads.count);
         }
-        if (listing && quad.packet != 0u)
-            effect_draws::queued(quad, t.u32(kFrameHalf), t.u64(quad.packet));
+        if (listing && draw.packet != 0u)
+            effect_draws::queued(draw, t.u32(kFrameHalf), t.u64(draw.packet));
     }
-    else
-        effect_draws::pending(quad); // shadowed: the original's own queue call lists its packet with this record
     returnToCaller(ctx);
     return true;
+}
+
+template <class Env>
+bool billboard(Env &env, R5900Context *ctx)
+{
+    return fxWriter(env, ctx, kBillboardWindow,
+                    [](auto &t, uint32_t self, effect_draws::Draw &draw, NativeDrawVertex *v) { return billboardBody(t, self, draw, v); });
 }

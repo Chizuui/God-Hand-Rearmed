@@ -1464,13 +1464,6 @@ namespace kamite::native::packet
                         draw_list::listPackets(e::read32(env, halfOff), &off, &tail, &head, 1u, draw_list::Source::Queue);
                     }
                 }
-                // (a shadowed effect writer's packet, one tag: listed with the record its native made, effect_draws.h)
-                else if (effect_draws::g_pendingPacket != 0u && effect_draws::g_pendingPacket == (packet & PS2_RAM_MASK))
-                {
-                    uint32_t off, halfOff;
-                    if (plainRam(packet, 0x180u, off) && plainRam(kFrameHalf, 4u, halfOff))
-                        effect_draws::takePending(e::read32(env, halfOff), env.at(off, 0x180u));
-                }
         }
 
         // The return to the caller (pc = ra; sp, s0-s7 and ra as at entry: these natives never change them).
@@ -1601,6 +1594,16 @@ namespace kamite::native::packet
             {
                 env.call(); // jal func_0014FF00
                 linkPacket(env, q.plan, e::u32(ctx, e::a3));
+                // an effect writer's packet (0x2FF748 calls here last, the packet whole): as a native draw (effect_draws.h)
+                if constexpr (std::is_same_v<Env, RealEnv>)
+                    if (effect_draws::g_readPackets && e::u32(ctx, e::ra) == 0x2FF894u)
+                    {
+                        const uint32_t packet = e::u32(ctx, e::a3);
+                        uint32_t off, halfOff;
+                        const uint32_t size = plainRam(packet, 4u, off) ? ((e::read32(env, off) & 0xFFFFu) + 1u) * 16u : 0u;
+                        if ((packet & PS2_RAM_MASK) == q.plan.tail && plainRam(packet, size, off) && plainRam(kFrameHalf, 4u, halfOff))
+                            effect_draws::queuedPacket(off, env.at(off, size), size, e::read32(env, halfOff));
+                    }
             }
             returnToCaller(ctx);
             return true;
@@ -5847,6 +5850,7 @@ namespace kamite::native::packet
         }
 
 #include "kamite/native/effects_billboard.inc"
+#include "kamite/native/effects_trail.inc"
     }
 
     void registerFunctions()
@@ -5985,6 +5989,14 @@ namespace kamite::native::packet
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u; // void
             fn.deadStack = kBillboardWindow;
+            registerFunction(fn);
+        }
+        // Step 2: the trails' writer with its curved variant (0x2EDF70). Shadowed until K's replay proves it.
+        {
+            auto fn = NativeFunction{"func_002EC398", kTrail, "effects", false, &trail<RealEnv>, &trail<ShadowEnv>, nullptr};
+            fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
+            fn.returns = 0u; // void
+            fn.deadStack = kTrailWindow;
             registerFunction(fn);
         }
     }

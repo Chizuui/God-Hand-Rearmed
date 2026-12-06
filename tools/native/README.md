@@ -82,6 +82,10 @@ with kamite/git_commit.h):
        func_002B5D58_0x2b5d58 func_002B5EC0_0x2b5ec0 func_002B6080_0x2b6080 func_002B60D0_0x2b60d0
        func_002B6230_0x2b6230 cNode_setLocalTranslation_0x2b6288 func_002B6310_0x2b6310
        capVu0AddVectorXYZ_0x1f7ed8
+       func_002EC398_0x2ec398 func_002EDF70_0x2edf70 func_002EDEA0_0x2edea0 cSpline_setBasePoint_0x2d4dc8
+       cSpline_getPoint_0x2d4ef8 func_003002B0_0x3002b0 sceVu0ScaleVectorXYZ_0x30aba0
+       func_002E1A08_0x2e1a08 func_002E4E70_0x2e4e70 func_002EAF70_0x2eaf70 func_002EAAA8_0x2eaaa8
+       func_002F34B0_0x2f34b0 func_002F8F30_0x2f8f30
        func_003029C0_0x3029c0 func_003035D0_0x3035d0 func_003041B8_0x3041b8 func_00302918_0x302918
        func_002FA3E0_0x2fa3e0 func_0031D098_0x31d098 func_003005D8_0x3005d8 func_002B6350_0x2b6350"
     # three at a time: more runs the sandbox out of memory
@@ -532,12 +536,13 @@ sandbox probe copy of cloth.cpp). `<vectors>.clo`: cloth_core.h's pieces against
 Acos, MtxInverse, OuterProduct, ApplyMatrix, capVu0Length / LengthSq, Adjust_theta, capVu0Sin), then whole segmentBody /
 volumeEntry runs for another compiler's build to reproduce.
 
-The effects' billboard writer, func_002FEC38 (the effects rung), is not in the call loop either: `fx <rounds>
+The effects' billboard and trail writers, func_002FEC38 and func_002EC398 (the effects rung), are not in the call loop either: `fx <rounds>
 <case>.<rate>.snap.bin ...` (K's replays' RAM snapshots, never committed) draws every live particle of every snapshot by the
 recompiled function on RAM A and by the native on RAM B: round 0 as the game has them, the others with their fields changed
 at random; every call's context and cycles, all 32 MB after each round (KM_FX_EACH=1: after each call). Each drawn
-particle's record also goes through effect_draws.cpp (queued, or pending and taken by the queue's native), and what it
-would send to the GS must be the packet's own register writes. tools/native/fx_cases.inc.
+particle's record also goes through effect_draws.cpp (made by the native, or read from the original's packet at its queue
+call), and what it would send to the GS must be the packet's own register writes; so for the writers that stay recompiled
+(esp01 / 03 / 08 / 22 / 37). tools/native/fx_cases.inc.
 
 The cloth step itself, func_00104010 (rung 4 K2), is not in the call loop: its setups are whole guest RAMs. `k2
 [sequences] [steps]` with `KM_K2=<dir>` (a sandbox's step_cases.py output, never committed: NN.ram, a case's 32 MB of

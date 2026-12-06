@@ -144,6 +144,19 @@ KM_RECOMPILED(func_0014C7E8_0x14c7e8)
 KM_RECOMPILED(cModel_Tag_set_rate_0x14ac90)
 // the effects rung: the billboard writer's subtree
 KM_RECOMPILED(func_002FEC38_0x2fec38)
+KM_RECOMPILED(func_002EC398_0x2ec398)
+KM_RECOMPILED(func_002EDF70_0x2edf70)
+KM_RECOMPILED(func_002E1A08_0x2e1a08)
+KM_RECOMPILED(func_002E4E70_0x2e4e70)
+KM_RECOMPILED(func_002EAF70_0x2eaf70)
+KM_RECOMPILED(func_002EAAA8_0x2eaaa8)
+KM_RECOMPILED(func_002F34B0_0x2f34b0)
+KM_RECOMPILED(func_002F8F30_0x2f8f30)
+KM_RECOMPILED(func_002EDEA0_0x2edea0)
+KM_RECOMPILED(cSpline_setBasePoint_0x2d4dc8)
+KM_RECOMPILED(cSpline_getPoint_0x2d4ef8)
+KM_RECOMPILED(func_003002B0_0x3002b0)
+KM_RECOMPILED(sceVu0ScaleVectorXYZ_0x30aba0)
 KM_RECOMPILED(func_002FE0D8_0x2fe0d8)
 KM_RECOMPILED(func_002FE8A0_0x2fe8a0)
 KM_RECOMPILED(func_002FDE60_0x2fde60)
@@ -12129,7 +12142,7 @@ int main(int argc, char **argv)
         {0x14D0E8u, &func_0014D0E8_0x14d0e8},    {0x153B00u, &func_00153B00_0x153b00},
         {0x2D81A0u, &func_002D81A0_0x2d81a0},    {0x14BEF8u, &cModel_nodeLayer_0x14bef8},
         {0x14B810u, &func_0014B810_0x14b810},    {0x14C6B8u, &cModel_queuePacket_0x14c6b8},
-        {0x14AAB8u, &cModel_Tag_set_scr_0x14aab8}, {0x2FEC38u, &func_002FEC38_0x2fec38},
+        {0x14AAB8u, &cModel_Tag_set_scr_0x14aab8}, {0x2FEC38u, &func_002FEC38_0x2fec38}, {0x2EC398u, &func_002EC398_0x2ec398},
         {0x1F7DA0u, &Adjust_theta_vec_0x1f7da0}, {0x1476D0u, &MtxInitTransVec_0x1476d0},
         {0x147728u, &MtxInitRotVec_0x147728},    {0x147A08u, &MtxInitScaleVec_0x147a08},
         {0x147B60u, &MtxMulRotVec_0x147b60},     {0x147BF8u, &MtxMulScaleVec_0x147bf8},
@@ -12201,6 +12214,8 @@ int main(int argc, char **argv)
              {0x2B62E0u, &CopyVec16From20_B62E0_0x2b62e0}, {0x2B62F8u, &func_002B62F8_0x2b62f8}, {0x2B6328u, &func_002B6328_0x2b6328},
              {0x2B6370u, &cNode_clearActiveRecursive_0x2b6370}, {0x2B6400u, &func_002B6400_0x2b6400},
              {0x2B6420u, &cNode_updateWorldMatrix_0x2b6420}, {0x2B64C0u, &func_002B64C0_0x2b64c0}, {0x2B6510u, &func_002B6510_0x2b6510},
+             {0x2EAAA8u, &func_002EAAA8_0x2eaaa8}, {0x2EDF70u, &func_002EDF70_0x2edf70}, {0x2EDEA0u, &func_002EDEA0_0x2edea0}, {0x2D4DC8u, &cSpline_setBasePoint_0x2d4dc8},
+             {0x2D4EF8u, &cSpline_getPoint_0x2d4ef8}, {0x3002B0u, &func_003002B0_0x3002b0}, {0x30ABA0u, &sceVu0ScaleVectorXYZ_0x30aba0},
              {0x30A4A0u, &sceVu0AddVector_0x30a4a0}, {0x30A570u, &sceVu0FTOI4Vector_0x30a570}})
         g_callees.push_back({address, f}); // the effects' billboard writer's callees (inline in its native)
     g_callees.push_back({0x309C30u, &Tim2CalcBufWidth_0x309c30});
@@ -12433,7 +12448,7 @@ int main(int argc, char **argv)
     }
     // K2's step runs on the cases' whole RAM (the k2 mode), not on these setups' regions
     // (and the effects' billboard writer: the fx mode)
-    auto k2 = [](const NativeFunction &fn) { return fn.address == 0x104010u || fn.address == 0x2FEC38u; };
+    auto k2 = [](const NativeFunction &fn) { return fn.address == 0x104010u || fn.address == 0x2FEC38u || fn.address == 0x2EC398u; };
     // Natives that call guest code (batch 2) have their own checks (fibers, parks, the lockstep harness)
     auto guest = [](const NativeFunction &fn) { return (fn.flags & NativeFunction::kGuestCalls) != 0u; };
     for (const NativeFunction &fn : g_natives)

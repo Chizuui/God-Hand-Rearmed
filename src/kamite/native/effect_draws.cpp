@@ -5,46 +5,64 @@
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_save_state.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <vector>
 
 namespace kamite::native::effect_draws
 {
-    uint32_t g_pendingPacket = 0u;
+    bool g_readPackets = false;
 
     namespace
     {
-        // The frame allocator's two areas (PostInc 0x15B0F0: 0x60000 bytes a half, half 0 first) and the billboards'
-        // packet size: packets lie at least that far apart, so each has a slot of its own, and a slot is rewritten only
-        // when its half is built again (two frames on, after its chain ran: what the packets read in place rely on too).
-        constexpr uint32_t kArea = 0x4A6E10u, kAreaBytes = 0xC0000u, kPacketBytes = 0x180u, kSlots = kAreaBytes / kPacketBytes;
-        std::vector<Quad> g_quads;
-        Quad g_pending;
+        // The records, a ring (the game thread writes, the VU thread reads a frame or two later): a record's number is its
+        // serial, its slot the serial's low bits. The fullest frame holds ~400 (the particle pool: 1,024), so a slot comes
+        // round after several frames; a record already overwritten (by its serial or its vertices' place) isn't sent: its
+        // packet runs.
+        constexpr uint32_t kDraws = 8192u, kVertices = 1u << 17;
+        struct Record
+        {
+            Draw draw;
+            uint32_t serial = 0u;
+            uint64_t firstVertex = 0u; // counted from the start; its place: the low bits
+        };
+        std::vector<Record> g_records;
+        std::vector<NativeDrawVertex> g_vertices;
+        uint32_t g_serial = 0u;
+        std::atomic<uint64_t> g_vertexEnd{0u};
         bool g_enabled = false, g_alone = true;
         // game thread
-        uint64_t g_listed = 0u, g_deepZ = 0u, g_outside = 0u, g_pendingDropped = 0u;
+        uint64_t g_listed = 0u, g_deepZ = 0u, g_read = 0u, g_unread = 0u;
         // VU thread
-        std::atomic<uint64_t> g_sent{0u};
-
-        constexpr uint32_t kPrim = 0x54u; // triangle strip, flat, textured, blended
+        std::atomic<uint64_t> g_sent{0u}, g_late{0u};
 
         // The VU thread, where the packet would run (PS2Memory::processVIF1Listed): its GS work as three PATH2 packets.
-        bool replace(PS2Memory &memory, uint32_t record)
+        bool replace(PS2Memory &memory, uint32_t serial)
         {
-            if (record == 0u || record > g_quads.size())
+            const Record &r = g_records[serial % kDraws];
+            if (serial == 0u || r.serial != serial || g_vertexEnd.load(std::memory_order_acquire) - r.firstVertex > kVertices)
+            {
+                g_late.fetch_add(1u, std::memory_order_relaxed);
                 return false;
-            const Quad &q = g_quads[record - 1u];
+            }
+            const Draw &q = r.draw;
             constexpr uint64_t kAd = 0xEu, kEop = 1ull << 15, kOneReg = 1ull << 60;
-            const uint64_t before[14] = {6u | kEop | 1ull << 46 | static_cast<uint64_t>(kPrim) << 47 | kOneReg, kAd,
-                                         q.frame, 0x4Cu, q.clamp, 0x08u, q.test, 0x47u, q.zbuf, 0x4Eu, q.alpha, 0x42u, q.tex0, 0x06u};
-            const uint64_t after[6] = {2u | kEop | kOneReg, kAd, q.zbufAfter, 0x4Eu, q.frameAfter, 0x4Cu};
+            const uint64_t pre = 1ull << 46 | static_cast<uint64_t>(q.prim) << 47;
+            uint64_t before[14] = {5u | kEop | pre | kOneReg, kAd, q.clamp, 0x08u, q.test, 0x47u, q.zbuf, 0x4Eu, q.alpha, 0x42u, q.tex0, 0x06u};
+            uint64_t after[8] = {1u | kEop | kOneReg, kAd, q.zbufAfter, 0x4Eu};
+            uint32_t first = 5u, last = 1u; // registers in each
+            const auto put = [](uint64_t *to, uint32_t &n, uint64_t value, uint64_t reg) { ++to[0], to[2u * ++n] = value, to[2u * n + 1u] = reg; };
+            if (q.ownFrame)
+                put(before, first, q.frame, 0x4Cu), put(after, last, q.frameAfter, 0x4Cu);
+            if (q.primAfter != 0u)
+                put(after, last, q.primAfter, 0x00u);
             NativeDraw draw;
             draw.program = kNativeDrawEffects;
-            draw.prim = kPrim;
+            draw.prim = q.prim;
             draw.hasPrim = true;
-            draw.count = 4u;
-            draw.tag[0] = 4u | kEop | 1ull << 46 | static_cast<uint64_t>(kPrim) << 47 | 3ull << 60; // PACKED ST, RGBAQ, XYZF2
+            draw.count = q.count;
+            draw.tag[0] = q.count | kEop | pre | 3ull << 60; // PACKED ST, RGBAQ, XYZF2
             draw.tag[1] = 0x412u;
             draw.packetOmitted = g_alone;
             draw.vertices = q.v;
@@ -53,85 +71,138 @@ namespace kamite::native::effect_draws
             appendNativeDrawPacket(side, draw);
             if (!g_alone)
                 appendNativeDrawRebuiltPacket(side, draw);
-            memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(before), sizeof(before));
+            memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(before), 16u * (first + 1u));
             memory.submitGifPacket(GifPathId::Path2, side.data(), static_cast<uint32_t>(side.size()));
-            memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(after), sizeof(after));
+            memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(after), 16u * (last + 1u));
             g_sent.fetch_add(1u, std::memory_order_relaxed);
             return true;
         }
 
-        // The record's values where the packet has them (a shadowed call's: what the original wrote)
-        bool matches(const Quad &q, const uint8_t *packet)
+        // A packet's GS writes as a record (A+D only): the state registers, then one strip or triangle list with nothing
+        // but ST / RGBAQ / XYZ in it, then ZBUF and FRAME (or no FRAME in the packet at all).
+        bool readPacket(const uint8_t *packet, uint32_t size, Draw &d, NativeDrawVertex *vertices)
         {
-            uint64_t w[48];
-            std::memcpy(w, packet, sizeof(w));
-            if (w[1] != 0x5000001700000000ull || w[4] != q.frame || w[6] != q.clamp || w[8] != q.test || w[10] != q.zbuf ||
-                w[12] != q.alpha || w[14] != q.tex0 || w[44] != q.zbufAfter || w[46] != q.frameAfter)
+            uint64_t reg[0x64] = {}, seen[2] = {}, tag[2];
+            std::memcpy(tag, packet, 16);
+            if (tag[1] != static_cast<uint64_t>(0x50000000u | (size / 16u - 1u)) << 32) // NOP, DIRECT: all of it
                 return false;
-            for (uint32_t i = 0; i < 4u; ++i)
+            const auto has = [&](uint32_t r) { return ((seen[r >> 6] >> (r & 63u)) & 1u) != 0u; };
+            uint32_t prim = 0u, n = 0u, ended = 0u; // ended: FRAME (1) and ZBUF (2) written after the vertices
+            for (uint32_t at = 16u; at < size;)
             {
-                const NativeDrawVertex &v = q.v[i];
-                uint32_t st[3];
-                std::memcpy(st, &v.s, 12);
-                const uint64_t *o = w + 18u + 6u * i;
-                if (o[0] != (st[0] | static_cast<uint64_t>(st[1]) << 32) || o[2] != (v.rgba | static_cast<uint64_t>(st[2]) << 32) ||
-                    o[4] != (v.x | static_cast<uint64_t>(v.y) << 16 | static_cast<uint64_t>(v.z) << 32))
+                std::memcpy(tag, packet + at, 16), at += 16u;
+                if ((tag[0] >> 58) != 4u || tag[1] != 0xEu) // PACKED, one register: A+D
                     return false;
+                if ((tag[0] >> 46) & 1u)
+                {
+                    if (n != 0u)
+                        return false;
+                    prim = (tag[0] >> 47) & 0x7FFu;
+                }
+                const uint32_t count = static_cast<uint32_t>(tag[0] & 0x7FFFu);
+                if (count * 16u > size - at)
+                    return false;
+                for (const uint32_t end = at + count * 16u; at != end; at += 16u)
+                {
+                    uint64_t w[2];
+                    std::memcpy(w, packet + at, 16);
+                    const bool vertex = w[1] == 5u || w[1] == 0xDu, state = w[1] == 0x4Cu || w[1] == 0x4Eu;
+                    if (!vertex && !state && w[1] != 1u && w[1] != 2u && (n != 0u || (w[1] != 8u && w[1] != 0x47u && w[1] != 0x42u && w[1] != 6u)))
+                        return false;
+                    const uint32_t r = static_cast<uint32_t>(w[1]);
+                    reg[r] = w[0], seen[r >> 6] |= 1ull << (r & 63u);
+                    if (!vertex)
+                    {
+                        if (n != 0u && state)
+                            ended |= r == 0x4Cu ? 1u : 2u;
+                        continue;
+                    }
+                    if (ended != 0u || n == kMaxPacketVertices)
+                        return false;
+                    if (n == 0u)
+                    {
+                        d.ownFrame = has(0x4Cu);
+                        if (!has(8u) || !has(0x47u) || !has(0x4Eu) || !has(0x42u) || !has(6u) || !has(1u) || !has(2u) ||
+                            ((prim & ~8u) != 0x54u && (prim & ~8u) != 0x53u))
+                            return false;
+                        d.frame = reg[0x4C], d.clamp = reg[8], d.test = reg[0x47], d.zbuf = reg[0x4E], d.alpha = reg[0x42], d.tex0 = reg[6];
+                    }
+                    NativeDrawVertex &v = vertices[n];
+                    const uint32_t st[3] = {static_cast<uint32_t>(reg[2]), static_cast<uint32_t>(reg[2] >> 32), static_cast<uint32_t>(reg[1] >> 32)};
+                    std::memcpy(&v.s, st, 12);
+                    v.rgba = static_cast<uint32_t>(reg[1]);
+                    v.x = static_cast<uint16_t>(w[0]), v.y = static_cast<uint16_t>(w[0] >> 16), v.z = static_cast<uint32_t>(w[0] >> 32);
+                    v.fog = 0u, v.pad = 0u;
+                    v.adc = r == 0xDu || ((prim & 7u) == 3u && n % 3u != 2u); // (a list as a strip: each third vertex draws)
+                    ++n;
+                }
             }
+            const bool list = (prim & 7u) == 3u;
+            if (ended != (d.ownFrame ? 3u : 2u) || (list && n % 3u != 0u))
+                return false;
+            d.zbufAfter = reg[0x4E], d.frameAfter = reg[0x4C];
+            d.prim = list ? (prim & 8u) | 0x54u : prim;
+            d.primAfter = list ? prim : 0u;
+            d.v = vertices, d.count = n;
             return true;
         }
     }
 
-    void queued(const Quad &quad, uint32_t half, uint64_t headTag)
+    void queued(const Draw &draw, uint32_t half, uint64_t headTag)
     {
-        if (!g_enabled || quad.packet == 0u)
+        if (!g_enabled || draw.packet == 0u || draw.count == 0u)
             return;
-        const uint32_t head = quad.packet & PS2_RAM_MASK, slot = (head - kArea) / kPacketBytes;
-        if (head < kArea || slot >= kSlots)
-        {
-            ++g_outside;
-            return;
-        }
-        for (const NativeDrawVertex &v : quad.v)
-            if (v.z > 0xFFFFFFu) // the record's Z has 24 bits: the packet runs as it is
+        // the record's Z has 24 bits: a drawn triangle past them leaves the packet to run as it is
+        for (uint32_t i = 2u; i < draw.count; ++i)
+            if (!draw.v[i].adc && (draw.v[i].z | draw.v[i - 1u].z | draw.v[i - 2u].z) > 0xFFFFFFu)
             {
                 ++g_deepZ;
                 return;
             }
-        g_quads[slot] = quad;
-        const uint32_t record = slot + 1u;
-        draw_list::listPackets(half, &head, &head, &headTag, 1u, draw_list::Source::Proven, &record);
+        uint64_t first = g_vertexEnd.load(std::memory_order_relaxed);
+        if ((first & (kVertices - 1u)) + draw.count > kVertices) // a strip lies in one piece
+            first = (first | (kVertices - 1u)) + 1u;
+        if (++g_serial == 0u)
+            ++g_serial;
+        Record &r = g_records[g_serial % kDraws];
+        r.serial = 0u;
+        g_vertexEnd.store(first + draw.count, std::memory_order_release);
+        NativeDrawVertex *at = g_vertices.data() + (first & (kVertices - 1u));
+        std::copy(draw.v, draw.v + draw.count, at);
+        r.draw = draw;
+        r.draw.v = at;
+        r.firstVertex = first;
+        r.serial = g_serial;
+        const uint32_t head = draw.packet & 0x01FFFFFFu;
+        draw_list::listPackets(half, &head, &head, &headTag, 1u, draw_list::Source::Proven, &g_serial);
         ++g_listed;
     }
 
-    void pending(const Quad &quad)
+    void queuedPacket(uint32_t at, const uint8_t *packet, uint32_t size, uint32_t half)
     {
-        if (!g_enabled)
-            return;
-        g_pending = quad;
-        g_pendingPacket = quad.packet & PS2_RAM_MASK;
-    }
-
-    void takePending(uint32_t half, const uint8_t *packet)
-    {
-        g_pendingPacket = 0u;
-        if (!matches(g_pending, packet))
+        static NativeDrawVertex vertices[kMaxPacketVertices]; // the game thread's
+        Draw draw;
+        if (size < 32u || !readPacket(packet, size, draw, vertices))
         {
-            ++g_pendingDropped;
+            ++g_unread;
             return;
         }
+        draw.packet = at;
         uint64_t headTag;
         std::memcpy(&headTag, packet, 8);
-        queued(g_pending, half, headTag);
+        ++g_read;
+        queued(draw, half, headTag);
     }
 
-    void enable(bool on, bool alone)
+    void enable(bool on, bool alone, bool readPackets)
     {
         g_enabled = on && draw_list::g_on;
         g_alone = alone;
+        g_readPackets = g_enabled && readPackets;
         if (g_enabled)
         {
-            g_quads.assign(kSlots, Quad{});
+            g_records.assign(kDraws, Record{});
+            g_vertices.assign(kVertices, NativeDrawVertex{});
             ps2x::listed::setReplace(&replace);
             ps2x::savestate::onLoaded(&draw_list::dropRecords);
         }
@@ -140,12 +211,12 @@ namespace kamite::native::effect_draws
 #if !defined(KAMITE_RELEASE)
     void report(std::FILE *file)
     {
-        std::fprintf(file, "effects: records %s, listed %llu, sent %llu, Z past 24 bits %llu, outside the frame area %llu, "
-                           "shadowed records unlike the packet %llu\n",
+        std::fprintf(file, "effects: records %s, listed %llu, sent %llu (overwritten before they ran %llu), Z past 24 bits %llu, "
+                           "read from packets %llu (other shapes, run as they are: %llu)\n",
                      g_enabled ? "on" : "off", static_cast<unsigned long long>(g_listed),
                      static_cast<unsigned long long>(g_sent.load(std::memory_order_relaxed)),
-                     static_cast<unsigned long long>(g_deepZ), static_cast<unsigned long long>(g_outside),
-                     static_cast<unsigned long long>(g_pendingDropped));
+                     static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(g_deepZ), static_cast<unsigned long long>(g_read), static_cast<unsigned long long>(g_unread));
     }
 #endif
 }
