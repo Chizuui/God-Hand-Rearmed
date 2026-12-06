@@ -19,20 +19,40 @@ Newest first, one line per change; the code comments say how.
 
 ## December 3, 2026
 
+- Olivia (Pre-Alpha): her back evade on Gene's timing (take-off and landing with his; the dust at her landing), then into her idle where her back foot landed; her own Double Snap Kick, Triple Side Kick and a new Heel Drop, on Gene's timing, and two more of her own moves; Divine Smash back to Gene's motion.
+- Olivia (Pre-Alpha): her own sidesteps (longer), back evade, two hit reactions (one with a longer knockback) and two contextual moves.
 - Performance: the native code's undo memory (what lets a native step aside for the original part-way) is one shared, preallocated log; about half its cost is gone.
 
 ## December 2, 2026
 
+- The Continue screen after dying counts as a menu screen the whole time it shows (the picture and the mouse pointer); the mouse picks Yes or No.
+- Olivia (Pre-Alpha): her own High Side Kick and Knee Strike; her own voice for nine of Gene's voice lines (strikes, strains, pain, death), as loud as his, at the Voices volume.
 - Performance: the cloth step (Gene's coat and the enemies' cloth: wind, swing, the solver and the push out of the body) runs as native code, whole; a cloth that also checks the floor keeps the original code.
+- Olivia (Pre-Alpha): her own Somersault, Haymaker and La Bomba (a leap with hang time; Gene's camera, raised with her leap; the screen no longer goes one colour), a new Rocket Uppercut; new cross jumps as a fidget at a full Tension gauge (played through twice), and the rotating cross jumps as her unleashed idle, looping whole; her Excited fidget back in her normal idle, standing straight at its ends; Snake Dance runs out into her idle instead of stopping.
+- Olivia (Pre-Alpha): her own voice for her three taunts, by how she's doing (normal, health in the red, full Tension).
+- Taunts: Gene's taunt lines follow the Voices volume (played by the port from the disc, not the Sound Effects channel); the Voices slider's sample is one of Gene's clean pickup lines, never an echoed one.
+- Olivia (Pre-Alpha): her taunt lines start with the taunt, as loud as Gene's, at the Voices volume; her third taunt's hip sway is quicker and its pause half as long; Heel Drop follows her own steps (no sliding), on Gene's hit timing.
+- The 2D dump key (F6) works with the PS2's 4:3 picture too (it did nothing there).
+- Olivia (Pre-Alpha): her own Rocket Uppercut, Backfist Strike, Pimp Hand, High Kick, Heel Drop, Reverse Sweep, Left Roundhouse, Hand Plant Kick, Low Kick and Reverse Hell Kick, on Gene's timing: their hits, cancels and sounds land where his do.
 
 ## December 1, 2026
 
 - Performance: the cloth's helpers (a link pushed out of the body's collision volumes, the volume list, the bend that keeps a node out of them, the nodes' reset to the pose, a rotation about an axis) and three small routines (an angle wrap, a sine, a string compare) run as native code, whole.
+- Olivia (Pre-Alpha): her own idle, walk, run and back-pedal (her run a little slower than Gene's), and another idle at a full Tension gauge.
+- Olivia (Pre-Alpha): her own idle, walk, run and back-pedal (as fast as Gene's for her height), another idle at a full Tension gauge, and a hurt idle, walk and run while her health is in the red.
+- Olivia (Pre-Alpha): her own idle (with a fidget), walk, run and back-pedal (as fast as Gene's for her height), another idle at a full Tension gauge, a hurt idle, fidget, walk and run while her health is in the red, and a third taunt.
+- Olivia (Pre-Alpha): a new walk, run and sprint, her own walk at a full Tension gauge and unleashed, a new walk, run, sprint and back-pedal while her health is in the red (a small push backs off slower), and several fidgets that take turns, at a full gauge and unleashed too.
+- Olivia (Pre-Alpha): a new walk, run, sprint and back-pedal, her own walk and back-pedal at a full Tension gauge and unleashed, a new walk, run and back-pedal while her health is in the red (a small push backs off slower), and several fidgets that take turns in each state and settle into her idle at their end.
+- Olivia (Pre-Alpha): her own idle (with a fidget), walk, run and back-pedal (as fast as Gene's for her height), another idle at a full Tension gauge, a hurt idle, fidget, walk and run while her health is in the red, and a third taunt; she steps into and out of her taunts and fidget.
+- Presets: Rearmed plays Strafing Tiger on controller and keyboard & mouse, Sleazy Mode on keyboard & mouse; Classic uses the PS2's menu controls, the rest Western; Remastered's description, Cash and Money's help texts are new; trying Modern on the controller and going back no longer turns Classic or Remastered into Custom.
+- Presets: Rearmed and Sleazy Mode play Strafing Tiger on keyboard & mouse; Classic uses the PS2's menu controls, the rest Western; Remastered's description, Cash and Money's help texts are new; trying Modern on the controller and going back no longer turns Classic or Remastered into Custom.
 - Performance: the wall check's query (the level's polygons and solids around a sphere, each pushing it out of the wall) runs as native code, whole.
 - Performance: the wall check's sphere tests (a sphere against a triangle or a quad of the level, and the closest point of a triangle they use) and three VU0 vector helpers (a squared length, a subtraction, a division) run as native code, whole.
 
 ## November 30, 2026
 
+- Mouse: the hand pointer shows in the game's menus again after a fullscreen launcher, and no longer crashes the game when its size changes.
+- Olivia (Pre-Alpha): two taunts of her own in place of Gene's; her pointing hand is now an L.
 - Performance: an object's floor check (the ground along its move since the last frame, every 1.5 m, then the line down to the floor) runs as native code, whole.
 - Performance: IK (setting the feet on the ground: each limb's ground check, its smoothing and the bend of its bones) runs as native code, whole.
 

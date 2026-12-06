@@ -63,6 +63,7 @@ namespace kamite::hud
         // 0x1F5EE4) over the live scene with an invisible backdrop bigger than the screen (texture 0x3800, alpha 0):
         // an in-world screen like the tutorial pop-up, not a menu (counted as one, the picture went 4:3, Oct 25).
         constexpr uint32_t kJukeBoxTransReturn = 0x001F5EE4u;
+        constexpr uint32_t kGameOverTransReturn = 0x0013DB40u; // cCockGameOver's draw, its own layout (K's F6, Dec 2)
         // The petit devil's ring (room 0x40, r040.rel, linked at 0x799080): PetitDevilId::Trans (0x7995B8) draws two
         // layouts; the first's entry 0 is the ring's own screen fade (SetFade 0x799888 shows / hides it), full screen
         // and left shown through the fight. Counted as a menu background, the ring went 4:3 (K, Nov 2 F6 dump). The
@@ -105,6 +106,8 @@ namespace kamite::hud
         std::atomic<int> g_menuModeShown{0};    // for the F2 menu
         bool g_menuSeen = false;  // a menu background this frame
         int g_menuHold = 0;       // frames the menu state lasts without one (covers a few frames of transitions)
+        bool g_continueSeen = false;           // the Continue screen's 2D this frame
+        std::atomic<int> g_continueHold{0};    // continueScreen(): frames it counts as up without its 2D
         int g_subScreenFrames = 0; // frames a sub screen has been open
         constexpr int kSubScreenAlone = 40; // ... after which it counts as a menu without a background
         bool g_menuAspect = false; // the picture is forced to 4:3 now
@@ -239,17 +242,30 @@ namespace kamite::hud
                    read32(rdram, 0x007995CCu) == 0x26040010u;                                       // a0 = this + 0x10
         }
 
-        // The dog race's gold number (its screen's layout, drawn from 0x1ECE0C: entry 37; K Nov 29: in widescreen the
-        // number sat left of its box): the box and the word GOLD are in the screen's backdrop (the full-screen quad its
-        // draw puts down first, ra 0x1ECDEC), drawn as is (stretched across a wide picture); narrowed about the middle,
-        // the number left them. Drawn as is too, it keeps its 4:3 place in the box (stretched like the word GOLD).
-        constexpr uint32_t kDogRaceTransReturn = 0x001ECE0Cu, kDogRaceGold = 37u;
-        bool dogRaceGold(const uint8_t *rdram, uint32_t caller, uint32_t layout, uint32_t entry)
+        // Layout entries drawn as is, in their 4:3 place on art that is (stretched across a wide picture; narrowed about
+        // the middle they left it). The dog race's gold number (K Nov 29: in widescreen it sat left of its box): the box
+        // and the word GOLD are in the screen's backdrop (the full-screen quad its draw puts down first). Two screens
+        // draw it (K's F6 dumps, Nov 29 / 30): the pick and bet (func_001ECC48: backdrop ra 0x1ECDEC, layout from
+        // 0x1ECE0C, entry 37) and the results (func_001EDFD8: backdrop ra 0x1EE17C, layout from 0x1EE19C, entry 20). The
+        // jukebox's lit RETURN (layout from 0x1F5EE4, entry 2; K Nov 30: at 16:9 it sat right of, and narrower than,
+        // the plate in the screen's art).
+        struct AsIsEntry
         {
-            if (caller != kDogRaceTransReturn || layout < 0x100000u)
+            uint32_t transReturn, entry;
+        };
+        constexpr AsIsEntry kAsIsEntries[] = {{0x001ECE0Cu, 37u}, {0x001EE19Cu, 20u}, {0x001F5EE4u, 2u}};
+        bool asIsEntry(const uint8_t *rdram, uint32_t caller, uint32_t layout, uint32_t entry)
+        {
+            if (layout < 0x100000u)
                 return false;
-            const uint32_t entries = read32(rdram, layout + idb::kEnt) & PS2_RAM_MASK;
-            return entries != 0u && entry == entries + ent::kSize * kDogRaceGold;
+            for (const AsIsEntry &g : kAsIsEntries)
+            {
+                if (caller != g.transReturn)
+                    continue;
+                const uint32_t entries = read32(rdram, layout + idb::kEnt) & PS2_RAM_MASK;
+                return entries != 0u && entry == entries + ent::kSize * g.entry;
+            }
+            return false;
         }
 
         bool casinoDimmer(const uint8_t *rdram, uint32_t caller, uint32_t layout, uint32_t entry)
@@ -433,6 +449,17 @@ namespace kamite::hud
                               mode == 6u ? rdram[(g_entry + 0x8Du) & PS2_RAM_MASK] : mode, pos);
                 dump(line);
             }
+            // The Continue screen after dying (cCockGameOver's own layout, cIDBase_trans from its draw 0x13DAE0, return
+            // 0x13DB40; K, Dec 2: it did not register as a screen): any 2D of it makes a menu frame, as a full-screen
+            // background in a non-HUD layout does, so the picture and the mouse treat it as one the whole time it shows.
+            if (g_inIdTrans && g_idCaller == kGameOverTransReturn)
+                g_continueSeen = true;
+            if (g_inIdTrans && g_idCaller == kGameOverTransReturn && !g_menuSeen && !ownNow() && !g_ownScreen)
+            {
+                g_menuSeen = true;
+                if (g_wide && g_menuMode == MenuMode::Pillarbox)
+                    setMenuAspect(true);
+            }
             // The minimap's right edge, for the gold counter (at every aspect and layout: both use the same mapping).
             if (g_ctx.active && g_ctx.key == kRadar && x1 - x0 < 0.9f * width && !menuNow())
                 g_radarRightSeen = std::max(g_radarRightSeen, x1);
@@ -514,7 +541,7 @@ namespace kamite::hud
                 }
                 return;
             }
-            if (g_inIdTrans && g_wide && dogRaceGold(rdram, g_idCaller, g_curLayout, g_entry))
+            if (g_inIdTrans && g_wide && asIsEntry(rdram, g_idCaller, g_curLayout, g_entry))
             {
                 dumpPrim(tag, caller, x0, x1, y0, y1, "backdrop", none);
                 drawnAt(x0, x1, y0, y1);
@@ -929,6 +956,8 @@ namespace kamite::hud
 
     bool menuActive() { return menuNow() || g_ownClaimed || g_ownScreen; }
 
+    bool continueScreen() { return g_continueHold.load(std::memory_order_relaxed) > 0; }
+
     void claimOwnScreen() { g_ownClaimed = true; }
 
     bool radarSlot(int &list, int &pos)
@@ -943,6 +972,14 @@ namespace kamite::hud
     void onFrame(uint8_t *rdram)
     {
         roulette_bar::onFrame();
+        {
+            const int was = g_continueHold.load(std::memory_order_relaxed);
+            const int now = g_continueSeen ? 8 : std::max(0, was - 1);
+            g_continueHold.store(now, std::memory_order_relaxed);
+            g_continueSeen = false;
+            if ((was > 0) != (now > 0))
+                KM_INFO(Game, "HUD: the Continue screen " << (now > 0 ? "up (the menus have the pad and the mouse)" : "gone"));
+        }
         if (g_radarRightSeen > -1e8f)
             g_radarRight = g_radarRightSeen; // a frame without the minimap (menus) keeps the last
         g_radarRightSeen = -1e9f;
@@ -1009,11 +1046,37 @@ namespace kamite::hud
             g_menuHold = 0; // the port's own screen: drawn for the aspect ratio, never pillarboxed
         if (g_wide)
             setMenuAspect(g_menuHold > 0 && g_menuMode == MenuMode::Pillarbox);
+        // F6: one frame's 2D primitives to the log, at 16:9 and at the PS2's 4:3 (there they take the "menu" path, as
+        // drawn). Until Dec 2 the key was read below the 4:3 return: K's Continue-screen dump at 4:3 logged nothing.
+        const auto dumpFrameEnd = [&]() {
+            if (g_dumping)
+            {
+                std::ostringstream out;
+                out << "HUD F6 dump (" << (g_wide ? layoutName(g_layout) : "the PS2's 4:3") << ", k " << g_k << "): " << g_dump.size() << " 2D primitives";
+                for (const std::string &line : g_dump)
+                    out << "\n    " << line;
+                KM_INFO(Game, out.str());
+                g_dump.clear();
+                g_dumping = false;
+            }
+            if (g_dumpArmed)
+            {
+                g_dumpArmed = false;
+                g_dumping = true;
+                g_dumpSlotEntry = 0u;
+                char line[100];
+                std::snprintf(line, sizeof(line), "    minimap draw slot: list %d, nearest pos %d (the style letters go one nearer)", g_radarList, g_radarPos);
+                dump(line);
+            }
+            if (ps2x::hotkeys::take(ps2x::hotkeys::Action::Dump2D))
+                g_dumpArmed = true;
+        };
         if (!g_wide)
         {
             g_ctx = Context{};
             g_region = Region::None;
             g_inIdTrans = false;
+            dumpFrameEnd();
             return;
         }
         if (!menuNow())
@@ -1024,27 +1087,7 @@ namespace kamite::hud
         g_ctx = Context{};
         g_region = Region::None;
         g_inIdTrans = false;
-        if (g_dumping)
-        {
-            std::ostringstream out;
-            out << "HUD F6 dump (" << layoutName(g_layout) << ", k " << g_k << "): " << g_dump.size() << " 2D primitives";
-            for (const std::string &line : g_dump)
-                out << "\n    " << line;
-            KM_INFO(Game, out.str());
-            g_dump.clear();
-            g_dumping = false;
-        }
-        if (g_dumpArmed)
-        {
-            g_dumpArmed = false;
-            g_dumping = true;
-            g_dumpSlotEntry = 0u;
-            char line[100];
-            std::snprintf(line, sizeof(line), "    minimap draw slot: list %d, nearest pos %d (the style letters go one nearer)", g_radarList, g_radarPos);
-            dump(line);
-        }
-        if (ps2x::hotkeys::take(ps2x::hotkeys::Action::Dump2D))
-            g_dumpArmed = true;
+        dumpFrameEnd();
         {
             const bool key = ps2x::hotkeys::take(ps2x::hotkeys::Action::HudLayout);
             const int wanted = g_layoutRequest.exchange(-1);

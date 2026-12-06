@@ -8,6 +8,8 @@
 #include "kamite/function_hooks.h"
 #include "kamite/log.h"
 #include "kamite/game_layout.h"
+#include "kamite/hud_layout.h"
+#include "kamite/jukebox.h"
 #include "ps2_host_gamepads.h"
 #include "ps2_runtime.h" // ps2xSetPatchFlag
 #include "ps2_runtime_macros.h" // GPR_U32
@@ -637,6 +639,15 @@ namespace kamite::menu_buttons
         // style_presets' inPlay, Gene being hit or down is play: a press there is a move.
         bool genePlays()
         {
+            // The shop's jukebox is a menu (K, Nov 30: its mouse pointer stayed hidden, the mouse camera had it): the
+            // game's player-off bits say so too, but jukebox.cpp lifts them for Gene's Move each frame (to keep him in
+            // the picture), so a read in that window saw him playing and the menus never got 4 vblanks in a row.
+            if (jukebox::open(g_ram))
+                return false;
+            // The Continue screen after dying is a menu (K, Dec 2: its pointer only came after a while): Gene is still
+            // a player in mode 0..2 under it, so nothing below says otherwise.
+            if (hud::continueScreen())
+                return false;
             const uint32_t subScr = rd32(game::SubScr::kPointer);
             if (!ramPointer(subScr, 0x1000u) || static_cast<int32_t>(rd32(subScr + game::SubScr::kKind)) >= 0 ||
                 static_cast<int16_t>(rd32(subScr + game::SubScr::kOpen)) != 0)

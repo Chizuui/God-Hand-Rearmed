@@ -148,6 +148,7 @@ namespace kamite::menu_screens
             // notches (+ up).
             int zone[12] = {-1};
             void (*wheel)(const Call &call, uint32_t self, int notches) = nullptr;
+            bool quiet = false; // write moves the cursor with the game's own press (its own sound): none of ours
         };
 
         // The light of the click item pointed at: put on at the screen layout's cIDBase_move (0x2AAA40), each update's
@@ -843,7 +844,46 @@ namespace kamite::menu_screens
                 return false;
             return overlayItemsRect(rdram, t.where[static_cast<size_t>(hint)], out);
         }
+        // The Continue screen after dying (cCockGameOver, vtable 0x41DF68, the cockpit's object at 0x464080, itself the
+        // layout: K's F6 dump of Dec 2, caller 0x13DB40). Its move 0x13D540 runs state +0x92 (halfword): 0 grow, 1 the
+        // choice (func_0013D7B0), 2 wait. The choice: the cursor byte +0x90 (1 at the start), the trigger word's right
+        // (bit 26 / 51) makes it 0, left (bit 27 / 50) 1, each moving the light (entries +0x9C / +0xA0) with 0x15F; OK
+        // (bit 28) with 1 adds a continue (cCoreSave_addContinueNum) and continues, with 0 gives up. K's F6 dump of Dec 2
+        // 21:34 with his screenshot of the same moment (Yes lit, the cursor's start): "Continue?" is entries 3 / 4 / 5 (x
+        // 152..328, y 397..414: no choice), Yes the lit entry 6 (drawn x 346..424, y 370.5..423.5, its place 384,396), the
+        // two words unlit entry 8 (x 351.5..488.5, y 378..418), No's light entry 7 hidden at its place 456,398; on the
+        // screenshot No is x 434..485. His two dumps of 22:16 (Yes lit, then No lit): No's light entry 7 drawn x 422..492,
+        // y 371..427, entry 6 hidden then. Yes is left of No, as the code's left press gives 1, the continue. The items
+        // (game units; fixed: the screen does not move them): the two lights' drawn boxes, split where they overlap
+        // (x 422..424 -> 423). The mouse moves the cursor with the game's own left / right press (its light and sound).
+        constexpr uint32_t kGameOverMove = 0x0013D540u;
+        bool gameOverActive(uint32_t self)
+        {
+            uint16_t state;
+            std::memcpy(&state, at(self + 0x92u), sizeof(state));
+            return state == 1u;
+        }
+        bool gameOverPlace(uint32_t, uint32_t, int value, menu_mouse::Rect &out)
+        {
+            if (value == 1)
+                out = {346.0f, 370.5f, 423.0f, 423.5f}; // Yes: continue
+            else if (value == 0)
+                out = {423.0f, 371.0f, 492.0f, 427.0f}; // No
+            else
+                return false;
+            return true;
+        }
+        void gameOverWrite(uint32_t, int value)
+        {
+            uint64_t trg;
+            std::memcpy(&trg, at(kTrg), sizeof(trg));
+            trg |= value == 1 ? (1ull << 27) : (1ull << 26); // left: Continue; right: the other
+            std::memcpy(at(kTrg), &trg, sizeof(trg));
+        }
+
         const Screen kScreens[] = {
+            {"Continue (game over)", kGameOverMove, &gameOverActive, 0x90u, 1, 2, {{1, {-1}}, {0, {-1}}}, 0u, nullptr,
+             nullptr, &gameOverWrite, &gameOverPlace, nullptr, nullptr, nullptr, {-1}, nullptr, true},
             {"stage-clear map", kMapMove, &mapActive, 0x130u, 2, 4, {{0, {30, -1}}, {1, {31, -1}}, {2, {32, -1}}, {3, {33, -1}}}, 0u,
              &mapAllows},
             {"shop entrance", 0x001682C8u, &entranceActive, 0x91u, 1, 3, {{0, {8, 11, -1}}, {1, {7, 10, -1}}, {-1, {9, 12, -1}}}},
@@ -1134,7 +1174,8 @@ namespace kamite::menu_screens
             }
             else
                 *at(self + s.cursor) = static_cast<uint8_t>(static_cast<int8_t>(value));
-            sound(rdram, ctx, runtime, kSeMove);
+            if (!s.quiet)
+                sound(rdram, ctx, runtime, kSeMove);
         }
     }
 
@@ -2545,10 +2586,227 @@ namespace kamite::menu_screens
                 menu_mouse::hover(rdram, &everywhere, 1); // the results: a click is OK (skip the count, leave)
             }
         }
+
+        // The jukebox (K, Nov 30; claude/menu-mouse.md "Jukebox"): func_001F5F70, the screen's frame (hook type 1 of
+        // D_003BF0E0, Entry_runHookAndDraw's own table; $a0 = the JukeBoxObj). Its mode (+0x01, D_003BF0F8): 0 the CD
+        // row (0x1F60D8), 1 the song list (0x1F6208), 2 RETURN (0x1F6520). The CD at +0x0C (selectable when the word at
+        // +0x10 + 4 * CD is set; L1 / R1 step to the previous / next selectable one), the song at +0x20 (0..5 the left
+        // column, 6..11 the right), the song counts at 0x3BF0D0 (11, 12, 12, 12 in K's RAM). Its layout: the cIDBase at
+        // +0x30 (entries from K's F6, Nov 30). In the list: up / down a song (off a column's end: RETURN), left / right
+        // the other column, OK plays the song; at RETURN, OK or cancel leaves, up / down back to song 5 / 0; on the
+        // CD row, down the first song, up RETURN. GameWork + 0x10 is 1 while the jukebox is loaded.
+        constexpr uint32_t kJbLoaded = 0x007474A0u + 0x10u, kJbCounts = 0x003BF0D0u;
+        constexpr uint32_t kJbType = 0x00u, kJbMode = 0x01u, kJbCd = 0x0Cu, kJbSlots = 0x10u, kJbSong = 0x20u, kJbIdBase = 0x30u;
+        constexpr int kJbEntries = 56, kJbText = 42; // song i's title: entry 42 + i
+        constexpr int kJbMedal[12] = {28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17}; // song i's number disc
+        constexpr int kJbDisc[4] = {40, 39, 38, 37};                                     // CDs A..D
+        constexpr int kJbL1 = 54, kJbR1 = 55, kJbReturnLit = 2;
+        constexpr int kJbBar[2] = {4, 3}; // the cursor's bar, left / right column (drawn in the cursor's column only)
+        // RETURN's plate is the screen's art (drawn as is: 4:3 and stretched alike, not narrowed in widescreen; K Nov 30);
+        // only its lit plate (entry 2, as is too: hud_layout kAsIsEntries) is drawn, while it has the cursor. Unlit: its
+        // 4:3 place (K's 4:3 screenshot).
+        constexpr menu_mouse::Rect kJbReturn43{48.5f, 395.0f, 159.5f, 428.0f};
+        constexpr uint64_t kJbUp = 1ull << 24, kJbDown = 1ull << 25, kJbOther = 1ull << 26; // other: the other column
+        constexpr uint64_t kJbPrev = 1ull << 36, kJbNext = 1ull << 40;                       // the CD: L1 / R1
+        constexpr int kJbTargetReturn = 12;
+        int g_jbTarget = -1;  // a song 0..11 or RETURN (12) the pointer asked for
+        bool g_jbOkThere = false;
+        int g_jbCdTarget = -1; // a clicked CD
+        int g_jbEnterTo = -1;  // a song the list is being entered at (onJukeboxAfterMode puts the cursor there)
+
+        // One step of the jukebox's own input this frame (its sound is the game's): a d-pad / CD bit, or OK alone.
+        void jbPress(uint64_t repBits, bool ok, bool cancel = false)
+        {
+            uint64_t rep, trg;
+            std::memcpy(&rep, at(kRep), sizeof(rep));
+            std::memcpy(&trg, at(kTrg), sizeof(trg));
+            if (ok || cancel)
+                trg = ok ? kCmdOk : kCmdOk << 1, rep = 0u;
+            else
+            {
+                rep = (rep & ~(kJbUp | kJbDown | kJbOther | (1ull << 27) | kJbPrev | kJbNext)) | repBits;
+                trg &= ~(kCmdOk | (kCmdOk << 1)); // no OK / cancel on the way
+            }
+            std::memcpy(at(kRep), &rep, sizeof(rep));
+            std::memcpy(at(kTrg), &trg, sizeof(trg));
+        }
+        // An entry's drawn extent (screen units) this frame.
+        bool jbDrawn(uint32_t e, menu_mouse::Rect &out)
+        {
+            menu_mouse::Rect rel;
+            if (!menu_mouse::drawn(e, rel, true))
+                return false;
+            const float dx = rdf(e + ent::kDrawX), dy = rdf(e + ent::kDrawY);
+            if (!std::isfinite(dx) || !std::isfinite(dy))
+                return false;
+            out = {dx + rel.x0, dy + rel.y0, dx + rel.x1, dy + rel.y1};
+            return true;
+        }
+        menu_mouse::Rect jbUnion(const menu_mouse::Rect &a, const menu_mouse::Rect &b)
+        {
+            return {std::fmin(a.x0, b.x0), std::fmin(a.y0, b.y0), std::fmax(a.x1, b.x1), std::fmax(a.y1, b.y1)};
+        }
+        void jbReset() { g_jbTarget = -1, g_jbOkThere = false, g_jbCdTarget = -1, g_jbEnterTo = -1; }
+
+        void onJukebox(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (!g_ram || !valid(self, 0x88u) || rd32(kJbLoaded) == 0u || *at(self + kJbType) != 1u)
+                return jbReset();
+            const uint32_t entries = rd32(self + kJbIdBase + idb::kEnt) & PS2_RAM_MASK;
+            if (static_cast<int32_t>(rd32(self + kJbIdBase + idb::kEntNum)) < kJbEntries ||
+                !valid(entries, ent::kSize * static_cast<uint32_t>(kJbEntries)))
+                return jbReset();
+            const auto entry = [entries](int i) { return entries + ent::kSize * static_cast<uint32_t>(i); };
+            const uint32_t cdWord = rd32(self + kJbCd);
+            const int cd = cdWord < 4u ? static_cast<int>(cdWord) : 0;
+            const int songs = std::clamp(static_cast<int32_t>(rd32(kJbCounts + 4u * static_cast<uint32_t>(cd))), 0, 12);
+            const uint8_t mode = *at(self + kJbMode);
+
+            uint32_t watched[33];
+            int w = 0;
+            for (int i = 0; i < 12; ++i)
+                watched[w++] = entry(kJbText + i), watched[w++] = entry(kJbMedal[i]);
+            for (const int d : kJbDisc)
+                watched[w++] = entry(d);
+            watched[w++] = entry(kJbL1), watched[w++] = entry(kJbR1), watched[w++] = entry(kJbReturnLit);
+            watched[w++] = entry(kJbBar[0]), watched[w++] = entry(kJbBar[1]);
+            menu_mouse::watch(watched, w);
+
+            // The songs: a row = its title and number disc, across its column's widest (the bar under them).
+            menu_mouse::Rect rows[12], column[2];
+            bool have[12] = {}, colHave[2] = {};
+            for (int i = 0; i < songs; ++i)
+            {
+                menu_mouse::Rect t, m;
+                const bool ht = jbDrawn(entry(kJbText + i), t), hm = jbDrawn(entry(kJbMedal[i]), m);
+                if (!ht && !hm)
+                    continue;
+                rows[i] = ht && hm ? jbUnion(t, m) : ht ? t : m;
+                have[i] = true;
+                const int c = i / 6;
+                column[c] = colHave[c] ? jbUnion(column[c], rows[i]) : rows[i];
+                colHave[c] = true;
+            }
+            // Across the whole bar: the cursor's bar as last drawn in that column (its x stays; only its row moves).
+            for (int c = 0; c < 2; ++c)
+                if (menu_mouse::Rect rel; colHave[c] && menu_mouse::drawn(entry(kJbBar[c]), rel))
+                    if (const float dx = rdf(entry(kJbBar[c]) + ent::kDrawX); std::isfinite(dx))
+                        column[c].x0 = std::fmin(column[c].x0, dx + rel.x0), column[c].x1 = std::fmax(column[c].x1, dx + rel.x1);
+            menu_mouse::Rect rects[19];
+            int what[19], n = 0; // 0..11 a song, 12 RETURN, 20..23 a CD, 30 / 31 L1 / R1
+            for (int i = 0; i < songs; ++i)
+                if (have[i])
+                {
+                    const menu_mouse::Rect &c = column[i / 6];
+                    rects[n] = {c.x0, rows[i].y0 - 4.0f, c.x1, rows[i].y1 + 4.0f}; // the gaps between the bars
+                    what[n++] = i;
+                }
+            menu_mouse::Rect r;
+            if (jbDrawn(entry(kJbReturnLit), r))
+                rects[n] = r, what[n++] = kJbTargetReturn;
+            else
+                rects[n] = kJbReturn43, what[n++] = kJbTargetReturn;
+            for (int d = 0; d < 4; ++d) // a CD the game won't select is no item (its click does nothing)
+                if (rd32(self + kJbSlots + 4u * static_cast<uint32_t>(d)) != 0u && jbDrawn(entry(kJbDisc[d]), r))
+                    rects[n] = r, what[n++] = 20 + d;
+            if (jbDrawn(entry(kJbL1), r))
+                rects[n] = r, what[n++] = 30;
+            if (jbDrawn(entry(kJbR1), r))
+                rects[n] = r, what[n++] = 31;
+
+            bool clicks[19];
+            std::fill(std::begin(clicks), std::end(clicks), true); // every item acts here (no OK held on any)
+            const menu_mouse::Hover h = menu_mouse::hover(rdram, rects, n, clicks);
+            if (!h.active)
+                return jbReset();
+            const int pointed = h.item >= 0 ? what[h.item] : -1;
+            if (h.click && (pointed == 30 || pointed == 31))
+            {
+                jbReset();
+                jbPress(pointed == 30 ? kJbPrev : kJbNext, false); // one step, as the button
+                return;
+            }
+            if (h.click && pointed >= 20 && pointed < 24)
+                g_jbCdTarget = pointed - 20, g_jbTarget = -1, g_jbOkThere = false;
+            else if (pointed >= 0 && pointed <= kJbTargetReturn && (h.click || (h.pointing && h.moved)))
+            {
+                g_jbTarget = pointed, g_jbCdTarget = -1;
+                g_jbOkThere = h.click;
+            }
+
+            if (g_jbCdTarget >= 0)
+            {
+                if (g_jbCdTarget != cd && rd32(self + kJbSlots + 4u * static_cast<uint32_t>(g_jbCdTarget)) != 0u)
+                {
+                    jbPress(kJbNext, false); // R1 walks round the selectable CDs to it
+                    return;
+                }
+                g_jbCdTarget = -1;
+            }
+            if (g_jbTarget == kJbTargetReturn)
+            {
+                if (mode == 2u)
+                {
+                    g_jbTarget = -1;
+                    if (std::exchange(g_jbOkThere, false))
+                        jbPress(0u, true); // leaves
+                    return;
+                }
+                // The CD row: up is RETURN; the list: the game's cancel (straight to RETURN, K Nov 30: walking up the
+                // column first showed every song on the way).
+                if (mode == 1u)
+                    jbPress(0u, false, true);
+                else
+                    jbPress(kJbUp, false);
+                return;
+            }
+            if (g_jbTarget < 0)
+                return;
+            if (g_jbTarget >= songs)
+                return jbReset();
+            if (mode != 1u)
+            {
+                // The CD row or RETURN: down enters the list on its first song (0x1F659C: +0x20 = 0; its sound), then
+                // onJukeboxAfterMode puts the cursor on the song before the list is updated (K, Nov 30: song 1 lit up
+                // for a moment on the way from RETURN to song 6).
+                g_jbEnterTo = g_jbTarget;
+                jbPress(kJbDown, false);
+                return;
+            }
+            const int now = static_cast<int32_t>(rd32(self + kJbSong));
+            if (now == g_jbTarget)
+            {
+                g_jbTarget = -1;
+                if (std::exchange(g_jbOkThere, false))
+                    jbPress(0u, true); // plays it
+                return;
+            }
+            // Straight to the song (K, Nov 30: pointing at song 6 walked through every song above it): the cursor put on
+            // its neighbour in its column, then one step of the game's own onto it (its sound; a move in the list only
+            // writes +0x20, 0x1F6208). A column's first song is reached from below, the others from above.
+            const bool first = g_jbTarget == 0 || g_jbTarget == 6;
+            const int32_t from = first ? g_jbTarget + 1 : g_jbTarget - 1;
+            if (now != from)
+                std::memcpy(at(self + kJbSong), &from, sizeof(from));
+            jbPress(first ? kJbUp : kJbDown, false);
+        }
     }
 
     namespace
     {
+        // 0x1F6680 (the CDs' flags), which the jukebox's frame calls right after its mode's handler and before the list's
+        // update (0x1F6758): the list just entered by our press, its cursor goes to the song asked for.
+        void onJukeboxAfterMode(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            const int to = std::exchange(g_jbEnterTo, -1);
+            const uint32_t self = GPR_U32(ctx, 4) & PS2_RAM_MASK;
+            if (to < 0 || !g_ram || !valid(self, 0x88u) || *at(self + kJbMode) != 1u || rd32(self + kJbSong) != 0u)
+                return;
+            const int32_t song = to;
+            std::memcpy(at(self + kJbSong), &song, sizeof(song));
+        }
+
         // cIDBase_move (0x2AAA40, $a0 = the layout): the light on its screen's own layout, or the shop's marker back.
         void onLayoutMove(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
@@ -2617,6 +2875,10 @@ namespace kamite::menu_screens
             KM_WARN(Input, "menu mouse: Slot2_update not observed (no mouse at slot machine 2)");
         if (!FunctionHooks::instance().observeEntry(0x001EA1A8u, "dog race dispatch (menu mouse, fast forward)", &onDogRace))
             KM_WARN(Input, "menu mouse: the dog race's dispatch not observed (no mouse or fast forward at the dog race)");
+        if (!FunctionHooks::instance().observeEntry(0x001F5F70u, "jukebox frame (menu mouse)", &onJukebox))
+            KM_WARN(Input, "menu mouse: the jukebox's frame not observed (no mouse at the jukebox)");
+        if (!FunctionHooks::instance().observeEntry(0x001F6680u, "jukebox CD flags (menu mouse: into the list)", &onJukeboxAfterMode))
+            KM_WARN(Input, "menu mouse: the jukebox's CD flags not observed (entering its list shows song 1 first)");
         if (!FunctionHooks::instance().observeEntry(0x001FC170u, "roulette slot set (menu mouse: list first)", &onSlotSet))
             KM_WARN(Input, "menu mouse: func_001FC170 not observed (list first stays open after a move goes in)");
         // Room-DLL screens (recomp/modules/*.toml hooks, flag menu_mouse: always on; the hooks do nothing while a case

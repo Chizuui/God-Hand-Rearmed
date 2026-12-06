@@ -15,9 +15,12 @@
 //   - Her skin (the face, arms and chest sheets' skin colours) warmed toward cutscene Olivia's by `skin` (0 = as she is);
 //     the bunny suit's skin (cutscene Olivia's) brought back to the same warmth.
 //   - Gene's spread palm (02): her open hand posed as his goes from 00 to 02, keeping her fingers' shape (hand2 = 2).
+//   - Gene's pointing hand (03): an L, her open hand posed as his goes from 00 to his 03 with his 02's thumb (hand3 = 2;
+//     her taunts, K Nov 30).
 //   - Gene's motions on her: what covers ground scaled by her height / Gene's (`ratio`, from the two heads' tops): the
 //     hips' and the ankle targets' x / z, the root motion (bone 255); the hips' and ankles' heights moved by the
 //     difference of the two skeletons (her legs are Gene's length, so the knees bend as his).
+//   - Her own taunts and loops (idle, walk, run, back-pedal, the Tension idles) in place of his (`tauntMot`, `loops`).
 // - Her coat: Gene's coat files (pl01, pl06, pl08, pl0a, pl12) with every vertex at its bone (drawn as nothing; the
 //   coat's object and chains run as before).
 
@@ -42,8 +45,32 @@ namespace kamite::olivia_player
         std::vector<uint8_t> elf4Md; // its model as body_detail rebuilt it (empty: its own)
         Costume costume = Costume::Dress;
         float skin = 0.0f;           // 0..1: how far toward cutscene Olivia's skin
+        // Her taunts in place of Gene's two (pl00 139 + SEQ 140, 551 + SEQ 552; the game picks one of the two at random):
+        // MOT and SEQ files made for her skeleton (resources/olivia, tools/models/olivia_taunt.py). Empty: his stay.
+        std::vector<uint8_t> tauntMot[2], tauntSeq[2];
+        // Her own loops in Gene's (K, Dec 1; claude/olivia-locomotion.md): a women's motion as stored on the disc (its
+        // MOT and SEQ) in his pl00 entry `slot` and the SEQ after it, or added after his entries (kAppend: her critical
+        // health loops, which a hook picks; Built::appended), laid out as his loops are: looped; the channels his loops
+        // key that it lacks (26 the jaw, 27 / 28 the parts camera) a constant 0; the enemies' footsteps (sound 170) as
+        // his (70); its pace times `rate` (a SEQ speed window over the whole loop; 1: none), or, with `match` >= 0, the
+        // rate that gives it the ground speed per frame of Gene's pl00 `match` as edited for her (his at her height).
+        // `asIs`: a MOT / SEQ made for her already (resources/olivia, tools/models/olivia_taunt.py: fidgets, her hurt
+        // idle, a third taunt, her own walks / runs / back-pedals), put in as it is but for the speed window. `rate`
+        // multiplies the matched one (with `match`).
+        struct Loop
+        {
+            static constexpr size_t kAppend = static_cast<size_t>(-1);
+            size_t slot = 0;
+            std::vector<uint8_t> mot, seq;
+            float rate = 1.0f;
+            int match = -1;
+            bool asIs = false;
+            std::vector<uint8_t> more[2]; // asIs: the SEQs for `slot` + 2 / + 3 (his glowing / unleashed ones), when given
+        };
+        std::vector<Loop> loops;
         int hand2 = 0, hand3 = 1;    // her hand for Gene's shape 02 (spread palm) / 03 (pointing): 0 relaxed, 1 fist,
-                                     // 2 (02 only) a spread palm made from her relaxed hand by Gene's 00 -> 02
+                                     // 2 for 02: a spread palm made from her relaxed hand by Gene's 00 -> 02; for 03: an
+                                     // L (index and thumb out) made from it by Gene's 00 -> his 03 with his 02's thumb
     };
 
     struct Built
@@ -51,7 +78,9 @@ namespace kamite::olivia_player
         std::vector<uint8_t> body;
         float ratio = 1.0f;            // her height / Gene's
         float hipDy = 0.0f, ankleDy = 0.0f;
-        int nodes = 0, motions = 0, channels = 0, skinColours = 0, spreadHands = 0;
+        int nodes = 0, motions = 0, channels = 0, skinColours = 0, spreadHands = 0, lHands = 0, taunts = 0, loops = 0;
+        std::vector<uint32_t> appended; // per kAppend loop, in order: the entry its MOT got (its SEQ after it); 0: not made
+        std::vector<float> rates;       // per loop, the rate used (0: not made)
         uint32_t textureBytes = 0;
         std::string error;
     };
