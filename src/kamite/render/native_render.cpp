@@ -23,6 +23,7 @@ namespace kamite::render::native_render
 
     void begin(bool devReplay)
     {
+        (void)devReplay; // step 6's gate removed (K, Dec 6): the same in play and dev replays
         // KAMITE_NATIVE_RENDER (the live grill's Q10): live or unset = live everywhere (K, Dec 5: play too, from the
         // characters milestone on); shadow = the diff (dev builds); 0 = GS-only. pcsx2gs draws natively only on Vulkan:
         // with Direct3D 11 (PS2X_PCSX2_API=dx11) the GS draws everything and no records are made.
@@ -37,35 +38,13 @@ namespace kamite::render::native_render
         ps2x::vu1hooks::setNativeDrawTransport(g_shadow || g_live);
         if ((g_shadow || g_live) && GSPcsx2Backend::Requested())
             GSPcsx2Backend::SetOption("native_render", g_shadow ? "shadow" : "live");
-        // Step 6a (rung5-map.md "6a map"): the record path (live records applied from the record, their packets dropped)
-        // in dev replays until K's clean run, or in play with KAMITE_NATIVE_RENDER=live (remove this gate once it passes)
-        // Step 6b: the side packets go alone (the GS side applies each record itself), behind the same gate
-        if (g_live && (devReplay || mode == "live") && GSPcsx2Backend::Requested())
-        {
-            GSPcsx2Backend::SetOption("native_record_path", "1");
-            ps2x::vu1hooks::setNativeDrawOmit(true);
-        }
+        // Step 6 (rung5-map.md "6a map", "6b built"; K's AB of af69ba8 proved it, Dec 6): the side packets go alone and the
+        // GS side applies each record itself
+        ps2x::vu1hooks::setNativeDrawOmit(g_live && GSPcsx2Backend::Requested());
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());
 #if !defined(KAMITE_RELEASE)
-        // B's check (rung5-map.md "B grill" round 2, Q6; a GHR.ini [Runtime] line): the GS parses every live record's
-        // packet as without B, B's take is built beside it and compared byte for byte (render.txt "B check")
-        const char *check = std::getenv("KAMITE_NATIVE_VERTEX_CHECK");
-        if (g_live && check && *check == '1' && GSPcsx2Backend::Requested())
-        {
-            GSPcsx2Backend::SetOption("native_vertex_check", "1");
-            std::fprintf(stderr, "[native] vertex check: on (KAMITE_NATIVE_VERTEX_CHECK=1)\n"); // not "render:": gs_busy.py reads that word as the mode
-        }
-        // Step 6's check (rung5-map.md "6a map"; a GHR.ini [Runtime] line): each live record's dropped packet decoded as
-        // the GS's loop decodes it and compared with the one rebuilt from the record, and the taken records' region in
-        // the GS's buffers poisoned so a reader that skips materialising shows (render.txt "step 6")
-        const char *packetCheck = std::getenv("KAMITE_NATIVE_PACKET_CHECK");
-        if (g_live && packetCheck && *packetCheck == '1' && GSPcsx2Backend::Requested())
-        {
-            GSPcsx2Backend::SetOption("native_packet_check", "1");
-            std::fprintf(stderr, "[native] packet check: on (KAMITE_NATIVE_PACKET_CHECK=1)\n");
-        }
         // The characters' depth-only pass (rung5-map.md "Characters C2"; a GHR.ini [Runtime] line to bisect a picture):
         // KAMITE_NATIVE_NO_RT=0 hands every live draw with no colour target back to the GS
         const char *noRt = std::getenv("KAMITE_NATIVE_NO_RT");

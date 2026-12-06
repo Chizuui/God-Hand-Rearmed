@@ -916,12 +916,6 @@ PCSX2GS_EXPORT void pcsx2gs_set_display(void *display)
 //                      hashed, written by pcsx2gs_native_pictures
 //   native_checks=0/1  live's per-draw dev checks (the hand-back cache snapshots, the targets after the bookkeeping):
 //                      on in dev replays only (KAMITE_NATIVE_RENDER's report), off in play
-//   native_vertex_check=0/1  rung 5's B check (dev; the port's KAMITE_NATIVE_VERTEX_CHECK=1): the GS parses every
-//                      record's packet as without B, B's take is built beside it and compared byte for byte (render.txt)
-//   native_record_path=0/1  rung 5 step 6a (dev replays until proven): a live record applied from the record itself,
-//                      its packet dropped at Gif()
-//   native_packet_check=0/1  rung 5 step 6's check (dev; KAMITE_NATIVE_PACKET_CHECK=1): each live record's dropped
-//                      packet against the one rebuilt from the record, the taken records' buffer region poisoned
 //   native_picture_dump=<frames>  dev: those frames' output also saved as <base>.pic.<frame>.png ("566,600-610";
 //                      Replay-Picture-Dump.cmd via the port's KAMITE_PIC_DUMP)
 //   perspective_shading=0/1  vertex colour interpolated with perspective (1, the default;
@@ -945,10 +939,6 @@ namespace pcsx2gs
     std::atomic<bool> g_nativePicture{false}; // rung 5's picture digest (native_picture=1)
     std::atomic<int> g_nativeMode{0};          // rung 5: 0 none, 1 shadow, 2 live (native_render=)
     std::atomic<bool> g_nativeChecks{false};   // rung 5: live's per-draw dev checks (native_checks=1: dev replays)
-    std::atomic<bool> g_nativeVertexCheck{false}; // rung 5's B check (native_vertex_check=1: dev replays)
-    std::atomic<bool> g_nativePacketCheck{false}; // rung 5 step 6's check (native_packet_check=1: dev replays)
-    std::atomic<bool> g_nativeRecordPath{false};  // rung 5 step 6a's record path (native_record_path=1: dev replays until proven)
-    bool g_nativePacketCheckOn = false;           // ... read on the GS thread (set with each record)
     std::atomic<bool> g_nativeNoRt{true};         // rung 5: live draws with no colour target (native_no_rt=0: to the GS)
     // Precise depth (GSRendererHW::ApplyPreciseDepth): PS2X_PCSX2_PRECISE_DEPTH=0 turns it off.
     std::atomic<bool> g_preciseDepth{[]
@@ -1092,12 +1082,6 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::native::PictureDump(value);
     else if (std::strcmp(key, "native_checks") == 0)
         pcsx2gs::g_nativeChecks.store(*value != '0', std::memory_order_relaxed);
-    else if (std::strcmp(key, "native_vertex_check") == 0)
-        pcsx2gs::g_nativeVertexCheck.store(*value != '0', std::memory_order_relaxed);
-    else if (std::strcmp(key, "native_record_path") == 0)
-        pcsx2gs::g_nativeRecordPath.store(*value != '0', std::memory_order_relaxed);
-    else if (std::strcmp(key, "native_packet_check") == 0)
-        pcsx2gs::g_nativePacketCheck.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "native_no_rt") == 0)
         pcsx2gs::g_nativeNoRt.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "perspective_shading") == 0)
@@ -1333,15 +1317,12 @@ namespace pcsx2gs
     void NativeFlushed(GSState &gs, bool prim_flushed); // GSState::FlushDraw (below)
     void NativeDrawGate(GSState &gs);                    // GSState::FlushPrim (below)
     bool NativeTake(GSState &gs, u32 count);             // B: GSState::GIFPackedRegHandlerSTQRGBAXYZF2 (below)
-    void NativeTakeCheck(GSState &gs);
     bool NativeTraceSkip();                              // B: GSState::FlushPrim (below)
     void NativeTraceDone(GSState &gs);
-    void NativeTraceCheck(GSState &gs);
     bool g_nativeCap = false;        // GSRendererHW::Draw's capture points record (KM_CAP): a shadow pair, or a live
                                      // hand-back whose check is armed (NativeRender.cpp HW::Live)
     // B (rung5-map.md "B grill"): a live record's packet may be taken from the native queue (GSState's handler)
     bool g_nativeTake = false;
-    bool g_nativeTakeCheck = false; // B's check armed: compared after the handler's loop (HW::TakeCheck)
     // Step 6 (rung5-map.md "6a map"): the open record's tag; the qwords of its packet still to drop at Gif() (6a)
     uint64_t g_nativeRecordTag[2] = {};
     uint32_t g_nativeSkipQwc = 0;
@@ -1465,13 +1446,11 @@ bool pcsx2gs::NativeTake(GSState &gs, u32 count)
 {
     if (!pcsx2gs::g_nativeLivePair)
         return false;
-    return pcsx2gs::native::HW::Take(gs, count, pcsx2gs::g_nativeVertexCheck.load(std::memory_order_relaxed));
+    return pcsx2gs::native::HW::Take(gs, count);
 }
 
-void pcsx2gs::NativeTakeCheck(GSState &gs) { pcsx2gs::native::HW::TakeCheck(gs); }
 bool pcsx2gs::NativeTraceSkip() { return pcsx2gs::native::HW::TraceSkip(); }
 void pcsx2gs::NativeTraceDone(GSState &gs) { pcsx2gs::native::HW::TraceDone(gs); }
-void pcsx2gs::NativeTraceCheck(GSState &gs) { pcsx2gs::native::HW::TraceCheck(gs); }
 
 // Step 6 (GS thread; rung5-map.md "6a map"): the open record as its packet's data (GSState's handler when the record
 // path sent none and B did not take it), the native queue (FlushPrim's leftover from virtual contents), materialising.
@@ -1484,8 +1463,8 @@ const GIFPackedReg *pcsx2gs::NativeRebuild()
 const GSVertex *pcsx2gs::NativeQueueVertices() { return pcsx2gs::native::QueueVertices(); }
 void pcsx2gs::NativeMaterialise(GSState &gs, u8 why) { pcsx2gs::native::HW::Materialise(gs, why); }
 
-// 6a: the record path applied the record; its packet, still sent, is dropped here (the check line compares it with the
-// rebuild first). True: nothing left of this transfer.
+// The record path applied the record; its packet, when it still comes (6b sends none unless a PATH1 filter is installed
+// or the packet is not the record's shape), is dropped here. True: nothing left of this transfer.
 bool pcsx2gs::NativeDropPacket(const uint8_t *&data, uint32_t &qwc)
 {
     if (g_nativeSkipQwc == 0)
@@ -1496,12 +1475,6 @@ bool pcsx2gs::NativeDropPacket(const uint8_t *&data, uint32_t &qwc)
         ++g_nativeStats.dropMismatch;
         g_nativeSkipQwc = 0;
         return false;
-    }
-    if (pcsx2gs::g_nativePacketCheckOn)
-    {
-        uint32_t n = 0;
-        const Pcsx2GsNativeVertex *v = pcsx2gs::native::RecordVertices(n);
-        pcsx2gs::native::HW::PacketCheck(data, g_nativeSkipQwc * 16u, g_nativeRecordTag, v, n);
     }
     ++g_nativeStats.dropped;
     data += static_cast<size_t>(g_nativeSkipQwc) * 16u;
@@ -1598,10 +1571,8 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     // the GS's loop over the rebuilt packet); its packet, when it still comes (6a), is dropped at Gif()
     pcsx2gs::g_nativeRecordTag[0] = draw->tag[0];
     pcsx2gs::g_nativeRecordTag[1] = draw->tag[1];
-    pcsx2gs::g_nativePacketCheckOn = pcsx2gs::g_nativePacketCheck.load(std::memory_order_relaxed);
     pcsx2gs::g_nativeSkipQwc = 0;
-    if (pcsx2gs::g_nativeTake && (draw->packet_omitted || pcsx2gs::g_nativeRecordPath.load(std::memory_order_relaxed)) &&
-        g_gs_renderer->KamiteRecordPacket(draw->tag, draw->count))
+    if (pcsx2gs::g_nativeTake && g_gs_renderer->KamiteRecordPacket(draw->tag, draw->count))
     {
         ++g_nativeStats.recordPath;
         if (!draw->packet_omitted)

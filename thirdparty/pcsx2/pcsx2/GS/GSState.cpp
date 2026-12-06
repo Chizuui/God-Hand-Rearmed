@@ -30,9 +30,7 @@ namespace pcsx2gs
 	void NativeFlushed(GSState& gs, bool prim_flushed); // FlushDraw: the pending draw went (or had no indices)
 	// B (the tech deck's rung5-map.md "B grill"): a live record's packet: the GS takes its vertices from the native queue
 	extern bool g_nativeTake;      // a live record's packet is on its way
-	extern bool g_nativeTakeCheck; // B's check is armed: compare after the handler's loop
 	bool NativeTake(GSState& gs, u32 count); // true: taken (the handler's loop is skipped)
-	void NativeTakeCheck(GSState& gs);
 	// step 6 (rung5-map.md "6a map"): the open record's packet rebuilt (the record path's data when B refuses or the
 	// handler has no hook), the native queue's vertices (FlushPrim's leftover from virtual contents), materialising
 	const GIFPackedReg* NativeRebuild();
@@ -40,7 +38,6 @@ namespace pcsx2gs
 	void NativeMaterialise(GSState& gs, u8 why);
 	bool NativeTraceSkip();                   // FlushPrim: skip the GS's own vertex trace (a live native draw)?
 	void NativeTraceDone(GSState& gs);        // ... its draw skipped (ZTST NEVER): the native trace's flag carried over
-	void NativeTraceCheck(GSState& gs);       // the check: the GS's own trace's flag against the native trace's
 }
 
 u64 GSState::s_n = 0;
@@ -1557,12 +1554,6 @@ void GSState::GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u3
 	}
 
 	m_q = r[-3].STQ.Q; // remember the last one, STQ outputs this to the temp Q each time
-
-	if constexpr ((prim == GS_TRIANGLESTRIP || prim == GS_TRIANGLEFAN) && !auto_flush)
-	{
-		if (pcsx2gs::g_nativeTakeCheck) // pcsx2gs (Kamite): B's check: the parse against the native queue's record
-			pcsx2gs::NativeTakeCheck(*this);
-	}
 }
 
 template <u32 prim, bool auto_flush>
@@ -2760,8 +2751,6 @@ void GSState::FlushPrim()
 			if (m_km_virtual) // pcsx2gs (Kamite): rung 5 step 6: the GS's own trace reads the vertices
 				KamiteMaterialise(3); // M_TRACE
 			KamiteTraceVertices();
-			if (pcsx2gs::g_nativeLivePair) // B's check: the GS's own trace kept; its flag against the native trace's
-				pcsx2gs::NativeTraceCheck(*this);
 		}
 
 		// Skip draw if Z test is enabled, but set to fail all pixels.
