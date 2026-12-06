@@ -27,6 +27,7 @@ namespace kamite::game::enemies
     namespace
     {
         using kamite::native::NativeFunction;
+        using kamite::native::Ra;
         using kamite::native::RealEnv;
         using kamite::native::ShadowEnv;
 
@@ -65,47 +66,48 @@ namespace kamite::game::enemies
 
         // A call whose a0 is self as the original passes it (s0 = the entry a0, all 64 bits), then a1.. as listed.
         template <class Env>
-        KM_NATIVE_INLINE void callSelf(Env &env, R5900Context *ctx, uint64_t selfReg, uint32_t target,
+        KM_NATIVE_INLINE void callSelf(Env &env, R5900Context *ctx, uint64_t selfReg, uint32_t target, Ra ra,
                                        std::initializer_list<uint32_t> rest = {})
         {
             ee::setLow64(ctx, ee::a0, selfReg);
             int reg = ee::a1;
             for (const uint32_t v : rest)
                 ee::setS32(ctx, reg++, v);
-            env.callGuest(ctx, target, false, 1 + static_cast<int>(rest.size()), 0);
+            env.callGuest(ctx, target, ra, false, 1 + static_cast<int>(rest.size()), 0);
         }
 
         // A kept pointer: if (p != 0) { callee(p); p = 0; } (clear: false for the ones the original only passes on).
         template <class Env>
         KM_NATIVE_INLINE void releaseKept(Env &env, R5900Context *ctx, const view::Field<Env, int32_t> &kept,
-                                          uint32_t target, bool clear)
+                                          uint32_t target, Ra ra, bool clear)
         {
             const uint32_t p = static_cast<uint32_t>(static_cast<int32_t>(kept));
             if (p == 0u)
                 return;
-            call(env, ctx, target, {p});
+            call(env, ctx, target, ra, {p});
             if (clear)
                 kept = 0;
         }
         template <class Env>
         KM_NATIVE_INLINE void releaseKept(Env &env, R5900Context *ctx, const view::Field<Env, uint32_t> &kept,
-                                          uint32_t target, bool clear)
+                                          uint32_t target, Ra ra, bool clear)
         {
             const uint32_t p = kept;
             if (p == 0u)
                 return;
-            call(env, ctx, target, {p});
+            call(env, ctx, target, ra, {p});
             if (clear)
                 kept = 0u;
         }
 
         // if (emFlags2 & 0x20) { KillEffect(self, 1, 2); emFlags2 &= ~0x20; }
         template <class Env>
-        KM_NATIVE_INLINE void killPendingEffect(Env &env, R5900Context *ctx, const view::cEm00<Env> &em, uint64_t selfReg)
+        KM_NATIVE_INLINE void killPendingEffect(Env &env, R5900Context *ctx, const view::cEm00<Env> &em, uint64_t selfReg,
+                                                Ra ra)
         {
             if (!(static_cast<uint32_t>(em.emFlags2()) & kFlag2Effect))
                 return;
-            callSelf(env, ctx, selfReg, kKillEffect, {1u, 2u});
+            callSelf(env, ctx, selfReg, kKillEffect, ra, {1u, 2u});
             em.emFlags2() = static_cast<uint32_t>(em.emFlags2()) & ~kFlag2Effect;
         }
 
@@ -206,9 +208,9 @@ namespace kamite::game::enemies
 
         // The jalr to the phase's handler (or the held update's NoOp_100318), a0 = the adjusted object.
         template <class Env>
-        KM_NATIVE_INLINE void runHandler(Env &env, R5900Context *ctx, uint32_t handler, uint32_t arg)
+        KM_NATIVE_INLINE void runHandler(Env &env, R5900Context *ctx, uint32_t handler, uint32_t arg, Ra ra)
         {
-            call(env, ctx, handler, {arg}, 0, true);
+            call(env, ctx, handler, ra, {arg}, 0, true);
             handlerReturned(env);
         }
 
@@ -229,20 +231,20 @@ namespace kamite::game::enemies
             if (em.step() == 0u) // the reaction's first update: let go of everything
             {
                 em.emFlags() = static_cast<int32_t>((static_cast<uint32_t>(em.emFlags()) | 2u) & ~0x8000u);
-                callSelf(env, ctx, selfReg, kThrowHeld, {0u, 0u});
-                callSelf(env, ctx, selfReg, kThrowHeld, {1u, 0u});
-                releaseKept(env, ctx, view::raw<int32_t>(em, kUnk70C), kDetach, true);
-                releaseKept(env, ctx, view::raw<int32_t>(em, kUnk730), kRelease730, true);
-                callSelf(env, ctx, selfReg, kBreakWeapons);
-                releaseKept(env, ctx, em.gotoEffect(), kDropGoto, true);
-                killPendingEffect(env, ctx, em, selfReg);
-                releaseKept(env, ctx, em.gotoEffect(), kDropGoto, true);
+                callSelf(env, ctx, selfReg, kThrowHeld, Ra{0x24C138u}, {0u, 0u});
+                callSelf(env, ctx, selfReg, kThrowHeld, Ra{0x24C148u}, {1u, 0u});
+                releaseKept(env, ctx, view::raw<int32_t>(em, kUnk70C), kDetach, Ra{0x24C15Cu}, true);
+                releaseKept(env, ctx, view::raw<int32_t>(em, kUnk730), kRelease730, Ra{0x24C174u}, true);
+                callSelf(env, ctx, selfReg, kBreakWeapons, Ra{0x24C180u});
+                releaseKept(env, ctx, em.gotoEffect(), kDropGoto, Ra{0x24C194u}, true);
+                killPendingEffect(env, ctx, em, selfReg, Ra{0x24C1B4u});
+                releaseKept(env, ctx, em.gotoEffect(), kDropGoto, Ra{0x24C1DCu}, true);
                 if (em.phase() != 8u)
                     em.hitCount() = uint8_t{0};
-                releaseKept(env, ctx, em.weapon366(), kClearState6, false);
-                releaseKept(env, ctx, em.fx6(), kClearState7, false);
+                releaseKept(env, ctx, em.weapon366(), kClearState6, Ra{0x24C204u}, false);
+                releaseKept(env, ctx, em.fx6(), kClearState7, Ra{0x24C218u}, false);
                 if (em.emNo() == 0x279)
-                    callSelf(env, ctx, selfReg, kRelease6EC);
+                    callSelf(env, ctx, selfReg, kRelease6EC, Ra{0x24C230u});
                 const int32_t no = em.emNo();
                 if (em.phase() == 2u && (no == 0x260 || no == 0x264 || no == 0x265 || no == 0x26A))
                 {
@@ -265,15 +267,15 @@ namespace kamite::game::enemies
             uint32_t handler = 0, arg = 0;
             phaseHandler(env, self, kPhases1, em.phase(), handler, arg);
             stepHold(env, ctx, self, at, handler); // [fr]
-            runHandler(env, ctx, handler, arg);
+            runHandler(env, ctx, handler, arg, Ra{0x24C378u});
 
-            callSelf(env, ctx, selfReg, kStepFadeIn);
+            callSelf(env, ctx, selfReg, kStepFadeIn, Ra{0x24C380u});
             if (ee::u64(ctx, ee::v0) == 0u) // bnel v0, zero: the fade-in is still running
             {
                 if (em.emNo() == 0x26A)
-                    callSelf(env, ctx, selfReg, kFadeIn26A);
+                    callSelf(env, ctx, selfReg, kFadeIn26A, Ra{0x24C3A0u});
                 else
-                    callSelf(env, ctx, selfReg, kFadeInOther, {0u});
+                    callSelf(env, ctx, selfReg, kFadeInOther, Ra{0x24C3B0u}, {0u});
             }
             return frame.leave();
         }
@@ -291,23 +293,23 @@ namespace kamite::game::enemies
             GuestFrame<Env> frame{env, ctx, kFrameSize};
             frame.enter();
 
-            callSelf(env, ctx, selfReg, kThrowHeld, {0u, 0u});
-            callSelf(env, ctx, selfReg, kThrowHeld, {1u, 0u});
-            callSelf(env, ctx, selfReg, kRelease6EC);
-            releaseKept(env, ctx, view::raw<int32_t>(em, kUnk70C), kDetach, true);
-            releaseKept(env, ctx, view::raw<int32_t>(em, kUnk730), kRelease730, true);
-            callSelf(env, ctx, selfReg, kBreakWeapons);
-            releaseKept(env, ctx, em.gotoEffect(), kDropGoto, true);
-            releaseKept(env, ctx, em.weapon366(), kClearState6, false);
-            releaseKept(env, ctx, em.fx6(), kClearState7, false);
-            killPendingEffect(env, ctx, em, selfReg);
+            callSelf(env, ctx, selfReg, kThrowHeld, Ra{0x25E620u}, {0u, 0u});
+            callSelf(env, ctx, selfReg, kThrowHeld, Ra{0x25E630u}, {1u, 0u});
+            callSelf(env, ctx, selfReg, kRelease6EC, Ra{0x25E638u});
+            releaseKept(env, ctx, view::raw<int32_t>(em, kUnk70C), kDetach, Ra{0x25E64Cu}, true);
+            releaseKept(env, ctx, view::raw<int32_t>(em, kUnk730), kRelease730, Ra{0x25E664u}, true);
+            callSelf(env, ctx, selfReg, kBreakWeapons, Ra{0x25E670u});
+            releaseKept(env, ctx, em.gotoEffect(), kDropGoto, Ra{0x25E684u}, true);
+            releaseKept(env, ctx, em.weapon366(), kClearState6, Ra{0x25E69Cu}, false);
+            releaseKept(env, ctx, em.fx6(), kClearState7, Ra{0x25E6B0u}, false);
+            killPendingEffect(env, ctx, em, selfReg, Ra{0x25E6CCu});
             view::raw<uint8_t>(em, kUnk1864) = uint8_t{0};
             if (em.phase() >= kPhaseCount2)
                 em.phase() = uint8_t{0};
             uint32_t handler = 0, arg = 0;
             phaseHandler(env, self, kPhases2, em.phase(), handler, arg);
             stepHold(env, ctx, self, at, handler); // [fr]
-            runHandler(env, ctx, handler, arg);
+            runHandler(env, ctx, handler, arg, Ra{0x25E778u});
             return frame.leave();
         }
     }

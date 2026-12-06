@@ -23,6 +23,7 @@ namespace kamite::game::objects
 {
     namespace
     {
+        using kamite::native::Ra;
         using kamite::native::NativeFunction;
         using kamite::native::RealEnv;
         using kamite::native::ShadowEnv;
@@ -156,7 +157,7 @@ namespace kamite::game::objects
                     return frame.leave(); // (never: the class's vtable in .data; the original would fault the same)
                 const int16_t delta = static_cast<int16_t>(ee::read32(env, vtRam) & 0xFFFFu);
                 const uint32_t getPos = ee::read32(env, vtRam + 4u);
-                call(env, ctx, getPos, {selfAddr + static_cast<uint32_t>(static_cast<int32_t>(delta))}, 0, true);
+                call(env, ctx, getPos, Ra{c.mode2Address + 0x90u}, {selfAddr + static_cast<uint32_t>(static_cast<int32_t>(delta))}, 0, true);
                 const uint32_t r = ee::u32(ctx, ee::v0);
                 uint32_t rRam;
                 // `beq sp, v0`: the whole 64-bit registers (the frame itself returned: nothing to copy)
@@ -164,10 +165,10 @@ namespace kamite::game::objects
                     for (uint32_t k = 0; k < 12u; k += 4u)
                         ee::write32(env, spRam + k, ee::read32(env, rRam + k));
                 ee::setFBits(ctx, 12, 0x3F800000u); // scale 1.0
-                call(env, ctx, kSetEffectPos, {0u, c.effect, 0u, sp, 0xFFFFFFFFu}, 1);
-                call(env, ctx, kSeCall, {kSoundManager, 2u, c.sound, selfAddr, 0u, 0u, 0u, 0u});
-                call(env, ctx, c.debris, {selfAddr});
-                call(env, ctx, kBreakFlags, {selfAddr});
+                call(env, ctx, kSetEffectPos, Ra{c.mode2Address + 0xD0u}, {0u, c.effect, 0u, sp, 0xFFFFFFFFu}, 1);
+                call(env, ctx, kSeCall, Ra{c.mode2Address + 0xF8u}, {kSoundManager, 2u, c.sound, selfAddr, 0u, 0u, 0u, 0u});
+                call(env, ctx, c.debris, Ra{c.mode2Address + 0x100u}, {selfAddr});
+                call(env, ctx, kBreakFlags, Ra{c.mode2Address + 0x108u}, {selfAddr});
                 self.phase() = 1;
                 timer = 30;
                 self.step() = 0;
@@ -218,10 +219,10 @@ namespace kamite::game::objects
             {
                 const uint32_t recAddr = selfAddr + kDebris + kDebrisStride * (i - 1u);
                 const uint32_t rec = at + kDebris + kDebrisStride * (i - 1u);
-                call(env, ctx, kPartActive, {recAddr});
+                call(env, ctx, kPartActive, Ra{c.mode2Address + 0x1D0u}, {recAddr});
                 if (ee::u32(ctx, ee::v0) == 1u)
                 {
-                    call(env, ctx, kSpeedRate, {kEmManage});
+                    call(env, ctx, kSpeedRate, Ra{c.mode2Address + 0x1E8u}, {kEmManage});
                     const uint32_t rateBits = ee::fBits(ctx, 0);
                     float rate;
                     std::memcpy(&rate, &rateBits, 4);
@@ -243,11 +244,11 @@ namespace kamite::game::objects
                     const Vec4 rot = ee::read128(env, rec + kDebrisRot);
                     ee::write128(env, rec + kDebrisRot, blend<7>(rot, Vec4{PS2_VADD(rot.v, step.v)}));
                     // the part's matrix: rotation, position, scale, copied to the part
-                    call(env, ctx, kAdjustThetaVec, {recAddr + kDebrisRot});
-                    call(env, ctx, kMtxInitRotVec, {sp + 0x30u, recAddr + kDebrisRot, 0u});
-                    call(env, ctx, kCopyVec3ToField30, {sp + 0x30u, recAddr});
-                    call(env, ctx, kMtxMulScaleVec, {sp + 0x30u, sp + 0x30u, recAddr + kDebrisScale});
-                    call(env, ctx, kMtxCopy, {ee::read32(env, rec + kDebrisMtx), sp + 0x30u});
+                    call(env, ctx, kAdjustThetaVec, Ra{c.mode2Address + 0x25Cu}, {recAddr + kDebrisRot});
+                    call(env, ctx, kMtxInitRotVec, Ra{c.mode2Address + 0x26Cu}, {sp + 0x30u, recAddr + kDebrisRot, 0u});
+                    call(env, ctx, kCopyVec3ToField30, Ra{c.mode2Address + 0x278u}, {sp + 0x30u, recAddr});
+                    call(env, ctx, kMtxMulScaleVec, Ra{c.mode2Address + 0x288u}, {sp + 0x30u, sp + 0x30u, recAddr + kDebrisScale});
+                    call(env, ctx, kMtxCopy, Ra{c.mode2Address + 0x294u}, {ee::read32(env, rec + kDebrisMtx), sp + 0x30u});
                     // vel.y += gravity x rate; switched off once it falls past -1000
                     float g, vy;
                     const uint32_t gBits = ee::read32(env, rec + kDebrisGravity), vyBits = ee::read32(env, rec + kDebrisVel + 4u);
@@ -257,7 +258,7 @@ namespace kamite::game::objects
                     ee::write32(env, rec + kDebrisVel + 4u, floatBits(v));
                     if (ee::fpuKey(floatBits(v)) < ee::fpuKey(floatBits(kOffBelow)))
                     {
-                        call(env, ctx, kPartOff, {recAddr, 0u});
+                        call(env, ctx, kPartOff, Ra{c.mode2Address + 0x2C0u}, {recAddr, 0u});
                     }
                 }
                 ++i;
@@ -291,7 +292,7 @@ namespace kamite::game::objects
             switch (self.phase())
             {
             case 0:
-                call(env, ctx, kSeCall, {kSoundManager, 2u, 2u, selfAddr, 0u, 0u, 0u, 0u});
+                call(env, ctx, kSeCall, Ra{0x179424u}, {kSoundManager, 2u, 2u, selfAddr, 0u, 0u, 0u, 0u});
                 timer = 15;
                 self.phase() = 1;
                 self.step() = 0;

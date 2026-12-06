@@ -25,6 +25,7 @@
 #include "kamite/game/frame_rate.h"     // Native 60 FPS: the frame-rate module the game natives read
 #include "kamite/game/guest_call.h"     // Native 60 FPS batch 2: natives on fibers (guest calls)
 #include "kamite/game/step_hold.h"      // Native 60 FPS batch B: the step hold (the frame-rate module)
+#include "kamite/game/countdown_notes.h" // batch C: the exact countdowns' notes (the frame-rate module)
 #include "runtime/ee_scheduler.h"       // EeDispatcherTransfer (a callee that waits), the scheduler stub
 #include "runtime/ps2_save_state.h"
 namespace kamite::game::objects
@@ -301,6 +302,7 @@ KM_RECOMPILED(Turn_dest_dir_0x2da1f8)
 KM_RECOMPILED(cEmManage_Main_0x290250) // Native 60 FPS batch A: the enemy manager's update (kGuestCalls)
 KM_RECOMPILED(func_0024C0F0_0x24c0f0) // batch B: the hit reactions' dispatchers (kGuestCalls, the step hold)
 KM_RECOMPILED(func_0025E600_0x25e600)
+KM_RECOMPILED(cEm00_hitReaction_0x254450) // batch C: the hit reaction (kGuestCalls)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -595,7 +597,9 @@ namespace
                                    {0x41D600u, 0x100u},  // collision C3: the solids' corner tables (0x41D630 / 0x41D640)
                                    {0x5CAE50u, 0x1A0u}, // C4: ChkLine's scroll D_005CAE50
                                    {0x461600u, 0x3500u}, // cloth K1: func_00106218's volume list (70 records)
-                                   {0x3BF700u, 0x1A0u}}; // batch B: the dispatchers' phase tables (0x3BF738, 0x3BF878)
+                                   {0x3BF700u, 0x1A0u}, // batch B: the dispatchers' phase tables (0x3BF738, 0x3BF878)
+                                   {0x5CB000u, 0x20u},  // batch C: D_005CB010 (the hit reaction's easy flag)
+                                   {0x4406C0u, 0xCC4u}}; // batch C: the hit reaction's jump tables (hit_tables.inc)
     constexpr uint32_t usedBytes()
     {
         uint32_t total = 0;
@@ -8034,6 +8038,7 @@ namespace
     struct GuestCallLog
     {
         uint32_t target, a[8], f12, pos[3], f13, f14;
+        uint32_t ra; // the caller the callee's hooks see (guest::siteOf): a native states the original's (batch C)
         bool operator==(const GuestCallLog &o) const { return std::memcmp(this, &o, sizeof(*this)) == 0; }
     };
     std::vector<GuestCallLog> g_guestLog;
@@ -8061,6 +8066,7 @@ namespace
         std::memcpy(&l.f14, &ctx->f[14], 4);
         if (l.target == 0x306838u)
             std::memcpy(l.pos, rdram + (l.a[3] & PS2_RAM_MASK), 12);
+        l.ra = kamite::game::guest::siteOf(gpr32(ctx, 31));
         g_guestLog.push_back(l);
         uint32_t m;
         std::memcpy(&m, rdram + kGuestMarker, 4);
@@ -8423,6 +8429,8 @@ namespace
         if (!motion)
             l.f12 = 0u;
         l.f13 = l.f14 = 0u;
+        if (dispHostTarget(target)) // a host call: no jal, the hook's ra is whatever it was (no hook tells these apart)
+            l.ra = 0u;
         uint64_t a0;
         std::memcpy(&a0, &ctx->r[4], 8);
         l.pos[0] = static_cast<uint32_t>(a0 >> 32); // a0's upper half: s0 as the caller passed it, or a sign extension
@@ -8638,9 +8646,320 @@ namespace
         setU32(kGuestMarker, 0u);
     }
 
+    // ---- Native 60 FPS batch C: the hit reaction (src/kamite/game/enemies/cEm00_hitReaction.cpp) --------------------
+    // Its 27 callees answer through stubHit while it is checked (hitOr: the other natives keep their stubs and the
+    // recompiled ChkLine): each logged with what it takes (ChkLine also its stack words and the two vectors' y), each
+    // returning values that reach every branch (0, 1, the upper word only for the 64-bit tests) and changing a field the
+    // reaction reads after it (so the order of its reads and writes around each call shows), picked by a word of the
+    // enemy the stubs step. The original runs its 10 fps60 hooks: sandbox copies of frame_patches.cpp's below, the
+    // countdown notes and the step hold's fall-through record from the module itself.
+    bool g_hitMode = false;
+    uint32_t g_hitObj = 0;                     // the enemy's RAM offset
+    constexpr uint32_t kHitPad = 0x186Cu;      // the stubs' word (unread by the reaction)
+    std::unordered_map<uint32_t, SlotFunction> g_hitPrev;
+    void stubHit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *);
+    void hitOr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        if (g_hitMode)
+            return stubHit(rdram, ctx, rt);
+        const auto it = g_hitPrev.find(ctx->pc);
+        if (it == g_hitPrev.end() || !it->second)
+        {
+            std::fprintf(stderr, "unexpected call of 0x%08X\n", ctx->pc);
+            std::abort();
+        }
+        it->second(rdram, ctx, rt);
+    }
+    int hitInts(uint32_t t)
+    {
+        switch (t)
+        {
+        case 0x31CFE0u: return 0;
+        case 0x2CBA48u: case 0x131E10u: return 8;
+        case 0x2A8578u: return 6;
+        case 0x25FE30u: return 3;
+        case 0x2A7498u: case 0x27DB50u: case 0x27EA50u: case 0x274238u: return 2;
+        default: return 1;
+        }
+    }
+    bool hitFloat(uint32_t t) { return t == 0x2A8578u || t == 0x2A7498u || t == 0x14F9F0u || t == 0x14F928u; }
+    void stubHit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        const uint32_t target = ctx->pc, o = g_hitObj;
+        logGuestCall(rdram, ctx);
+        GuestCallLog &l = g_guestLog.back();
+        for (int i = hitInts(target); i < 8; ++i)
+            l.a[i] = 0u;
+        if (!hitFloat(target))
+            l.f12 = 0u;
+        l.f13 = l.f14 = 0u;
+        uint64_t a0;
+        std::memcpy(&a0, &ctx->r[4], 8);
+        l.pos[0] = hitInts(target) > 0 ? static_cast<uint32_t>(a0 >> 32) : 0u; // a0's upper half, when it is an argument
+        if (std::getenv("KM_HIT_COVER")) // the call sites reached (KM_HIT_COVER=1: listed at exit)
+        {
+            static std::set<uint32_t> seen;
+            static bool once = (std::atexit([] {
+                                    std::printf("hit reaction call sites reached: %zu\n", seen.size());
+                                    for (uint32_t ra : seen)
+                                        std::printf(" %06X", ra);
+                                    std::printf("\n");
+                                }),
+                                true);
+            (void)once;
+            seen.insert(l.ra);
+        }
+        auto word = [&](uint32_t at) { uint32_t v; std::memcpy(&v, rdram + (at & PS2_RAM_MASK), 4); return v; };
+        auto put = [&](uint32_t at, uint32_t v) { std::memcpy(rdram + (at & PS2_RAM_MASK), &v, 4); };
+        if (target == 0x131E10u) // ChkLine: its stack words and the two vectors' y; the hit point's y written
+        {
+            const uint32_t sp = gpr32(ctx, 29);
+            l.pos[1] = word(sp + 0x20u);
+            l.pos[2] = word(sp) ^ word(sp + 8u) ^ word(sp + 0x10u) ^ word(sp + 0x18u);
+            l.f13 = word(gpr32(ctx, 4) + 4u);
+            l.f14 = word(gpr32(ctx, 5) + 4u);
+        }
+        uint32_t pad = word(o + kHitPad);
+        pad = pad * 1103515245u + 12345u;
+        put(o + kHitPad, pad);
+        const uint32_t r = pad >> 8;
+        uint64_t ret = 0u;
+        bool returns = true;
+        static const uint64_t flags[] = {0u, 0u, 1u, 1u, 0x100000000ull};
+        static const uint8_t steps[] = {0, 1, 3, 5, 6, 7, 0xAA};
+        static const int32_t emNos[] = {0x205, 0x20E, 0x20F, 0x212, 0x21A, 0x220, 0x223, 0x227, 0x250, 0x260, 0x264, 0x265, 0x275};
+        switch (target)
+        {
+        case 0x31CFE0u: // irand: anything (and the player distance it may be compared with)
+            ret = (r & 0x600u) == 0u ? 12u * ((r >> 11) & 3u) : r ^ (pad << 24); // a multiple of 12 a quarter of the time
+            if (r & 0x100u) put(o + 0x618u, (r & 0x1800u) == 0u ? 0x41100000u : 0x41000000u + (r & 0x3FFFFFu)); // 9.0, 8 .. 10
+            break;
+        case 0x2740D8u: ret = flags[r % 5u]; rdram[o + 0x17C3u] = 0x5Au; break;
+        case 0x276468u: // the blend frames (the caller masks 0xFFFF); the enemy number / stepArg sometimes
+            ret = (static_cast<uint64_t>(r) << 8) | 0x12340000u;
+            if (r & 1u) put(o + 0x564u, static_cast<uint32_t>(emNos[(r >> 1) % 13u]));
+            if (r & 0x40u) rdram[o + 0x2F7u] = static_cast<uint8_t>((r >> 7) % 8u);
+            break;
+        case 0x292E80u: case 0x2717D0u: // the big hit's effect: stepArg / the enemy number
+            returns = false;
+            if (r & 1u) rdram[o + 0x2F7u] = static_cast<uint8_t>((r >> 1) % 8u);
+            if (r & 0x10u) put(o + 0x564u, static_cast<uint32_t>(emNos[(r >> 5) % 13u]));
+            break;
+        case 0x1595F0u: ret = r & 0xFFFFFu; if (r & 2u) put(o + 0x698u, 0u); break;
+        case 0x2A8578u: returns = false; if (r & 1u) put(o + 0x698u, 0u); if (r & 2u) put(o + 0x5F4u, r >> 28); break;
+        case 0x26F120u: returns = false; if (r & 1u) rdram[o + 0x2F6u] = steps[(r >> 1) % 7u]; break;
+        case 0x2A7498u: returns = false; if (r & 1u) put(o + 0x5A8u, 0x3F000000u ^ (r & 0x7FFFFFu)); break;
+        case 0x131E10u: // the hit point (a2 + 4): around the start's y - 10; 0 / 1 / 2 / the upper word only
+        {
+            static const uint64_t hits[] = {1u, 1u, 1u, 0u, 2u, 0x100000001ull};
+            ret = hits[r % 6u];
+            const uint32_t out = gpr32(ctx, 6);
+            float y;
+            const uint32_t from = word(gpr32(ctx, 5) + 4u);
+            std::memcpy(&y, &from, 4);
+            float hit = (r & 8u) ? y + 9.995f + static_cast<float>((r >> 4) % 40u) * 0.001f : y + static_cast<float>((r >> 4) % 300u) * 0.1f - 15.0f;
+            if ((r & 0x30000u) == 0u) // the landing's edge: the ground exactly 0.01 below the body
+            {
+                float py;
+                const uint32_t pyBits = word(word(o + 0xF0u) + 4u);
+                std::memcpy(&py, &pyBits, 4);
+                hit = py - 0.01f;
+                float cand = hit; // the ground whose (PS2) ground + 0.01 is the body's y exactly, when a near one has it
+                for (int k = 0; k < 64; ++k)
+                {
+                    if (FPU_ADD_S(cand, 0.01f) == py) { hit = cand; break; }
+                    cand = std::nextafter(cand, FPU_ADD_S(cand, 0.01f) < py ? 1e30f : -1e30f);
+                }
+            }
+            uint32_t hb;
+            std::memcpy(&hb, &hit, 4);
+            l.pos[2] ^= word(out + 4u) * 31u + word(out + 12u); // what was there before (the original's vf0)
+            put(out + 4u, hb);
+            break;
+        }
+        case 0x26F1D8u: ret = flags[r % 5u]; if (r & 8u) { const int16_t hp = static_cast<int16_t>((r >> 4) % 3u) - 1; std::memcpy(rdram + o + 0x54Au, &hp, 2); } break;
+        case 0x1FA010u: { static const uint64_t levels[] = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 0x100000002ull}; ret = levels[r % 8u]; break; }
+        case 0x157C18u: // moveMotion: done or not; the timers, hp, seq flags, timer
+            ret = flags[r % 5u];
+            if (r & 8u) put(o + 0x5F4u, (r >> 4) % 3u);
+            if (r & 0x80u) put(o + 0x5F0u, (r >> 8) % 3u);
+            if (r & 0x800u) { const int16_t hp = static_cast<int16_t>((r >> 12) % 3u) - 1; std::memcpy(rdram + o + 0x54Au, &hp, 2); }
+            if (r & 0x4000u) rdram[o + 0x3ACu] ^= 0x10u;
+            break;
+        case 0x14F9F0u: returns = false; if (r & 1u) put(o + 0x600u, 0x3F800000u + (r & 0xFFFFFu)); break;
+        case 0x14F928u: returns = false; break;
+        case 0x25FE30u: ret = flags[r % 5u]; break;
+        case 0x2705D8u: case 0x270C78u: returns = false; if (r & 1u) put(o + 0x5F4u, (r >> 1) % 3u); break;
+        case 0x26B1E8u: case 0x27DB50u: case 0x27EA50u: case 0x27DB08u: returns = false; if (r & 1u) put(o + 0x6ECu, 0u); break;
+        case 0x273C38u: case 0x262AA8u: ret = flags[r % 5u]; break;
+        default: returns = false; break; // 0x2CBA48 (the sound), 0x274FE8, 0x274238
+        }
+        if (returns)
+            setGpr64(*ctx, 2, ret);
+        stubFinish(ctx);
+    }
+    void addHitStubs() // after the recompiled functions are in g_callees (their entries are what hitOr falls back to)
+    {
+        for (uint32_t a : {0x292E80u, 0x2717D0u, 0x2740D8u, 0x31CFE0u, 0x276468u, 0x1595F0u, 0x2CBA48u, 0x2A8578u,
+                           0x26F120u, 0x2A7498u, 0x131E10u, 0x26F1D8u, 0x1FA010u, 0x157C18u, 0x14F9F0u, 0x14F928u,
+                           0x25FE30u, 0x274FE8u, 0x27DB50u, 0x27EA50u, 0x27DB08u, 0x2705D8u, 0x26B1E8u, 0x270C78u,
+                           0x274238u, 0x273C38u, 0x262AA8u})
+        {
+            const auto it = calleeIndex().find(a);
+            g_hitPrev[a] = it != calleeIndex().end() ? it->second : nullptr;
+            g_callees.push_back({a, &hitOr});
+        }
+    }
+    // The original's fps60 hooks (copies of frame_patches.cpp's: countdownPair<2, 4>, airStep<0, 17>; the countdown
+    // loads and the fall-through stores call the module as frame_patches' do).
+    void hitCountdownPair(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // km_fps60_countdown_v0a0
+    {
+        const int32_t value = GPR_S32(ctx, 4);
+        SET_GPR_S32(ctx, 2, kamite::game::rate::oddHalf(rdram) ? value : value - 1);
+    }
+    template <uint32_t Offset>
+    void hitCountdownExact(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // km_fps60_em_cd_s1_5f0 / _5f4
+    {
+        const uint32_t addr = (GPR_U32(ctx, 17) + Offset) & PS2_RAM_MASK;
+        uint32_t value = 0;
+        std::memcpy(&value, rdram + addr, 4);
+        uint32_t counter;
+        std::memcpy(&counter, rdram + 0x7476B0u, 4);
+        SET_GPR_U32(ctx, 2, kamite::game::rate::countdown::load(value, addr, counter, kamite::game::rate::oddHalf(rdram), true));
+    }
+    void hitAirStep(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // km_fps60_air_step_f0_s1
+    {
+        const uint32_t obj = GPR_U32(ctx, 17);
+        const float after = ctx->f[0];
+        float before = 0.0f, rate = 0.0f, y = 0.0f;
+        uint32_t pos = 0u;
+        std::memcpy(&before, rdram + ((obj + 0x5C4u) & PS2_RAM_MASK), 4);
+        std::memcpy(&rate, rdram + ((obj + 0x5A8u) & PS2_RAM_MASK), 4);
+        std::memcpy(rdram + ((obj + 0x5C4u) & PS2_RAM_MASK), &after, 4);
+        std::memcpy(&pos, rdram + ((obj + 0xF0u) & PS2_RAM_MASK), 4);
+        if (pos == 0u)
+            return;
+        std::memcpy(&y, rdram + ((pos + 4u) & PS2_RAM_MASK), 4);
+        y += (before - after) * rate * 0.5f;
+        std::memcpy(rdram + ((pos + 4u) & PS2_RAM_MASK), &y, 4);
+    }
+    template <int Val>
+    void hitFallThrough(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // km_fps60_step_ft_s1_v0 / _v1
+    {
+        kamite::game::rate::hold::fallThroughStored(rdram, GPR_U32(ctx, 17), static_cast<uint8_t>(GPR_U32(ctx, Val)));
+    }
+    void addHitHooks()
+    {
+        ps2xRegisterHostHook("km_fps60_countdown_v0a0", &hitCountdownPair);
+        ps2xRegisterHostHook("km_fps60_em_cd_s1_5f0", &hitCountdownExact<0x5F0u>);
+        ps2xRegisterHostHook("km_fps60_em_cd_s1_5f4", &hitCountdownExact<0x5F4u>);
+        ps2xRegisterHostHook("km_fps60_air_step_f0_s1", &hitAirStep);
+        ps2xRegisterHostHook("km_fps60_step_ft_s1_v0", &hitFallThrough<2>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s1_v1", &hitFallThrough<3>);
+    }
+    // The enemy: its step (0..7 mostly), stepArg, number (every switch group, and out of range), rise speed, rate,
+    // timers, hp, flags, its position (pos), resource blob (pack: the motion pairs), the watched enemy (unk698 +0x34, its
+    // pos sometimes the reaction's own posB), subA / unk744 / unk6EC; the pad and the easy flag; the regime (30, 60 on
+    // the tick, 60 held: the countdown notes of the frame before seeded for its two timers).
+    struct HitTable
+    {
+        uint32_t address;
+        std::vector<uint32_t> words;
+    };
+    const std::vector<HitTable> &hitTables()
+    {
+        static const std::vector<HitTable> tables = {
+#include "hit_tables.inc"
+        };
+        return tables;
+    }
+    void setupHitReaction(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
+    {
+        if (fn.address != 0x254450u)
+            return;
+        for (const HitTable &t : hitTables()) // the recompiled original's switches read them (the native has its own)
+            for (size_t i = 0; i < t.words.size(); ++i)
+                setU32(t.address + 4u * static_cast<uint32_t>(i), t.words[i]);
+        const uint32_t o = 0xC0000u + 0x2000u * static_cast<uint32_t>(g_rng() % 4u);
+        randomBytes(o, 0x1870u);
+        g_hitObj = o;
+        auto setF = [](uint32_t at, float f) { uint32_t b; std::memcpy(&b, &f, 4); setU32(at, b); };
+        auto set8 = [](uint32_t at, uint8_t v) { g_ramA[at] = g_ramB[at] = v; };
+        auto set16 = [](uint32_t at, int16_t v) { std::memcpy(g_ramA + at, &v, 2), std::memcpy(g_ramB + at, &v, 2); };
+        static const uint8_t steps[] = {0, 0, 1, 1, 2, 3, 3, 4, 5, 6, 6, 7, 7, 8, 0xFF};
+        set8(o + 0x2F6u, wild ? static_cast<uint8_t>(g_rng() % 8u) : steps[g_rng() % 15u]);
+        set8(o + 0x2F7u, static_cast<uint8_t>(g_rng() % 9u));
+        set8(o + 0x2F4u, 1u);
+        const uint32_t pick = static_cast<uint32_t>(g_rng() % 20u);
+        setU32(o + 0x564u, pick == 0u ? 0x150u : pick == 1u ? 0x300u : pick < 5u ? 0x20Eu : pick < 7u ? 0x250u + (pick & 1u)
+                                                                                                : 0x200u + static_cast<uint32_t>(g_rng() % 0x80u));
+        static const float homes[] = {0.13f, 0.02f, 0.0f, -0.01f, -0.3f, 0.234f, 0.0078f};
+        setF(o + 0x5C4u, homes[g_rng() % 7u]);
+        static const float rates[] = {0.5f, 1.0f, 0.5f, 0.75f};
+        setF(o + 0x5A8u, rates[g_rng() % 4u]);
+        static const uint32_t timers[] = {0u, 0u, 1u, 1u, 2u, 3u, 10u, 0x3E7u};
+        setU32(o + 0x5F0u, timers[g_rng() % 8u]);
+        setU32(o + 0x5F4u, timers[g_rng() % 8u]);
+        static const int16_t hps[] = {-5, 0, 1, 50};
+        set16(o + 0x54Au, hps[g_rng() % 4u]);
+        setU32(o + 0x16D4u, static_cast<uint32_t>(g_rng()) & (g_rng() % 2u ? 0xFFFFFFFFu : ~0x100000u));
+        setU32(o + 0x1644u, static_cast<uint32_t>(g_rng()) & (g_rng() % 2u ? 0xFFFFFFFFu : ~0x800000u));
+        set8(o + 0x17BBu, static_cast<uint8_t>(g_rng() % 2u));
+        set8(o + 0x17B9u, static_cast<uint8_t>(g_rng() % 2u));
+        set8(o + 0x17C1u, static_cast<uint8_t>(g_rng() % 2u));
+        setF(o + 0x1740u, g_rng() % 2u ? 0.0f : (g_rng() % 2u ? -1.0f : 2.0f));
+        setF(o + 0x618u, static_cast<float>(g_rng() % 20u));
+        setF(o + 0x600u, 1.0f);
+        for (uint32_t off : {0x740u, 0x744u, 0x6ECu})
+            setU32(o + off, g_rng() % 2u ? 0u : static_cast<uint32_t>(g_rng()) | 1u);
+        // pos: a quadword near the object; pack: a blob of offsets
+        const uint32_t pos = 0xD8000u + 0x100u * static_cast<uint32_t>(g_rng() % 8u);
+        setF(pos, 1.5f), setF(pos + 4u, static_cast<float>(g_rng() % 400u) * 0.01f - 1.0f), setF(pos + 8u, -2.0f), setF(pos + 12u, 1.0f);
+        setU32(o + 0xF0u, pos | seg);
+        const uint32_t pack = 0xE0000u;
+        randomBytes(pack, 0x3870u);
+        setU32(o + 0x304u, pack | seg);
+        // the watched enemy: unk698 -> link (+0x34) -> watched (+0xF0) -> its pos (or the reaction's own posB)
+        const uint32_t link = 0xDC000u, watched = 0xDC100u, wpos = 0xDC300u;
+        setU32(o + 0x698u, g_rng() % 4u == 0u ? 0u : link | seg);
+        setU32(link + 0x34u, g_rng() % 4u == 0u ? 0u : watched | seg);
+        setU32(watched + 0xF0u, g_rng() % 4u == 0u ? (o + 0x5D0u) | seg : wpos | seg);
+        randomBytes(wpos, 0x10u);
+        // the pad (held buttons, id) and the easy flag
+        setU32(0x747A2Cu + 0x10u, static_cast<uint32_t>(g_rng() % 4u) << 14);
+        set16(0x747A2Cu + 0x24u, static_cast<int16_t>(g_rng() % 2u ? 0x45 : 0x41));
+        set8(0x5CB010u, static_cast<uint8_t>(g_rng() % 3u == 0u ? 1u : 0u));
+        // the regime and the counter; the notes of the frame before for the two timers
+        const uint32_t pickRegime = static_cast<uint32_t>(g_rng() % 4u);
+        const uint32_t regime = pickRegime > 2u ? 2u : pickRegime;
+        const uint32_t counterAt = 0x7474A0u + 0x210u;
+        const uint32_t c = static_cast<uint32_t>(g_rng());
+        setU32(counterAt, c);
+        kamite::game::rate::setFps60(regime != 0u);
+        kamite::game::rate::restartGrid(g_ramA);
+        const uint32_t now = c + 1u + (regime == 2u ? 1u : 0u);
+        setU32(counterAt, now);
+        ps2xSetPatchFlag("fps60", regime != 0u);
+        namespace cd = kamite::game::rate::countdown;
+        cd::State &notes = cd::state();
+        notes = cd::State{};
+        notes.frame = g_rng() % 4u == 0u ? now - 2u : now - 1u;
+        for (uint32_t off : {0x5F0u, 0x5F4u, 0x700u})
+            if (g_rng() % 2u)
+                notes.addr[notes.count++] = (o + off) & PS2_RAM_MASK;
+        const uint32_t sp = 0xF0000u + 0x100u * static_cast<uint32_t>(g_rng() % 16u);
+        setGpr(call.ctx, 29, sp | (g_rng() % 4u == 0u ? 0x80000000u : 0u));
+        setGpr(call.ctx, 4, o | seg);
+        if (g_rng() % 4u == 0u)
+            setGpr64(call.ctx, 4, (static_cast<uint64_t>(g_rng()) << 32) | (o | seg));
+        setU32(o + kHitPad, static_cast<uint32_t>(g_rng()));
+        setU32(kGuestMarker, 0u);
+    }
+
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
         ps2xSetPatchFlag("fps60", false); // 30 FPS unless a setup picks 60 (setupOmModes)
+        g_hitMode = fn.address == 0x254450u; // batch C: its callees answer through stubHit
         randomContext(call.ctx);
         call.ctx.pc = fn.address;
         const uint32_t base = 0x10000u + 0x400u * static_cast<uint32_t>(g_rng() % 64u);
@@ -8693,6 +9012,7 @@ namespace
         setupGuest(fn, call, wild, seg);
         setupEmCore(fn, call, wild, seg);
         setupEmDispatch(fn, call, wild, seg);
+        setupHitReaction(fn, call, wild, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -8850,16 +9170,20 @@ namespace
             Call call;
             const bool wild = (i % 4) == 3;
             hold::state() = hold::State{};
+            kamite::game::rate::countdown::state() = kamite::game::rate::countdown::State{};
             setupCall(fn, call, wild);
             call.dueAt = 0;
             std::vector<uint8_t> input;
             saveRam(input, g_ramA);
             // batch B: the step hold's records (seeded by the setup), back before every run and compared after it
             const hold::State holdSeed = hold::state();
+            namespace cd = kamite::game::rate::countdown;
+            const cd::State cdSeed = cd::state();
             g_guestLog.clear();
             const Outcome original = runFrom(call, [&](R5900Context *ctx) { recompiled(g_ramA, ctx, g_rt); });
             const std::vector<GuestCallLog> originalLog = g_guestLog;
             const hold::State holdAfter = hold::state();
+            const cd::State cdAfter = cd::state();
             held += std::any_of(originalLog.begin(), originalLog.end(),
                                 [](const GuestCallLog &l) { return l.target == hold::kNoOp; }) ? 1 : 0;
             std::vector<uint8_t> after;
@@ -8868,6 +9192,7 @@ namespace
             {
                 restoreRam(g_ramB, input);
                 hold::state() = holdSeed;
+                cd::state() = cdSeed;
                 g_guestLog.clear();
                 Call run = call;
                 g_stubYieldAt = 0;
@@ -8933,7 +9258,7 @@ namespace
                         fail("guest native: a native still parked after its caller's ra");
                     (way == 1 ? parked : stopped) += 1;
                 }
-                if (!(hold::state() == holdAfter))
+                if (!(hold::state() == holdAfter) || !(cd::state() == cdAfter))
                 {
                     char text[200];
                     std::snprintf(text, sizeof(text), "%s call %d (%s): the step hold's records differ from the original's",
@@ -8959,6 +9284,17 @@ namespace
                                                 g_ramB[r.begin + b]);
                                     break;
                                 }
+                        for (size_t k = 0; k < std::min(g_guestLog.size(), originalLog.size()); ++k)
+                            if (!(g_guestLog[k] == originalLog[k]))
+                            {
+                                const GuestCallLog &x = originalLog[k], &y = g_guestLog[k];
+                                std::printf("    call %zu: target %06X / %06X ra %06X / %06X a0-a3 %08X %08X %08X %08X / %08X %08X %08X %08X "
+                                            "t0-t3 %08X %08X %08X %08X / %08X %08X %08X %08X f12 %08X / %08X pos %08X %08X %08X / %08X %08X %08X f13 %08X / %08X f14 %08X / %08X\n",
+                                            k, x.target, y.target, x.ra, y.ra, x.a[0], x.a[1], x.a[2], x.a[3], y.a[0], y.a[1], y.a[2], y.a[3],
+                                            x.a[4], x.a[5], x.a[6], x.a[7], y.a[4], y.a[5], y.a[6], y.a[7], x.f12, y.f12,
+                                            x.pos[0], x.pos[1], x.pos[2], y.pos[0], y.pos[1], y.pos[2], x.f13, y.f13, x.f14, y.f14);
+                                break;
+                            }
                         std::printf("    cycles %llu / %llu, checkpoints %d / %d\n",
                                     static_cast<unsigned long long>(original.charged),
                                     static_cast<unsigned long long>(native.charged), original.checkpointCalls,
@@ -8972,11 +9308,13 @@ namespace
             {
                 restoreRam(g_ramB, input);
                 hold::state() = holdSeed;
+                cd::state() = cdSeed;
                 g_guestLog.clear();
                 const kamite::native::shadow::Stats *st = kamite::native::shadow::stats(fn.address);
                 const uint64_t mismatchesBefore = st ? st->mismatches : 0u, matchedBefore = st ? st->matched : 0u;
                 const Outcome shadowed = runFrom(call, [&](R5900Context *ctx) { kamite::native::shadow::entry(g_ramB, ctx, g_rt); });
-                if (!sameOutcome(original, shadowed) || !(g_guestLog == originalLog) || !(hold::state() == holdAfter))
+                if (!sameOutcome(original, shadowed) || !(g_guestLog == originalLog) || !(hold::state() == holdAfter) ||
+                    !(cd::state() == cdAfter))
                     fail("guest native: the lockstep harness changed the original's outcome");
                 if (st && st->mismatches != mismatchesBefore)
                 {
@@ -11725,7 +12063,8 @@ int main(int argc, char **argv)
         {0x1994A0u, &func_001994A0_0x1994a0}, {0x19CA58u, &func_0019CA58_0x19ca58}, {0x19F588u, &func_0019F588_0x19f588},
         {0x1BC538u, &cGameObjTurnB_stepTurn_0x1bc538}, {0x1BC610u, &cGameObjTurn_stepTurn_0x1bc610},
         {0x2DA1F8u, &Turn_dest_dir_0x2da1f8}, {0x290250u, &cEmManage_Main_0x290250},
-        {0x24C0F0u, &func_0024C0F0_0x24c0f0}, {0x25E600u, &func_0025E600_0x25e600}};
+        {0x24C0F0u, &func_0024C0F0_0x24c0f0}, {0x25E600u, &func_0025E600_0x25e600},
+        {0x254450u, &cEm00_hitReaction_0x254450}};
     g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
     g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
     g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});
@@ -11790,6 +12129,8 @@ int main(int argc, char **argv)
     kamite::model_detail::install();  // no_lod's hook at cModel_Tag_set_rate's entry (switched per call too)
     for (const auto &[address, f] : recompiled)
         g_callees.push_back({address, f});
+    addHitStubs(); // batch C: the hit reaction's callees (hitOr falls back to these entries for the other natives)
+    addHitHooks();
     auto recompiledOf = [&](const NativeFunction &fn) {
         for (const auto &[address, f] : recompiled)
             if (address == fn.address)

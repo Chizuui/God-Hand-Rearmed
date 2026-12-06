@@ -77,15 +77,16 @@ namespace kamite::game
     };
 
     // A guest call: its integer arguments (EABI: a0-a3, t0-t3) set as the original's delay slots leave them, then
-    // the jal / jalr (`floats`: how many of f12.. it also passes, set by the native before).
+    // the jal / jalr (`floats`: how many of f12.. it also passes, set by the native before; `ra`: the original's return
+    // address for it, kamite::native::Ra).
     template <class Env>
-    KM_NATIVE_INLINE void call(Env &env, R5900Context *ctx, uint32_t target, std::initializer_list<uint32_t> values,
-                               int floats = 0, bool indirect = false)
+    KM_NATIVE_INLINE void call(Env &env, R5900Context *ctx, uint32_t target, kamite::native::Ra ra,
+                               std::initializer_list<uint32_t> values, int floats = 0, bool indirect = false)
     {
         int reg = ee::a0;
         for (const uint32_t v : values)
             ee::setS32(ctx, reg++, v);
-        env.callGuest(ctx, target, indirect, static_cast<int>(values.size()), floats);
+        env.callGuest(ctx, target, ra, indirect, static_cast<int>(values.size()), floats);
     }
 
     // A call the original makes from a hook inside its body, not by a jal (the step hold's repeats, step_hold.h

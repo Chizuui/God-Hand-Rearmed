@@ -33,7 +33,9 @@
 // next frame (0x30ADD8..0x30ADF0), where the pnach's stick hook ran; the per-vblank writes run there too, once per
 // game frame.
 #include "kamite/frame_patches.h"
+#include "kamite/game/countdown_notes.h"
 #include "kamite/game/frame_rate.h"
+#include "kamite/game/guest_call.h" // guest::siteOf: a native's call shows its original site to the caller tests
 #include "kamite/game/step_hold.h"
 #include "kamite/cloth_pace.h"
 
@@ -412,7 +414,7 @@ namespace kamite
         {
             uint32_t ra = 0;
             std::memcpy(&ra, &ram8(rdram, GPR_U32(ctx, 29)), sizeof(ra));
-            return ra;
+            return game::guest::siteOf(ra); // a native's roll: its original site (batch C)
         }
         // Every roll (the hooks are always on): a case's roll track first (test_mode: a replay at the other frame rate
         // takes the recorded value, a recording keeps the value the game gets), the 60 FPS pairing between.
@@ -989,7 +991,7 @@ namespace kamite
         void tgtTurnRate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             float step = ctx->f[12] * ctx->f[0];
-            const uint32_t site = GPR_U32(ctx, 31) - 8u;
+            const uint32_t site = game::guest::siteOf(GPR_U32(ctx, 31)) - 8u;
             if ((std::binary_search(std::begin(kTgtTurnRateSites), std::end(kTgtTurnRateSites), site) &&
                  inEnemyList(rdram, GPR_U32(ctx, 16))) ||
                 std::binary_search(std::begin(kTgtTurnObjectSites), std::end(kTgtTurnObjectSites), site))
@@ -1040,7 +1042,7 @@ namespace kamite
         };
         void motionStepRate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // at SetMotionStep's entry
         {
-            const uint32_t site = GPR_U32(ctx, 31) - 8u;
+            const uint32_t site = game::guest::siteOf(GPR_U32(ctx, 31)) - 8u;
             if (std::binary_search(std::begin(kMotionStepRateSites), std::end(kMotionStepRateSites), site) &&
                 inEnemyList(rdram, GPR_U32(ctx, 4)))
             {
@@ -1115,9 +1117,10 @@ namespace kamite
         }
         void bodyPush(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
-            const uint32_t owner = GPR_U32(ctx, 5), ra = GPR_U32(ctx, 31);
+            const uint32_t owner = GPR_U32(ctx, 5), ra = GPR_U32(ctx, 31); // ra: where it returns
             bool stale = false;
-            if (!g_fps60 || ctx->pc != 0x1348E8u || owner < 0x100000u || owner >= PS2_RDRAM_SIZE - 0x100u || !bodyPushSite(ra, stale))
+            if (!g_fps60 || ctx->pc != 0x1348E8u || owner < 0x100000u || owner >= PS2_RDRAM_SIZE - 0x100u ||
+                !bodyPushSite(game::guest::siteOf(ra), stale))
                 return g_origChkHit(rdram, ctx, runtime);
             const uint32_t counter = gameFrames(rdram);
             if (!thinkSkipped(rdram))
@@ -1999,7 +2002,7 @@ namespace kamite
         // at both rates). Replaces the swc1: half at 60. The effect and object rates it also sets stay 1.0-based.
         void enemySlowRate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            const uint32_t caller = GPR_U32(ctx, 31);
+            const uint32_t caller = game::guest::siteOf(GPR_U32(ctx, 31));
             if (caller >= 0x108000u && caller < 0x128000u) // Gene's states (pl00)
             {
                 game::rate::hold::slowRateCalled(rdram, GPR_U32(ctx, 4), ctx->f[12]);
@@ -2218,43 +2221,8 @@ namespace kamite
             SET_GPR_S32(ctx, Dst, gated ? 0x7FFF : sub);
         }
 
-        // The 1 -> 0 step (Nov 7 census of the 472 countdown hooks, claude/countdown-step.md): a hooked
-        // countdown steps on the tick, so on the second half it already reads 0 where the 30 FPS frame still had 1.
-        // `if (n > 0) n--; else { act }` then acted a vblank early, and in a chain of states (an enemy's wait -> attack
-        // -> wait) every wait after the first came out a whole 30 FPS frame short (r505's sparks: 5 steps ahead in
-        // 17 s). The tick notes each such counter it reads at the threshold (1, or 0 for `if (n < 0)` guards); on
-        // the next vblank the counter one below it reads as the threshold again, so the second half runs the
-        // counting path as the 30 FPS frame did. Only for sites with no one-shot test of the new value after the
-        // decrement (those would fire twice): the census sorted them.
-        struct CountdownNotes
-        {
-            uint32_t frame = 0xFFFFFFFFu, count = 0;
-            uint32_t addr[128];
-        };
-        CountdownNotes g_cdNotes;
-        void cdNote(uint8_t *rdram, uint32_t addr)
-        {
-            const uint32_t now = gameFrames(rdram);
-            if (g_cdNotes.frame != now)
-            {
-                g_cdNotes.frame = now;
-                g_cdNotes.count = 0;
-            }
-            for (uint32_t i = 0; i < g_cdNotes.count; ++i)
-                if (g_cdNotes.addr[i] == addr)
-                    return;
-            if (g_cdNotes.count < 128u)
-                g_cdNotes.addr[g_cdNotes.count++] = addr;
-        }
-        bool cdNoted(uint8_t *rdram, uint32_t addr)
-        {
-            if (g_cdNotes.frame + 1u != gameFrames(rdram))
-                return false;
-            for (uint32_t i = 0; i < g_cdNotes.count; ++i)
-                if (g_cdNotes.addr[i] == addr)
-                    return true;
-            return false;
-        }
+        // The 1 -> 0 step (Nov 7 census of the 472 countdown hooks, claude/countdown-step.md): the frame-rate module's
+        // since Dec 6 (kamite/game/countdown_notes.h, batch C: natives read it too); these are its hooks.
         // countdownLoadAny (unsigned loads) plus the 1 -> 0 step: a 0 the tick left behind is raised too.
         template <int Base, uint32_t Offset, int Dst, int Bytes>
         void countdownLoadExact(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
@@ -2262,14 +2230,7 @@ namespace kamite
             const uint32_t addr = (GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK;
             uint32_t value = 0;
             std::memcpy(&value, rdram + addr, Bytes);
-            if (!skipFrame(rdram))
-            {
-                if (value == 1u)
-                    cdNote(rdram, addr);
-                SET_GPR_U32(ctx, Dst, value);
-                return;
-            }
-            SET_GPR_U32(ctx, Dst, value != 0u || cdNoted(rdram, addr) ? value + 1u : value);
+            SET_GPR_U32(ctx, Dst, game::rate::countdown::load(value, addr, gameFrames(rdram), skipFrame(rdram), true));
         }
         // A signed load (lh / lb) that only tests a countdown whose decrement is hooked separately (`lh v0; beqz v0;
         // lhu v1; addiu v0,v1,-1`): Threshold 1 for beqz / blez / bgtz guards, 0 for bgez (`if (n < 0) act; n--`).
@@ -2291,14 +2252,7 @@ namespace kamite
                 std::memcpy(&v, rdram + addr, 1);
                 value = v;
             }
-            if (!skipFrame(rdram))
-            {
-                if (value == Threshold)
-                    cdNote(rdram, addr);
-            }
-            else if (value == Threshold - 1 && cdNoted(rdram, addr))
-                value = Threshold;
-            SET_GPR_S32(ctx, Dst, value);
+            SET_GPR_S32(ctx, Dst, game::rate::countdown::guard(value, Threshold, addr, gameFrames(rdram), skipFrame(rdram), true));
         }
 
         // A toggle flipped every game frame while a SEQ window is open (Nov 8, T1's "Elvis grab munch munch" case, room
@@ -2377,7 +2331,7 @@ namespace kamite
             const uint32_t frames = GPR_U32(ctx, 5) & 0xFFFFu;
             if (frames >= 2u)
                 SET_GPR_U32(ctx, 5, std::min(frames * 2u, 0xFFFFu));
-            else if (frames == 1u && motion60(rdram) && fadeLoopSleep(rdram, GPR_U32(ctx, 31)))
+            else if (frames == 1u && motion60(rdram) && fadeLoopSleep(rdram, game::guest::siteOf(GPR_U32(ctx, 31))))
                 SET_GPR_U32(ctx, 5, skipFrame(rdram) ? 1u : 2u);
         }
 

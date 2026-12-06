@@ -92,12 +92,20 @@ namespace kamite::native
 
     struct RealEnv;
     struct ShadowEnv;
+    // The original's return address for one of its guest calls (its jal / jalr + 8; for a tail call, its own caller's
+    // ra). Every guest call a native makes states it (batch C, K's grill Dec 6): the native's callee sees a trampoline in
+    // ra, and the hooks that tell callers apart (the 60 FPS rolls, turns, motion steps ..., the cases' roll track) read
+    // the game's own site through kamite::game::guest::siteOf. A type of its own, so it can't be left out or swapped.
+    struct Ra
+    {
+        uint32_t value;
+    };
 }
 
 namespace kamite::game::guest
 {
     // kamite/game/guest_call.cpp: a guest call / a back-edge charge of a native on a fiber (NativeFunction::kGuestCalls).
-    void call(kamite::native::RealEnv &env, R5900Context *ctx, uint32_t target, bool indirect);
+    void call(kamite::native::RealEnv &env, R5900Context *ctx, uint32_t target, kamite::native::Ra ra, bool indirect);
     void backEdge(kamite::native::RealEnv &env, uint32_t cycles);
     // ... and a hook's host call made by a native (RealEnv::hostCall).
     void hostCall(kamite::native::RealEnv &env, R5900Context *ctx, uint32_t target);
@@ -159,9 +167,9 @@ namespace kamite::native
         // kGuestCalls: a guest call (the jal / jalr; 8 cycles first). The native has set the arguments and sp as the
         // original has them at its call; this returns once the callee has returned (its results in ctx: v0 / v1 / f0 /
         // f1), the fiber parked in between if a checkpoint came due or the callee yielded or waited.
-        void callGuest(R5900Context *c, uint32_t target, bool indirect = false, int = 8, int = 0)
+        void callGuest(R5900Context *c, uint32_t target, Ra ra, bool indirect = false, int = 8, int = 0)
         {
-            kamite::game::guest::call(*this, c, target, indirect);
+            kamite::game::guest::call(*this, c, target, ra, indirect);
         }
         // A call the original makes from a hook inside its body, not by a jal (the step hold's repeats:
         // kamite/game/step_hold.h runHeld): nothing charged here; the callee runs to its end (beginHostCall: its
@@ -265,7 +273,7 @@ namespace kamite::native
         // ints / floats: the argument registers the call passes (a0-a3, t0-t3; f12-f19), the ones the harness compares.
         void (*guestCall)(ShadowEnv &env, R5900Context *ctx, uint32_t target, bool indirect, int ints, int floats) = nullptr;
         void *user = nullptr; // guestCall's state
-        void callGuest(R5900Context *c, uint32_t target, bool indirect = false, int ints = 8, int floats = 0)
+        void callGuest(R5900Context *c, uint32_t target, Ra, bool indirect = false, int ints = 8, int floats = 0)
         {
             charged += 8u;
             ++checkpoints;

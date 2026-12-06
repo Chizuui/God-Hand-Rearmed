@@ -29,6 +29,7 @@ namespace kamite::game::enemies
     namespace
     {
         using kamite::native::NativeFunction;
+        using kamite::native::Ra;
         using kamite::native::RealEnv;
         using kamite::native::ShadowEnv;
 
@@ -102,7 +103,7 @@ namespace kamite::game::enemies
             GuestFrame<Env> frame{env, ctx, kFrameSize};
             frame.enter();
 
-            env.callGuest(ctx, kBegin, false, 1, 0); // func_00294AD8(self): a0 is still self
+            env.callGuest(ctx, kBegin, Ra{0x29026Cu}, false, 1, 0); // func_00294AD8(self): a0 is still self
             if (ee::read32(env, kStopFlags) & Stp::kEm) // the enemies are stopped
                 return frame.leave();
 
@@ -151,9 +152,9 @@ namespace kamite::game::enemies
                 flag(2) = uint8_t{0};
             }
 
-            env.callGuest(ctx, kGetplayer, false, 0, 0);
+            env.callGuest(ctx, kGetplayer, Ra{0x290550u}, false, 0, 0);
             ee::move(ctx, ee::a0, ee::v0);
-            env.callGuest(ctx, kPlayerStep, false, 1, 0); // func_00125F38(Getplayer())
+            env.callGuest(ctx, kPlayerStep, Ra{0x290558u}, false, 1, 0); // func_00125F38(Getplayer())
 
             // Every listed enemy gets the rate (x the game's time scale) and its motion step.
             const uint32_t k = rate::k();
@@ -185,7 +186,7 @@ namespace kamite::game::enemies
                     // [fr] the motion's step per 30 FPS frame: the rate x k (k = 2: the 60 FPS patch's add.s f12,f1,f1)
                     ee::setFBits(ctx, 12, bitsOf(k == 1u ? v : FPU_ADD_S(v, v)));
                     ee::setS32(ctx, ee::a0, em);
-                    env.callGuest(ctx, kSetMotionStep, false, 1, 1);
+                    env.callGuest(ctx, kSetMotionStep, Ra{0x290590u}, false, 1, 1);
                 }
                 const uint32_t next = view::cEmSlot<Env>{env, slotAt}.next();
                 if (next == 0u || !recordAt(next, view::cEmSlotLayout::size, slotAt))
@@ -204,14 +205,15 @@ namespace kamite::game::enemies
                 self.speedRate() = normal;
             ee::setFBits(ctx, 0, bitsOf(normal));
             ee::setLow64(ctx, ee::a0, selfReg);
-            env.callGuest(ctx, kEnd1, false, 1, 0); // func_00291D48(self)
+            env.callGuest(ctx, kEnd1, Ra{0x2905B0u}, false, 1, 0); // func_00291D48(self)
             ee::setLow64(ctx, ee::a0, selfReg);
-            env.callGuest(ctx, kEnd2, false, 1, 0); // func_00292F68(self)
+            env.callGuest(ctx, kEnd2, Ra{0x2905B8u}, false, 1, 0); // func_00292F68(self)
             return frame.leave();
         }
     }
 
-    void registerDispatchNatives(); // cEm00_dispatch.cpp (batch B: the hit reactions' dispatchers)
+    void registerDispatchNatives();    // cEm00_dispatch.cpp (batch B: the hit reactions' dispatchers)
+    void registerHitReactionNatives(); // cEm00_hitReaction.cpp (batch C)
 
     // Native 60 FPS family "em_core" (KAMITE_NATIVE_EM_CORE; KAMITE_NATIVE_OFF=em_core: the recompiled functions with
     // their patches). cEmManage_Main checked (Dec 6, batch B's push, K's grill: 0 mismatches over ~15.5k calls at 30
@@ -225,5 +227,6 @@ namespace kamite::game::enemies
         fn.size = 0x380u;
         kamite::native::registerFunction(fn);
         registerDispatchNatives();
+        registerHitReactionNatives();
     }
 }

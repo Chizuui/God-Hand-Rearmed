@@ -52,6 +52,7 @@ namespace kamite::game::guest
             State state = State::Idle;
             int index = 0;
             uint32_t trampoline = 0;
+            uint32_t site = 0;         // the original's return address for the call it makes now (siteOf)
             Body body = nullptr;
             RealEnv env{nullptr, nullptr};
             R5900Context *ctx = nullptr;
@@ -242,9 +243,18 @@ namespace kamite::game::guest
         g_parked = 0;
     }
 
-    void call(RealEnv &env, R5900Context *ctx, uint32_t target, bool indirect)
+    uint32_t siteOf(uint32_t ra)
+    {
+        const uint32_t i = (ra - kTrampolineBase) / 4u;
+        if (ra < kTrampolineBase || i >= static_cast<uint32_t>(kTrampolines) || (ra & 3u) != 0u)
+            return ra;
+        return g_workers[i].site;
+    }
+
+    void call(RealEnv &env, R5900Context *ctx, uint32_t target, kamite::native::Ra ra, bool indirect)
     {
         Worker &w = *g_current;
+        w.site = ra.value;
         ee::setS32(ctx, ee::ra, w.trampoline);
 #if !defined(KAMITE_RELEASE)
         if (g_forcePark)

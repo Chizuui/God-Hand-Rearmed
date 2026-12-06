@@ -38,6 +38,11 @@ namespace kamite::game::guest
     // Natives parked right now.
     int parked();
 
+    // The caller a hook should see in `ra`: a native's call (ra = one of the trampolines) gives the original's return
+    // address the native stated for it (kamite::native::Ra); anything else is ra itself. Hooks that compare ra (to tell
+    // call sites apart) read it through this; a hook that returns to ra (ctx->pc = ra) keeps ra itself.
+    uint32_t siteOf(uint32_t ra);
+
     // Tools only (shadow_test): forget every parked native (a park inside a recompiled callee, which the sandbox can't
     // resume). Never in the game: the thread would come back to a trampoline with nothing behind it.
     void abandonParked();

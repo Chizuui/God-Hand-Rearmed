@@ -24,6 +24,7 @@ namespace kamite::game::objects
     namespace
     {
         using kamite::native::NativeFunction;
+        using kamite::native::Ra;
         using kamite::native::RealEnv;
         using kamite::native::ShadowEnv;
 
@@ -50,7 +51,7 @@ namespace kamite::game::objects
         }
 
         template <class Env>
-        bool stepTurn(Env &env, R5900Context *ctx, uint32_t goalOffset)
+        bool stepTurn(Env &env, R5900Context *ctx, uint32_t goalOffset, uint32_t fnAddress)
         {
             const uint32_t selfAddr = ee::u32(ctx, ee::a0);
             uint32_t at, spRam;
@@ -74,7 +75,7 @@ namespace kamite::game::objects
                 {
                     for (int r = ee::a0; const uint32_t v : {kSoundManager, 2u, 3u, selfAddr, 0u, 0u, 0u, 0u})
                         ee::setS32(ctx, r++, v);
-                    env.callGuest(ctx, kSeCall, false, 8, 0);
+                    env.callGuest(ctx, kSeCall, Ra{fnAddress + 0x68u}, false, 8, 0);
                 }
                 self.stepArg() = 0;
                 self.step() = 1;
@@ -93,11 +94,11 @@ namespace kamite::game::objects
             ee::setFBits(ctx, 12, bitsOfFloat(rotY));
             ee::setFBits(ctx, 13, bitsOfFloat(goal));
             ee::setFBits(ctx, 14, bitsOfFloat(speed));
-            env.callGuest(ctx, kTurnDestDir, false, 0, 3);
+            env.callGuest(ctx, kTurnDestDir, Ra{fnAddress + 0x8Cu}, false, 0, 3);
             const float turned = FPU_ADD_S(static_cast<float>(rotY), floatOf(ee::fBits(ctx, 0)));
             rotY = turned;
             ee::setFBits(ctx, 12, bitsOfFloat(turned));
-            env.callGuest(ctx, kAdjustTheta, false, 0, 1);
+            env.callGuest(ctx, kAdjustTheta, Ra{fnAddress + 0xA0u}, false, 0, 1);
             const uint32_t wrapped = ee::fBits(ctx, 0);
             rotY = floatOf(wrapped);
             if (ee::fpuKey(wrapped) == ee::fpuKey(bitsOfFloat(goal))) // c.eq.s: there
@@ -111,9 +112,9 @@ namespace kamite::game::objects
         }
 
         template <class Env>
-        bool turnOpen(Env &env, R5900Context *ctx) { return stepTurn(env, ctx, kOpenHeading); }
+        bool turnOpen(Env &env, R5900Context *ctx) { return stepTurn(env, ctx, kOpenHeading, 0x1BC538u); }
         template <class Env>
-        bool turnClose(Env &env, R5900Context *ctx) { return stepTurn(env, ctx, kClosedHeading); }
+        bool turnClose(Env &env, R5900Context *ctx) { return stepTurn(env, ctx, kClosedHeading, 0x1BC610u); }
 
         void add(const char *name, uint32_t address, guest::Body real, bool (*shadow)(ShadowEnv &, R5900Context *))
         {

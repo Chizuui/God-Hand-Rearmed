@@ -67,7 +67,7 @@ with kamite/git_commit.h):
        func_00186E68_0x186e68 func_0018B778_0x18b778 func_0018C580_0x18c580 func_0018D370_0x18d370
        func_0018E128_0x18e128 func_001994A0_0x1994a0 func_0019CA58_0x19ca58 func_0019F588_0x19f588
        cGameObjTurnB_stepTurn_0x1bc538 cGameObjTurn_stepTurn_0x1bc610 Turn_dest_dir_0x2da1f8
-       cEmManage_Main_0x290250 func_0024C0F0_0x24c0f0 func_0025E600_0x25e600"
+       cEmManage_Main_0x290250 func_0024C0F0_0x24c0f0 func_0025E600_0x25e600 cEm00_hitReaction_0x254450"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
@@ -75,7 +75,8 @@ with kamite/git_commit.h):
         src/kamite/native/cloth.cpp \
         src/kamite/native/recording.cpp src/kamite/game/frame_rate.cpp src/kamite/game/objects/om_modes.cpp \
         src/kamite/game/guest_call.cpp src/kamite/game/objects/cOmDoor.cpp src/kamite/game/enemies/cEmManage.cpp \
-        src/kamite/game/step_hold.cpp src/kamite/game/enemies/cEm00_dispatch.cpp \
+        src/kamite/game/step_hold.cpp src/kamite/game/enemies/cEm00_dispatch.cpp src/kamite/game/countdown_notes.cpp \
+        src/kamite/game/enemies/cEm00_hitReaction.cpp \
         -Ithirdparty/minicoro \
         src/kamite/texture_slots.cpp src/kamite/model_detail.cpp runtime/ps2xRuntime/src/lib/ps2_ee_float.cpp \
         /tmp/nt/*.o -o /tmp/nt/shadow_test
