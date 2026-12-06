@@ -5998,6 +5998,7 @@ namespace kamite::native::packet
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u; // void
             fn.deadStack = kTrailWindow;
+            fn.maxRanges = 1024u; // a range a vertex and more (a long trail: 254 vertices)
             registerFunction(fn);
         }
     }
