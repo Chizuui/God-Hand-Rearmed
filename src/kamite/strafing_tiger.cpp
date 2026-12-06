@@ -5,6 +5,7 @@
 #include "kamite/game_layout.h"
 #include "kamite/log.h"
 #include "kamite/mot_sample.h"
+#include "kamite/olivia_player.h"
 #include "kamite/strafe_motions.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
@@ -78,7 +79,8 @@ namespace kamite::strafing_tiger
             uint32_t index, frames;
             bool run, back;
             int anchors; // 0: his own grid
-            float from[3], to[3];
+            float from[5], to[5];
+            bool her = false; // one of Olivia's (herLoop below)
         };
         constexpr Loop kLoops[] = {
             {21u, 57u, false, false, 0, {}, {}},
@@ -125,9 +127,18 @@ namespace kamite::strafing_tiger
             float from, enter, leave;
         };
         float backTurn() { return std::fmin(std::fmax(g_runStrafe.backTurn.load(std::memory_order_relaxed), 0.0f), 60.0f) * kHalfTurn / 180.0f; }
+        // Olivia (K, Dec 6): her back-pedal turned toward the stick up to backTurn, the side clip turned back to meet it at
+        // 180 - backTurn, a fade of kHerFade either side of it, all inside her back-pedal: walking or running, the split
+        // where the fade starts (entered there, left 10 deg before it).
+        constexpr float kHerFade = 10.0f * kHalfTurn / 180.0f;
         Split splitFor(bool run)
         {
             constexpr float kTen = 10.0f * kHalfTurn / 180.0f, kMost = 160.0f * kHalfTurn / 180.0f;
+            if (olivia_player::active())
+            {
+                const float enter = kHalfTurn - backTurn() - kHerFade;
+                return {enter - 0.5f * kTen, enter, enter - kTen};
+            }
             if (!run || backTurn() <= 0.0f)
                 return {kBackFrom, kBackEnter, kBackLeave};
             const float from = std::fmin(kBackFrom + backTurn(), kMost);
@@ -277,6 +288,82 @@ namespace kamite::strafing_tiger
             return major == 0u && sub >= 1u && sub <= 3u;
         }
 
+        // Olivia's loops (K, Dec 6; olivia_player::loopKind: her walk / run / sprint / back-pedal in any state). Each is
+        // locked onto his run's grid (13 frames, one cycle: the side-run and 7 on it) by its own touchdowns, found as
+        // strafe_bake.py finds his (a foot target 2 cm over its lowest after 5 cm up, quarter frames; feet 24, 20, ... from
+        // foot 24's first; a foot landing twice in a row: the later), one or two cycles. None found: no blend (the slide).
+        struct HerLoop
+        {
+            uint32_t motion = 0u, frames = 0u;
+            int kind = 0;
+            bool ok = false;
+            Loop loop{};
+        };
+        HerLoop g_herLoops[16];
+        int g_herNext = 0;
+        constexpr float kRunGrid[5] = {10.5f, 17.0f, 23.5f, 30.0f, 36.5f}; // his run's touchdowns (strafe_motions' runRef), on
+        bool herTouchdowns(const uint8_t *mot, size_t size, float span, Loop &loop)
+        {
+            std::vector<std::pair<float, int>> ev;
+            const int n = static_cast<int>(span * 4.0f);
+            if (n < 8)
+                return false;
+            for (const int foot : {24, 20})
+            {
+                std::vector<float> y(static_cast<size_t>(n));
+                for (int i = 0; i < n; ++i)
+                    if (!mot_sample::sample(mot, size, static_cast<uint32_t>(foot), 1u, static_cast<float>(i) * 0.25f, y[static_cast<size_t>(i)]))
+                        return false;
+                const auto [lo, hi] = std::minmax_element(y.begin(), y.end());
+                const float low = *lo + 0.02f, high = *lo + std::fmin(0.05f, 0.5f * (*hi - *lo));
+                const int start = static_cast<int>(std::max_element(y.begin(), y.end()) - y.begin());
+                bool air = true;
+                for (int k = 0; k < n; ++k)
+                {
+                    const int i = (start + k) % n;
+                    if (air && y[static_cast<size_t>(i)] < low)
+                        ev.push_back({static_cast<float>(i) * 0.25f, foot}), air = false;
+                    else if (!air && y[static_cast<size_t>(i)] > high)
+                        air = true;
+                }
+            }
+            std::sort(ev.begin(), ev.end());
+            std::vector<std::pair<float, int>> kept;
+            for (size_t k = 0; k < ev.size(); ++k)
+                if (k + 1 >= ev.size() || ev[k + 1].second != ev[k].second)
+                    kept.push_back(ev[k]);
+            const auto first = std::find_if(kept.begin(), kept.end(), [](const auto &e) { return e.second == 24; });
+            if (first == kept.end())
+                return false;
+            std::vector<std::pair<float, int>> order(first, kept.end());
+            for (auto it = kept.begin(); it != first; ++it)
+                order.push_back({it->first + span, it->second});
+            if (order.size() != 2u && order.size() != 4u)
+                return false;
+            for (size_t k = 0; k < order.size(); ++k)
+                if (order[k].second != (k % 2u ? 20 : 24) || (k && !(order[k].first > order[k - 1].first)))
+                    return false;
+            loop.anchors = static_cast<int>(order.size()) + 1;
+            for (size_t k = 0; k < order.size(); ++k)
+                loop.from[k] = order[k].first, loop.to[k] = kRunGrid[k];
+            loop.from[order.size()] = order[0].first + span, loop.to[order.size()] = kRunGrid[order.size()];
+            return loop.from[order.size()] > loop.from[order.size() - 1];
+        }
+        const Loop *herLoop(const uint8_t *rdram, uint32_t motion, int kind)
+        {
+            const uint32_t frames = mot_sample::frames(rdram + motion);
+            for (const HerLoop &h : g_herLoops)
+                if (h.motion == motion && h.frames == frames && h.kind == kind)
+                    return h.ok ? &h.loop : nullptr;
+            HerLoop &h = g_herLoops[g_herNext];
+            g_herNext = (g_herNext + 1) % static_cast<int>(std::size(g_herLoops));
+            h = HerLoop{motion, frames, kind, false, Loop{0u, frames, kind == 2 || kind == 3, kind == 4, 0, {}, {}, true}};
+            h.ok = frames > 2u && herTouchdowns(rdram + motion, PS2_RDRAM_SIZE - motion, static_cast<float>(frames - 1u), h.loop);
+            if (!h.ok)
+                KM_INFO(Game, "Strafing Tiger: Olivia's loop (kind " << kind << ", " << frames << " frames) has no clear touchdowns: it slides");
+            return h.ok ? &h.loop : nullptr;
+        }
+
         // Which of his loops plays (null: another motion, e.g. a start or a stop: no blend).
         const Loop *playing(const uint8_t *rdram, uint32_t obj, uint32_t &motion)
         {
@@ -289,6 +376,9 @@ namespace kamite::strafing_tiger
                 if (loop.index < count && pack + rd32(rdram, pack + 4u + 4u * loop.index) == motion &&
                     mot_sample::frames(rdram + motion) == loop.frames)
                     return &loop;
+            if (olivia_player::active())
+                if (const int kind = olivia_player::loopKind(rdram, pack, motion))
+                    return herLoop(rdram, motion, kind);
             return nullptr;
         }
 
@@ -410,6 +500,14 @@ namespace kamite::strafing_tiger
         // The side motion the blend draws on a loop for a side (0 his left): blendFor's choice.
         const strafe_motions::Motion &sideFor(const Loop &loop, int side)
         {
+            if (loop.her) // hers: the side-run where the stick runs (her back-pedal too), else 7, both on his run's grid
+            {
+                if ((loop.back ? g_runStick.load(std::memory_order_relaxed) : loop.run) && g_set.sideRunBuilt &&
+                    g_runStrafe.legs.load(std::memory_order_relaxed) == 0)
+                    return g_set.sideRun[g_runStrafe.flip.load(std::memory_order_relaxed) ? 1 : 0][side];
+                const int a = ((g_set.walksBuilt >> strafe_motions::Cell7) & 1u) ? strafe_motions::Cell7 : strafe_motions::Cell16;
+                return g_set.runs[a][side];
+            }
             if (!loop.back && loop.run && g_set.sideRunBuilt && g_runStrafe.legs.load(std::memory_order_relaxed) == 0)
                 return g_set.sideRun[g_runStrafe.flip.load(std::memory_order_relaxed) ? 1 : 0][side];
             const int a = ((g_set.walksBuilt >> strafe_motions::Cell7) & 1u) ? strafe_motions::Cell7 : strafe_motions::Cell16;
@@ -449,6 +547,7 @@ namespace kamite::strafing_tiger
             float mix = 1.0f, cross = 1.0f;
             const strafe_motions::Motion *sides[2] = {}; // the side's motion per side [0 his left, 1 his right]
             const Forward *fwd = nullptr;
+            float scale = 1.0f; // the side motions' size (Olivia: her ratio)
         };
 
         float smooth01(float x)
@@ -473,6 +572,71 @@ namespace kamite::strafing_tiger
                 return 1.0f + 0.1f * std::fmin(smooth01((d - lo) / 15.0f), std::fmin(std::fmax((160.0f - d) / 25.0f, 0.0f), 1.0f));
             }
             return 1.0f + 0.28f * std::fmin(smooth01((d - 90.0f) / 13.0f), std::fmin(std::fmax((150.0f - d) / 30.0f, 0.0f), 1.0f));
+        }
+
+        // Olivia (K, Dec 6): each clip turned toward the stick and faded where they meet, none blended across a wide arc as
+        // his is: her walk / run turned up to F (RunStrafe::turn), the side clip (the side-run where the stick runs, else
+        // 7: stand-ins until K picks hers) turned forward to meet it and back up to 90 - B (B = RunStrafe::backTurn), her
+        // back-pedal turned up to B. Fades kHerFade either side of F and of 180 - B, each clip turned on to the stick
+        // inside its fade, so every clip drawn points at the stick (the speed split by the fade's weights). Speed: hers
+        // ahead, toward the 3 / 9 share (run: F2's; walk: hers) by 90, toward her back-pedal's by the back fade.
+        void herBlend(Blend &b, float a, bool left, float step, bool sprint, float backSpeed)
+        {
+            const RunStrafe &rs = g_runStrafe;
+            const float F = std::fmin(std::fmax(rs.turn.load(std::memory_order_relaxed), 0.0f), 60.0f) * kHalfTurn / 180.0f;
+            const float B = backTurn(), X = kHerFade, sgn = left ? 1.0f : -1.0f;
+            const float lo = std::fmax(F - X, 0.0f), back = kHalfTurn - B; // the front fade's start; where they meet behind
+            float sideAt; // where the side clip points (from ahead)
+            if (b.front)
+            {
+                b.phi = (sprint ? std::fmin(a, F) : std::fmin(a, F + X)) * sgn;
+                b.ws = sprint ? 0.0f : smooth01((a - lo) / std::fmax(F + X - lo, 1e-3f));
+                b.u = 0.0f;
+                sideAt = std::fmin(std::fmax(a, lo), back + X);
+            }
+            else
+            {
+                b.phi = -(kHalfTurn - std::fmax(a, back - X)) * sgn; // her back-pedal turned: it goes toward the stick
+                b.u = smooth01((a - (back - X)) / (2.0f * X));
+                b.ws = 1.0f;
+                sideAt = std::fmin(std::fmax(a, lo), back + X);
+            }
+            b.psi = (sideAt - kQuarterTurn) * sgn; // + toward the back
+            const float k = b.run ? rs.pace.load(std::memory_order_relaxed) : rs.walkPace.load(std::memory_order_relaxed);
+            float pace = 1.0f;
+            if (g_moveInner && b.front)
+                pace = 1.0f + (std::fmin(std::fmax(k, b.run ? 0.2f : 0.5f), b.run ? 1.5f : 2.0f) - 1.0f) * b.ws;
+            b.shorter = !g_moveInner ? 1.0f : 1.0f / (1.0f - kSpinShorter * b.spin);
+            b.pace = pace * b.shorter;
+            float r = 1.0f;
+            if (b.front)
+            {
+                const float r90 = b.run ? std::fmin(std::fmax(rs.speed.load(std::memory_order_relaxed), 0.05f), 1.0f) : 1.0f;
+                const float toBack = step > 0.01f && backSpeed > 0.01f ? backSpeed * kBackPedalStep / (b.hisSpeed * step) : r90;
+                r = a <= kQuarterTurn ? 1.0f + (r90 - 1.0f) * std::fmin(std::fmax((a - F) / std::fmax(kQuarterTurn - F, 1e-3f), 0.0f), 1.0f)
+                                      : r90 + (toBack - r90) * std::fmin(std::fmax((a - kQuarterTurn) / std::fmax(back - X - kQuarterTurn, 1e-3f), 0.0f), 1.0f);
+            }
+            const float m = r * b.hisSpeed / b.pace;
+            b.his = (b.front ? 1.0f - b.ws : b.u) * m / b.hisSpeed;
+            b.sd = (b.front ? b.ws : 1.0f - b.u) * m / b.sideSpeed;
+            // her loop's anchors span one or two of the grid's cycles
+            b.stride = (b.loop->from[b.loop->anchors - 1] - b.loop->from[0]) / (b.loop->to[b.loop->anchors - 1] - b.loop->to[0]);
+        }
+
+        // Her back-pedal's speed at a clock step of 1 (her pack's 23: its root over the loop), m/s; 0 if unreadable.
+        float herBackSpeed(const uint8_t *rdram, uint32_t obj)
+        {
+            const uint32_t pack = rd32(rdram, obj + kPack);
+            if (!inRam(pack, 8u) || rd32(rdram, pack) <= 23u)
+                return 0.0f;
+            const uint32_t motion = pack + rd32(rdram, pack + 4u + 4u * 23u);
+            if (!inRam(motion, 8u) || !mot_sample::valid(rdram + motion, PS2_RDRAM_SIZE - motion))
+                return 0.0f;
+            const float span = static_cast<float>(mot_sample::frames(rdram + motion) - 1u);
+            float z0 = 0.0f, z1 = 0.0f;
+            mot_sample::sample(rdram + motion, PS2_RDRAM_SIZE - motion, 255u, 2u, 0.0f, z0);
+            mot_sample::sample(rdram + motion, PS2_RDRAM_SIZE - motion, 255u, 2u, span, z1);
+            return span > 0.0f ? std::fabs(z1 - z0) * 30.0f / span : 0.0f;
         }
 
         bool blendFor(const uint8_t *rdram, uint32_t obj, Blend &b)
@@ -571,7 +735,7 @@ namespace kamite::strafing_tiger
             b.sideMotion = &g_set.motions[b.side];
             { // 7 (16 if this disc's 7 didn't build: the recipe's base) on his walk's, run's or back-pedal's grid
                 const int a = ((g_set.walksBuilt >> strafe_motions::Cell7) & 1u) ? strafe_motions::Cell7 : strafe_motions::Cell16;
-                const auto &grid = !b.front ? g_set.backs : b.run ? g_set.runs : g_set.walks;
+                const auto &grid = b.loop->her ? g_set.runs : !b.front ? g_set.backs : b.run ? g_set.runs : g_set.walks;
                 for (int k = 0; k < 2; ++k)
                     b.walkA[k] = &grid[a][k];
                 b.sideMotion = b.walkA[left ? 0 : 1];
@@ -580,7 +744,8 @@ namespace kamite::strafing_tiger
             }
             // The run's sideways stride at 3 / 9 (K, Nov 27): the side-run.
             const RunStrafe &rs = g_runStrafe;
-            b.sideRun = b.front && b.run && g_set.sideRunBuilt && rs.legs.load(std::memory_order_relaxed) == 0;
+            b.sideRun = (b.loop->her ? (b.front ? b.run : g_runStick.load(std::memory_order_relaxed)) : b.front && b.run) && g_set.sideRunBuilt &&
+                        rs.legs.load(std::memory_order_relaxed) == 0;
             if (b.sideRun)
             {
                 const int f = rs.flip.load(std::memory_order_relaxed) ? 1 : 0;
@@ -615,9 +780,11 @@ namespace kamite::strafing_tiger
             }
             b.fwd = &forward(rdram, b.motion, b.front ? (b.run ? 1 : 0) : 2);
             b.hisSpeed = b.fwd->speed;
-            b.sideSpeed = !b.front ? kBackSideSpeed : b.run ? kRunSideSpeed : kWalkSideSpeed;
+            b.sideSpeed = b.loop->her ? kRunSideSpeed : !b.front ? kBackSideSpeed : b.run ? kRunSideSpeed : kWalkSideSpeed;
             if (b.sideRun)
                 b.sideSpeed = std::fabs(b.sideMotion->travel) * 30.0f / static_cast<float>(b.sideMotion->span);
+            if (b.loop->her) // Gene's side motions at her size (as her file has his motions)
+                b.scale = olivia_player::ratio(), b.sideSpeed *= b.scale;
             if (!(b.hisSpeed > 0.1f) || !(b.sideSpeed > 0.01f))
                 return false;
             // Speeds as he moves (a motion's speed x his clock's step, +0x444, read unscaled): in his back-pedal the
@@ -689,6 +856,8 @@ namespace kamite::strafing_tiger
             }
             b.grid = static_cast<float>(b.sideMotion->span);
             b.stride = static_cast<float>(b.loop->frames - 1u) / b.grid;
+            if (b.loop->her)
+                herBlend(b, a, left, step, sprint, herBackSpeed(rdram, obj));
             return true;
         }
 
@@ -839,7 +1008,7 @@ namespace kamite::strafing_tiger
             g_poseInner(rdram, ctx, runtime); // his pose, root outputs and caches: the game's
             restoreOurs(rdram, obj);
             if (b.presence < 1e-3f || (b.front && b.ws < 1e-3f && std::fabs(b.phi) < 1e-4f && std::fabs(b.his - 1.0f) < 1e-3f) ||
-                (!b.front && b.u >= 1.0f && std::fabs(b.his - 1.0f) < 1e-3f))
+                (!b.front && b.u >= 1.0f && std::fabs(b.his - 1.0f) < 1e-3f && std::fabs(b.phi) < 1e-4f))
             {
                 g_held.valid = false; // his own: a switch from here is the game's
                 return; // straight ahead / straight back / let go: his own, untouched
@@ -956,6 +1125,15 @@ namespace kamite::strafing_tiger
                         ms[j][c] = mb[j][c] + (ms[j][c] - mb[j][c]) * b.mix;
                     }
             }
+            if (b.loop->her) // Gene's side motions on her skeleton as her file has his (olivia_player_build): x / z x her
+            {                // ratio, the hips' and foot targets' heights moved by hers less his
+                float dy[strafe_motions::kTranslated];
+                olivia_player::footing(dy[0], dy[1]);
+                dy[2] = dy[1];
+                for (int j = 0; j < strafe_motions::kTranslated; ++j)
+                    for (float *v : {side.tr[j], ms[j]})
+                        v[0] *= b.scale, v[2] *= b.scale, v[1] += dy[j];
+            }
             if (b.front && b.run) // the run's hips: lowered (reach for the longer steps) and their bounce scaled
             {
                 const float drop = 0.01f * g_runStrafe.hips.load(std::memory_order_relaxed);
@@ -963,7 +1141,7 @@ namespace kamite::strafing_tiger
             }
             // Running past 3 / 9 (K, Nov 29): the side-step turned on toward the back as his run is ahead (hips, legs,
             // foot targets and the feet's turn by psi about y; spine and chest each half back), its stance too.
-            const float psi = b.front ? b.psi * b.cross : 0.0f;
+            const float psi = b.psi * b.cross; // (0 in his back-pedal; Olivia's back-pedal draws it turned too)
             const mot_sample::Quat psiTurn{std::cos(0.5f * psi), 0.0f, std::sin(0.5f * psi), 0.0f};
             if (std::fabs(psi) > 1e-6f)
             {
@@ -1256,7 +1434,7 @@ namespace kamite::strafing_tiger
                     step += b.grid;
                 if (step >= 0.0f && step < 0.5f * b.grid)
                 {
-                    side = strafe_motions::rootAt(sm, g_track.sigma + step, b.stride) - strafe_motions::rootAt(sm, g_track.sigma, b.stride);
+                    side = (strafe_motions::rootAt(sm, g_track.sigma + step, b.stride) - strafe_motions::rootAt(sm, g_track.sigma, b.stride)) * b.scale;
                     measured = true;
                 }
             }
@@ -1267,7 +1445,7 @@ namespace kamite::strafing_tiger
             const float phi = b.phi * b.cross * b.presence, c = std::cos(phi), sn = std::sin(phi);
             const float xr = x * c + z * sn, zr = -x * sn + z * c; // his step turned toward the stick
             float nx = b.his * xr + b.sd * side, nz = b.his * zr;
-            if (b.front && std::fabs(b.psi) > 1e-6f) // running past 3 / 9: the side's step turned on toward the back
+            if (std::fabs(b.psi) > 1e-6f) // running past 3 / 9: the side's step turned on toward the back (Olivia: either way)
             {
                 const float psi = b.psi * b.cross;
                 nx = b.his * xr + b.sd * side * std::cos(psi), nz = b.his * zr - b.sd * side * std::sin(psi);

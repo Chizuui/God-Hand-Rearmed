@@ -33,7 +33,7 @@ namespace kamite::olivia_player
     namespace
     {
         std::atomic<bool> g_active{false};
-        std::atomic<float> g_ratio{1.0f};
+        std::atomic<float> g_ratio{1.0f}, g_hipDy{0.0f}, g_ankleDy{0.0f};
 
         // Gene's body files (func_0030D8E0: 0x100 + his costume) and coat files (the table at 0x450590).
         constexpr const char *kBodies[] = {"pl/pl00.dat", "pl/pl02.dat", "pl/pl05.dat", "pl/pl07.dat", "pl/pl09.dat",
@@ -715,6 +715,23 @@ namespace kamite::olivia_player
 
     bool active() { return g_active.load(std::memory_order_relaxed); }
     float ratio() { return g_ratio.load(std::memory_order_relaxed); }
+    void footing(float &hipDy, float &ankleDy)
+    {
+        hipDy = g_hipDy.load(std::memory_order_relaxed), ankleDy = g_ankleDy.load(std::memory_order_relaxed);
+    }
+    int loopKind(const unsigned char *rdram, unsigned int pack, unsigned int motion)
+    {
+        if (!g_active.load(std::memory_order_relaxed) || !inRam(pack, 8u))
+            return 0;
+        switch (slotOf(rdram, pack, motion).kind)
+        {
+        case Kind::Walk: return 1;
+        case Kind::Run: return 2;
+        case Kind::Sprint: return 3;
+        case Kind::Back: return 4;
+        default: return 0;
+        }
+    }
 
     void install(PS2Runtime &)
     {
@@ -799,6 +816,7 @@ namespace kamite::olivia_player
             return;
         }
         g_ratio = built.ratio;
+        g_hipDy = built.hipDy, g_ankleDy = built.ankleDy;
         g_active = true;
         FunctionHooks::instance().observeEntry(kGetMeshPtr, "olivia_coat", &hideCoatNodes);
         // Where each of hers went (Built::appended: per added one, in order; rates: per loop, 0 = not made).

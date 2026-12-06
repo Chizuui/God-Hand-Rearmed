@@ -16,4 +16,10 @@ namespace kamite::olivia_player
     void install(PS2Runtime &runtime);
     bool active();
     float ratio(); // her height / Gene's (1 when she isn't playing)
+    // Gene's motions on her skeleton (olivia_player_build): x / z x ratio(), the hips' height + hipDy, the foot targets'
+    // + ankleDy (0 when she isn't playing).
+    void footing(float &hipDy, float &ankleDy);
+    // Strafing Tiger (K, Dec 6): which of her loops `motion` is in the player's pack, whatever the state (normal, gauge,
+    // hurt): 1 walk, 2 run, 3 sprint, 4 back-pedal; 0 another motion or not playing as her.
+    int loopKind(const unsigned char *rdram, unsigned int pack, unsigned int motion);
 }
