@@ -74,7 +74,14 @@ with kamite/git_commit.h):
        func_00186E68_0x186e68 func_0018B778_0x18b778 func_0018C580_0x18c580 func_0018D370_0x18d370
        func_0018E128_0x18e128 func_001994A0_0x1994a0 func_0019CA58_0x19ca58 func_0019F588_0x19f588
        cGameObjTurnB_stepTurn_0x1bc538 cGameObjTurn_stepTurn_0x1bc610 Turn_dest_dir_0x2da1f8
-       cEmManage_Main_0x290250 func_0024C0F0_0x24c0f0 func_0025E600_0x25e600 cEm00_hitReaction_0x254450"
+       cEmManage_Main_0x290250 func_0024C0F0_0x24c0f0 func_0025E600_0x25e600 cEm00_hitReaction_0x254450
+       func_002FBED0_0x2fbed0 func_002FBFB0_0x2fbfb0 func_002FC1A0_0x2fc1a0 EspAnim_step_0x2fcac8
+       StepObj_advanceFrame_0x2fc9a8 EspAnim2_stepLoop_0x2fcf88 func_002FD078_0x2fd078 func_002FD530_0x2fd530
+       func_002FD610_0x2fd610 ScaleObj_applyScale_0x2fdd10 cFxBurst_releaseFromParent_0x2fcb88
+       func_002FA350_0x2fa350 UpdateObjByIndexedOp_2FBE50_0x2fbe50 PushEsp_0x2fb020 func_002B5CF0_0x2b5cf0
+       func_002B5D58_0x2b5d58 func_002B5EC0_0x2b5ec0 func_002B6080_0x2b6080 func_002B60D0_0x2b60d0
+       func_002B6230_0x2b6230 cNode_setLocalTranslation_0x2b6288 func_002B6310_0x2b6310
+       capVu0AddVectorXYZ_0x1f7ed8"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
@@ -83,7 +90,7 @@ with kamite/git_commit.h):
         src/kamite/native/recording.cpp src/kamite/game/frame_rate.cpp src/kamite/game/objects/om_modes.cpp \
         src/kamite/game/guest_call.cpp src/kamite/game/objects/cOmDoor.cpp src/kamite/game/enemies/cEmManage.cpp \
         src/kamite/game/step_hold.cpp src/kamite/game/enemies/cEm00_dispatch.cpp src/kamite/game/countdown_notes.cpp \
-        src/kamite/game/enemies/cEm00_hitReaction.cpp \
+        src/kamite/game/enemies/cEm00_hitReaction.cpp src/kamite/game/effects/EspAnim.cpp \
         -Ithirdparty/minicoro \
         src/kamite/texture_slots.cpp src/kamite/model_detail.cpp runtime/ps2xRuntime/src/lib/ps2_ee_float.cpp \
         /tmp/nt/*.o -o /tmp/nt/shadow_test
@@ -589,3 +596,7 @@ kRegions with its phase and +0x654 timer, the frame counter on the module's grid
 FPS with the fps60 patches off, 60 FPS first half, 60 FPS second half: the recompiled function runs its
 km_fps60_countdown_self hook, frame_patches.cpp's rule). Planted bugs it catches (Dec 5): stepping on second halves, a
 missing back-edge charge, a missing store.
+
+The effects' move pass (game/effects/EspAnim.cpp, Dec 6): setupEsp in esp_move_test.inc, the original's whole tree recompiled.
+KM_ESP=<esp.pool> (the kit's scripts/esp_pool.py: the cases' live particles); KM_ESP_PURE=1: those particles as they are (a
+decline there with ordinary values is a real one).

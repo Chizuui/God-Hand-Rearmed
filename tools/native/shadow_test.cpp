@@ -39,6 +39,10 @@ namespace kamite::game::enemies
 {
     void registerEnemyNatives(); // cEmManage.cpp
 }
+namespace kamite::game::effects
+{
+    void registerMoveNatives(); // EspAnim.cpp
+}
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
 
 #include <array>
@@ -330,6 +334,44 @@ KM_RECOMPILED(cEmManage_Main_0x290250) // Native 60 FPS batch A: the enemy manag
 KM_RECOMPILED(func_0024C0F0_0x24c0f0) // batch B: the hit reactions' dispatchers (kGuestCalls, the step hold)
 KM_RECOMPILED(func_0025E600_0x25e600)
 KM_RECOMPILED(cEm00_hitReaction_0x254450) // batch C: the hit reaction (kGuestCalls)
+// the effects' move pass: the particle step and its tree (esp_move_test.inc)
+KM_RECOMPILED(func_002FBED0_0x2fbed0)
+KM_RECOMPILED(func_002FBFB0_0x2fbfb0)
+KM_RECOMPILED(func_002FC1A0_0x2fc1a0)
+KM_RECOMPILED(EspAnim_step_0x2fcac8)
+KM_RECOMPILED(StepObj_advanceFrame_0x2fc9a8)
+KM_RECOMPILED(EspAnim2_stepLoop_0x2fcf88)
+KM_RECOMPILED(func_002FD078_0x2fd078)
+KM_RECOMPILED(func_002FD530_0x2fd530)
+KM_RECOMPILED(func_002FD610_0x2fd610)
+KM_RECOMPILED(ScaleObj_applyScale_0x2fdd10)
+KM_RECOMPILED(cFxBurst_releaseFromParent_0x2fcb88)
+KM_RECOMPILED(func_002FA350_0x2fa350)
+KM_RECOMPILED(UpdateObjByIndexedOp_2FBE50_0x2fbe50)
+KM_RECOMPILED(PushEsp_0x2fb020)
+KM_RECOMPILED(func_002B5CF0_0x2b5cf0)
+KM_RECOMPILED(func_002B5D58_0x2b5d58)
+KM_RECOMPILED(func_002B5E50_0x2b5e50)
+KM_RECOMPILED(func_002B5E58_0x2b5e58)
+KM_RECOMPILED(func_002B5E90_0x2b5e90)
+KM_RECOMPILED(func_002B5EC0_0x2b5ec0)
+KM_RECOMPILED(func_002B6080_0x2b6080)
+KM_RECOMPILED(func_002B60D0_0x2b60d0)
+KM_RECOMPILED(StoreVecFromFieldB0_2B6160_0x2b6160)
+KM_RECOMPILED(CallThenReturnPlusB0_002B6420_2B61B0_0x2b61b0)
+KM_RECOMPILED(cNode_setLocalScale_0x2b61d8)
+KM_RECOMPILED(func_002B6230_0x2b6230)
+KM_RECOMPILED(cNode_setLocalTranslation_0x2b6288)
+KM_RECOMPILED(CopyVec16From20_B62E0_0x2b62e0)
+KM_RECOMPILED(func_002B62F8_0x2b62f8)
+KM_RECOMPILED(func_002B6310_0x2b6310)
+KM_RECOMPILED(func_002B6328_0x2b6328)
+KM_RECOMPILED(cNode_clearActiveRecursive_0x2b6370)
+KM_RECOMPILED(func_002B6400_0x2b6400)
+KM_RECOMPILED(cNode_updateWorldMatrix_0x2b6420)
+KM_RECOMPILED(func_002B64C0_0x2b64c0)
+KM_RECOMPILED(func_002B6510_0x2b6510)
+KM_RECOMPILED(capVu0AddVectorXYZ_0x1f7ed8)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -634,7 +676,9 @@ namespace
                                    {0x461600u, 0x3500u}, // cloth K1: func_00106218's volume list (70 records)
                                    {0x3BF700u, 0x1A0u}, // batch B: the dispatchers' phase tables (0x3BF738, 0x3BF878)
                                    {0x5CB000u, 0x20u},  // batch C: D_005CB010 (the hit reaction's easy flag)
-                                   {0x4406C0u, 0xCC4u}}; // batch C: the hit reaction's jump tables (hit_tables.inc)
+                                   {0x4406C0u, 0xCC4u}, // batch C: the hit reaction's jump tables (hit_tables.inc)
+                                   // the particle step: four pool slots, the destroy marks, the effect rate, a vtable
+                                   {0x69AFC0u, 0x1000u}, {0x71B840u, 0x80u}, {0x741DB0u, 0x20u}, {0x44FAC0u, 0xE0u}};
     constexpr uint32_t usedBytes()
     {
         uint32_t total = 0;
@@ -8991,6 +9035,8 @@ namespace
         setU32(kGuestMarker, 0u);
     }
 
+#include "esp_move_test.inc"
+
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
         ps2xSetPatchFlag("fps60", false); // 30 FPS unless a setup picks 60 (setupOmModes)
@@ -9048,6 +9094,7 @@ namespace
         setupEmCore(fn, call, wild, seg);
         setupEmDispatch(fn, call, wild, seg);
         setupHitReaction(fn, call, wild, seg);
+        setupEsp(fn, call, wild, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -12006,6 +12053,10 @@ int main(int argc, char **argv)
     kamite::game::objects::registerNatives(); // Native 60 FPS: the breakables' modes
     kamite::game::objects::registerDoorNatives(); // Native 60 FPS: the doors' swing
     kamite::game::enemies::registerEnemyNatives(); // Native 60 FPS batch A: cEmManage_Main
+    kamite::game::effects::registerMoveNatives();  // Native 60 FPS: the effects' particle step
+    ps2xRegisterHostHook("km_fps60_effect_world_slow", &espWorldSlow);
+    ps2xRegisterHostHook("km_fps60_effect_fade_rgb", &espFadeRgb);
+    ps2xRegisterHostHook("km_fps60_effect_fade_a", &espFadeA);
     ps2xRegisterHostHook("km_fps60_countdown_self", &omCountdownSelf);
     ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &omCountdownLoad); // the breaks' phase 2 (batch 2)
     addGuestStubs();
@@ -12101,7 +12152,7 @@ int main(int argc, char **argv)
         {0x1BC538u, &cGameObjTurnB_stepTurn_0x1bc538}, {0x1BC610u, &cGameObjTurn_stepTurn_0x1bc610},
         {0x2DA1F8u, &Turn_dest_dir_0x2da1f8}, {0x290250u, &cEmManage_Main_0x290250},
         {0x24C0F0u, &func_0024C0F0_0x24c0f0}, {0x25E600u, &func_0025E600_0x25e600},
-        {0x254450u, &cEm00_hitReaction_0x254450}};
+        {0x254450u, &cEm00_hitReaction_0x254450}, {0x2FBED0u, &func_002FBED0_0x2fbed0}};
     g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
     g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
     g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});
@@ -12173,6 +12224,45 @@ int main(int argc, char **argv)
              {0x3A3DD8u, &ps2___kernel_rem_pio2f_0x3a3dd8}, {0x3A19D8u, &func_003A19D8_0x3a19d8},
              {0x3A4E28u, &scalbnf_0x3a4e28}, {0x3A4D18u, &floorf_0x3a4d18}, {0x3A4F88u, &copysignf_0x3a4f88}})
         g_callees.push_back({address, f}); // tanf's libm callees (no natives)
+    for (const auto &[address, f] : std::initializer_list<std::pair<uint32_t, void (*)(uint8_t *, R5900Context *, PS2Runtime *)>>{
+             {0x2FBFB0u, &func_002FBFB0_0x2fbfb0},
+             {0x2FC1A0u, &func_002FC1A0_0x2fc1a0},
+             {0x2FCAC8u, &EspAnim_step_0x2fcac8},
+             {0x2FC9A8u, &StepObj_advanceFrame_0x2fc9a8},
+             {0x2FCF88u, &EspAnim2_stepLoop_0x2fcf88},
+             {0x2FD078u, &func_002FD078_0x2fd078},
+             {0x2FD530u, &func_002FD530_0x2fd530},
+             {0x2FD610u, &func_002FD610_0x2fd610},
+             {0x2FDD10u, &ScaleObj_applyScale_0x2fdd10},
+             {0x2FCB88u, &cFxBurst_releaseFromParent_0x2fcb88},
+             {0x2FA350u, &func_002FA350_0x2fa350},
+             {0x2FBE50u, &UpdateObjByIndexedOp_2FBE50_0x2fbe50},
+             {0x2FB020u, &PushEsp_0x2fb020},
+             {0x2B5CF0u, &func_002B5CF0_0x2b5cf0},
+             {0x2B5D58u, &func_002B5D58_0x2b5d58},
+             {0x2B5E50u, &func_002B5E50_0x2b5e50},
+             {0x2B5E58u, &func_002B5E58_0x2b5e58},
+             {0x2B5E90u, &func_002B5E90_0x2b5e90},
+             {0x2B5EC0u, &func_002B5EC0_0x2b5ec0},
+             {0x2B6080u, &func_002B6080_0x2b6080},
+             {0x2B60D0u, &func_002B60D0_0x2b60d0},
+             {0x2B6160u, &StoreVecFromFieldB0_2B6160_0x2b6160},
+             {0x2B61B0u, &CallThenReturnPlusB0_002B6420_2B61B0_0x2b61b0},
+             {0x2B61D8u, &cNode_setLocalScale_0x2b61d8},
+             {0x2B6230u, &func_002B6230_0x2b6230},
+             {0x2B6288u, &cNode_setLocalTranslation_0x2b6288},
+             {0x2B62E0u, &CopyVec16From20_B62E0_0x2b62e0},
+             {0x2B62F8u, &func_002B62F8_0x2b62f8},
+             {0x2B6310u, &func_002B6310_0x2b6310},
+             {0x2B6328u, &func_002B6328_0x2b6328},
+             {0x2B6370u, &cNode_clearActiveRecursive_0x2b6370},
+             {0x2B6400u, &func_002B6400_0x2b6400},
+             {0x2B6420u, &cNode_updateWorldMatrix_0x2b6420},
+             {0x2B64C0u, &func_002B64C0_0x2b64c0},
+             {0x2B6510u, &func_002B6510_0x2b6510},
+             {0x1F7ED8u, &capVu0AddVectorXYZ_0x1f7ed8},
+             {0x2D9F68u, drawReturns}}) // (the debug print: colour mode 2 and up)
+        g_callees.push_back({address, f}); // the particle step's tree (no natives of their own)
     kamite::texture_slots::install(); // its hook in the TIM2 loader (the setups switch the flag per call)
     kamite::model_detail::install();  // no_lod's hook at cModel_Tag_set_rate's entry (switched per call too)
     for (const auto &[address, f] : recompiled)
