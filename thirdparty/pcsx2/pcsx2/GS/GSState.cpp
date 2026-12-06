@@ -33,6 +33,11 @@ namespace pcsx2gs
 	extern bool g_nativeTakeCheck; // B's check is armed: compare after the handler's loop
 	bool NativeTake(GSState& gs, u32 count); // true: taken (the handler's loop is skipped)
 	void NativeTakeCheck(GSState& gs);
+	// step 6 (rung5-map.md "6a map"): the open record's packet rebuilt (the record path's data when B refuses or the
+	// handler has no hook), the native queue's vertices (FlushPrim's leftover from virtual contents), materialising
+	const GIFPackedReg* NativeRebuild();
+	const GSVertex* NativeQueueVertices();
+	void NativeMaterialise(GSState& gs, u8 why);
 	bool NativeTraceSkip();                   // FlushPrim: skip the GS's own vertex trace (a live native draw)?
 	void NativeTraceDone(GSState& gs);        // ... its draw skipped (ZTST NEVER): the native trace's flag carried over
 	void NativeTraceCheck(GSState& gs);       // the check: the GS's own trace's flag against the native trace's
@@ -217,6 +222,7 @@ void GSState::Reset(bool hardware_reset)
 	m_vertex->tail = 0;
 	m_vertex->next = 0;
 	m_index->tail = 0;
+	m_km_virtual = false; // pcsx2gs (Kamite): rung 5 step 6
 	m_scanmask_used = 0;
 	m_texflush_flag = false;
 	m_channel_shuffle = false;
@@ -1517,8 +1523,13 @@ void GSState::GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u3
 	// NativeRender.cpp HW::Take); else (the check, or the queue isn't where the batch expects) the loop parses it
 	if constexpr ((prim == GS_TRIANGLESTRIP || prim == GS_TRIANGLEFAN) && !auto_flush) // clip scenery's pieces: fans
 	{
-		if (pcsx2gs::g_nativeTake && pcsx2gs::NativeTake(*this, size / 3))
-			return;
+		if (pcsx2gs::g_nativeTake)
+		{
+			if (pcsx2gs::NativeTake(*this, size / 3))
+				return;
+			if (!r) // step 6: the record path sent no packet: the GS parses the one rebuilt from the record
+				r = pcsx2gs::NativeRebuild();
+		}
 	}
 
 	const GIFPackedReg* RESTRICT r_end = r + size;
@@ -2616,6 +2627,42 @@ void GSState::KamiteTraceVertices()
 	}
 }
 
+// pcsx2gs (Kamite): rung 5 step 6 (the tech deck's rung5-map.md "6a map"): the taken records' vertices and indices
+// copied into the GS's buffers (compat/NativeRender.cpp HW::Materialise); why: render.txt's reason
+void GSState::KamiteMaterialise(u8 why)
+{
+	pcsx2gs::NativeMaterialise(*this, why);
+	m_km_virtual = false;
+}
+
+// pcsx2gs (Kamite): rung 5 step 6: a live record's packet applied from the record, exactly as Transfer<3> applies a
+// PACKED STQ / RGBAQ / XYZF2 tag and its data: the tag step (SetTag, m_q, PRE's ApplyPRIM), then the handler through
+// its own pointer; with no data B's take runs (the hooked strip / fan handlers), else the GS's loop gets the packet
+// rebuilt from the record. False: not this tag shape, or the path is mid-tag / dumping (the caller sends the packet).
+bool GSState::KamiteRecordPacket(const u64* tag, u32 count)
+{
+	GIFPath& path = m_path[3];
+	const u64 lo = tag[0], hi = tag[1];
+	if (path.nloop != 0 || m_dump || count == 0 || (lo & 0x7FFF) != count || ((lo >> 58) & 3) != GIF_FLG_PACKED ||
+		((lo >> 60) & 0xF) != 3 || (hi & 0xFFF) != 0x412)
+		return false;
+	path.SetTag(tag);
+	if (path.type != GIFPath::TYPE_STQRGBAXYZF2)
+	{
+		path.nloop = 0;
+		return false; // unreachable for this shape; the caller's rebuilt packet goes through Transfer<3>
+	}
+	m_q = 1.0f;
+	if (path.tag.PRE)
+		ApplyPRIM(path.tag.PRIM);
+	const GIFPackedRegHandlerC fn = m_fpGIFPackedRegHandlersC[GIF_REG_STQRGBAXYZF2];
+	const bool hooked = fn == &GSState::GIFPackedRegHandlerSTQRGBAXYZF2<GS_TRIANGLESTRIP, false> ||
+						fn == &GSState::GIFPackedRegHandlerSTQRGBAXYZF2<GS_TRIANGLEFAN, false>;
+	(this->*fn)(hooked && pcsx2gs::g_nativeTake ? nullptr : pcsx2gs::NativeRebuild(), count * 3);
+	path.nloop = 0;
+	return true;
+}
+
 void GSState::FlushPrim()
 {
 	m_km_flush_indices = m_index->tail; // pcsx2gs (Kamite): rung 5's diff, whether a native draw's packet reached Draw
@@ -2649,6 +2696,11 @@ void GSState::FlushPrim()
 		const u32 tail = vtx_buff.tail;
 		const u32 next = vtx_buff.next;
 		u32 unused = 0;
+		// pcsx2gs (Kamite): rung 5 step 6: with virtual contents the leftover comes from the native queue
+		if (m_km_virtual && !pcsx2gs::NativeQueueVertices()) [[unlikely]]
+			KamiteMaterialise(0); // no live batch to read from: counted as lost (render.txt), never by design
+		const GSVertex* const vq = m_km_virtual ? pcsx2gs::NativeQueueVertices() : nullptr;
+		const auto vsrc = [&](u32 i) -> const GSVertex& { return (vq && i >= m_km_virtual_v) ? vq[i] : vtx_buff.buff[i]; };
 
 		if (tail > head)
 		{
@@ -2662,19 +2714,21 @@ void GSState::FlushPrim()
 				case GS_LINESTRIP:
 				case GS_SPRITE:
 					unused = 1;
-					buff[0] = vtx_buff.buff[tail - 1];
+					buff[0] = vsrc(tail - 1);
 					break;
 				case GS_TRIANGLELIST:
 				case GS_TRIANGLESTRIP:
 					unused = std::min<u32>(tail - head, 2);
-					memcpy(buff, &vtx_buff.buff[tail - unused], sizeof(GSVertex) * 2);
+					// pcsx2gs (Kamite): two vertices read as the memcpy did (the second past tail when unused is 1)
+					buff[0] = vsrc(tail - unused);
+					buff[1] = vsrc(tail - unused + 1);
 					break;
 				case GS_TRIANGLEFAN:
-					buff[0] = vtx_buff.buff[head];
+					buff[0] = vsrc(head);
 					unused = 1;
 					if (tail - 1 > head)
 					{
-						buff[1] = vtx_buff.buff[tail - 1];
+						buff[1] = vsrc(tail - 1);
 						unused = 2;
 					}
 					break;
@@ -2703,6 +2757,8 @@ void GSState::FlushPrim()
 		m_km_trace_skipped = pcsx2gs::g_nativeLivePair && pcsx2gs::NativeTraceSkip();
 		if (!m_km_trace_skipped)
 		{
+			if (m_km_virtual) // pcsx2gs (Kamite): rung 5 step 6: the GS's own trace reads the vertices
+				KamiteMaterialise(3); // M_TRACE
 			KamiteTraceVertices();
 			if (pcsx2gs::g_nativeLivePair) // B's check: the GS's own trace kept; its flag against the native trace's
 				pcsx2gs::NativeTraceCheck(*this);
@@ -2717,6 +2773,8 @@ void GSState::FlushPrim()
 
 		if (GSConfig.ShouldDump(s_n, g_perfmon.GetFrame()))
 		{
+			if (m_km_virtual) // pcsx2gs (Kamite): rung 5 step 6: the dump reads the vertices
+				KamiteMaterialise(4); // M_DUMP
 			if (GSConfig.SaveInfo)
 			{
 				// Only dump registers/vertices if we are drawing.
@@ -2749,6 +2807,7 @@ void GSState::FlushPrim()
 
 		idx_buff.tail = 0;
 		vtx_buff.head = 0;
+		m_km_virtual = false; // pcsx2gs (Kamite): rung 5 step 6: what stays ([0, unused)) is copied in below
 
 		if (unused > 0)
 		{
@@ -3729,6 +3788,7 @@ int GSState::Defrost(const freezeData* fd)
 {
 	if (!fd || !fd->data || fd->size == 0)
 		return -1;
+	m_km_virtual = false; // pcsx2gs (Kamite): rung 5 step 6: the state's buffers replace the queue
 
 	u8* data = fd->data;
 
@@ -5924,6 +5984,8 @@ __forceinline void GSState::VertexKick(u32 skip)
 	static_assert(n > 0);
 	pxAssert(vtx_buff.tail < m_max_vertex_count + 3);
 	s_km_vertices++; // pcsx2gs (Kamite): rung 5's B: the vertices the GS kicks itself (render.txt)
+	if (m_km_virtual) [[unlikely]] // pcsx2gs (Kamite): rung 5 step 6: a parsed vertex joins taken records: theirs first
+		KamiteMaterialise(1); // M_MIXED
 
 	if constexpr (prim == GS_INVALID)
 	{

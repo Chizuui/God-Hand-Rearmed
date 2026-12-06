@@ -1101,6 +1101,9 @@ void GSPcsx2Backend::NativeDrawBegin(const NativeDraw &draw)
     d.has_prim = draw.hasPrim ? 1u : 0u;
     d.prim = draw.prim;
     d.vertices = reinterpret_cast<const Pcsx2GsNativeVertex *>(draw.vertices);
+    d.tag[0] = draw.tag[0];
+    d.tag[1] = draw.tag[1];
+    d.packet_omitted = draw.packetOmitted ? 1u : 0u;
     g_nativeDraw(&d);
 }
 

@@ -191,13 +191,29 @@ namespace
 		u32 key;
 	};
 
+	// A read-only view (step 6, rung5-map.md "6a map": KickCached hands the live queue's storage without copying it).
+	template <class T>
+	struct View
+	{
+		const T* p = nullptr;
+		size_t n = 0;
+		size_t size() const { return n; }
+		bool empty() const { return n == 0; }
+		const T& operator[](size_t i) const { return p[i]; }
+		const T* begin() const { return p; }
+		const T* end() const { return p + n; }
+		const T* data() const { return p; }
+	};
 	struct Kicked
 	{
-		std::vector<GSVertex> buf; // the GS's vertex buffer for the draw, [0, next)
-		std::vector<u16> idx;
+		View<GSVertex> buf; // the GS's vertex buffer for the draw, [0, next)
+		View<u16> idx;
 		u32 next = 0;
-		std::vector<GSVertex> full; // build 1e: [0, tail) as FlushPrim has it (kept only when asked)
+		View<GSVertex> full; // build 1e: [0, tail) as FlushPrim has it (kept only when asked)
 		bool z_bits_const = true; // GSVertexTrace::CorrectDepthTrace's test over the whole buffer, [0, tail)
+		// the storage when rebuilt from the records (Kick); a live queue's views point into the batch's queue
+		std::vector<GSVertex> buf_store, full_store;
+		std::vector<u16> idx_store;
 	};
 
 	// What the native draw decided, kept per serial for the evidence lines.
@@ -444,8 +460,8 @@ namespace
 	// dropped).
 	void Kick(const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres, Kicked& out, bool keep_full = false)
 	{
-		out.buf.assign(s.rec.size() + 3, GSVertex{});
-		out.idx.clear();
+		out.buf_store.assign(s.rec.size() + 3, GSVertex{});
+		out.idx_store.clear();
 		StripQueue q;
 		const GSVector4i& cull = ctx.scissor.cull;
 		size_t record = 0;
@@ -454,7 +470,7 @@ namespace
 			// every record starting here (an empty one too), as each packet's PRIM write does
 			for (; record < s.rec_starts.size() && s.rec_starts[record] == i; record++)
 			{
-				if (out.idx.empty())
+				if (out.idx_store.empty())
 					q.next = 0;
 				q.head = q.tail = q.next;
 				fan = s.rec_fan[record] != 0;
@@ -464,15 +480,18 @@ namespace
 		{
 			restart(i);
 			const Pcsx2GsNativeVertex& r = s.rec[i];
-			KickOne(q, out.buf.data(), out.idx, ToGSVertex(r), r.adc != 0, static_cast<s32>(r.x) - xyof.x,
+			KickOne(q, out.buf_store.data(), out.idx_store, ToGSVertex(r), r.adc != 0, static_cast<s32>(r.x) - xyof.x,
 				static_cast<s32>(r.y) - xyof.y, cull, nativeres, fan);
 		}
 		restart(s.rec.size()); // records with no vertex at the end
 		out.next = q.next;
-		out.z_bits_const = ZBitsConst(out.buf.data(), q.tail);
+		out.z_bits_const = ZBitsConst(out.buf_store.data(), q.tail);
 		if (keep_full)
-			out.full.assign(out.buf.begin(), out.buf.begin() + q.tail);
-		out.buf.resize(q.next);
+			out.full_store.assign(out.buf_store.begin(), out.buf_store.begin() + q.tail);
+		out.buf_store.resize(q.next);
+		out.buf = {out.buf_store.data(), out.buf_store.size()};
+		out.idx = {out.idx_store.data(), out.idx_store.size()};
+		out.full = keep_full ? View<GSVertex>{out.full_store.data(), out.full_store.size()} : View<GSVertex>{};
 	}
 
 	// The open batch's queue, once per batch and inputs (keep_full: [0, tail) kept too). B: a live batch's running
@@ -486,9 +505,10 @@ namespace
 			if (s.q_on && s.q_valid && s.q_records != 0 && s.q_records == s.rec_starts.size() && s.q_nativeres == nativeres &&
 				s.q_xyof.eq(xyof) && s.q_cull.eq(cull))
 			{
-				s_kick.full.assign(s.q_buf.begin(), s.q_buf.begin() + s.q_tail);
-				s_kick.buf.assign(s.q_buf.begin(), s.q_buf.begin() + s.q_next);
-				s_kick.idx.assign(s.q_idx.begin(), s.q_idx.end());
+				// views of the queue (valid until its next record or the batch's end: both clear kick_valid)
+				s_kick.full = {s.q_buf.data(), s.q_tail};
+				s_kick.buf = {s.q_buf.data(), s.q_next};
+				s_kick.idx = {s.q_idx.data(), s.q_idx.size()};
 				s_kick.next = s.q_next;
 				s_kick.z_bits_const = ZBitsConst(s.q_buf.data(), s.q_tail);
 				++s.q_used;
@@ -1012,6 +1032,23 @@ u8 pcsx2gs::native::KickRecord(const QueueAt& at, QueueKicked& out)
 	out.count = n;
 	out.fan = s.cur_fan;
 	return T_NONE;
+}
+
+const GSVertex* pcsx2gs::native::QueueVertices()
+{
+	return s.open && s.q_on ? s.q_buf.data() : nullptr;
+}
+
+const u16* pcsx2gs::native::QueueIndices(u32& count)
+{
+	count = s.open && s.q_on ? static_cast<u32>(s.q_idx.size()) : 0u;
+	return count ? s.q_idx.data() : nullptr;
+}
+
+const Pcsx2GsNativeVertex* pcsx2gs::native::RecordVertices(u32& count)
+{
+	count = s.cur_open ? static_cast<u32>(s.cur.size()) : 0u;
+	return s.cur_open ? s.cur.data() : nullptr;
 }
 
 u32 pcsx2gs::native::BatchRecords()

@@ -163,4 +163,10 @@ namespace pcsx2gs::native
 	u8 KickRecord(const QueueAt& at, QueueKicked& out); // T_NONE: kicked; else the GS parses the packet
 	bool QueueOn();                                       // the open batch keeps a queue (live)
 	u64 TakenVertices();                                  // the vertices the GS took from the native queue (render.txt)
+	// Step 6 (rung5-map.md "6a map"): the open batch's running queue (virtual contents live here until materialised) and
+	// the open record
+	const GSVertex* QueueVertices();                      // [0, the queue's tail); null with no live batch
+	const u16* QueueIndices(u32& count);
+	const Pcsx2GsNativeVertex* RecordVertices(u32& count); // the open record's vertices; null with none
+	enum MaterialiseWhy : u8 { M_CLOSE, M_MIXED, M_HANDBACK, M_TRACE, M_DUMP, M_COUNT };
 }

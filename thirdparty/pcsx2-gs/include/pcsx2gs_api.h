@@ -226,6 +226,9 @@ typedef struct Pcsx2GsNativeDraw
     uint32_t has_prim;
     uint64_t prim;
     const Pcsx2GsNativeVertex *vertices;
+    uint64_t tag[2];          // the packet's GIF tag (rung 5 step 6: the GS's tag step from the record)
+    uint32_t packet_omitted;  // step 6b: no packet follows the record
+    uint32_t pad;
 } Pcsx2GsNativeDraw;
 
 #ifdef __cplusplus

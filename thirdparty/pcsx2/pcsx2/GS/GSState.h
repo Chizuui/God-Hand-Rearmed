@@ -312,6 +312,15 @@ public:
 	bool m_km_trace_skipped = false;
 	static u64 s_km_vertices;
 	void KamiteTraceVertices(); // FlushPrim's vertex trace and texel rounding
+	// pcsx2gs (Kamite): rung 5 step 6 (the tech deck's rung5-map.md "6a map"): virtual contents: B's take advanced the
+	// queue's counters but left the vertices [m_km_virtual_v, tail) and indices [m_km_virtual_i, index tail) in the native
+	// queue; copied in (KamiteMaterialise) before anything reads them
+	bool m_km_virtual = false;
+	u32 m_km_virtual_v = 0, m_km_virtual_i = 0;
+	void KamiteMaterialise(u8 why);
+	// the record path: a live record's packet applied from the record (Transfer<3>'s tag step, then the handler with no
+	// data: B's take, else a packet rebuilt from the record); false: not done (the caller sends the rebuilt packet)
+	bool KamiteRecordPacket(const u64* tag, u32 count);
 	bool m_using_temp_z = false;
 	bool m_temp_z_full_copy = false;
 	bool m_in_target_draw = false;

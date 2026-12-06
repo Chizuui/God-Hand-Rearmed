@@ -38,6 +38,7 @@ namespace pcsx2gs
 	extern std::atomic<bool> g_nativeChecks; // compat/Bridge.cpp native_checks=1: live's per-draw dev checks (dev replays)
 	extern bool g_nativeTakeCheck;           // compat/Bridge.cpp: B's check is armed for the handler's end (TakeCheck)
 	extern std::atomic<bool> g_nativeVertexCheck; // compat/Bridge.cpp native_vertex_check=1: B's check (dev replays)
+	extern bool g_nativePacketCheckOn;            // compat/Bridge.cpp native_packet_check=1: step 6's check (dev replays)
 	extern std::atomic<bool> g_nativeNoRt;        // compat/Bridge.cpp native_no_rt=0: draws with no colour target to the GS
 }
 
@@ -2382,6 +2383,10 @@ namespace
 		u64 taken = 0, vertices = 0; // live: records the GS took, their vertices
 		u64 compared = 0, equal = 0, differ[F_COUNT] = {};
 		u64 trace_skipped = 0, trace_handback = 0;  // FlushPrim's own trace: skipped (native draws); computed at a hand-back
+		// step 6 (rung5-map.md "6a map"): virtual takes, materialised (by why: M_*), vertices copied in, rebuilt packets
+		// the GS parsed (B refused or an unhooked handler), the check line's packets compared / differing
+		u64 virtual_takes = 0, materialised[M_COUNT] = {}, materialised_vertices = 0, materialise_lost = 0, rebuilt = 0;
+		u64 packets_compared = 0, packets_differ = 0, tags_differ = 0;
 		u64 stq_compared = 0, stq_differ = 0;       // the check: the native trace's float-overflow flag vs the GS's
 		std::vector<std::string> evidence;
 	} g_take;
@@ -2459,11 +2464,21 @@ bool pcsx2gs::native::HW::Take(GSState& s, u32 count, bool check)
 	// copied after)
 	while (k.grow_tail != 0 && k.grow_tail >= s.m_max_vertex_count)
 		s.GrowVertexBuffer();
-	if (k.tail > k.start)
-		std::memcpy(static_cast<void*>(&vb.buff[k.start]), &k.buf[k.start], (k.tail - k.start) * sizeof(GSVertex));
+	// step 6: virtual contents: the vertices and indices stay in the native queue until something reads them
+	// (GSState::KamiteMaterialise); the check line poisons the region so a reader the map missed shows
+	if (!s.m_km_virtual)
+	{
+		s.m_km_virtual = true;
+		s.m_km_virtual_v = k.start;
+		s.m_km_virtual_i = k.idx0;
+	}
+	++g_take.virtual_takes;
+	if (pcsx2gs::g_nativePacketCheckOn && k.tail > k.start)
+		std::memset(static_cast<void*>(&vb.buff[k.start]), 0xFF, (k.tail - k.start) * sizeof(GSVertex));
 	if (k.idx1 > k.idx0)
 	{
-		std::memcpy(&ib.buff[k.idx0], &k.idx[k.idx0], (k.idx1 - k.idx0) * sizeof(u16));
+		if (pcsx2gs::g_nativePacketCheckOn)
+			std::memset(&ib.buff[k.idx0], 0xFF, (k.idx1 - k.idx0) * sizeof(u16));
 		if (k.idx0 == 0)
 		{
 			BackupEnv(s, s.m_prev_env);
@@ -2485,6 +2500,106 @@ bool pcsx2gs::native::HW::Take(GSState& s, u32 count, bool check)
 	++g_take.taken;
 	g_take.vertices += count;
 	return true;
+}
+
+void pcsx2gs::native::HW::Materialise(GSState& s, u8 why)
+{
+	GSState::GSVertexBuff& vb = *s.m_vertex;
+	GSState::GSIndexBuff& ib = *s.m_index;
+	u32 qidx = 0;
+	const GSVertex* qv = QueueVertices();
+	const u16* qi = QueueIndices(qidx);
+	++g_take.materialised[why < M_COUNT ? why : M_CLOSE];
+	if (!qv || ib.tail > qidx)
+	{
+		++g_take.materialise_lost; // never by design (the batch's close materialises first): a bug to read in render.txt
+		return;
+	}
+	if (vb.tail > s.m_km_virtual_v)
+	{
+		std::memcpy(static_cast<void*>(&vb.buff[s.m_km_virtual_v]), &qv[s.m_km_virtual_v],
+			(vb.tail - s.m_km_virtual_v) * sizeof(GSVertex));
+		g_take.materialised_vertices += vb.tail - s.m_km_virtual_v;
+	}
+	if (ib.tail > s.m_km_virtual_i)
+		std::memcpy(&ib.buff[s.m_km_virtual_i], &qi[s.m_km_virtual_i], (ib.tail - s.m_km_virtual_i) * sizeof(u16));
+}
+
+const u8* pcsx2gs::native::HW::Rebuild(const u64* tag, const Pcsx2GsNativeVertex* v, u32 count, bool with_tag)
+{
+	// what GSState::GIFPackedRegHandlerSTQRGBAXYZF2 reads: ST (bits 0-63), Q (64-95); RGBA's four lanes' low bytes; X
+	// (0-15), Y (32-47), Z (68-91), F (100-107), ADC (111)
+	thread_local std::vector<u64> out;
+	out.resize(static_cast<size_t>(count) * 6 + 2);
+	u64* p = out.data();
+	if (with_tag)
+	{
+		*p++ = tag[0];
+		*p++ = tag[1];
+	}
+	for (u32 i = 0; i < count; i++)
+	{
+		const Pcsx2GsNativeVertex& r = v[i];
+		u32 sb, tb, qb;
+		std::memcpy(&sb, &r.s, 4);
+		std::memcpy(&tb, &r.t, 4);
+		std::memcpy(&qb, &r.q, 4);
+		p[0] = sb | static_cast<u64>(tb) << 32;
+		p[1] = qb;
+		p[2] = (r.rgba & 0xFFu) | static_cast<u64>((r.rgba >> 8) & 0xFFu) << 32;
+		p[3] = ((r.rgba >> 16) & 0xFFu) | static_cast<u64>(r.rgba >> 24) << 32;
+		p[4] = r.x | static_cast<u64>(r.y) << 32;
+		p[5] = static_cast<u64>(r.z & 0xFFFFFFu) << 4 | static_cast<u64>(r.fog) << 36 | static_cast<u64>(r.adc ? 1u : 0u) << 47;
+		p += 6;
+	}
+	++g_take.rebuilt;
+	return reinterpret_cast<const u8*>(out.data());
+}
+
+void pcsx2gs::native::HW::PacketCheck(const u8* packet, u32 bytes, const u64* tag, const Pcsx2GsNativeVertex* v, u32 count)
+{
+	++g_take.packets_compared;
+	const u8* rb = Rebuild(tag, v, count, true);
+	--g_take.rebuilt; // the check's own rebuild is not one the GS parsed
+	if (bytes != 16u * (1u + 3u * count) || std::memcmp(packet, rb, 16) != 0)
+	{
+		++g_take.tags_differ;
+		++g_take.packets_differ;
+		TakeNote("packet check: tag / size differ (" + std::to_string(bytes) + " bytes, " + std::to_string(count) + " vertices)");
+		return;
+	}
+	// each vertex as the GS's loop decodes it (the bits it reads), the dropped packet's against the rebuild's
+	const auto decode = [](const u8* q, u32 out[10]) {
+		u64 w[6];
+		std::memcpy(w, q, 48);
+		out[0] = static_cast<u32>(w[0]);
+		out[1] = static_cast<u32>(w[0] >> 32);
+		out[2] = static_cast<u32>(w[1]);
+		out[3] = (static_cast<u32>(w[2]) & 0xFFu) | (static_cast<u32>(w[2] >> 32) & 0xFFu) << 8 |
+				 (static_cast<u32>(w[3]) & 0xFFu) << 16 | (static_cast<u32>(w[3] >> 32) & 0xFFu) << 24;
+		out[4] = static_cast<u32>(w[4]) & 0xFFFFu;
+		out[5] = static_cast<u32>(w[4] >> 32) & 0xFFFFu;
+		out[6] = (static_cast<u32>(w[5]) >> 4) & 0xFFFFFFu;
+		out[7] = (static_cast<u32>(w[5] >> 32) >> 4) & 0xFFu;
+		out[8] = static_cast<u32>(w[5] >> 47) & 1u;
+		out[9] = 0;
+	};
+	for (u32 i = 0; i < count; i++)
+	{
+		u32 a[10], b[10];
+		decode(packet + 16 + 48 * i, a);
+		decode(rb + 16 + 48 * i, b);
+		if (std::memcmp(a, b, sizeof(a)) != 0)
+		{
+			++g_take.packets_differ;
+			char line[256];
+			std::snprintf(line, sizeof(line), "packet check: vertex %u of %u: ST %08x %08x Q %08x RGBA %08x XY %04x %04x Z %06x F %02x "
+				"ADC %u / rebuilt ST %08x %08x Q %08x RGBA %08x XY %04x %04x Z %06x F %02x ADC %u", i, count, a[0], a[1], a[2], a[3],
+				a[4], a[5], a[6], a[7], a[8], b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8]);
+			TakeNote(line);
+			return;
+		}
+	}
 }
 
 void pcsx2gs::native::HW::TakeCheck(GSState& s)
@@ -3204,6 +3319,24 @@ std::string pcsx2gs::native::Report1e()
 	text += "\n";
 	for (const std::string& e : g_st.evidence)
 		text += e;
+	if (g_take.virtual_takes || g_take.rebuilt || g_take.packets_compared)
+	{
+		// step 6 (rung5-map.md "6a map"): the record path's virtual takes, what read them, rebuilt packets, the check
+		static constexpr const char* kWhy[M_COUNT] = {"batch close", "mixed (a parsed vertex joined)", "hand-back", "the GS's own trace", "dump"};
+		std::snprintf(line, sizeof(line), "step 6: virtual takes %llu; materialised %llu vertices (lost %llu):",
+			static_cast<unsigned long long>(g_take.virtual_takes), static_cast<unsigned long long>(g_take.materialised_vertices),
+			static_cast<unsigned long long>(g_take.materialise_lost));
+		text += line;
+		for (u32 w = 0; w < M_COUNT; w++)
+		{
+			std::snprintf(line, sizeof(line), "%s %s %llu", w ? "," : "", kWhy[w], static_cast<unsigned long long>(g_take.materialised[w]));
+			text += line;
+		}
+		std::snprintf(line, sizeof(line), "; rebuilt packets the GS parsed %llu; packet check: compared %llu, differ %llu (tag / size %llu)\n",
+			static_cast<unsigned long long>(g_take.rebuilt), static_cast<unsigned long long>(g_take.packets_compared),
+			static_cast<unsigned long long>(g_take.packets_differ), static_cast<unsigned long long>(g_take.tags_differ));
+		text += line;
+	}
 	if (g_take.taken || g_take.compared || g_take.trace_skipped || g_take.stq_compared)
 	{
 		// B (rung5-map.md "B grill"): the records the GS took, the check, FlushPrim's own trace

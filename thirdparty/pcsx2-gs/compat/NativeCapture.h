@@ -14,6 +14,8 @@
 #include <string>
 
 class GSRendererHW;
+class GSState;
+struct Pcsx2GsNativeVertex; // pcsx2gs_api.h
 
 namespace pcsx2gs::native
 {
@@ -221,6 +223,13 @@ namespace pcsx2gs::native
 		// GS parses it (the check: KickRecord ran beside it, TakeCheck compares after the loop)
 		static bool Take(GSState& s, u32 count, bool check);
 		static void TakeCheck(GSState& s);
+		// Step 6 (rung5-map.md "6a map"): a take copies no vertices (virtual contents, GSState::m_km_virtual);
+		// Materialise copies the native queue's part into the GS's buffers (why: M_*); Rebuild: the open record as the
+		// packet it stands for (PACKED STQ / RGBAQ / XYZF2: the tag (with_tag) then three qwords a vertex)
+		static void Materialise(GSState& s, u8 why);
+		static const u8* Rebuild(const u64* tag, const Pcsx2GsNativeVertex* v, u32 count, bool with_tag);
+		// the check line (KAMITE_NATIVE_PACKET_CHECK): the dropped packet against the rebuild, as the GS's loop decodes
+		static void PacketCheck(const u8* packet, u32 bytes, const u64* tag, const Pcsx2GsNativeVertex* v, u32 count);
 		// B's FlushPrim: the GS's own vertex trace and texel rounding skipped for a live draw (TraceSkip; not with the
 		// check on); computed at a hand-back (GSRendererHW::Draw, TraceHandback counts it); a draw that stays native
 		// carries the native trace's float-overflow flag into the GS's, what its own trace would have left (TraceDone);

@@ -663,6 +663,8 @@ namespace kamite::render::chr
             d.hasPrim = ((tag >> 46) & 1u) != 0u;
             d.prim = (tag >> 47) & 0x7FFu;
             d.count = static_cast<uint32_t>(count);
+            d.tag[0] = tag;
+            d.tag[1] = tagRegs;
             d.vertices = drawn;
             r.draw(r.drawUser, d);
         }
