@@ -5,7 +5,7 @@ Newest first, one line per change; the code comments say how.
 ## December 6, 2026
 
 - Performance: the enemy manager's update (enemy timers, the speed rate) runs as native code that handles the frame rate itself.
-- Performance: enemies' hit reactions (taking a hit, being thrown, knocked down) are dispatched by native code that handles the frame rate itself.
+- Performance: enemies' hit reactions are dispatched by native code that handles the frame rate itself.
 
 ## December 5, 2026
 
