@@ -108,7 +108,7 @@
         constexpr uint32_t kRam = 32u * 1024u * 1024u, kPool = 0x61B7C0u, kUsed = 0x71B7C0u, kSize = 0x400u;
         namespace dl = kamite::native::draw_list;
         dl::g_on = true;
-        kamite::native::effect_draws::enable(true, true, true);
+        kamite::native::effect_draws::enable(true, true);
         const ps2x::listed::Replace replace = ps2x::listed::g_replace.load();
         alignas(64) static unsigned char memoryStorage[64]; // submitGifPacket's stub reads nothing of it
         std::vector<uint8_t> pristine(kRam);

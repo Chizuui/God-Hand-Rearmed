@@ -12,7 +12,7 @@
 
 namespace kamite::native::effect_draws
 {
-    bool g_readPackets = false;
+    bool g_enabled = false;
 
     namespace
     {
@@ -31,7 +31,7 @@ namespace kamite::native::effect_draws
         std::vector<NativeDrawVertex> g_vertices;
         uint32_t g_serial = 0u;
         std::atomic<uint64_t> g_vertexEnd{0u};
-        bool g_enabled = false, g_alone = true;
+        bool g_alone = true;
         // game thread
         uint64_t g_listed = 0u, g_deepZ = 0u, g_read = 0u, g_unread = 0u;
         // VU thread
@@ -197,11 +197,10 @@ namespace kamite::native::effect_draws
         queued(draw, half, headTag);
     }
 
-    void enable(bool on, bool alone, bool readPackets)
+    void enable(bool on, bool alone)
     {
         g_enabled = on && draw_list::g_on;
         g_alone = alone;
-        g_readPackets = g_enabled && readPackets;
         if (g_enabled)
         {
             g_records.assign(kDraws, Record{});

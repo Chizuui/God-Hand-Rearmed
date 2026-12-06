@@ -38,12 +38,11 @@ namespace kamite::native::effect_draws
     // and the registers around it; any other shape runs as it is.
     void queued(const Draw &draw, uint32_t half, uint64_t headTag);
     void queuedPacket(uint32_t at, const uint8_t *packet, uint32_t size, uint32_t half);
-    extern bool g_readPackets; // queuedPacket wanted
+    extern bool g_enabled; // the records are on (enable)
 
     // render/native_render.cpp, after draw_list::begin: the records are sent as native draws (off: every packet runs as it
-    // is). alone: no GS packet behind a record (live); else its own follows (KAMITE_NATIVE_RENDER=shadow's comparison).
-    // readPackets: queuedPacket too
-    void enable(bool on, bool alone, bool readPackets);
+    // is). alone: no GS packet behind a record (live); else its own follows (KAMITE_NATIVE_RENDER=shadow's comparison)
+    void enable(bool on, bool alone);
 #if !defined(KAMITE_RELEASE)
     void report(std::FILE *file); // render.txt's lines
 #endif

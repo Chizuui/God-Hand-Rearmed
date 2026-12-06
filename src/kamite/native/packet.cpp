@@ -1597,7 +1597,7 @@ namespace kamite::native::packet
                 // an effect writer's packet (0x2FF748) or an object's blob shadows (cObjBase_KageDraw), whole by now: as a native
                 // draw (effect_draws.h)
                 if constexpr (std::is_same_v<Env, RealEnv>)
-                    if (effect_draws::g_readPackets && (e::u32(ctx, e::ra) == 0x2FF894u || e::u32(ctx, e::ra) == 0x14F8CCu))
+                    if (effect_draws::g_enabled && (e::u32(ctx, e::ra) == 0x2FF894u || e::u32(ctx, e::ra) == 0x14F8CCu))
                     {
                         const uint32_t packet = e::u32(ctx, e::a3);
                         uint32_t off, halfOff;
@@ -5992,9 +5992,9 @@ namespace kamite::native::packet
             fn.deadStack = kBillboardWindow;
             registerFunction(fn);
         }
-        // Step 2: the trails' writer with its curved variant (0x2EDF70). Shadowed until K's replay proves it.
+        // Step 2: the trails' writer with its curved variant (0x2EDF70). Live (K's replays of 047619c: 45,610 compared, 0 mismatches).
         {
-            auto fn = NativeFunction{"func_002EC398", kTrail, "effects", false, &trail<RealEnv>, &trail<ShadowEnv>, nullptr};
+            auto fn = NativeFunction{"func_002EC398", kTrail, "effects", true, &trail<RealEnv>, &trail<ShadowEnv>, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = 0u; // void
             fn.deadStack = kTrailWindow;
