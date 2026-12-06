@@ -49,6 +49,7 @@ public:
     void VSync(const GSVSyncRegs &regs) override;
     void GsReset() override;
     void NativeDrawBegin(const NativeDraw &draw) override;
+    void NativeDrawRaw(const uint8_t *side, uint32_t bytes, const NativeDraw &draw) override;
     void NativeDrawEnd() override;
 
     bool ExportState(GSBackendState &out) override;

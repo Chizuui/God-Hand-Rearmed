@@ -56,5 +56,8 @@ public:
     // Rung 5 (runtime/ps2_native_draw.h): a native draw, then the GIF packet it stands for (through RawGif as usual), then
     // NativeDrawEnd. The back end may draw it natively (shadow: beside the packet, to compare; live: instead of it).
     virtual void NativeDrawBegin(const NativeDraw &draw) {}
+    // The same record as its side packet's bytes (appendNativeDrawPacket's layout), for a back end that can pass them on
+    // without decoding and re-encoding them (rung 5 step 6's speed round 2: the threaded back end)
+    virtual void NativeDrawRaw(const uint8_t *side, uint32_t bytes, const NativeDraw &draw) { (void)side; (void)bytes; NativeDrawBegin(draw); }
     virtual void NativeDrawEnd() {}
 };

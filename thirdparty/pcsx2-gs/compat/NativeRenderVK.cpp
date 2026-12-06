@@ -1021,7 +1021,10 @@ void pcsx2gs::native::BatchBegin()
 
 void pcsx2gs::native::RecordBegin(const Pcsx2GsNativeDraw& draw)
 {
-	s.cur.assign(draw.vertices, draw.vertices + draw.count);
+	// the vertices may lie unaligned in the GS queue's op (step 6's speed round 2): copied as bytes
+	s.cur.resize(draw.count);
+	if (draw.count)
+		std::memcpy(s.cur.data(), draw.vertices, sizeof(Pcsx2GsNativeVertex) * draw.count);
 	// a strip or a fan (clip scenery's pieces): any other primitive is no record the queue can mirror
 	s.cur_prim = draw.has_prim != 0 && StripOrFan(static_cast<u32>(draw.prim & 7u));
 	s.cur_fan = s.cur_prim && (draw.prim & 7u) == GS_TRIANGLEFAN;

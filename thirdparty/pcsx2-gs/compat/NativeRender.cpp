@@ -2500,7 +2500,8 @@ const u8* pcsx2gs::native::HW::Rebuild(const u64* tag, const Pcsx2GsNativeVertex
 	}
 	for (u32 i = 0; i < count; i++)
 	{
-		const Pcsx2GsNativeVertex& r = v[i];
+		Pcsx2GsNativeVertex r; // copied as bytes: v may lie unaligned in the GS queue's op
+		std::memcpy(&r, &v[i], sizeof(r));
 		u32 sb, tb, qb;
 		std::memcpy(&sb, &r.s, 4);
 		std::memcpy(&tb, &r.t, 4);

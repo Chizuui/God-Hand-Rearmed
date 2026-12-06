@@ -904,9 +904,10 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
     // draw, then the packet as usual, then the end of the pair; nothing else sees the side packet.
     {
         NativeDraw draw;
-        thread_local std::vector<NativeDrawVertex> vertices;
-        if (const uint32_t side = nativeDrawPacketSize(data, sizeBytes, &draw, &vertices))
+        if (const uint32_t side = nativeDrawPacketSize(data, sizeBytes, &draw))
         {
+            // the vertices where they lie (step 6's speed round 2: the side packet goes on as its bytes)
+            draw.vertices = reinterpret_cast<const NativeDrawVertex *>(data + 16u + 8u * kNativeDrawHeadWords);
             if (draw.packetOmitted)
             {
                 // Step 6b: no packet behind the record. The skim's whole work for its tag (a PACKED tag of vertex data
@@ -930,12 +931,12 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
                                                static_cast<uint32_t>((tagLo >> 60) & 0xFu));
                 if (((tagLo >> 46) & 1u) != 0u)
                     writeRegisterUnlocked(GS_REG_PRIM, (tagLo >> 47) & 0x7FF);
-                m_backend->NativeDrawBegin(draw);
+                m_backend->NativeDrawRaw(data, side, draw);
                 m_backend->NativeDrawEnd();
                 m_backend->Flush();
                 return;
             }
-            m_backend->NativeDrawBegin(draw);
+            m_backend->NativeDrawRaw(data, side, draw);
             if (sizeBytes > side)
                 processGIFPacket(data + side, sizeBytes - side);
             m_backend->NativeDrawEnd();

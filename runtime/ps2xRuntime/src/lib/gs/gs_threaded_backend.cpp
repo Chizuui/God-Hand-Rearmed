@@ -441,10 +441,15 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
             break;
         case Op::NativeDrawBegin:
         {
+            // the vertices read where they lie (the op headers leave them unaligned: the GS side copies them with
+            // memcpy into the batch's record store)
             NativeDraw draw;
-            static thread_local std::vector<NativeDrawVertex> vertices;
-            if (nativeDrawPacketSize(static_cast<const uint8_t *>(payload), length, &draw, &vertices))
+            if (nativeDrawPacketSize(static_cast<const uint8_t *>(payload), length, &draw))
+            {
+                draw.vertices = reinterpret_cast<const NativeDrawVertex *>(static_cast<const uint8_t *>(payload) + 16u +
+                                                                           8u * kNativeDrawHeadWords);
                 m_inner->NativeDrawBegin(draw);
+            }
             break;
         }
         case Op::NativeDrawEnd:
@@ -612,6 +617,12 @@ void GSThreadedBackend::NativeDrawBegin(const NativeDraw &draw)
     packet.clear();
     appendNativeDrawPacket(packet, draw);
     Enqueue(Op::NativeDrawBegin, packet.data(), static_cast<uint32_t>(packet.size()));
+}
+
+void GSThreadedBackend::NativeDrawRaw(const uint8_t *side, uint32_t bytes, const NativeDraw &draw)
+{
+    (void)draw;
+    Enqueue(Op::NativeDrawBegin, side, bytes); // already the layout the GS thread decodes
 }
 
 void GSThreadedBackend::NativeDrawEnd()
