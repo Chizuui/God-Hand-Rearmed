@@ -81,7 +81,9 @@ with kamite/git_commit.h):
        func_002FA350_0x2fa350 UpdateObjByIndexedOp_2FBE50_0x2fbe50 PushEsp_0x2fb020 func_002B5CF0_0x2b5cf0
        func_002B5D58_0x2b5d58 func_002B5EC0_0x2b5ec0 func_002B6080_0x2b6080 func_002B60D0_0x2b60d0
        func_002B6230_0x2b6230 cNode_setLocalTranslation_0x2b6288 func_002B6310_0x2b6310
-       capVu0AddVectorXYZ_0x1f7ed8"
+       capVu0AddVectorXYZ_0x1f7ed8
+       func_003029C0_0x3029c0 func_003035D0_0x3035d0 func_003041B8_0x3041b8 func_00302918_0x302918
+       func_002FA3E0_0x2fa3e0 func_0031D098_0x31d098 func_003005D8_0x3005d8 func_002B6350_0x2b6350"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
     g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC tools/native/shadow_test.cpp src/kamite/native/shadow.cpp \
@@ -90,7 +92,7 @@ with kamite/git_commit.h):
         src/kamite/native/recording.cpp src/kamite/game/frame_rate.cpp src/kamite/game/objects/om_modes.cpp \
         src/kamite/game/guest_call.cpp src/kamite/game/objects/cOmDoor.cpp src/kamite/game/enemies/cEmManage.cpp \
         src/kamite/game/step_hold.cpp src/kamite/game/enemies/cEm00_dispatch.cpp src/kamite/game/countdown_notes.cpp \
-        src/kamite/game/enemies/cEm00_hitReaction.cpp src/kamite/game/effects/EspAnim.cpp \
+        src/kamite/game/enemies/cEm00_hitReaction.cpp src/kamite/game/effects/EspAnim.cpp src/kamite/game/effects/espEmitter.cpp \
         -Ithirdparty/minicoro \
         src/kamite/texture_slots.cpp src/kamite/model_detail.cpp runtime/ps2xRuntime/src/lib/ps2_ee_float.cpp \
         /tmp/nt/*.o -o /tmp/nt/shadow_test
@@ -600,3 +602,4 @@ missing back-edge charge, a missing store.
 The effects' move pass (game/effects/EspAnim.cpp, Dec 6): setupEsp in esp_move_test.inc, the original's whole tree recompiled.
 KM_ESP=<esp.pool> (the kit's scripts/esp_pool.py: the cases' live particles); KM_ESP_PURE=1: those particles as they are (a
 decline there with ordinary values is a real one).
+The emitters (espEmitter.cpp, fibers): setupEmitter in esp_emitter_test.inc; KM_EMIT=<em.pool> (scripts/em_pool.py).

@@ -42,6 +42,7 @@ namespace kamite::game::enemies
 namespace kamite::game::effects
 {
     void registerMoveNatives(); // EspAnim.cpp
+    void registerEmitterNatives(); // espEmitter.cpp
 }
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
 
@@ -372,6 +373,14 @@ KM_RECOMPILED(cNode_updateWorldMatrix_0x2b6420)
 KM_RECOMPILED(func_002B64C0_0x2b64c0)
 KM_RECOMPILED(func_002B6510_0x2b6510)
 KM_RECOMPILED(capVu0AddVectorXYZ_0x1f7ed8)
+KM_RECOMPILED(func_003029C0_0x3029c0)
+KM_RECOMPILED(func_003035D0_0x3035d0)
+KM_RECOMPILED(func_003041B8_0x3041b8)
+KM_RECOMPILED(func_00302918_0x302918)
+KM_RECOMPILED(func_002FA3E0_0x2fa3e0)
+KM_RECOMPILED(func_0031D098_0x31d098)
+KM_RECOMPILED(func_003005D8_0x3005d8)
+KM_RECOMPILED(func_002B6350_0x2b6350)
 #undef KM_RECOMPILED
 
 // ---- the runtime pieces the generated code and the harness call ----------------------------------------------------
@@ -683,7 +692,8 @@ namespace
                                    {0x5CB000u, 0x20u},  // batch C: D_005CB010 (the hit reaction's easy flag)
                                    {0x4406C0u, 0xCC4u}, // batch C: the hit reaction's jump tables (hit_tables.inc)
                                    // the particle step: four pool slots, the destroy marks, the effect rate, a vtable
-                                   {0x69AFC0u, 0x1000u}, {0x71B840u, 0x80u}, {0x741DB0u, 0x20u}, {0x44FAC0u, 0xE0u}};
+                                   {0x69AFC0u, 0x1000u}, {0x71B840u, 0x80u}, {0x741DB0u, 0x20u}, {0x44FAC0u, 0xE0u},
+                                   {0x71B940u, 0x980u}, {0x741940u, 0x60u}}; // four emitters, their marks
     constexpr uint32_t usedBytes()
     {
         uint32_t total = 0;
@@ -9041,6 +9051,7 @@ namespace
     }
 
 #include "esp_move_test.inc"
+#include "esp_emitter_test.inc"
 
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
@@ -9100,6 +9111,7 @@ namespace
         setupEmDispatch(fn, call, wild, seg);
         setupHitReaction(fn, call, wild, seg);
         setupEsp(fn, call, wild, seg);
+        setupEmitter(fn, call, wild, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -9267,7 +9279,12 @@ namespace
             namespace cd = kamite::game::rate::countdown;
             const cd::State cdSeed = cd::state();
             g_guestLog.clear();
-            const Outcome original = runFrom(call, [&](R5900Context *ctx) { recompiled(g_ramA, ctx, g_rt); });
+            bool unwound = false; // an emitter with live children (esp_emitter_test.inc)
+            const Outcome original = runFrom(call, [&](R5900Context *ctx) {
+                recompiled(g_ramA, ctx, g_rt);
+                if (fn.address == kEmUpdate)
+                    unwound = resumeUnwound(g_ramA, ctx) != 0;
+            });
             const std::vector<GuestCallLog> originalLog = g_guestLog;
             const hold::State holdAfter = hold::state();
             const cd::State cdAfter = cd::state();
@@ -9328,6 +9345,13 @@ namespace
                 if (!accepted)
                 {
                     ++declined;
+                    size_t saved = 0; // a declined call changed nothing (its dead stack aside)
+                    bool same = std::memcmp(&native.ctx, &call.ctx, sizeof(R5900Context)) == 0 && native.charged == 0u;
+                    for (const Region &r : kRegions)
+                        for (uint32_t b = 0; b < r.size; ++b, ++saved)
+                            same &= g_ramB[r.begin + b] == input[saved] || kamite::native::deadStackByte(fn, call.ctx, r.begin + b);
+                    if (!same)
+                        fail((std::string(fn.name) + ": a declined call changed something").c_str());
                     break; // a decline: the same for all three ways
                 }
                 if (unresumable)
@@ -9391,7 +9415,7 @@ namespace
                 }
             }
             // The lockstep harness: the native beside the recompiled original, callees once, for real.
-            if (i % 2 == 0)
+            if (i % 2 == 0 && !unwound)
             {
                 restoreRam(g_ramB, input);
                 hold::state() = holdSeed;
@@ -12059,6 +12083,8 @@ int main(int argc, char **argv)
     kamite::game::objects::registerDoorNatives(); // Native 60 FPS: the doors' swing
     kamite::game::enemies::registerEnemyNatives(); // Native 60 FPS batch A: cEmManage_Main
     kamite::game::effects::registerMoveNatives();  // Native 60 FPS: the effects' particle step
+    kamite::game::effects::registerEmitterNatives(); // ... and emitters (fibers)
+    addEmitterStubs();
     ps2xRegisterHostHook("km_fps60_effect_world_slow", &espWorldSlow);
     ps2xRegisterHostHook("km_fps60_effect_fade_rgb", &espFadeRgb);
     ps2xRegisterHostHook("km_fps60_effect_fade_a", &espFadeA);
@@ -12157,7 +12183,8 @@ int main(int argc, char **argv)
         {0x1BC538u, &cGameObjTurnB_stepTurn_0x1bc538}, {0x1BC610u, &cGameObjTurn_stepTurn_0x1bc610},
         {0x2DA1F8u, &Turn_dest_dir_0x2da1f8}, {0x290250u, &cEmManage_Main_0x290250},
         {0x24C0F0u, &func_0024C0F0_0x24c0f0}, {0x25E600u, &func_0025E600_0x25e600},
-        {0x254450u, &cEm00_hitReaction_0x254450}, {0x2FBED0u, &func_002FBED0_0x2fbed0}};
+        {0x254450u, &cEm00_hitReaction_0x254450}, {0x2FBED0u, &func_002FBED0_0x2fbed0},
+        {0x3029C0u, &func_003029C0_0x3029c0}, {0x3041B8u, &func_003041B8_0x3041b8}};
     g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
     g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
     g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});
@@ -12266,6 +12293,7 @@ int main(int argc, char **argv)
              {0x2B64C0u, &func_002B64C0_0x2b64c0},
              {0x2B6510u, &func_002B6510_0x2b6510},
              {0x1F7ED8u, &capVu0AddVectorXYZ_0x1f7ed8},
+             {0x3035D0u, &func_003035D0_0x3035d0}, {0x302918u, &func_00302918_0x302918}, {0x2FA3E0u, &func_002FA3E0_0x2fa3e0}, {0x31D098u, &func_0031D098_0x31d098}, {0x3005D8u, &func_003005D8_0x3005d8}, {0x2B6350u, &func_002B6350_0x2b6350},
              {0x2D9F68u, drawReturns}}) // (the debug print: colour mode 2 and up)
         g_callees.push_back({address, f}); // the particle step's tree (no natives of their own)
     kamite::texture_slots::install(); // its hook in the TIM2 loader (the setups switch the flag per call)
