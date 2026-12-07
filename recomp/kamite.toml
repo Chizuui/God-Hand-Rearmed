@@ -1815,6 +1815,12 @@ flag = "fps60"
 address = "0x0010E7D8"
 hook = "km_fps60_step_ft_s1_v0"
 flag = "fps60"
+# An enemy knocked out of the arena flies back in over 30 frames (func_00252070, mode 1 phase 5 step 2: the timer 30.0, his way / timer a
+# frame; found by the rate lab, Dec 7): 60 updates at 60.
+[[patches.conditional]]
+address = "0x00252DF4"
+value = "0x3C014270"
+flag = "fps60"
 # The pummel (func_00116A88, mode 0 phase 56; found by the rate lab, Dec 7): Gene steps toward the enemy by 0.1 m a frame (step 1), then
 # 0.05 toward or away (step 3), straight onto his position, no rate: halved at 60.
 [[patches.conditional]]

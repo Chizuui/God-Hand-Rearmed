@@ -15,6 +15,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: Gene slides toward his target at the 30 FPS speed when he attacks (he closed in twice as fast, so his moves reached further than on the PS2).
 - 60 FPS: the pit that pulls Gene in (stage 7) pulls, and lets go, at the 30 FPS speed (twice as fast before).
 - 60 FPS: Gene steps in on the enemy he pummels at the 30 FPS speed (twice as fast before).
+- 60 FPS: an enemy knocked out of the arena flies back in over a second, as at 30 (half a second before).
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 
 ## December 6, 2026
