@@ -4561,14 +4561,21 @@ namespace kamite::native::packet
                     putOffset(at, size, in);
             }
             template <uint32_t N>
-            KM_NATIVE_INLINE void read(uint32_t address, void *out) { read(address, N, out); }
+            KM_NATIVE_INLINE void read(uint32_t address, void *out) // the copy inline: MSVC calls memcpy for a size it doesn't know
+            {
+                uint32_t at;
+                if (span(address, N, at))
+                    std::memcpy(out, env.at(at, N), N);
+                else
+                    std::memset(out, 0, N);
+            }
             template <uint32_t N>
             KM_NATIVE_INLINE void write(uint32_t address, const void *in) { write(address, N, in); }
             template <class V>
             KM_NATIVE_INLINE V get(uint32_t address)
             {
                 V v;
-                read(address, sizeof(V), &v);
+                read<sizeof(V)>(address, &v);
                 return v;
             }
             uint8_t u8(uint32_t a) { return get<uint8_t>(a); }
@@ -4583,7 +4590,7 @@ namespace kamite::native::packet
             void w32(uint32_t a, uint32_t v) { write(a, 4u, &v); }
             void w64(uint32_t a, uint64_t v) { write(a, 8u, &v); }
             // lq / sq: the address's low 4 bits cleared
-            void lq(uint32_t a, uint8_t (&v)[16]) { read(a & ~0xFu, 16u, v); }
+            void lq(uint32_t a, uint8_t (&v)[16]) { read<16u>(a & ~0xFu, v); }
             void sq(uint32_t a, const uint8_t (&v)[16]) { write(a & ~0xFu, 16u, v); }
             // BlockTxn's: func_00154240's block (it declines one that is odd or not plain), and its packet word
             void setBlock(uint32_t address)
