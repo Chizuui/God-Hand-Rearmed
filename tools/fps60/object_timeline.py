@@ -39,7 +39,7 @@ def class_of(rd, vt, cache={}):
         return cache[vt]
     name = None
     for k in range(4, 0x200, 4):
-        b = rd(vt - k, 16)
+        b = rd(vt + k, 16)  # the RTTI name follows the vtable
         if b and b[:1].isdigit() and b[1:2] == b"c":
             name = b.split(b"\0")[0].decode(errors="replace").lstrip("0123456789")
             break
