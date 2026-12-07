@@ -88,6 +88,21 @@ namespace kamite::game::rate
             g_enemyRate = rate, g_enemyRateAt = counter;
     }
 
+    namespace
+    {
+        float g_effectSlowRate = 0.5f; // set again at every MoveEffect: not in save states
+    }
+
+    float effectSlowRate()
+    {
+        return g_effectSlowRate;
+    }
+
+    void setEffectSlowRate(float rate)
+    {
+        g_effectSlowRate = rate < 0.5f ? rate : 0.5f;
+    }
+
     void setFps60(bool on)
     {
         g_fps60 = on;

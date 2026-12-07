@@ -42,7 +42,14 @@ namespace kamite::game::rate
     // A tick's rate as handed out (kept for the updates after it). Callers: k > 1 only.
     void enemyRateTick(bool tick, uint32_t counter, float rate);
 
+    // The effects' rate an update for what follows the game's slow motion (cEmManage_SetSpeedRate: the roulette 0.029, its
+    // moves 0.1 / 0.05 of a 30 FPS frame, already / k; 1 / k when nothing is slowed). RAM's 0x741DC0 holds the plain 1 / k
+    // then, for the effects that ignore it at 30 (frame_patches.cpp effectRateForFlag). Game thread, k > 1, inside MoveEffect.
+    float effectSlowRate();
+
     // ---- upkeep: frame_patches.cpp only ----
+    // MoveEffect's start: 0x741DC0 as the game left it (over 1 / k: the 30 FPS reset's 1.0 after a rate switch or a load).
+    void setEffectSlowRate(float rate);
     // The 60 FPS mode in effect this frame (frame_patches' g_fps60, mirrored at each change).
     void setFps60(bool on);
     // A switch to 60 FPS: the grid starts at the coming update (its first half).

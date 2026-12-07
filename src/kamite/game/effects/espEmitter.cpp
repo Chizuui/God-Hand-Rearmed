@@ -12,7 +12,7 @@
 // effect rate: the six fps60 patches of the recompiled functions (recomp/kamite.toml "Effects at 60 FPS"; compared equal at 60, Dec
 // 6). Two rules the patches lack are fixed here (kRateFix: the shadow compares at 30): the emission test reads the time its 30 FPS
 // frame ends on (frameTime; it cut the first update's 0.5 to 0, so every effect started an update late), and a ring turns a k-th
-// of its speed an update.
+// of its speed an update. And the clock's two (EspAnim.cpp): slowed in the roulette as at 30, counting k-ths of a hundredth.
 
 #include "kamite/game/effects/esp_node.h"
 #include "kamite/game/guest_call.h"
@@ -140,16 +140,28 @@ namespace kamite::game::effects
             }
             // The frame counters: through the clock (func_002FA350: hundredths, rounded up, + the rate's share;
             // func_002FA3E0 the same counting down), or a whole frame.
-            bool clocked() const { return ((recFlags() & kRecPause) == 0u && (em.flags() & kClock) != 0u) || slowmo; }
+            bool followsClock() const { return (recFlags() & kRecPause) == 0u && (em.flags() & kClock) != 0u; }
+            bool clocked() const { return followsClock() || slowmo; }
+            float unit() const { return rate::k() == 1u ? 100.0f : number(static_cast<int32_t>(100u * rate::k())); } // [fr]
+            uint32_t ticks(uint32_t o) const
+            {
+                const float t = FPU_MUL_S(f(o), unit());
+                const uint32_t n = static_cast<uint32_t>(whole(t));
+                return n + (equal(FPU_SUB_S(t, number(static_cast<int32_t>(n))), bitsFloat(0u)) ? 0u : 1u);
+            }
+            uint32_t step() const // [fr] at k > 1 the 30 FPS frame's hundredths, in ticks of a k-th
+            {
+                if (rate::k() == 1u)
+                    return static_cast<uint32_t>(whole(FPU_MUL_S(FPU_MUL_S(m.f(kEffectRate), m.f(kGameRate)), 100.0f)));
+                const bool kept = followsClock() && (ee::read32(env, kFlags5E4) & kSlowmo) == 0u; // RAM: the plain rate (effectRateForFlag)
+                const float now = FPU_MUL_S(kept ? rate::effectSlowRate() : m.f(kEffectRate), m.f(kGameRate));
+                return static_cast<uint32_t>(whole(FPU_MUL_S(FPU_MUL_S(now, number(static_cast<int32_t>(rate::k()))), 100.0f)));
+            }
             void clock(uint32_t o, bool down)
             {
                 ++m.calls;
-                const float hundred = 100.0f, t = FPU_MUL_S(f(o), hundred);
-                uint32_t n = static_cast<uint32_t>(whole(t));
-                if (!equal(FPU_SUB_S(t, number(static_cast<int32_t>(n))), bitsFloat(0u)))
-                    ++n;
-                const uint32_t step = static_cast<uint32_t>(whole(FPU_MUL_S(FPU_MUL_S(m.f(kEffectRate), m.f(kGameRate)), hundred)));
-                setF(o, ps2FpuDivide(ctx->fcr31, number(static_cast<int32_t>(down ? n - step : n + step)), hundred));
+                const uint32_t n = ticks(o);
+                setF(o, ps2FpuDivide(ctx->fcr31, number(static_cast<int32_t>(down ? n - step() : n + step())), unit()));
             }
             void stepTime(uint32_t o)
             {
@@ -160,13 +172,13 @@ namespace kamite::game::effects
             }
 
             // [fr] A counter as the 30 FPS frame this update belongs to leaves it: the frame's whole-number tests pass on its
-            // first update, as at 30. (On the frame's last update it reads a share too much; the whole part is the same.
-            // In slow motion, where a counter crosses a whole number mid-frame, up to one update early.)
+            // first update, as at 30. (On the frame's last update it reads a share too much; the whole part is the same at every
+            // rate the game uses: 1, 0.1, 0.05 and 0.029 (2 hundredths) reach whole numbers on a frame's end.)
             float frameTime(uint32_t o) const
             {
                 if (rate::k() == 1u)
                     return f(o);
-                return FPU_ADD_S(f(o), FPU_MUL_S(FPU_MUL_S(m.f(kEffectRate), m.f(kGameRate)), number(static_cast<int32_t>(rate::k() - 1u))));
+                return ps2FpuDivide(ctx->fcr31, number(static_cast<int32_t>(ticks(o) + step() * (rate::k() - 1u))), unit());
             }
 
             // Where it is: its anchor's matrix (turned as its owner when the record says so) with its own rotation and offset

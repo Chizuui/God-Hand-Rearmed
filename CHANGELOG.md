@@ -8,6 +8,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: particles that slow down in the air fly as far as at 30 (they slowed twice as fast: Elvis's ring of fire, the roulette's effects).
 - 60 FPS: effects that follow the game's slow motion fade out as fast as at 30 (they lingered 3 to 14% longer).
 - 60 FPS: turning rings of particles (stage 4's rooms, a few cutscenes) turn at the 30 FPS speed (they turned twice as fast).
+- 60 FPS: the effects that follow the game's slow motion are slowed in the roulette and its moves, as at 30 (they ran on at full speed).
 
 ## December 6, 2026
 

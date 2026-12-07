@@ -13,7 +13,9 @@
 // own slow-motion path, which steps by the effect rate (D_00741DC0, 1 / k of a 30 FPS frame), and the plain colour fade the
 // k-th root of its factor: the 13 fps60 patches the recompiled functions have (recomp/kamite.toml "Effects at 60 FPS"; compared
 // equal at 60, Dec 6). Two rules the patches lack are fixed here (kRateFix: the shadow compares at 30): the drag once a 30 FPS
-// frame (it ran every update), and the fade of a particle that follows the clock, whose step is taken anew every update.
+// frame (it ran every update), and the fade of a particle that follows the clock, whose step is taken anew every update. And
+// two of the clock's own: a particle that follows it is slowed in the roulette as at 30 (rate::effectSlowRate), and it counts in
+// k-ths of a hundredth, so k updates add up to the 30 FPS frame's whole hundredths (half of 0.05 stepped 0.02).
 //
 // Outside the particle it writes only its emitter's matrices, the sibling links and the kill mark, all after the last thing
 // that can decline; a decline puts the particle's bytes back. Declined (none seen in the cases' 75,616 live particles): a
@@ -179,18 +181,25 @@ namespace kamite::game::effects
             static float number(int32_t n) { return FPU_CVT_S_W(n); }
             static int32_t whole(float v) { return FPU_CVT_W_S(v); }
             // the effect rate x the game's (one 30 FPS frame's share of this update)
-            float rateNow() { return x.mul(global(kEffectRate), global(kGameRate)); }
+            bool worldSlow() const { return (ee::read32(env, kFlags5E4) & kSlowmo) != 0u; }
+            float rateNow() // [fr] at k > 1 RAM holds the plain rate unless the world is slow (effectRateForFlag)
+            {
+                const bool kept = rate::k() > 1u && followsClock && !worldSlow();
+                return x.mul(kept ? rate::effectSlowRate() : global(kEffectRate), global(kGameRate));
+            }
 
             // ---- func_002FA350: a frame counter through the clock: in hundredths, rounded up, + the rate's ----
             void stepClock(uint32_t o)
             {
-                const float hundred = 100.0f;
-                const float t = x.mul(f(o), hundred);
+                const int32_t k = static_cast<int32_t>(rate::k());
+                const float hundred = 100.0f, unit = k == 1 ? hundred : number(100 * k); // [fr]
+                const float t = x.mul(f(o), unit);
                 int32_t n = whole(t);
                 if (!fpuEqual(x.sub(t, number(n)), bitsFloat(0u)))
                     n = static_cast<int32_t>(static_cast<uint32_t>(n) + 1u);
-                const int32_t step = whole(x.mul(rateNow(), hundred));
-                setF(o, x.div(number(static_cast<int32_t>(static_cast<uint32_t>(n) + static_cast<uint32_t>(step))), hundred));
+                const float now = rateNow();
+                const int32_t step = whole(x.mul(k == 1 ? now : x.mul(now, number(k)), hundred)); // [fr] the frame's hundredths
+                setF(o, x.div(number(static_cast<int32_t>(static_cast<uint32_t>(n) + static_cast<uint32_t>(step))), unit));
             }
             void stepTime(uint32_t o)
             {
@@ -534,7 +543,7 @@ namespace kamite::game::effects
                 if (key < wide(static_cast<int32_t>(start + def<uint32_t>(kFadeHold))))
                     return false;
                 // The game's own slow motion only: at k > 1 the plain fade runs (its slow-motion formula is another one).
-                if (followsClock || (ee::read32(env, kFlags5E4) & kSlowmo) != 0u)
+                if (followsClock || worldSlow())
                 {
                     const float now = rateNow();
                     for (uint32_t i = 0; i < 4u; ++i)
@@ -795,7 +804,7 @@ namespace kamite::game::effects
             {
                 if (!followsClock && rate::k() == 1u)
                     return true;
-                if (!followsClock && (ee::read32(env, kFlags5E4) & kSlowmo) != 0u)
+                if (!followsClock && worldSlow())
                     return rate::subStepAt(frameCounter(env)) == rate::k() - 1u;
                 return esp.key() != esp.keyPrev();
             }

@@ -236,8 +236,17 @@
         if (roll(8u))
             call.dueAt = 0;
         const bool fps60 = roll(2u) != 0u;
-        if (fps60 && (fn.flags & NativeFunction::kRateFix)) // what the natives fix at 60 out (esp_rate_test.inc): no drag, no clock's fade
-        {
+        if (fps60 && (fn.flags & NativeFunction::kRateFix)) // what the natives fix at 60 out (esp_rate_test.inc): no drag, no clock's
+        {                                                   // fade, rates whose halves are whole hundredths, one rate for all
+            static const float halves[] = {0.5f, 0.5f, 0.05f, 0.1f};
+            const float now = halves[roll(4u)];
+            setF32(0x741DC0u, now), setF32(0x747A14u, 1.0f);
+            kamite::game::rate::setEffectSlowRate(now);
+            for (uint32_t o : {0x228u, 0x234u, 0x240u, 0x250u}) // counters on the clock's hundredths
+            {
+                const float t = f32At(self + o);
+                setF32(self + o, t >= 0.0f && t < 30000.0f ? std::floor(2.0f * t) * 0.5f : 0.0f);
+            }
             setF32(self + 0x130u, 1.0f);
             for (uint32_t o = 0x1C8u; o < 0x1D8u; o += 4u)
                 setU32(self + o, 0u);

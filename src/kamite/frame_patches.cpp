@@ -1620,6 +1620,8 @@ namespace kamite
         // path, so with the flag clear they ran at the enemies' slow rate (Gene's brace pieces in slow motion, the wave
         // late against its sound, the glow's growth stalled while its fade ran). Flag clear: the effect rate is the
         // plain 60 FPS step (1/k of a PS2 frame); flag set: the slowed rate stands (already x0.5, effectSlowRate).
+        // The particles and emitters that follow the game's slow motion by their own flag read the rate kept here
+        // (Dec 7, game/effects: at 30 they are slowed in the roulette, at 60 they ran on at full speed).
         // The bullets cOmbe (func_001B93E8), Gene's subtypes 0x29..0x2F (Nov 6): `vadd.xyz vf4,vf4,vf5` = position +
         // velocity once a game frame with no rate (the enemies' bullets scale it by GetSpeedRate): half the velocity a
         // vblank at 60. For k: 1/k.
@@ -1639,6 +1641,9 @@ namespace kamite
             std::memcpy(&ram8(rdram, GPR_U32(ctx, 3) + 0x3BB8u), &zero, sizeof(zero));
             uint32_t flags = 0;
             std::memcpy(&flags, &ram8(rdram, 0x747A84u), sizeof(flags));
+            float slowed = 0.5f;
+            std::memcpy(&slowed, &ram8(rdram, 0x741DC0u), sizeof(slowed));
+            game::rate::setEffectSlowRate(slowed);
             if ((flags & 0x20000u) == 0u)
                 setRamF32(rdram, 0x741DC0u, 0.5f);
         }
