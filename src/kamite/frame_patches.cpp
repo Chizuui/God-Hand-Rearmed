@@ -969,6 +969,13 @@ namespace kamite
             ctx->f[F] = v / static_cast<float>(game::rate::k());
         }
 
+        // mov.s Dst,Src of a push given once an update (the rooms' wind on hanging cloth, Cloth_AddWind's f13): 1/k of it.
+        template <int Dst, int Src>
+        void floatMovPerUpdate(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            ctx->f[Dst] = ctx->f[Src] / static_cast<float>(game::rate::k());
+        }
+
         // The stage 5 cannon minigame at 60 (r501, K Nov 7, case cannon_minigame_too_fast): its tasks sleep(1) and step
         // once a game frame with no rate, so every target, the crosshair and the banner ran at twice the speed. The tasks
         // keep running every vblank (they draw: holding them every other vblank flickered, 68e079a), and each step is
@@ -2716,6 +2723,9 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
         ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
+        ps2xRegisterHostHook("km_fps60_cloth_solver_dt", &floatDivPerVblank<20, 12, 0>);
+        ps2xRegisterHostHook("km_fps60_cloth_addwind", &floatMovPerUpdate<21, 13>);
+        ps2xRegisterHostHook("km_fps60_sub_half_f0f0f22", &floatSubHalf<0, 0, 22>);
         ps2xRegisterHostHook("km_fps60_om5c_spin", &floatLoadPerUpdate<12, 2, -0x7FE8>);
         ps2xRegisterHostHook("km_fps60_rock_move", &rockMove);
         ps2xRegisterHostHook("km_fps60_rock_damp", &rockDamp);

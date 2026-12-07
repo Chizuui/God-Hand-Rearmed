@@ -22,3 +22,14 @@ skip = []
 stubs = []
 # No runtime relocations: every import resolves to a boot .sndata export at static-link time
 # (r203_runtime_relocations.csv has 0 rows).
+
+# Dec 7 (claude/rate-lab-b.md O1): the gust's phase, once an update with no rate.
+[[patches.hooks]] # add.s f0,f0,f1
+address = "0x007998A0"
+hook = "km_fps60_add_half_f0f0f1"
+flag = "fps60"
+replace = true
+[[patches.conditional]] # 1/30 -> 1/60 (ori 0x8889 stays)
+address = "0x007998D4"
+value = "0x3C013C88"
+flag = "fps60"

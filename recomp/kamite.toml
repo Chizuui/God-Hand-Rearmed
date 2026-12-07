@@ -9158,3 +9158,16 @@ flag = "fps60"
 address = "0x00109780"
 value = "0x3421D659"
 flag = "fps60"
+
+# Hanging cloth (flags r003 / r105, r203's banner, r507's laundry, the curtains cOm57; func_002AD590; Dec 7, claude/rate-lab-b.md O1):
+# the solver gets 1/30 s an update from its four callers. The rooms' gust phases: recomp/modules/r003, r105, r203, r507.
+[[patches.hooks]] # div.s f20,f12,f0: the step (1/30 s a call) / substeps
+address = "0x002AD5CC"
+hook = "km_fps60_cloth_solver_dt"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # mov.s f21,f13: Cloth_AddWind, an impulse a call
+address = "0x002AE248"
+hook = "km_fps60_cloth_addwind"
+flag = "fps60"
+replace = true
