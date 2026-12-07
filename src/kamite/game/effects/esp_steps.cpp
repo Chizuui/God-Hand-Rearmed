@@ -308,11 +308,12 @@ namespace kamite::game::effects
         }
     }
 
-    // Native 60 FPS family "esp_move" (EspAnim.cpp). Not checked yet: shadowed.
+    // Native 60 FPS family "esp_move" (EspAnim.cpp). Checked (Dec 7): K's replay of eccd961, 0 mismatches and 0 declined at 30 and
+    // 60 (the light 3,081 calls compared, UvScroll_step 1,762, ScrollObj_advanceScroll 37,917, the chain 13,582).
     void registerEspStepNatives()
     {
         auto add = [](const char *name, uint32_t address, uint32_t size, bool (*real)(RealEnv &, R5900Context *), bool (*shadow)(ShadowEnv &, R5900Context *)) {
-            NativeFunction fn{name, address, "esp_move", false, real, shadow, nullptr};
+            NativeFunction fn{name, address, "esp_move", true, real, shadow, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls;
             fn.returns = 0u;
             fn.size = size;
