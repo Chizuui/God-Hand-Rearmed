@@ -22,6 +22,7 @@
 // played at 30 merges each pair of samples (a button pressed in either counts, the sticks take the later), so no tap
 // is lost.
 #include "kamite/test_mode.h"
+#include "kamite/native_fuzz.h"
 #include "kamite/rate_lab.h"
 #include "kamite/paths.h"
 #include "kamite/widescreen.h"
@@ -1185,6 +1186,8 @@ namespace kamite::test_mode
             }
             case Run::Phase::Running:
             {
+                if (native_fuzz::on() && run.frame >= 4) // ends the process
+                    native_fuzz::run(rdram, *runtime);
                 if (rate_lab::on())
                 {
                     const rate_lab::Next next = rate_lab::frame(rdram);

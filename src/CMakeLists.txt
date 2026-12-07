@@ -49,6 +49,8 @@ set(KAMITE_HOST_SOURCES
     kamite/game/enemies/cEmManage.cpp
     kamite/game/enemies/cEm00_dispatch.cpp
     kamite/game/enemies/cEm00_hitReaction.cpp
+    kamite/game/state_natives.cpp
+    kamite/game/gene/mash_moves.cpp
     kamite/game/effects/EspAnim.cpp
     kamite/game/effects/espEmitter.cpp
     kamite/game/effects/esp_steps.cpp
@@ -137,6 +139,7 @@ set(KAMITE_HOST_SOURCES
     kamite/presets.cpp
     kamite/ini_file.cpp
     kamite/counter_finder.cpp
+    kamite/native_fuzz.cpp
     kamite/rate_lab.cpp
     kamite/test_mode.cpp
     kamite/message_guard.cpp
@@ -372,6 +375,7 @@ if(NOT MSVC)
                                 kamite/native/collision.cpp kamite/native/cloth.cpp kamite/game/objects/om_modes.cpp
                                 kamite/game/objects/cOmDoor.cpp kamite/game/enemies/cEmManage.cpp
                                 kamite/game/enemies/cEm00_dispatch.cpp kamite/game/enemies/cEm00_hitReaction.cpp
+                                kamite/game/gene/mash_moves.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 else()
     # The cloth step's native (rung 4 K2) carries the step's body as generated C++ (cloth_step_gen.inc, the step itself
@@ -381,6 +385,8 @@ endif()
 if(KAMITE_RATE_LAB)
     target_compile_definitions(kamite PRIVATE KAMITE_RATE_LAB=1)
     target_compile_definitions(ps2_runtime PRIVATE KAMITE_RATE_LAB=1)
+    set_target_properties(kamite PROPERTIES ENABLE_EXPORTS ON) # the fuzzer's plugins (kamite/native_fuzz.h)
+    target_link_libraries(kamite PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(KAMITE_RELEASE) # CMakeLists.txt: GHR.exe's own code and the runtime, not the generated game code
     target_compile_definitions(kamite PRIVATE KAMITE_RELEASE=1)

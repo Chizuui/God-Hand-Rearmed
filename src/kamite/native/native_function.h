@@ -100,6 +100,9 @@ namespace kamite::native
     {
         uint32_t value;
     };
+#ifdef KAMITE_RATE_LAB
+    extern int g_callInts, g_callFloats; // the argument counts of the guest call being made (native_fuzz.cpp)
+#endif
 }
 
 namespace kamite::game::guest
@@ -167,8 +170,11 @@ namespace kamite::native
         // kGuestCalls: a guest call (the jal / jalr; 8 cycles first). The native has set the arguments and sp as the
         // original has them at its call; this returns once the callee has returned (its results in ctx: v0 / v1 / f0 /
         // f1), the fiber parked in between if a checkpoint came due or the callee yielded or waited.
-        void callGuest(R5900Context *c, uint32_t target, Ra ra, bool indirect = false, int = 8, int = 0)
+        void callGuest(R5900Context *c, uint32_t target, Ra ra, bool indirect = false, [[maybe_unused]] int ints = 8, [[maybe_unused]] int floats = 0)
         {
+#ifdef KAMITE_RATE_LAB
+            g_callInts = ints, g_callFloats = floats;
+#endif
             kamite::game::guest::call(*this, c, target, ra, indirect);
         }
         // A call the original makes from a hook inside its body, not by a jal (the step hold's repeats:

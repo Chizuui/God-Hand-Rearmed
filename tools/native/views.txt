@@ -12,3 +12,6 @@ cEm00
 cNode
 EspAnim
 espEmitter
+# Gene (the game natives of his states, game/gene/)
+cGameObj
+pl00

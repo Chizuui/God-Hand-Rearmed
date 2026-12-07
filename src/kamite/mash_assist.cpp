@@ -160,6 +160,12 @@ namespace kamite::mash_assist
         return g_on.load(std::memory_order_relaxed);
     }
 
+    void beforeMoveRead(uint8_t *rdram)
+    {
+        if (enabled())
+            moveRead(rdram, nullptr, nullptr);
+    }
+
     void setEnabled(bool on)
     {
         g_on.store(on, std::memory_order_relaxed);

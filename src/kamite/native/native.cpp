@@ -43,6 +43,10 @@ namespace kamite::game::enemies
 {
     void registerEnemyNatives(); // kamite/game/enemies/cEmManage.cpp (Native 60 FPS: the enemy core)
 }
+namespace kamite::game
+{
+    void registerStateNatives(); // kamite/game/state_natives.cpp (Native 60 FPS: the state handlers)
+}
 namespace kamite::game::effects
 {
     void registerMoveNatives(); // kamite/game/effects/EspAnim.cpp (Native 60 FPS: the effects' particle step)
@@ -61,7 +65,7 @@ namespace kamite::native
         }
 
         // The installed natives: one trampoline per slot (a template instance per index), no lookup on the call.
-        constexpr size_t kMaxNatives = 256; // 128 until rung 4's collision (100 natives then)
+        constexpr size_t kMaxNatives = 640; // 256 until the state handlers (Native 60 FPS, Dec 7: ~190 natives then)
         struct Installed
         {
             NativeFunction fn;
@@ -277,6 +281,7 @@ namespace kamite::native
         kamite::game::objects::registerNatives(); // Native 60 FPS (claude/native-60-plan.md): the breakables' modes
         kamite::game::objects::registerDoorNatives(); // Native 60 FPS: the doors' swing
         kamite::game::enemies::registerEnemyNatives(); // Native 60 FPS: the enemy core (batch A: cEmManage_Main)
+        kamite::game::registerStateNatives(); // Native 60 FPS: the state handlers, family by family
         kamite::game::effects::registerMoveNatives(); // Native 60 FPS: the effects' move pass (batch 1: the particle step)
         kamite::game::effects::registerEmitterNatives(); // ... batch 2: the emitters
         kamite::game::effects::registerEspStepNatives(); // ... batch 3: the classes' own steps

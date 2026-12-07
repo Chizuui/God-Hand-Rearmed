@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 class PS2Runtime;
 
 // Mash Assistic ([Game] MashAssist, OPTIONS > Controls > Controller, off by default, live): the game's mash and waggle
@@ -16,6 +18,9 @@ namespace kamite::mash_assist
     void install(PS2Runtime &runtime);
 
     bool enabled();
+    // Before a mash move's read of the pressed word, when on: Circle held adds its press to the word (the native moves in
+    // game/gene/mash_moves.cpp call it where the recompiled ones have the hook).
+    void beforeMoveRead(uint8_t *rdram);
     // Live (the OPTIONS screen): the next read follows; keeps the variable in step for test cases.
     void setEnabled(bool on);
 }

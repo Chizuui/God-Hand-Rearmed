@@ -183,3 +183,8 @@ func_002E7E10,0x002E7E10,decomp,func_002E7E10,src/cod/002e7e10.c,4ebeaf0,7f9c4cc
 UvScroll_step,0x002EA9F0,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
 ScrollObj_advanceScroll,0x002EC310,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
 func_002F5BF8,0x002F5BF8,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls|kRateFix (esp31's chain)
+func_00118158,0x00118158,decomp,func_00118158,src/cod/00118158.c,3a183ef,c006ba4d6e36,gene/mash_moves.cpp
+func_00118B68,0x00118B68,decomp,func_00118B68,src/cod/00118b68.c,3a183ef,9b2e96e0d1b0,gene/mash_moves.cpp
+func_001191A0,0x001191A0,decomp,func_001191A0,src/cod/001191a0.c,3a183ef,e1810b99ff05,gene/mash_moves.cpp
+func_00119750,0x00119750,decomp,func_00119750,src/cod/00119750.c,3a183ef,1db4d6f1a515,gene/mash_moves.cpp
+func_00119BF0,0x00119BF0,decomp,func_00119BF0,src/cod/00119bf0.c,3a183ef,10c02987fdec,gene/mash_moves.cpp
