@@ -110,6 +110,21 @@ namespace kamite::game
         }
         float f0() const { return ctx->f[0]; } // a callee's float result
 
+        // A virtual call through a g++ 2.x entry {delta, index, function} at `entry`: this = self + delta (+ a1 ...).
+        uint32_t callEntry(uint32_t entry, uint32_t ra, std::initializer_list<Arg> rest = {})
+        {
+            const int32_t delta = mem<int16_t>(entry);
+            const uint32_t target = mem<uint32_t>(entry + 4u);
+            ee::setLow64(ctx, ee::a0, word(self + static_cast<uint32_t>(delta)).v);
+            int r = ee::a1;
+            for (const Arg x : rest)
+                ee::setLow64(ctx, r++, x.v);
+            env.callGuest(ctx, target, kamite::native::Ra{ra}, true, 1 + static_cast<int>(rest.size()), 0);
+            return ee::u32(ctx, ee::v0);
+        }
+        // children[i], 0 past partNum (the decomp's childAtRange)
+        uint32_t part(uint32_t i) const { return i < obj().partNum() ? static_cast<uint32_t>(mem<uint32_t>(obj().children() + 4u * i)) : 0u; }
+
         // ---- VU0 ----
         __m128 loadVec(uint32_t address) const
         {
@@ -142,7 +157,10 @@ namespace kamite::game
             const T v = n;
             n = static_cast<T>(held() ? v : v + 1);
         }
-        // An exact countdown's load (km_fps60_em_cd_*, _om_cd_*: the 1 -> 0 step is seen on the next 30 FPS frame).
+        // A countdown's load whose decrement follows plainly (km_fps60_om_cd_* / countdown_pl15b* built on countdownLoad*): one
+        // more on the other updates, unless it is 0.
+        uint32_t raised(uint32_t n) const { return held() && n != 0u ? n + 1u : n; }
+        // An exact countdown's load (km_fps60_em_cd_* and the others on countdownLoadExact: the 1 -> 0 step is seen on the next 30 FPS frame).
         // `bytes`: the load's size; the value comes back as the game sees it, the decrement is a plain - 1.
         uint32_t exactLoad(uint32_t offset, uint32_t bytes = 4u) const
         {

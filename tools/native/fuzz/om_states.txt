@@ -1,0 +1,233 @@
+#native src/kamite/game/objects/om_states.cpp kamite::game::objects::registerOmStateNatives
+# The props' states and small ticks (src/kamite/game/objects/om_states.cpp)
+# @s+FE558190 = 188190 and the like: the buffer's address + a wrapped offset. A field whose first value is a pointer is written on
+# every call (others on 7 of 8), and what a jalr goes through has to be.
+fn func_0017B0D8 0x17B0D8 em
+f 2F5:1 0 0 1 1 2 2 3 3 4 FF
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 600:1 0 1
+f 601:1 0 1 2 FF
+f 604:2 0 0 -1 -1 0 1 2 3 7 F -1 -2 8000 7FFF
+r 1C3F38 0 0 0 1 2
+i 1C6988 4 16
+fn func_0017B2E0 0x17B2E0 em
+f 2F5:1 0 0 1 1 2 2 3 3 4 FF
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 600:1 0 1
+f 601:1 0 1 2 FF
+f 604:2 0 0 -1 -1 0 1 2 3 7 F -1 -2 8000 7FFF
+r 1C3F38 0 0 0 1 2
+i 1C6988 4 16
+fn func_0017E2F8 0x17E2F8 em
+f 2F5:1 0 0 1 1 2 2 3 3 4 FF
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 600:1 0 1
+f 601:1 0 1 2 FF
+f 602:2 0 0 -1 -1 0 1 2 3 7 F -1 -2 8000 7FFF
+r 1C3F38 0 0 0 1 2
+i 1C6988 4 16
+fn func_0017E4C8 0x17E4C8 em
+f 2F5:1 0 0 1 1 2 2 3 3 4 FF
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 600:1 0 1
+f 601:1 0 1 2 FF
+f 602:2 0 0 -1 -1 0 1 2 3 7 F -1 -2 8000 7FFF
+r 1C3F38 0 0 0 1 2
+i 1C6988 4 16
+fn func_001A47F8 0x1A47F8 em
+f 2F5:1 0 0 1 1 2 2 3 3 4 FF
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 760:1 0 1
+f 761:1 0 1 2 FF
+f 79C:2 0 0 -1 -1 0 1 2 3 7 F -1 -2 8000 7FFF
+f 794 f-3..3 f0
+f 798 f-3..3 f0
+r 1C3F38 0 0 0 1 2
+i 1C6988 4 16
+fn func_001A49A8 0x1A49A8 em
+f 2F5:1 0 0 1 1 2 2 3 3 4 FF
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 760:1 0 1
+f 761:1 0 1 2 FF
+f 79C:2 0 0 -1 -1 0 1 2 3 7 F -1 -2 8000 7FFF
+f 794 f-3..3 f0
+f 798 f-3..3 f0
+r 1C3F38 0 0 0 1 2
+i 1C6988 4 16
+# the phase table's entries 1 and 2 are made virtual ones (the game's are all plain functions)
+fn func_00181118 0x181118 em
+F 214 @s
+F 2F5:1 @s 1 2
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 60A:1 0 1 1 2 4 5 FF 80 81
+f 548:2 64 64 0 1
+f 54A:2 64 63 62 0 1 2 A 14 -1 7FFF
+f 54C f0 f3 f5
+f 60C @a 0
+F F0 @b
+f 600:2 0..9
+f 604 f0
+g a+60 0 1 2 3 FFFFFFFF FFFFFFFE
+g a+4C 0 1 2 A 14 64 -5 10000
+g b+4 f-9..9
+G 60 @s+1 # what a null take would read: a hit
+G 3BDB18 @s+FE3C0000 FFFF0010 FFFFFFF0
+G 3BDB20 @s+FE3E0000 00020010 0001FFF0
+G 3BDB24 @s+FE3E0214 00214 FFFF0214
+G 3BDB28 @s+FE3F0000 00010008
+G 3BDB2C @s+FE3D0214
+G s+0 0 20 1FFF0 FFF0
+G s+4 @s+FE558190 157C18
+G s+8 0 20 1FFF0 FFF0
+G s+C @s+FE5CD668 1B7380
+fn func_001812B8 0x1812B8 em
+F 278 @s
+f 2F5:1 0..6 FF
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 608:2 0 0 -1 -1 -1 1 2 A 8000
+f 5B8
+f 770:1 0 1 2
+f 771:1 0 1 2
+f 2B4:1 0..4
+g s+0 1234500
+g s+4 @a @b
+g s+8 @a+10 @b+10
+g s+C 5550
+r 1C3F38 0 0 1 2
+i 1C6988 4 16
+fn func_00194558 0x194558 em
+F 278 @s
+f 604 @a @b 0
+f 608 @a+10 @b+10 0
+f AF4 0 1 2 3 4 7 8 9 -1 -2
+f 54A:2 0 1 -1 64 8000
+f 5B0
+f 2F4:4
+f 2B4:1 0..4
+g 5CB010:1 0 1 1 FF
+g s+0 1234500
+g s+4 @a @b
+g s+8 5550
+r 1FDD38 0 1 2
+r 1B7380 0 1 1 2
+fn cOmTimed_tick 0x19B4D0 em
+F 214 @s
+f 2F5:1 0 1 1 2 FF
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f A90:2 0 1 1 2 3 F -1 8000 8001
+g s+80 0 20 1FFF0 FFF0
+G s+84 @s+FE558190 157C18
+r 188190 @a @b
+r 157C18 @a @b
+fn func_001A5540 0x1A5540 em
+F 214 @s
+F 304 @b
+f 2F5:1 0..4 1 2 3
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 620 @a 0
+f 624 @b 0
+f 628:2 0 0 0 1 2 C 3A -1 8000
+f 54A:2 0 1 -1 64
+f 5B0
+f 5A8 f0..2
+f 5C0 f-9..9
+f 5C4 f-9..9
+f 5C8 f-9..9
+g b+C 0..4000
+g b+10 0..4000
+g s+70 0 20 1FFF0 FFF0
+G s+74 @s+FE558190 14F928
+g s+78 0 20 1FFF0 FFF0
+G s+7C @s+FE558190 14F9F0
+q 292F50 f0.5 f1 f0..2
+r 157C18 0 1 2
+r 1B7380 0 1 1 2
+i 150830 1 12
+i 150830 2 16
+fn cOmBase_blinkTick 0x1AA478 em
+f 9E0 0 1 2 3 4 7 8 9 -1 -2 80000000
+fn func_001AA6C0 0x1AA6C0 em
+F 214 @s
+F 278 @s+200
+f 2F5:1 0..4 0 1 2
+f 2F4:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 600:2 0 1 1 2 3 F 1E -1 8000 8001
+f 2B4:1 0 4..7
+g s+80 0 20 1FFF0 FFF0
+G s+84 @s+FE558190 157C18
+g s+210 1234500
+g s+214 @a @b 0
+g s+218 5550
+g a+0 f-9..9
+g a+4 f-9..9
+g a+8 f-9..9
+g b+0 f-9..9
+g b+4 f-9..9
+g b+8 f-9..9
+r 188190 @a @b
+r 157C18 @a @b
+i 306838 3 16
+fn func_001AAFC8 0x1AAFC8 em
+F 304 @b
+f 2F6:1 0..3
+f 2F7:1 0 0 1 FF
+f 9D0 80000000 C0000000 40000000 0 -1
+f 9D4 0 1 1 2 3 -1 -2
+f 9E4 0 1 12A 12B 12C 12D -1 80000000
+g b+C 0..4000
+g b+6C 0..4000
+r 157C18 0 1 2
+fn func_001ABA20 0x1ABA20 em
+F 304 @b
+f 2F6:1 0..4
+f 2F4:1 0..3
+f 2F5:1 0..3
+f 2F7:1 0..3
+f 9D0 80000000 C0000000 40000000 0 -1
+f 9D4 0 1 1 2 3 -1 -2
+g b+40 0..4000
+g b+68 0..4000
+r 157C18 0 1 2
+fn cEm00_stepMotionCounter 0x1AF630 em
+f 2F5:1 0..3
+f 2F6:1 0..3
+f 2F7:1 0..3
+f 984:2 0 0 1 1 2 3 1E -1 8000 7FFF
+fn func_001B4460 0x1B4460 em
+f 2F5:1 0..3 1 1 FF
+f 2F4:1 0..4
+f 63C 0 1 1 2 3 1D 1E -1 80000000
+f 640 f-4..4 f0
+f 104 f-4..4 f0
+# no part 0 (the original then turns the word at guest address 0x104) isn't drawn: the fuzzer doesn't put that page back
+fn func_001B54E8 0x1B54E8 em
+F 278 @s
+F 2B4:1 1 2 9
+F 600 0 10 10 10 30 FFFFFFFF FFFFFFEF
+f 644:2 0 0 1 1 2 3 8 FFFF 8000
+G s+0 @a @b
+G s+4 1234500
+g a+104 f-4..4 f0
+g b+104 f-4..4 f0

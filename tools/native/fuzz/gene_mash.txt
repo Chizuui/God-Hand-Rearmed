@@ -1,3 +1,4 @@
+#native src/kamite/game/gene/mash_moves.cpp kamite::game::gene::registerMashNatives
 # Gene's mash moves (src/kamite/game/gene/mash_moves.cpp)
 fn func_00118158 0x118158 gene
 F 694 @a @a @a 0

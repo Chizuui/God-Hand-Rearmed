@@ -4,6 +4,9 @@
     fuzz.py <source.cpp> <register function> <spec.txt> [--case <file.case>] [--calls 4000] [--only <name>]
     fuzz.py <source.cpp> <register function> <spec.txt> --plants 60        as many planted bugs, one a plugin: each must be caught
 
+    fuzz.py all [--calls n]                                                every spec in tools/native/fuzz (its first line names the source and the
+                                                                           register function): after every rebase and every toml change
+
 register function: with its namespace, e.g. kamite::game::gene::registerMashNatives. The source becomes a plugin (its compile line from
 build/port), so GHR itself needs no rebuild. Planted bugs: one random change of a line of code (a number, an operator, a comparison, a
 statement left out); one that can't be seen by the game (the report's MISSED) has to be read: an equivalent change, or a hole in the spec.
@@ -101,10 +104,19 @@ def run(args, sos, rate, only=None, plant=False):
     if subprocess.run(['pgrep', 'Xvfb'], capture_output=True).returncode:
         subprocess.Popen(['Xvfb', ':7', '-screen', '0', '1280x720x24'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         subprocess.run(['sleep', '2'])
-    open(WORK + '/report.txt', 'w').close()
-    r = subprocess.run([os.environ.get('GHR', os.path.join(BUILD, 'bin', 'GHR')), '--headless', '--replay-case', args.case, '--fps60', '1' if rate == 60 else '0'], env=env,
-                       capture_output=True, text=True, errors='replace', timeout=1200)
-    return r.returncode, open(WORK + '/report.txt', errors='replace').read()
+    case = os.path.join(WORK, 'run.case')  # its own name: GHR writes beside the case
+    if not os.path.exists(case):
+        os.symlink(os.path.realpath(args.case), case)
+    for _ in range(4):
+        open(WORK + '/report.txt', 'w').close()
+        r = subprocess.run([os.environ.get('GHR', os.path.join(BUILD, 'bin', 'GHR')), '--headless', '--replay-case', case, '--fps60', '1' if rate == 60 else '0'], env=env,
+                           capture_output=True, text=True, errors='replace', timeout=1200)
+        report = open(WORK + '/report.txt', errors='replace').read()
+        if 'fuzz: ' in report.splitlines()[-1:][0] if report.strip() else False:
+            return r.returncode, report
+        if r.returncode not in (0, 7):  # a crash or a hang inside a native; 0 / 7: the game never got to the fuzzer, again
+            return r.returncode, report
+    sys.exit(f'no report from GHR (exit {r.returncode}), four times')
 
 
 def main():
@@ -117,6 +129,17 @@ def main():
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--only')
     p.add_argument('--plants', type=int, default=0)
+    if sys.argv[1:2] == ['all']:
+        bad = []
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fuzz')
+        for name in sorted(os.listdir(folder)):
+            _, source, register = open(os.path.join(folder, name)).readline().split()
+            r = subprocess.run([sys.executable, '-I', os.path.abspath(__file__), source, register, os.path.join(folder, name), *sys.argv[2:]], capture_output=True, text=True, cwd=ROOT)
+            print(f'{name}: {"ok" if r.returncode == 0 else "FAILED"}, {len(re.findall(": ok, ", r.stdout))} function runs', flush=True)
+            if r.returncode:
+                bad.append(name)
+                print('\n'.join(x for x in (r.stdout + r.stderr).splitlines() if ': ok, ' not in x)[:3000], flush=True)
+        sys.exit(1 if bad else 0)
     args = p.parse_args()
     os.makedirs(WORK, exist_ok=True)
     base = flags()

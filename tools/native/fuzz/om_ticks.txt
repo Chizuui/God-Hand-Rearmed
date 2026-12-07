@@ -1,0 +1,325 @@
+#native src/kamite/game/objects/om_ticks.cpp kamite::game::objects::registerOmTickNatives
+# The props' hit recoils, mode ticks and shakes (src/kamite/game/objects/om_ticks.cpp)
+# @s+FE4D0870 and the like: the function 0x100870 written as a pointer (s = 0x1C30000), so that it is set in every call.
+fn func_00175ED8 0x175ED8 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f D34:2 0 1 1 2 3 F FFFF 8000
+fn func_00177560 0x177560 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f D34:2 0 1 1 2 3 F FFFF 8000
+fn func_00188190 0x188190 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f 600:2 0 1 1 2 3 F FFFF 8000
+fn func_001897B8 0x1897B8 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f CD0:2 0 1 1 2 3 F FFFF 8000
+fn func_0018AA00 0x18AA00 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f 604:2 0 1 1 2 3 F FFFF 8000
+fn func_00190CC8 0x190CC8 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f F84:2 0 1 1 2 3 F FFFF 8000
+fn func_001926A0 0x1926A0 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f 600:2 0 1 1 2 3 F FFFF 8000
+fn func_00196978 0x196978 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f 9D4:2 0 1 1 2 3 F FFFF 8000
+fn func_00197FA0 0x197FA0 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f 9D4:2 0 1 1 2 3 F FFFF 8000
+fn func_001A1768 0x1A1768 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f D94:2 0 1 1 2 3 F FFFF 8000
+fn func_001A2E28 0x1A2E28 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f D98:2 0 1 1 2 3 F FFFF 8000
+fn func_001BC6E8 0x1BC6E8 gene
+f 2F4:1 0..3
+f 2F5:1 0 1 1 1 2 FF
+f 2F6:1 0..2
+f 2F7:1 0..2
+f 62C:2 0 1 1 2 3 F FFFF 8000
+fn func_00194CB0 0x194CB0 gene
+f 2F4:1 0..3
+f 2F5:1 0..4
+f 2F6:1 0 1 1 1 2 FF
+f 2F7:1 0..2
+f AF0:2 0 0 1 1 2 FFFF 8000
+f AF2:1 0..4
+fn cOmBase_tickModeTable 0x187FE8 gene
+f 2F4:1 0..3
+f 602:2 0 0 1 1 2 5A FFFF 8000
+# the modes' entries: functions, or (index 0..) methods of the tables at +0x870, +0xB20, +0xBC0, +0x1010 (the functions' low halves)
+g 423318:2 0 0 10 FFF0
+g 42331A:2 FFFF FFFF FFFE 0 1 2
+g 42331C @s+FE4D0870
+F 870 @s+8 @s+28
+g 423320:2 0 0 10 FFF0
+g 423322:2 FFFF FFFF FFFE 0 1 2
+g 423324 @s+FE4E0B20
+F B20 @s+28 @s+48
+g 423328:2 0 0 10 FFF0
+g 42332A:2 FFFF FFFF FFFE 0 1 2
+g 42332C @s+FE4F0BC0
+F BC0 @s+48 @s+68
+g 423330:2 0 0 10 FFF0
+g 423332:2 FFFF FFFF FFFE 0 1 2
+g 423334 @s+FE4E1010
+F 1010 @s+68 @s+88
+g s+0:2 0 8 FFF8
+g s+4 @s+FE4D0870 @s+FE4E0B20
+g s+8:2 0 8 FFF8
+g s+C @s+FE4E0B20 @s+FE4D0870
+g s+10:2 0 8 FFF8
+g s+14 @s+FE4F0BC0 @s+FE4E1010
+g s+18:2 0 8 FFF8
+g s+1C @s+FE4E1010 @s+FE4F0BC0
+g s+20:2 0 8 FFF8
+g s+24 @s+FE4D0870 @s+FE4E0B20
+g s+28:2 0 8 FFF8
+g s+2C @s+FE4E0B20 @s+FE4D0870
+g s+30:2 0 8 FFF8
+g s+34 @s+FE4F0BC0 @s+FE4E1010
+g s+38:2 0 8 FFF8
+g s+3C @s+FE4E1010 @s+FE4F0BC0
+g s+40:2 0 8 FFF8
+g s+44 @s+FE4D0870 @s+FE4E0B20
+g s+48:2 0 8 FFF8
+g s+4C @s+FE4E0B20 @s+FE4D0870
+g s+50:2 0 8 FFF8
+g s+54 @s+FE4F0BC0 @s+FE4E1010
+g s+58:2 0 8 FFF8
+g s+5C @s+FE4E1010 @s+FE4F0BC0
+g s+60:2 0 8 FFF8
+g s+64 @s+FE4D0870 @s+FE4E0B20
+g s+68:2 0 8 FFF8
+g s+6C @s+FE4E0B20 @s+FE4D0870
+g s+70:2 0 8 FFF8
+g s+74 @s+FE4F0BC0 @s+FE4E1010
+g s+78:2 0 8 FFF8
+g s+7C @s+FE4E1010 @s+FE4F0BC0
+g s+80:2 0 8 FFF8
+g s+84 @s+FE4E0B20
+g s+88:2 0 8 FFF8
+g s+8C @s+FE4D0870
+g s+90:2 0 8 FFF8
+g s+94 @s+FE4E0B20
+g s+98:2 0 8 FFF8
+g s+9C @s+FE4D0870
+fn cOmBase_tickModeTableC 0x192458 gene
+f 2F4:1 0..3
+f 602:2 0 0 1 1 2 5A FFFF 8000
+# the modes' entries: functions, or (index 0..) methods of the tables at +0x870, +0xB20, +0xBC0, +0x1010 (the functions' low halves)
+g 424308:2 0 0 10 FFF0
+g 42430A:2 FFFF FFFF FFFE 0 1 2
+g 42430C @s+FE4D0870
+F 870 @s+8 @s+28
+g 424310:2 0 0 10 FFF0
+g 424312:2 FFFF FFFF FFFE 0 1 2
+g 424314 @s+FE4E0B20
+F B20 @s+28 @s+48
+g 424318:2 0 0 10 FFF0
+g 42431A:2 FFFF FFFF FFFE 0 1 2
+g 42431C @s+FE4F0BC0
+F BC0 @s+48 @s+68
+g 424320:2 0 0 10 FFF0
+g 424322:2 FFFF FFFF FFFE 0 1 2
+g 424324 @s+FE4E1010
+F 1010 @s+68 @s+88
+g s+0:2 0 8 FFF8
+g s+4 @s+FE4D0870 @s+FE4E0B20
+g s+8:2 0 8 FFF8
+g s+C @s+FE4E0B20 @s+FE4D0870
+g s+10:2 0 8 FFF8
+g s+14 @s+FE4F0BC0 @s+FE4E1010
+g s+18:2 0 8 FFF8
+g s+1C @s+FE4E1010 @s+FE4F0BC0
+g s+20:2 0 8 FFF8
+g s+24 @s+FE4D0870 @s+FE4E0B20
+g s+28:2 0 8 FFF8
+g s+2C @s+FE4E0B20 @s+FE4D0870
+g s+30:2 0 8 FFF8
+g s+34 @s+FE4F0BC0 @s+FE4E1010
+g s+38:2 0 8 FFF8
+g s+3C @s+FE4E1010 @s+FE4F0BC0
+g s+40:2 0 8 FFF8
+g s+44 @s+FE4D0870 @s+FE4E0B20
+g s+48:2 0 8 FFF8
+g s+4C @s+FE4E0B20 @s+FE4D0870
+g s+50:2 0 8 FFF8
+g s+54 @s+FE4F0BC0 @s+FE4E1010
+g s+58:2 0 8 FFF8
+g s+5C @s+FE4E1010 @s+FE4F0BC0
+g s+60:2 0 8 FFF8
+g s+64 @s+FE4D0870 @s+FE4E0B20
+g s+68:2 0 8 FFF8
+g s+6C @s+FE4E0B20 @s+FE4D0870
+g s+70:2 0 8 FFF8
+g s+74 @s+FE4F0BC0 @s+FE4E1010
+g s+78:2 0 8 FFF8
+g s+7C @s+FE4E1010 @s+FE4F0BC0
+g s+80:2 0 8 FFF8
+g s+84 @s+FE4E0B20
+g s+88:2 0 8 FFF8
+g s+8C @s+FE4D0870
+g s+90:2 0 8 FFF8
+g s+94 @s+FE4E0B20
+g s+98:2 0 8 FFF8
+g s+9C @s+FE4D0870
+fn cOmBase_tickModeTableSkip381 0x1C29D0 gene
+f 2F4:1 0..3
+f 610:2 0 0 1 1 2 5A FFFF 8000
+f 2FE:2 381 381 380 382 0
+# the modes' entries: functions, or (index 0..) methods of the tables at +0x870, +0xB20, +0xBC0, +0x1010 (the functions' low halves)
+g 429C60:2 0 0 10 FFF0
+g 429C62:2 FFFF FFFF FFFE 0 1 2
+g 429C64 @s+FE4D0870
+F 870 @s+8 @s+28
+g 429C68:2 0 0 10 FFF0
+g 429C6A:2 FFFF FFFF FFFE 0 1 2
+g 429C6C @s+FE4E0B20
+F B20 @s+28 @s+48
+g 429C70:2 0 0 10 FFF0
+g 429C72:2 FFFF FFFF FFFE 0 1 2
+g 429C74 @s+FE4F0BC0
+F BC0 @s+48 @s+68
+g 429C78:2 0 0 10 FFF0
+g 429C7A:2 FFFF FFFF FFFE 0 1 2
+g 429C7C @s+FE4E1010
+F 1010 @s+68 @s+88
+g s+0:2 0 8 FFF8
+g s+4 @s+FE4D0870 @s+FE4E0B20
+g s+8:2 0 8 FFF8
+g s+C @s+FE4E0B20 @s+FE4D0870
+g s+10:2 0 8 FFF8
+g s+14 @s+FE4F0BC0 @s+FE4E1010
+g s+18:2 0 8 FFF8
+g s+1C @s+FE4E1010 @s+FE4F0BC0
+g s+20:2 0 8 FFF8
+g s+24 @s+FE4D0870 @s+FE4E0B20
+g s+28:2 0 8 FFF8
+g s+2C @s+FE4E0B20 @s+FE4D0870
+g s+30:2 0 8 FFF8
+g s+34 @s+FE4F0BC0 @s+FE4E1010
+g s+38:2 0 8 FFF8
+g s+3C @s+FE4E1010 @s+FE4F0BC0
+g s+40:2 0 8 FFF8
+g s+44 @s+FE4D0870 @s+FE4E0B20
+g s+48:2 0 8 FFF8
+g s+4C @s+FE4E0B20 @s+FE4D0870
+g s+50:2 0 8 FFF8
+g s+54 @s+FE4F0BC0 @s+FE4E1010
+g s+58:2 0 8 FFF8
+g s+5C @s+FE4E1010 @s+FE4F0BC0
+g s+60:2 0 8 FFF8
+g s+64 @s+FE4D0870 @s+FE4E0B20
+g s+68:2 0 8 FFF8
+g s+6C @s+FE4E0B20 @s+FE4D0870
+g s+70:2 0 8 FFF8
+g s+74 @s+FE4F0BC0 @s+FE4E1010
+g s+78:2 0 8 FFF8
+g s+7C @s+FE4E1010 @s+FE4F0BC0
+g s+80:2 0 8 FFF8
+g s+84 @s+FE4E0B20
+g s+88:2 0 8 FFF8
+g s+8C @s+FE4D0870
+g s+90:2 0 8 FFF8
+g s+94 @s+FE4E0B20
+g s+98:2 0 8 FFF8
+g s+9C @s+FE4D0870
+fn func_00173258 0x173258 gene
+f DA0:2 1 1 2 2 3 F 0 FFFF 8000
+f DA4 f-9..9
+# two vtables: a callee may change the object's
+f 214 @s @s+100
+g s+70:2 0 10 FFF0
+g s+74 @s+FE4D0870 @s+FE4E0B20
+g s+80:2 0 8 FFF8
+g s+84 @s+FE4F0BC0 @s+FE4E1010
+g s+170:2 0 10 FFF0
+g s+174 @s+FE4D0870 @s+FE4E0B20
+g s+180:2 0 8 FFF8
+g s+184 @s+FE4F0BC0 @s+FE4E1010
+g a+0 f-9..9
+g a+4 f-9..9
+g a+8 f-9..9
+g b+0 f-9..9
+g b+4 f-9..9
+g b+8 f-9..9
+r 120BC0 @a @b @a+4
+r 111010 @a @b @b+10
+q 31D020 f-1..1
+i 100870 1 16
+i 110B20 1 16
+fn func_001AEF40 0x1AEF40 gene
+f 986:2 1 1 2 2 3 F 0 FFFF 8000
+f 988 f-9..9
+# two vtables: a callee may change the object's
+f 214 @s @s+100
+g s+78:2 0 10 FFF0
+g s+7C @s+FE4D0870 @s+FE4E0B20
+g s+88:2 0 8 FFF8
+g s+8C @s+FE4F0BC0 @s+FE4E1010
+g s+178:2 0 10 FFF0
+g s+17C @s+FE4D0870 @s+FE4E0B20
+g s+188:2 0 8 FFF8
+g s+18C @s+FE4F0BC0 @s+FE4E1010
+g a+0 f-9..9
+g a+4 f-9..9
+g a+8 f-9..9
+g b+0 f-9..9
+g b+4 f-9..9
+g b+8 f-9..9
+r 120BC0 @a @b @a+4
+r 111010 @a @b @b+10
+q 31D020 f-1..1
+i 100870 1 16
+i 110B20 1 16
+fn func_0017AEB0 0x17AEB0 gene
+f 606:2 1 1 2 2 3 F 0 FFFF 8000
+f 608 f-3..3
+f 2F4:1 0 0 0 1 2
+f 2B4:1 0 1 1 1 2
+f 278 @s @s+4
+g s+0 @a @a @b 0
+g s+4 @b @b @a 0
+q 31D020 f-1..1
+fn cOmBase_shakeHeight 0x1810A0 gene
+f 600:2 1 1 2 2 3 F 0 FFFF 8000
+f 604 f-9..9
+f F0 @a @b @s
+q 31D020 f-1..1

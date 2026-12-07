@@ -51,6 +51,11 @@ set(KAMITE_HOST_SOURCES
     kamite/game/enemies/cEm00_hitReaction.cpp
     kamite/game/state_natives.cpp
     kamite/game/gene/mash_moves.cpp
+    kamite/game/objects/om_ticks.cpp
+    kamite/game/objects/om_breaks.cpp
+    kamite/game/objects/om_big_breaks.cpp
+    kamite/game/objects/om_states.cpp
+    kamite/game/events/arena.cpp
     kamite/game/enemies/enemy_steps.cpp
     kamite/game/effects/EspAnim.cpp
     kamite/game/effects/espEmitter.cpp
@@ -377,6 +382,11 @@ if(NOT MSVC)
                                 kamite/game/objects/cOmDoor.cpp kamite/game/enemies/cEmManage.cpp
                                 kamite/game/enemies/cEm00_dispatch.cpp kamite/game/enemies/cEm00_hitReaction.cpp
                                 kamite/game/gene/mash_moves.cpp
+                                kamite/game/objects/om_ticks.cpp
+                                kamite/game/objects/om_breaks.cpp
+                                kamite/game/objects/om_big_breaks.cpp
+                                kamite/game/objects/om_states.cpp
+                                kamite/game/events/arena.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 else()
     # The cloth step's native (rung 4 K2) carries the step's body as generated C++ (cloth_step_gen.inc, the step itself

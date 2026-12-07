@@ -198,7 +198,7 @@ def registered_natives():
     readable game natives in src/kamite/game/ (Native 60 FPS: their registration tables name each function; every
     string literal there that is a recompiled function's name counts)."""
     names = set()
-    rx = re.compile(r'(?:NativeFunction(?:\s+\w+)?\s*\{|\badd\w*\()\s*"([^"]+)"')
+    rx = re.compile(r'(?:NativeFunction(?:\s+\w+)?\s*\{|\badd[\w<>&:, ]*\()\s*"([^"]+)"')
     for name in sorted(os.listdir(NATIVE_DIR)):
         if name.endswith(".cpp"):
             with open(os.path.join(NATIVE_DIR, name), encoding="utf-8") as f:
