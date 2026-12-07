@@ -37,11 +37,14 @@ namespace pcsx2gs
 	extern bool g_nativeCap;           // ... Draw's capture points record
 	extern std::atomic<bool> g_nativeChecks; // compat/Bridge.cpp native_checks=1: live's per-draw dev checks (dev replays)
 	extern std::atomic<bool> g_nativeNoRt;        // compat/Bridge.cpp native_no_rt=0: draws with no colour target to the GS
+	extern std::atomic<bool> g_nativeQuads;       // compat/Bridge.cpp native_quads=1: quads from the screen's origin native too
+	bool TrianglesAreQuads(const GSVertex* v, const u16* index, size_t count); // GSState.cpp: the GS's own quad test
 }
 
 namespace
 {
 	u64 g_pair = 0; // native draws begun (pcsx2gs::native::Begin)
+	u64 g_covered = 0; // derivations of quads from the origin (Draw's FullCover), for render.txt
 	// below: the native draw's vertices and trace, at Draw's entry
 	void NativeTrace(const GSState* state, const GIFRegPRIM* prim, const GSDrawingContext& ctx, const GSVector4i& xyof, bool nativeres,
 		bool accurate_stq);
@@ -478,7 +481,7 @@ namespace
 		X_NO_OUTPUT,      // Draw's own skip: no colour nor depth output
 		X_EMPTY_RECT,     // Draw's own skip: an empty rectangle
 		X_NO_TARGETS,     // no colour target or no depth target (another of Draw's paths)
-		X_QUADS,          // the draw's coverage needs the GS's quad test (at the origin, triangles in sixes)
+		X_QUADS,          // triangles in sixes from the screen's origin, native_quads off
 		X_MIPMAP,
 		X_REGION,         // a region-repeat clamp
 		X_PAGE_COPY,
@@ -880,9 +883,9 @@ namespace
 		}
 		bool IsMipMapDraw() const { return ctx.TEX1.MXL > 0 && ctx.TEX1.MMIN >= 2 && ctx.TEX1.MMIN <= 5 && t.m_lod.y > 0; }
 
-		// GSState::GetTextureMinMax (clamp_to_tsize false), for a draw with gaps (the quad block not taken: X_QUADS)
-		// and without region repeat (X_REGION).
-		TexMinMaxResult TexMinMax(GIFRegTEX0 TEX0, GIFRegCLAMP CLAMP, bool linear) const
+		// GSState::GetTextureMinMax (clamp_to_tsize false), without region repeat (X_REGION). covers: quads from the
+		// origin (CalculatePrimitiveCoversWithoutGaps), whose texels a scissor cut leaves out.
+		TexMinMaxResult TexMinMax(GIFRegTEX0 TEX0, GIFRegCLAMP CLAMP, bool linear, bool covers) const
 		{
 			const int tw = TEX0.TW, th = TEX0.TH;
 			const int w = 1 << tw, h = 1 << th;
@@ -923,6 +926,42 @@ namespace
 				const GSVector2 pos_range(std::max(t.m_max.p.x - t.m_min.p.x, 1.0f), std::max(t.m_max.p.y - t.m_min.p.y, 1.0f));
 				const GSVector2 uv_range(t.m_max.t.x - t.m_min.t.x, t.m_max.t.y - t.m_min.t.y);
 				const GSVector2 grad(uv_range / pos_range);
+				if (covers && grad.x == 1.0f && grad.y == 1.0f)
+				{
+					const GSVector4i int_rc(t.m_min.p.ceil().xyxy(t.m_max.p.floor()));
+					const GSVector4i scissored_rc(int_rc.rintersect(ctx.scissor.in));
+					if (!int_rc.eq(scissored_rc))
+					{
+						// (the GS compares the rounded ST: the same order)
+						const GSVertex& v0 = buf[idx[0]];
+						const GSVertex& v1 = buf[idx[1]];
+						const GSVertex& v2 = buf[idx[2]];
+						const float q0 = v0.RGBAQ.Q, q2 = v2.RGBAQ.Q;
+						GSVector4 new_st = st;
+						const bool swap_x = ((v0.ST.S / q0) < (v1.ST.S / q0) || (v0.ST.S / q0) < (v2.ST.S / q2)) !=
+											(v0.XYZ.X < v1.XYZ.X || v0.XYZ.X < v2.XYZ.X);
+						if (int_rc.left < scissored_rc.left)
+							(swap_x ? new_st.z : new_st.x) += (swap_x ? -1.0f : 1.0f) * floor(static_cast<float>(scissored_rc.left - int_rc.left) * grad.x);
+						if (int_rc.right > scissored_rc.right)
+							(swap_x ? new_st.x : new_st.z) += (swap_x ? 1.0f : -1.0f) * floor(static_cast<float>(int_rc.right - scissored_rc.right) * grad.x);
+						if (wms != CLAMP_REPEAT || (static_cast<int>(new_st.x) & ~tw_mask) == (static_cast<int>(new_st.z - 1) & ~tw_mask))
+						{
+							st.x = new_st.x;
+							st.z = new_st.z;
+						}
+						const bool swap_y = ((v0.ST.T / q0) < (v1.ST.T / q0) || (v0.ST.T / q0) < (v2.ST.T / q2)) !=
+											(v0.XYZ.Y < v1.XYZ.Y || v0.XYZ.Y < v2.XYZ.Y);
+						if (int_rc.top < scissored_rc.top)
+							(swap_y ? new_st.w : new_st.y) += (swap_y ? -1.0f : 1.0f) * floor(static_cast<float>(scissored_rc.top - int_rc.top) * grad.y);
+						if (int_rc.bottom > scissored_rc.bottom)
+							(swap_y ? new_st.y : new_st.w) += (swap_y ? 1.0f : -1.0f) * floor(static_cast<float>(int_rc.bottom - scissored_rc.bottom) * grad.y);
+						if (wmt != CLAMP_REPEAT || (static_cast<int>(new_st.y) & ~th_mask) == (static_cast<int>(new_st.w - 1) & ~th_mask))
+						{
+							st.y = new_st.y;
+							st.w = new_st.w;
+						}
+					}
+				}
 				const GSVector4i uv = GSVector4i(st.floor());
 				uses_border = GSVector4::cast((uv < vr).blend32<0xc>(uv >= vr)).mask();
 				const int inclusive_x_req = ((t.m_primclass < GS_TRIANGLE_CLASS) || (grad.x < 1.0f || (grad.x == 1.0f && t.m_max.p.x != floor(t.m_max.p.x)))) ? 1 : 0;
@@ -1258,12 +1297,15 @@ namespace
 		if (GSConfig.UserHacks_CPUSpriteRenderBW != 0 && !(no_rt || !no_ds)) // CanUseSwPrimRender past its first checks
 			return X_CONFIG;
 		// IsConstantDirectWriteMemClear: a textured draw is no clear (NotClear)
-		// CalculatePrimitiveCoversWithoutGaps for triangles: gaps unless at the origin and in sixes that are quads
-		if (m_r.x == 0 && m_r.y == 0 && (d.idx.size() % 6) == 0)
+		// CalculatePrimitiveCoversWithoutGaps for triangles: gaps unless at the origin and in sixes that are quads (full-screen
+		// 2D, effects and scenery over the screen's top left corner)
+		if (m_r.x == 0 && m_r.y == 0 && (d.idx.size() % 6) == 0 && !pcsx2gs::g_nativeQuads.load(std::memory_order_relaxed))
 			return X_QUADS;
-		const u8 covers = static_cast<u8>(GSState::GapsFound);
-		const bool not_writing_to_all = true; // gaps
-		const bool preserve_depth = not_writing_to_all;
+		const bool full_cover = m_r.x == 0 && m_r.y == 0 && pcsx2gs::TrianglesAreQuads(d.buf.data(), d.idx.data(), d.idx.size());
+		g_covered += full_cover;
+		const u8 covers = static_cast<u8>(full_cover ? GSState::FullCover : GSState::GapsFound);
+		const bool not_writing_to_all = !full_cover || d.AnyPixelsDiscarded() || !all_depth_tests_pass;
+		const bool preserve_depth = not_writing_to_all || (!no_ds && (!all_depth_tests_pass || !cc.DepthWrite() || cc.TEST.ATE));
 		const u32 frame_end_bp = GSLocalMemory::GetUnwrappedEndBlockAddress(cc.FRAME.Block(), cc.FRAME.FBW, cc.FRAME.PSM, m_r);
 		const bool tex_is_rt = (process_texture && cc.TEX0.TBP0 >= cc.FRAME.Block() && cc.TEX0.TBP0 < frame_end_bp);
 		bool preserve_rt_rgb = (!no_rt && (!d.DiscardingDstRGB() || not_writing_to_all || tex_is_rt));
@@ -1306,7 +1348,7 @@ namespace
 			return X_MIPMAP;
 		if (MIP_CLAMP.WMS == CLAMP_REGION_REPEAT || MIP_CLAMP.WMT == CLAMP_REGION_REPEAT)
 			return X_REGION;
-		tmm = d.TexMinMax(TEX0, MIP_CLAMP, t.IsLinear());
+		tmm = d.TexMinMax(TEX0, MIP_CLAMP, t.IsLinear(), full_cover);
 		if (GSConfig.UserHacks_EstimateTextureRegion && (prim.FST || (MIP_CLAMP.WMS == CLAMP_CLAMP && MIP_CLAMP.WMT == CLAMP_CLAMP)) &&
 			TEX0.TW >= 9 && TEX0.TH >= 9 && MIP_CLAMP.WMS < CLAMP_REGION_CLAMP && MIP_CLAMP.WMT < CLAMP_REGION_CLAMP &&
 			((t.m_max.t >= GSVector4(512.0f)).mask() & 0x3) == 0)
@@ -1711,23 +1753,23 @@ namespace
 		// CalculateAlphaRange (colour mask on, no fbmask: fb_mask 0, or 0xFF with the alpha masked; no colour target: the depth
 		// target's part only)
 		int rt_new_alpha_min = rt.alpha_min, rt_new_alpha_max = rt.alpha_max;
+		const bool overwritten = !no_rt && full_cover && rt.valid.rintersect(m_r).eq(rt.valid) && !d.AnyPixelsDiscarded(); // the GS's full_cover
 		{
 			const int fba_value = d.denv.CTXT[d.denv.PRIM.CTXT].FBA.FBA * 128;
 			if (!no_rt && (GSUtil::GetChannelMask(cc.FRAME.PSM) & 0x8))
 			{
 				const int s_alpha_max = d.Alpha().max | fba_value;
 				const int s_alpha_min = d.Alpha().min | fba_value;
-				const bool full_cover = false; // gaps
 				const u32 alpha_mask = (GSLocalMemory::m_psm[rt.TEX0.PSM].fmsk & 0xFF000000) >> 24;
 				const u32 fb_mask = alpha_masked ? 0xFFu : 0u;
 				if ((fb_mask & alpha_mask) == 0)
 				{
-					rt_new_alpha_max = std::max(s_alpha_max, rt_new_alpha_max);
-					rt_new_alpha_min = std::min(s_alpha_min, rt_new_alpha_min);
+					rt_new_alpha_max = overwritten ? s_alpha_max : std::max(s_alpha_max, rt_new_alpha_max);
+					rt_new_alpha_min = overwritten ? s_alpha_min : std::min(s_alpha_min, rt_new_alpha_min);
 				}
 				if ((fb_mask & alpha_mask) != alpha_mask)
 				{
-					if (full_cover && (fb_mask & alpha_mask) == 0)
+					if (overwritten && (fb_mask & alpha_mask) == 0)
 						rt.alpha_range = s_alpha_max != s_alpha_min;
 					else
 						rt.alpha_range |= (s_alpha_max & ~fb_mask) != (s_alpha_min & ~fb_mask);
@@ -1893,7 +1935,7 @@ namespace
 			}
 			else if (can_scale_rt_alpha && !new_scale_rt_alpha && !alpha_masked)
 			{
-				new_scale_rt_alpha = false /* full cover */ || rt.last_draw >= c.s_n;
+				new_scale_rt_alpha = overwritten || rt.last_draw >= c.s_n;
 			}
 			rt.alpha_max = rt_new_alpha_max;
 			rt.alpha_min = rt_new_alpha_min;
@@ -3195,6 +3237,8 @@ std::string pcsx2gs::native::Report1e()
 			static_cast<unsigned long long>(g_live.hb_clean), static_cast<unsigned long long>(g_live.handbacks),
 			static_cast<unsigned long long>(g_live.hb_checked), static_cast<unsigned long long>(g_live.hb_differ),
 			static_cast<unsigned long long>(g_live.hb_unreached), static_cast<unsigned long long>(g_live.apply_differ));
+		text += line;
+		std::snprintf(line, sizeof(line), "  quads from the screen's origin (the GS's full cover) %llu\n", static_cast<unsigned long long>(g_covered));
 		text += line;
 		for (u32 c = 0; c < K_CLASSES; c++)
 		{

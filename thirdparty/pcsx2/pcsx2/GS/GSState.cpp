@@ -38,6 +38,7 @@ namespace pcsx2gs
 	void NativeMaterialise(GSState& gs, u8 why);
 	bool NativeTraceSkip();                   // FlushPrim: skip the GS's own vertex trace (a live native draw)?
 	void NativeTraceDone(GSState& gs);        // ... its draw skipped (ZTST NEVER): the native trace's flag carried over
+	bool TrianglesAreQuads(const GSVertex* v, const u16* index, size_t count); // the quad test, for NativeRender.cpp
 }
 
 u64 GSState::s_n = 0;
@@ -4284,37 +4285,23 @@ __forceinline bool AreTrianglesQuadNonAA(const GSVertex* RESTRICT vin, const u16
 	return false;
 }
 
+// pcsx2gs (Kamite): TrianglesAreQuadsImpl's test on any vertices (the native draws' own: pcsx2gs::TrianglesAreQuads)
 template<bool shuffle_check>
-bool GSState::TrianglesAreQuadsImpl()
+static bool VerticesAreQuads(const GSVertex* RESTRICT v, const u16* RESTRICT index, const size_t count)
 {
 	// are_quads: triangles form axis-aligned quads and they line up end-to-end.
 	// In a shuffle check we want the bboxes
 	// to line up end-to-end when we shift the coordinates by 8 pixels horizontally.
 	// Special case: when only 2 triangles, the quad need not be axis aligned.
 	
-	bool& quad_check_valid = shuffle_check ? m_quad_check_valid_shuffle : m_quad_check_valid;
-	bool& are_quads = shuffle_check ? m_are_quads_shuffle : m_are_quads;
-
-	// Check if the result is cached.
-	if (quad_check_valid)
-		return are_quads;
-
-	quad_check_valid = true;
-	are_quads = true;
-
-	if (m_index->tail % 6 != 0)
-	{
-		are_quads = false;
+	if (count % 6 != 0)
 		return false;
-	}
+
+	bool are_quads = true;
 
 	constexpr GSVector4i offset = shuffle_check ? GSVector4i::cxpr(8 << 4, 0, 8 << 4, 0) : GSVector4i::cxpr(0);
 
-	const GSVertex* RESTRICT v = m_vertex->buff;
-	const u16* RESTRICT index = m_index->buff;
-	const size_t count = m_index->tail;
-
-	if (m_index->tail == 6)
+	if (count == 6)
 	{
 		// Non-axis aligned check when only two triangles
 		are_quads = AreTrianglesQuadNonAA(v, &index[0], &index[3]);
@@ -4367,6 +4354,27 @@ bool GSState::TrianglesAreQuadsImpl()
 
 			prev_bbox = bbox;
 		}
+	}
+
+	return are_quads;
+}
+
+bool pcsx2gs::TrianglesAreQuads(const GSVertex* v, const u16* index, size_t count)
+{
+	return VerticesAreQuads<false>(v, index, count);
+}
+
+template<bool shuffle_check>
+bool GSState::TrianglesAreQuadsImpl()
+{
+	bool& quad_check_valid = shuffle_check ? m_quad_check_valid_shuffle : m_quad_check_valid;
+	bool& are_quads = shuffle_check ? m_are_quads_shuffle : m_are_quads;
+
+	// Check if the result is cached.
+	if (!quad_check_valid)
+	{
+		quad_check_valid = true;
+		are_quads = VerticesAreQuads<shuffle_check>(m_vertex->buff, m_index->buff, m_index->tail);
 	}
 
 	return are_quads;

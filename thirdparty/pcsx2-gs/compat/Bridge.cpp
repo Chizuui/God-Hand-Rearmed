@@ -940,6 +940,7 @@ namespace pcsx2gs
     std::atomic<int> g_nativeMode{0};          // rung 5: 0 none, 1 shadow, 2 live (native_render=)
     std::atomic<bool> g_nativeChecks{false};   // rung 5: live's per-draw dev checks (native_checks=1: dev replays)
     std::atomic<bool> g_nativeNoRt{true};         // rung 5: live draws with no colour target (native_no_rt=0: to the GS)
+    std::atomic<bool> g_nativeQuads{false};       // the 2D rung: quads from the screen's origin native too (native_quads=1)
     // Precise depth (GSRendererHW::ApplyPreciseDepth): PS2X_PCSX2_PRECISE_DEPTH=0 turns it off.
     std::atomic<bool> g_preciseDepth{[]
     {
@@ -1084,6 +1085,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::g_nativeChecks.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "native_no_rt") == 0)
         pcsx2gs::g_nativeNoRt.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "native_quads") == 0)
+        pcsx2gs::g_nativeQuads.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "perspective_shading") == 0)
         pcsx2gs::g_perspectiveShading.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "draw_dump") == 0 && *value && pcsx2gs::g_drawDumpState.load(std::memory_order_relaxed) == 0)
@@ -1217,7 +1220,7 @@ namespace
 
     const char *nativeProgramName(uint32_t program)
     {
-        return program == 1u ? "scenery" : program == 2u ? "characters" : program == 3u ? "specular" : program == 4u ? "clip" : program == 5u ? "effects" : "other";
+        return program == 1u ? "scenery" : program == 2u ? "characters" : program == 3u ? "specular" : program == 4u ? "clip" : program == 5u ? "effects" : program == 6u ? "2D" : "other";
     }
 
     std::string nativeCensusText(const CensusKey &k)
@@ -1614,13 +1617,14 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
     char line[512];
     std::snprintf(line, sizeof(line),
                   "native draws %llu (vertices %llu; scenery %llu (vertices %llu), characters %llu (vertices %llu), specular %llu "
-                  "(vertices %llu), clip %llu (vertices %llu), effects %llu (vertices %llu)), unpaired %llu\n",
+                  "(vertices %llu), clip %llu (vertices %llu), effects %llu (vertices %llu), 2D %llu (vertices %llu)), unpaired %llu\n",
                   static_cast<unsigned long long>(g_nativeStats.draws), static_cast<unsigned long long>(g_nativeStats.vertices),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[1]), static_cast<unsigned long long>(g_nativeStats.verticesBy[1]),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[2]), static_cast<unsigned long long>(g_nativeStats.verticesBy[2]),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[3]), static_cast<unsigned long long>(g_nativeStats.verticesBy[3]),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[4]), static_cast<unsigned long long>(g_nativeStats.verticesBy[4]),
                   static_cast<unsigned long long>(g_nativeStats.byProgram[5]), static_cast<unsigned long long>(g_nativeStats.verticesBy[5]),
+                  static_cast<unsigned long long>(g_nativeStats.byProgram[6]), static_cast<unsigned long long>(g_nativeStats.verticesBy[6]),
                   static_cast<unsigned long long>(g_nativeStats.unpaired));
     text += line;
     // batching's check (K, Dec 4): the GS's draws (FlushPrim with triangles) since the start, any mode; live draws as
