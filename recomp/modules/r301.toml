@@ -54,3 +54,10 @@ address = "0x0079D5C4"
 hook = "km_fps60_r301_countdown_tick"
 flag = "fps60"
 replace = true
+
+# cR301CannonGame::ExecGame +0x74: 75 frames between two volleys at the mast (Dec 7, claude/rate-lab-b.md R4).
+[[patches.hooks]] # lw v0,0x74(s1)
+address = "0x0079BFC4"
+hook = "km_fps60_r301_cd_s1_74"
+flag = "fps60"
+replace = true

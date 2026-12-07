@@ -22,3 +22,10 @@ skip = []
 stubs = []
 # No runtime relocations: every import resolves to a boot .sndata export at static-link time
 # (r204_runtime_relocations.csv has 0 rows).
+
+# Dec 7, claude/rate-lab-b.md R2: func_00799A48 state 2, a sleep(1) loop.
+[[patches.hooks]] # slt v0,zero,s3: 0x1C2 polls (15 s) to the next enemy
+address = "0x00799E04"
+hook = "km_fps60_r204_wait"
+flag = "fps60"
+replace = true

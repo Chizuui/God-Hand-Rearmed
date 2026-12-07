@@ -37,3 +37,10 @@ address = "0x0079A548"
 hook = "km_fps60_sleep_undo_s5_up"
 flag = "fps60"
 replace = false
+
+# The second reinforcements (func_0079A2C8; Dec 7, claude/rate-lab-b.md R3).
+[[patches.hooks]] # slti v0,v0,0x1C3: s7 counts 15 s with fewer than 2 alive
+address = "0x0079A678"
+hook = "km_fps60_r201_second_wave"
+flag = "fps60"
+replace = true

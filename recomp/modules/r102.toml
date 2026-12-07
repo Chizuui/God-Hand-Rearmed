@@ -22,3 +22,11 @@ skip = []
 stubs = []
 # No runtime relocations: every import resolves to a boot .sndata export at static-link time
 # (r102_runtime_relocations.csv has 0 rows).
+
+# The poisoned villager's clock (func_0079A078, a sleep(1) loop; Dec 7, claude/rate-lab-b.md R1): the room save's word 1 counts to
+# 0x3138 (7 minutes), his HP follows it; at 60 he died after 3:30.
+[[patches.hooks]] # addiu v1,v1,1
+address = "0x0079A13C"
+hook = "km_fps60_countup_v1"
+flag = "fps60"
+replace = true

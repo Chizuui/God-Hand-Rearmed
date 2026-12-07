@@ -905,6 +905,22 @@ namespace kamite
                 });
         }
 
+        // Counters in the room scripts' sleep(1) loops the Nov 25 census missed (Dec 7, claude/rate-lab-b.md R2, R3).
+        void r204WaitStep(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // slt v0,zero,s3 (0x799E04), then s3 -= v0
+        {
+            SET_GPR_U32(ctx, 2, !skipFrame(rdram) && GPR_S32(ctx, 19) > 0 ? 1u : 0u);
+        }
+        void r201SecondWave(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // slti v0,v0,0x1C3 (0x79A678; v0 = s7, s7 + 1 in the next delay slot)
+        {
+            if (skipFrame(rdram))
+            {
+                SET_GPR_S32(ctx, 23, GPR_S32(ctx, 23) - 1);
+                SET_GPR_U32(ctx, 2, 1u);
+                return;
+            }
+            SET_GPR_U32(ctx, 2, GPR_S32(ctx, 2) < 0x1C3 ? 1u : 0u);
+        }
+
         // The stage 5 cannon minigame at 60 (r501, K Nov 7, case cannon_minigame_too_fast): its tasks sleep(1) and step
         // once a game frame with no rate, so every target, the crosshair and the banner ran at twice the speed. The tasks
         // keep running every vblank (they draw: holding them every other vblank flickered, 68e079a), and each step is
@@ -2652,6 +2668,10 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
         ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
+        ps2xRegisterHostHook("km_fps60_countup_v1", &countupReg<3>);
+        ps2xRegisterHostHook("km_fps60_r204_wait", &r204WaitStep);
+        ps2xRegisterHostHook("km_fps60_r201_second_wave", &r201SecondWave);
+        ps2xRegisterHostHook("km_fps60_r301_cd_s1_74", &countdownLoadExact<17, 0x74u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_gene_trail", &geneTrail);
         ps2xRegisterHostHook("km_fps60_r501_ball_move", &r501BallMove);
         ps2xRegisterHostHook("km_fps60_r501_banner_phase_a1", &r501BannerPhase<5>);
