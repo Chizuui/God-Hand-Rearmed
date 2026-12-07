@@ -30,6 +30,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: the rocks Gene can kick (stage 2) roll and fall at the 30 FPS speed (twice as fast before).
 - 60 FPS: a door has to be pushed as long as at 30 before it opens (half as long before).
 - 60 FPS: stage 2's grab-arm machine spins at the 30 FPS speed, and its arm can be hit for as long.
+- 60 FPS: the carrier that brings enemies (stage 1) comes down and leaves at the 30 FPS speed (twice as fast before).
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 - Internal: five of Gene's mash moves (Cobra Twist and the throws like it) run as native code that handles the frame rate itself; they play the same.
 

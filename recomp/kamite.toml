@@ -9118,3 +9118,13 @@ address = "0x001AB688"
 hook = "km_fps60_countup_self"
 flag = "fps60"
 replace = true
+
+# The carrier that drops enemies (cOm53, func_001A7A28; Dec 7, claude/rate-lab-b.md O4).
+[[patches.conditional]] # down 0.5 an update
+address = "0x001A7B34"
+value = "0x3C013E80"
+flag = "fps60"
+[[patches.conditional]] # up 0.1 (ori stays)
+address = "0x001A7BD4"
+value = "0x3C013D4C"
+flag = "fps60"
