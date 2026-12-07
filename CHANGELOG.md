@@ -4,6 +4,8 @@ Newest first, one line per change; the code comments say how.
 
 ## December 7, 2026
 
+- The HUD, menus, text, shops and card games are now drawn by the port's own renderer on Vulkan too (Direct3D 11 unchanged).
+- Graphics: Crunchy (Unfiltered 3D) leaves the HUD smooth on Vulkan (it unfiltered most of it along with the 3D).
 - 60 FPS: effects start on the same moment as at 30 (hit flashes, dust and the like came a sixtieth of a second late).
 - 60 FPS: particles that slow down in the air fly as far as at 30 (they slowed twice as fast: Elvis's ring of fire, the roulette's effects).
 - 60 FPS: effects that follow the game's slow motion fade out as fast as at 30 (they lingered 3 to 14% longer).

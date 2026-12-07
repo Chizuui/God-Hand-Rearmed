@@ -46,11 +46,11 @@ namespace kamite::render::native_render
         // GS side applies each record itself
         ps2x::vu1hooks::setNativeDrawOmit(g_live && GSPcsx2Backend::Requested());
         native::effect_draws::enable((g_shadow || g_live) && GSPcsx2Backend::Requested(), g_live); // the effects rung
-        // the 2D / HUD rung's step 1: dev replays and KAMITE_NATIVE_RENDER=live (or shadow) first
-        const bool step = devReplay || !mode.empty();
-        if (step && (g_shadow || g_live) && GSPcsx2Backend::Requested())
+        (void)devReplay; // the same in play and dev replays
+        // the 2D / HUD rung (K's runs of 621c5a2, eccd961 and 5df29e4 proved it, Dec 7)
+        if ((g_shadow || g_live) && GSPcsx2Backend::Requested())
             GSPcsx2Backend::SetOption("native_quads", "1");
-        native::hud_draws::enable(step && ps2xGsGifContinuationEnabled());
+        native::hud_draws::enable(ps2xGsGifContinuationEnabled());
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());

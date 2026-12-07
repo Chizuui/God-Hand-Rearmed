@@ -6,8 +6,8 @@
 // walked: its uploads (image and palette named by where they lie in RAM), its GS state and its quads. A sprite becomes
 // the strip the GS's renderer makes of it, text's texel coordinates become ST. The VU thread turns the textures back
 // into the packet's uploads (K, Dec 7) until the renderer has a texture cache of its own. The packets are read in
-// place: the game thread copies none. Dev replays or KAMITE_NATIVE_RENDER=live; lines, triangles and any other shape run
-// as the packet they are.
+// place: the game thread copies none. Lines, triangles and any other shape run as the packet
+// they are.
 
 #include <cstdint>
 #include <cstdio>
