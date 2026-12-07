@@ -1594,14 +1594,13 @@ namespace kamite::native::packet
             if (q.inRange)
             {
                 env.call(); // jal func_0014FF00
-                // a 2D quad (polyFT4): noted here, read as a native draw when the chain is walked (hud_draws.h)
-                uint32_t quad = 0u, quadHalf = 0u;
+                // a 2D writer's packet: noted here, read as native draws when the chain is walked (hud_draws.h)
+                uint32_t head = 0u, headHalf = 0u;
                 const bool hud = std::is_same_v<Env, RealEnv> && hud_draws::g_enabled && hud_draws::writer(e::u32(ctx, e::ra)) &&
-                                 plainRam(e::u32(ctx, e::a3), hud_draws::kQuadTail + 0x10u, quad) && plainRam(kFrameHalf, 4u, quadHalf) &&
-                                 quad + hud_draws::kQuadTail == q.plan.tail;
+                                 plainRam(e::u32(ctx, e::a3), 16u, head) && plainRam(kFrameHalf, 4u, headHalf) && q.plan.tail >= head;
                 linkPacket(env, q.plan, e::u32(ctx, e::a3), !hud);
                 if (hud)
-                    hud_draws::queued(quad, e::read64(env, quad), e::read32(env, quadHalf));
+                    hud_draws::queued(head, q.plan.tail, e::read64(env, head), e::read32(env, headHalf));
                 // an effect writer's packet (0x2FF748) or an object's blob shadows (cObjBase_KageDraw), whole by now: as a native
                 // draw (effect_draws.h)
                 if constexpr (std::is_same_v<Env, RealEnv>)

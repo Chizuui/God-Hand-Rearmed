@@ -1,6 +1,7 @@
 #include "kamite/native/effect_draws.h"
 
 #include "kamite/native/draw_list.h"
+#include "kamite/native/hud_draws.h"
 #include "runtime/ps2_listed_packets.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_save_state.h"
@@ -35,11 +36,13 @@ namespace kamite::native::effect_draws
         // game thread
         uint64_t g_listed = 0u, g_deepZ = 0u, g_read = 0u, g_unread = 0u;
         // VU thread
-        std::atomic<uint64_t> g_sent{0u}, g_sentHud{0u}, g_late{0u};
+        std::atomic<uint64_t> g_sent{0u}, g_late{0u};
 
         // The VU thread, where the packet would run (PS2Memory::processVIF1Listed): its GS work as three PATH2 packets.
         bool replace(PS2Memory &memory, uint32_t serial)
         {
+            if ((serial & hud_draws::kRecord) != 0u)
+                return hud_draws::replace(memory, serial);
             const Record &r = g_records[serial % kDraws];
             if (serial == 0u || r.serial != serial || g_vertexEnd.load(std::memory_order_acquire) - r.firstVertex > kVertices)
             {
@@ -49,48 +52,23 @@ namespace kamite::native::effect_draws
             const Draw &q = r.draw;
             constexpr uint64_t kAd = 0xEu, kEop = 1ull << 15, kOneReg = 1ull << 60;
             const uint64_t pre = 1ull << 46 | static_cast<uint64_t>(q.prim) << 47;
-            const auto send = [&memory](const void *data, uint32_t bytes) { memory.submitGifPacket(GifPathId::Path2, static_cast<const uint8_t *>(data), bytes); };
             uint64_t before[16] = {5u | kEop | pre | kOneReg, kAd, q.clamp, 0x08u, q.test, 0x47u, q.zbuf, 0x4Eu, q.alpha, 0x42u, q.tex0, 0x06u};
             uint64_t after[8] = {1u | kEop | kOneReg, kAd, q.zbufAfter, 0x4Eu};
             uint32_t first = 5u, last = 1u; // registers in each
-            if (q.hud)
-            {
-                static constexpr uint64_t kTexFlush[4] = {1u | kEop | kOneReg, kAd, 0xFFu, 0x3Fu};
-                for (const Upload &u : q.upload)
-                    send(u.setup, sizeof(u.setup)), send(u.texels, u.bytes), send(kTexFlush, sizeof(kTexFlush));
-                const uint64_t state[14] = {6u | kEop | kOneReg, kAd, 0xFFu, 0x3Fu, q.alpha, 0x42u, q.test, 0x47u, q.clamp, 0x08u, q.tex0, 0x06u, q.tex1, 0x14u};
-                std::memcpy(before, state, sizeof(state));
-                first = 6u, last = 0u;
-            }
-            else
-            {
-                const auto put = [](uint64_t *to, uint32_t &n, uint64_t value, uint64_t reg) { ++to[0], to[2u * ++n] = value, to[2u * n + 1u] = reg; };
-                if (q.ownFrame)
-                    put(before, first, q.frame, 0x4Cu), put(after, last, q.frameAfter, 0x4Cu);
-                if (q.ownTex1)
-                    put(before, first, q.tex1, 0x14u);
-                if (q.primAfter != 0u)
-                    put(after, last, q.primAfter, 0x00u);
-            }
-            NativeDraw draw;
-            draw.program = q.hud ? kNativeDrawHud : kNativeDrawEffects;
-            draw.prim = q.prim;
-            draw.hasPrim = true;
-            draw.count = q.count;
-            draw.tag[0] = q.count | kEop | pre | 3ull << 60; // PACKED ST, RGBAQ, XYZF2
-            draw.tag[1] = 0x412u;
-            draw.packetOmitted = g_alone;
-            draw.vertices = q.v;
+            const auto put = [](uint64_t *to, uint32_t &n, uint64_t value, uint64_t reg) { ++to[0], to[2u * ++n] = value, to[2u * n + 1u] = reg; };
+            if (q.ownFrame)
+                put(before, first, q.frame, 0x4Cu), put(after, last, q.frameAfter, 0x4Cu);
+            if (q.ownTex1)
+                put(before, first, q.tex1, 0x14u);
+            if (q.primAfter != 0u)
+                put(after, last, q.primAfter, 0x00u);
             thread_local std::vector<uint8_t> side;
             side.clear();
-            appendNativeDrawPacket(side, draw);
-            if (!g_alone)
-                appendNativeDrawRebuiltPacket(side, draw);
-            send(before, 16u * (first + 1u));
-            send(side.data(), static_cast<uint32_t>(side.size()));
-            if (last != 0u)
-                send(after, 16u * (last + 1u));
-            (q.hud ? g_sentHud : g_sent).fetch_add(1u, std::memory_order_relaxed);
+            appendStrip(side, kNativeDrawEffects, q.prim, q.v, q.count);
+            memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(before), 16u * (first + 1u));
+            memory.submitGifPacket(GifPathId::Path2, side.data(), static_cast<uint32_t>(side.size()));
+            memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(after), 16u * (last + 1u));
+            g_sent.fetch_add(1u, std::memory_order_relaxed);
             return true;
         }
 
@@ -165,12 +143,33 @@ namespace kamite::native::effect_draws
         }
     }
 
-    uint32_t store(const Draw &draw)
+    void appendStrip(std::vector<uint8_t> &side, uint32_t program, uint32_t prim, const NativeDrawVertex *v, uint32_t count)
     {
+        NativeDraw draw;
+        draw.program = program;
+        draw.prim = prim;
+        draw.hasPrim = true;
+        draw.count = count;
+        draw.tag[0] = count | 1ull << 15 | 1ull << 46 | static_cast<uint64_t>(prim) << 47 | 3ull << 60; // EOP, PRE, PACKED ST, RGBAQ, XYZF2
+        draw.tag[1] = 0x412u;
+        draw.packetOmitted = g_alone;
+        draw.vertices = v;
+        appendNativeDrawPacket(side, draw);
+        if (!g_alone)
+            appendNativeDrawRebuiltPacket(side, draw);
+    }
+
+    void queued(const Draw &draw, uint32_t half, uint64_t headTag)
+    {
+        if (!g_enabled || draw.packet == 0u || draw.count == 0u)
+            return;
         // the record's Z has 24 bits: a drawn triangle past them leaves the packet to run as it is
         for (uint32_t i = 2u; i < draw.count; ++i)
             if (!draw.v[i].adc && (draw.v[i].z | draw.v[i - 1u].z | draw.v[i - 2u].z) > 0xFFFFFFu)
-                return 0u;
+            {
+                ++g_deepZ;
+                return;
+            }
         uint64_t first = g_vertexEnd.load(std::memory_order_relaxed);
         if ((first & (kVertices - 1u)) + draw.count > kVertices) // a strip lies in one piece
             first = (first | (kVertices - 1u)) + 1u;
@@ -185,21 +184,8 @@ namespace kamite::native::effect_draws
         r.draw.v = at;
         r.firstVertex = first;
         r.serial = g_serial;
-        return g_serial;
-    }
-
-    void queued(const Draw &draw, uint32_t half, uint64_t headTag)
-    {
-        if (!g_enabled || draw.packet == 0u || draw.count == 0u)
-            return;
-        const uint32_t record = store(draw);
-        if (record == 0u)
-        {
-            ++g_deepZ;
-            return;
-        }
         const uint32_t head = draw.packet & 0x01FFFFFFu;
-        draw_list::listPackets(half, &head, &head, &headTag, 1u, draw_list::Source::Proven, &record);
+        draw_list::listPackets(half, &head, &head, &headTag, 1u, draw_list::Source::Proven, &g_serial);
         ++g_listed;
     }
 
@@ -236,12 +222,11 @@ namespace kamite::native::effect_draws
     void report(std::FILE *file)
     {
         std::fprintf(file, "effects: records %s, listed %llu, sent %llu (overwritten before they ran %llu), Z past 24 bits %llu, "
-                           "read from packets %llu (other shapes, run as they are: %llu); 2D sent %llu\n",
+                           "read from packets %llu (other shapes, run as they are: %llu)\n",
                      g_enabled ? "on" : "off", static_cast<unsigned long long>(g_listed),
                      static_cast<unsigned long long>(g_sent.load(std::memory_order_relaxed)),
                      static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)),
-                     static_cast<unsigned long long>(g_deepZ), static_cast<unsigned long long>(g_read), static_cast<unsigned long long>(g_unread),
-                     static_cast<unsigned long long>(g_sentHud.load(std::memory_order_relaxed)));
+                     static_cast<unsigned long long>(g_deepZ), static_cast<unsigned long long>(g_read), static_cast<unsigned long long>(g_unread));
     }
 #endif
 }

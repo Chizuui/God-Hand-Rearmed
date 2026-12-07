@@ -200,7 +200,9 @@ namespace kamite::native::draw_list
                 ++g_found;
                 tailAddr = tail;
                 shadow = e.shadow;
-                record = e.record == kReadAtKick ? hud_draws::recordAt(g_ram, headAddr & kRamMask) : e.record;
+                record = e.record;
+                if (record == kReadAtKick && (record = hud_draws::recordAt(g_ram, headAddr & kRamMask, tailOff)) == 0u)
+                    shadow = true; // another shape: copied, as before the records
                 return true;
             }
             return false;

@@ -8,24 +8,16 @@
 // ps2_listed_packets.h); where the VU thread would run the packet, it sends the record instead: the registers, the native
 // draw's side packet (ps2_native_draw.h, program 5) and the registers the packet puts back. The PS2 packet is still
 // written and then not read (K, Dec 6), until the whole chain goes; with the records off (Direct3D 11,
-// KAMITE_NATIVE_RENDER=0) it runs as before. The 2D's records (hud_draws.h) share the ring and the VU thread's side.
+// KAMITE_NATIVE_RENDER=0) it runs as before.
 
 #include "runtime/ps2_native_draw.h"
 
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 namespace kamite::native::effect_draws
 {
-    // A texture upload (the 2D's): the GIF packet before its data (BITBLTBUF, TRXPOS, TRXREG, TRXDIR, the IMAGE tag) and
-    // the data where it lies in RAM.
-    struct Upload
-    {
-        uint64_t setup[12];
-        const uint8_t *texels;
-        uint32_t bytes;
-    };
-
     // One triangle strip: the GS registers before it and the two its packet restores.
     struct Draw
     {
@@ -38,10 +30,6 @@ namespace kamite::native::effect_draws
         uint32_t primAfter = 0u; // a triangle list's packet, drawn as a strip: the PRIM it leaves; 0: its own
         const NativeDrawVertex *v = nullptr; // the writer's own (copied by queued)
         uint32_t count = 0u;
-        // the 2D (hud_draws.h): its image and palette, then alpha, test, clamp, tex0, tex1; FRAME and ZBUF in place, nothing
-        // put back
-        bool hud = false;
-        Upload upload[2];
     };
     constexpr uint32_t kMaxVertices = 256u;        // a native writer's strip (the trails: 2 x 127)
     constexpr uint32_t kMaxPacketVertices = 2048u; // a read packet's (the aura: 744)
@@ -51,9 +39,10 @@ namespace kamite::native::effect_draws
     // and the registers around it; any other shape runs as it is.
     void queued(const Draw &draw, uint32_t half, uint64_t headTag);
     void queuedPacket(uint32_t at, const uint8_t *packet, uint32_t size, uint32_t half);
-    // The draw into the ring: its record's number, or 0 (a Z past the record's 24 bits: the packet runs).
-    uint32_t store(const Draw &draw);
     extern bool g_enabled; // the records are on (enable)
+
+    // VU thread: a strip's (or fan's) side packet, with its GS packet behind it unless the records go alone.
+    void appendStrip(std::vector<uint8_t> &side, uint32_t program, uint32_t prim, const NativeDrawVertex *v, uint32_t count);
 
     // render/native_render.cpp, after draw_list::begin: the records are sent as native draws (off: every packet runs as it
     // is). alone: no GS packet behind a record (live); else its own follows (KAMITE_NATIVE_RENDER=shadow's comparison)

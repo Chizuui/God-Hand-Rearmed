@@ -1362,7 +1362,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	}
 	if (!gs.tex_path_plain)
 		return Declined(D_TEXTURE_PATH);
-	if (!StripOrFan(prim.PRIM) || !prim.TME || prim.FST || prim.AA1)
+	if (!StripOrFan(prim.PRIM) || (prim.TME ? prim.FST : !no_tex) || prim.AA1)
 		return Declined(D_PRIM);
 	if (env.PABE.PABE || env.DTHE.DTHE || !env.COLCLAMP.CLAMP || ctx.FBA.FBA)
 		return Declined(D_ENV);

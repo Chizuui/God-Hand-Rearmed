@@ -2,8 +2,13 @@
 
 #include "kamite/native/draw_list.h"
 #include "kamite/native/effect_draws.h"
+#include "runtime/ps2_memory.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace kamite::native::hud_draws
 {
@@ -12,86 +17,338 @@ namespace kamite::native::hud_draws
     namespace
     {
         constexpr uint32_t kRamSize = 0x02000000u;
-        uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u, g_deepZ = 0u;
 
-        // One of the packet's two uploads (0xB0 bytes, func_0015DDF8 / 0x15E510 / 0x15E708 / 0x15E8B8): BITBLTBUF, TRXPOS,
-        // TRXREG, TRXDIR and the IMAGE tag, the data by REF, TEXFLUSH.
-        bool readUpload(const uint8_t *ram, const uint8_t *p, effect_draws::Upload &u)
+        // A record: what its packet does, in order, as 64-bit words. An op's word: its kind, its size (<< 8), a strip's PRIM
+        // (<< 48).
+        enum Op : uint32_t
         {
-            uint64_t w[22];
-            std::memcpy(w, p, sizeof(w));
-            const uint64_t qwc = w[12] & 0x7FFFu; // the IMAGE tag's NLOOP
-            const uint64_t data = w[14] >> 32;
-            if (w[0] != 0x10000006u || w[1] != 0x5000000611000000ull || (w[2] & ~0x8000ull) != 0x1000000000000004ull || w[3] != 0xEu ||
-                w[5] != 0x50u || w[7] != 0x51u || w[9] != 0x52u || w[10] != 0u || w[11] != 0x53u || ((w[12] >> 58) & 3u) != 2u || qwc == 0u ||
-                static_cast<uint32_t>(w[14]) != (0x30000000u | qwc) || w[15] != ((0x50000000ull | qwc) << 32) || data + qwc * 16u > kRamSize ||
-                w[16] != 0x10000002u || (w[17] != 0x5000000200000000ull && w[17] != 0x5000000211000000ull) ||
-                w[18] != 0x1000000000008001ull || w[19] != 0xEu || w[21] != 0x3Fu)
-                return false;
-            std::memcpy(u.setup, w + 2, sizeof(u.setup));
-            u.texels = ram + data;
-            u.bytes = static_cast<uint32_t>(qwc) * 16u;
-            return true;
-        }
+            kGif = 1,   // size bytes of GIF packet, in the words that follow
+            kTexels,    // size bytes of it in RAM, where the next word points
+            kStrip,     // size vertices, in the words that follow
+        };
+        constexpr size_t vertexWords(size_t count) { return (count * sizeof(NativeDrawVertex) + 7u) / 8u; }
 
-        // polyFT4's packet (0x290 bytes): two uploads, then A+D TEXFLUSH, ALPHA, TEST, CLAMP, TEX0, TEX1 and the strip
-        // (RGBAQ, then ST / XYZ four times, the first vertex an XYZ3).
-        bool readQuad(const uint8_t *ram, const uint8_t *p, effect_draws::Draw &d, NativeDrawVertex (&v)[4])
+        // The records, two rings (the game thread writes, the VU thread reads a frame or two later), as effect_draws.cpp's.
+        constexpr uint32_t kRecords = 4096u, kWords = 1u << 18;
+        struct Record
         {
-            uint64_t w[36];
-            std::memcpy(w, p + 0x160u, sizeof(w));
-            if (w[0] != 0x10000011u || w[1] != 0x5000001111000000ull || w[2] != 0x1000000000000006ull || w[3] != 0xEu || w[5] != 0x3Fu ||
-                w[7] != 0x42u || w[9] != 0x47u || w[11] != 8u || w[13] != 6u || w[15] != 0x14u || w[16] != 0x102A400000008009ull ||
-                w[17] != 0xEu || w[19] != 1u || !readUpload(ram, p, d.upload[0]) || !readUpload(ram, p + 0xB0u, d.upload[1]))
-                return false;
-            d.hud = true;
-            d.alpha = w[6], d.test = w[8], d.clamp = w[10], d.tex0 = w[12], d.tex1 = w[14];
-            for (uint32_t i = 0u; i < 4u; ++i)
+            uint32_t serial = 0u, count = 0u;
+            uint64_t first = 0u; // counted from the start; its place: the low bits
+        };
+        std::vector<Record> g_records;
+        std::vector<uint64_t> g_words;
+        uint32_t g_serial = 0u;
+        std::atomic<uint64_t> g_wordEnd{0u};
+        const uint8_t *g_ram = nullptr;
+
+        // game thread; VU thread
+        uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u, g_strips = 0u, g_sprites = 0u;
+        std::atomic<uint64_t> g_sent{0u}, g_late{0u};
+
+        // Reads one packet's GIF stream (its DIRECT payloads, piece by piece) into ops.
+        struct Reader
+        {
+            std::vector<uint64_t> &ops;
+            uint64_t regs[2u * 24u];              // A+D writes waiting for the next op
+            uint32_t waiting = 0u;
+            NativeDrawVertex vertices[64];
+            uint32_t count = 0u;
+            uint32_t prim = 0u, image = 0u;       // image: bytes of an IMAGE tag still to come
+            uint64_t rgbaq = 0u, st = 0u, uv = 0u, tex0 = 0u;
+            bool hasPrim = false, hasColour = false, hasSt = false, hasUv = false, hasTex0 = false, sprite = false;
+
+            explicit Reader(std::vector<uint64_t> &to) : ops(to) {}
+
+            void op(Op kind, uint64_t size, uint64_t extra = 0u) { ops.push_back(kind | size << 8 | extra << 48); }
+            // The waiting registers as a GIF packet, with `image` (an IMAGE tag) behind them.
+            void state(const uint64_t *imageTag)
             {
-                const uint64_t *at = w + 20u + 4u * i;
-                if (at[1] != 2u || at[3] != (i == 0u ? 0xDu : 5u))
-                    return false;
-                std::memcpy(&v[i].s, at, 8);
-                std::memcpy(&v[i].q, reinterpret_cast<const uint8_t *>(w + 18) + 4, 4);
-                v[i].rgba = static_cast<uint32_t>(w[18]);
-                v[i].x = static_cast<uint16_t>(at[2]), v[i].y = static_cast<uint16_t>(at[2] >> 16), v[i].z = static_cast<uint32_t>(at[2] >> 32);
-                v[i].fog = 0u, v[i].pad = 0u;
-                v[i].adc = i == 0u;
+                if (waiting == 0u && !imageTag)
+                    return;
+                const uint32_t bytes = (waiting != 0u ? 16u + 16u * waiting : 0u) + (imageTag ? 16u : 0u);
+                op(kGif, bytes);
+                if (waiting != 0u)
+                {
+                    ops.push_back(waiting | 1ull << 15 | 1ull << 60); // EOP, PACKED, one register: A+D
+                    ops.push_back(0xEu);
+                    ops.insert(ops.end(), regs, regs + 2u * waiting);
+                }
+                if (imageTag)
+                    ops.insert(ops.end(), imageTag, imageTag + 2);
+                waiting = 0u;
             }
-            d.v = v, d.count = 4u;
-            return true;
+            void strip(const NativeDrawVertex *v, uint32_t n, uint32_t as)
+            {
+                state(nullptr);
+                op(kStrip, n, as);
+                const size_t at = ops.size();
+                ops.resize(at + vertexWords(n));
+                std::memcpy(ops.data() + at, v, n * sizeof(NativeDrawVertex));
+                ++g_strips;
+            }
+            // The vertices so far, before anything else the packet does.
+            bool draw()
+            {
+                if (count == 0u)
+                    return true;
+                if ((prim & 7u) == 6u)
+                    return false; // half a sprite
+                strip(vertices, count, prim);
+                count = 0u;
+                return true;
+            }
+            bool vertex(uint64_t xyz, bool adc)
+            {
+                const uint32_t kind = prim & 7u;
+                const bool textured = (prim & 0x10u) != 0u, texels = (prim & 0x100u) != 0u;
+                if (!hasPrim || !hasColour || (kind != 4u && kind != 5u && kind != 6u) || (prim & ~0x15Fu) != 0u || count == 64u ||
+                    (textured && (texels ? !hasUv || !hasTex0 || kind != 6u : !hasSt)) || (xyz >> 56) != 0u) // (a record's Z: 24 bits)
+                    return false;
+                NativeDrawVertex &v = vertices[count++];
+                std::memset(&v, 0, sizeof(v));
+                uint64_t coordinates = st;
+                if (textured && texels)
+                {
+                    // 10.4 texels as a part of the texture's size: exact (powers of two)
+                    const float at[2] = {std::ldexp(static_cast<float>(uv & 0x3FFFu), -4 - static_cast<int>((tex0 >> 26) & 15u)),
+                                         std::ldexp(static_cast<float>((uv >> 16) & 0x3FFFu), -4 - static_cast<int>((tex0 >> 30) & 15u))};
+                    std::memcpy(&coordinates, at, 8);
+                }
+                std::memcpy(&v.s, &coordinates, 8);
+                const uint32_t q = texels ? 0x3F800000u : static_cast<uint32_t>(rgbaq >> 32);
+                std::memcpy(&v.q, &q, 4);
+                v.rgba = static_cast<uint32_t>(rgbaq);
+                v.x = static_cast<uint16_t>(xyz), v.y = static_cast<uint16_t>(xyz >> 16), v.z = static_cast<uint32_t>(xyz >> 32);
+                v.adc = adc;
+                if (kind != 6u || count < 2u)
+                    return true;
+                // A sprite: two corners, flat; as the strip PCSX2's renderer makes of it (tfx.glsl VS_EXPAND_SPRITE's corners
+                // in its order), the second vertex's colour, Z and Q everywhere
+                if (adc)
+                    return false;
+                const NativeDrawVertex a = vertices[0], b = vertices[1];
+                for (uint32_t i = 0u; i < 4u; ++i)
+                {
+                    vertices[i] = b;
+                    if (i & 1u)
+                        vertices[i].x = a.x, vertices[i].s = a.s;
+                    if (i & 2u)
+                        vertices[i].y = a.y, vertices[i].t = a.t;
+                    vertices[i].adc = i < 2u;
+                }
+                strip(vertices, 4u, (prim & ~0x107u) | 4u);
+                count = 0u;
+                sprite = true;
+                ++g_sprites;
+                return true;
+            }
+            bool write(uint64_t value, uint64_t reg)
+            {
+                switch (reg)
+                {
+                    case 1u: rgbaq = value, hasColour = true; return true;
+                    case 2u: st = value, hasSt = true; return true;
+                    case 3u: uv = value, hasUv = true; return true;
+                    case 5u: return vertex(value, false);
+                    case 0xDu: return vertex(value, true);
+                    case 6u: tex0 = value, hasTex0 = true; break;
+                    case 8u: case 0x14u: case 0x3Fu: case 0x42u: case 0x47u: case 0x50u: case 0x51u: case 0x52u: case 0x53u: break;
+                    default: return false;
+                }
+                if (!draw() || waiting == 24u)
+                    return false;
+                regs[2u * waiting] = value, regs[2u * waiting + 1u] = reg;
+                ++waiting;
+                return true;
+            }
+            // `size` bytes at RAM offset `at`.
+            bool direct(const uint8_t *ram, uint32_t at, uint32_t size)
+            {
+                for (const uint32_t end = at + size; at != end;)
+                {
+                    if (image != 0u)
+                    {
+                        const uint32_t n = std::min(image, end - at);
+                        op(kTexels, n);
+                        ops.push_back(at);
+                        image -= n, at += n;
+                        continue;
+                    }
+                    uint64_t tag[2];
+                    std::memcpy(tag, ram + at, 16), at += 16u;
+                    const uint32_t loops = static_cast<uint32_t>(tag[0] & 0x7FFFu), format = (tag[0] >> 58) & 3u;
+                    if (format == 2u && loops != 0u)
+                    {
+                        if (!draw())
+                            return false;
+                        state(tag);
+                        image = loops * 16u;
+                        continue;
+                    }
+                    const uint32_t each = (tag[0] >> 60) != 0u ? static_cast<uint32_t>(tag[0] >> 60) : 16u;
+                    const uint64_t used = each == 16u ? ~0ull : (1ull << (4u * each)) - 1u;
+                    const uint32_t writes = loops * each;
+                    if (format != 0u || (tag[1] & used) != (0xEEEEEEEEEEEEEEEEull & used) || writes > (end - at) / 16u)
+                        return false; // A+D, whole in this piece
+                    if (((tag[0] >> 46) & 1u) != 0u && loops != 0u)
+                    {
+                        if (!draw())
+                            return false;
+                        prim = (tag[0] >> 47) & 0x7FFu, hasPrim = true;
+                    }
+                    for (uint32_t i = 0u; i < writes; ++i, at += 16u)
+                    {
+                        uint64_t w[2];
+                        std::memcpy(w, ram + at, 16);
+                        if (!write(w[0], w[1] & 0xFFu))
+                            return false;
+                    }
+                }
+                return true;
+            }
+            bool end()
+            {
+                if (!draw() || image != 0u)
+                    return false;
+                if (sprite) // PRIM as the packet leaves it
+                {
+                    if (waiting == 24u)
+                        return false;
+                    regs[2u * waiting] = prim, regs[2u * waiting + 1u] = 0u;
+                    ++waiting;
+                }
+                state(nullptr);
+                return true;
+            }
+        };
+
+        // The packet's tags (CNT and REF, then its last, a NEXT): NOP or FLUSH (nothing to wait for here: VU1 has run), then
+        // DIRECT with all of the tag's data, or nothing.
+        bool readPacket(const uint8_t *ram, uint32_t head, uint32_t tail, std::vector<uint64_t> &ops)
+        {
+            Reader reader(ops);
+            for (uint32_t at = head, tags = 0u; tags < 4096u; ++tags)
+            {
+                if (at + 16u > kRamSize)
+                    return false;
+                uint64_t tag[2];
+                std::memcpy(tag, ram + at, 16);
+                const uint32_t size = static_cast<uint32_t>(tag[0] & 0xFFFFu) * 16u, id = (tag[0] >> 28) & 7u, first = static_cast<uint32_t>(tag[1]);
+                const bool last = at == tail;
+                const uint64_t data = id == 3u ? tag[0] >> 32 : at + 16u;
+                if (id != (last ? 2u : id == 3u ? 3u : 1u) || (first != 0u && first != 0x11000000u) || data + size > kRamSize || (data & 15u) != 0u ||
+                    (tag[1] >> 32) != (size != 0u ? 0x50000000u | size / 16u : 0u) || !reader.direct(ram, static_cast<uint32_t>(data), size))
+                    return false;
+                if (last)
+                    return reader.end();
+                at += 16u + (id == 1u ? size : 0u);
+                if (at > tail)
+                    return false;
+            }
+            return false;
         }
     }
 
-    void queued(uint32_t head, uint64_t headTag, uint32_t half)
+    bool writer(uint32_t ra)
     {
-        const uint32_t tail = head + kQuadTail, record = draw_list::kReadAtKick;
+        switch (ra)
+        {
+            case 0x15C3B8u: case 0x15C3D8u: // Gp_draw_polyFT4: 91% of the HUD's packets
+            case 0x15D690u: case 0x15D6B4u: case 0x15DAF8u: case 0x15DDB0u: // the sprites: func_0015D168, 0x15D6E8, 0x15DB30
+            case 0x15C8C4u: case 0x15C8E4u: // func_0015C410: fans
+            case 0x15BCA0u: case 0x15BCBCu: case 0x15D118u: case 0x15D134u: // Gp_draw_poly4, polyG4: untextured quads
+            case 0x2A5988u: // BuildGifPacket_2A5930: text
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void queued(uint32_t head, uint32_t tail, uint64_t headTag, uint32_t half)
+    {
+        const uint32_t record = draw_list::kReadAtKick;
         draw_list::listPackets(half, &head, &tail, &headTag, 1u, draw_list::Source::Proven, &record);
         ++g_queued;
     }
 
-    uint32_t recordAt(const uint8_t *ram, uint32_t head)
+    uint32_t recordAt(const uint8_t *ram, uint32_t head, uint32_t tail)
     {
-        NativeDrawVertex vertices[4];
-        effect_draws::Draw draw;
-        if (!ram || head + kQuadTail + 0x10u > kRamSize || !readQuad(ram, ram + head, draw, vertices))
+        static std::vector<uint64_t> ops; // game thread only
+        ops.clear();
+        if (!g_enabled || !ram || !readPacket(ram, head, tail, ops) || ops.empty() || ops.size() > kWords / 8u)
         {
             ++g_unread;
             return 0u;
         }
-        const uint32_t record = effect_draws::store(draw);
-        ++(record != 0u ? g_read : g_deepZ);
-        return record;
+        g_ram = ram;
+        uint64_t first = g_wordEnd.load(std::memory_order_relaxed);
+        if ((first & (kWords - 1u)) + ops.size() > kWords) // a record lies in one piece
+            first = (first | (kWords - 1u)) + 1u;
+        g_serial = g_serial % 0x3FFFFFFFu + 1u;
+        Record &r = g_records[g_serial % kRecords];
+        r.serial = 0u;
+        g_wordEnd.store(first + ops.size(), std::memory_order_release);
+        std::copy(ops.begin(), ops.end(), g_words.begin() + static_cast<ptrdiff_t>(first & (kWords - 1u)));
+        r.first = first;
+        r.count = static_cast<uint32_t>(ops.size());
+        r.serial = g_serial;
+        ++g_read;
+        return g_serial | kRecord;
     }
 
-    void enable(bool on) { g_enabled = on && effect_draws::g_enabled; }
+    bool replace(PS2Memory &memory, uint32_t record)
+    {
+        const uint32_t serial = record & ~kRecord;
+        const Record &r = g_records[serial % kRecords];
+        if (r.serial != serial || g_wordEnd.load(std::memory_order_acquire) - r.first > kWords)
+        {
+            g_late.fetch_add(1u, std::memory_order_relaxed);
+            return false;
+        }
+        const auto send = [&memory](const void *data, uint32_t bytes) { memory.submitGifPacket(GifPathId::Path2, static_cast<const uint8_t *>(data), bytes); };
+        thread_local std::vector<uint8_t> side;
+        const uint64_t *w = g_words.data() + (r.first & (kWords - 1u));
+        for (const uint64_t *const end = w + r.count; w != end;)
+        {
+            const uint64_t op = *w++;
+            const uint32_t size = static_cast<uint32_t>(op >> 8) & 0xFFFFFFu;
+            switch (op & 0xFFu)
+            {
+                case kGif:
+                    send(w, size);
+                    w += size / 8u;
+                    break;
+                case kTexels:
+                    send(g_ram + *w++, size);
+                    break;
+                default:
+                    side.clear();
+                    effect_draws::appendStrip(side, kNativeDrawHud, static_cast<uint32_t>(op >> 48), reinterpret_cast<const NativeDrawVertex *>(w), size);
+                    send(side.data(), static_cast<uint32_t>(side.size()));
+                    w += vertexWords(size);
+                    break;
+            }
+        }
+        g_sent.fetch_add(1u, std::memory_order_relaxed);
+        return true;
+    }
+
+    void enable(bool on)
+    {
+        g_enabled = on && effect_draws::g_enabled;
+        if (g_enabled && g_records.empty())
+            g_records.resize(kRecords), g_words.resize(kWords);
+    }
 
 #if !defined(KAMITE_RELEASE)
     void report(std::FILE *file)
     {
-        std::fprintf(file, "2D: records %s, quads queued %llu, read at the kick %llu, run as packets: another shape %llu, Z past 24 bits %llu\n",
+        std::fprintf(file, "2D: records %s, packets queued %llu, read at the kick %llu, another shape (run as packets) %llu, sent %llu "
+                           "(overwritten before they ran %llu); strips %llu (sprites %llu)\n",
                      g_enabled ? "on" : "off", static_cast<unsigned long long>(g_queued), static_cast<unsigned long long>(g_read),
-                     static_cast<unsigned long long>(g_unread), static_cast<unsigned long long>(g_deepZ));
+                     static_cast<unsigned long long>(g_unread), static_cast<unsigned long long>(g_sent.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_strips),
+                     static_cast<unsigned long long>(g_sprites));
     }
 #endif
 }

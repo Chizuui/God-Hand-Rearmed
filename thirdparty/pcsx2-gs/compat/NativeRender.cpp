@@ -475,13 +475,14 @@ namespace
 		X_NO_RECORD,      // no native vertices (not a strip record)
 		X_BATCH,          // the batch's records are not the GS's pending draw (a flush inside a record's packet)
 		X_STATE,          // renderer state outside the path: channel shuffle, split clear / shuffle, skip hacks, colclip
-		X_PRIM,           // not a textured STQ triangle strip without AA1
+		X_PRIM,           // not a triangle strip or fan, texel coordinates (FST), AA1
 		X_FRAME,          // a 16-bit frame (texture shuffles), a frame mask, DATE
 		X_CONFIG,         // a setting that opens a path the strip never took (CPU sprite / CLUT render, region estimate, ...)
 		X_NO_OUTPUT,      // Draw's own skip: no colour nor depth output
 		X_EMPTY_RECT,     // Draw's own skip: an empty rectangle
 		X_NO_TARGETS,     // no colour target or no depth target (another of Draw's paths)
 		X_QUADS,          // triangles in sixes from the screen's origin, native_quads off
+		X_CLEAR,          // plain quads Draw takes for a memory clear (a fade; its own target rules)
 		X_MIPMAP,
 		X_REGION,         // a region-repeat clamp
 		X_PAGE_COPY,
@@ -511,7 +512,7 @@ namespace
 		X_COUNT
 	};
 	const char* const kDeclineNames[X_COUNT] = {"derived", "no record", "batch vertices", "state", "prim", "frame", "config", "no output",
-		"empty rect", "no targets", "quad test", "mipmap", "region repeat", "page copy", "scaling", "depth source",
+		"empty rect", "no targets", "quad test", "plain clear", "mipmap", "region repeat", "page copy", "scaling", "depth source",
 		"no texture used", "source failed", "source from target", "late cancel", "depth target created", "depth alpha",
 		"colour target created", "target offset", "temporary Z", "depth scale", "clamp rewritten", "width change", "preload",
 		"merge", "double buffer", "target update", "game hack", "texture hazard", "blend by Ad", "rt alpha unscale",
@@ -1243,7 +1244,7 @@ namespace
 			return X_STATE;
 		if (c.gsc || GSConfig.SkipDrawEnd > 0 || c.skip > 0) // IsBadFrame
 			return X_STATE;
-		if (!StripOrFan(prim.PRIM) || !prim.TME || prim.FST || prim.AA1)
+		if (!StripOrFan(prim.PRIM) || (prim.TME ? prim.FST : cc.FRAME.FBP == cc.ZBUF.ZBP) || prim.AA1)
 			return X_PRIM;
 		// (the depth-of-field skip and the lone black point: sprites and points only)
 		if (GSLocalMemory::m_psm[ctx.FRAME.PSM].bpp == 16) // DetectTextureShuffle's frame
@@ -1296,7 +1297,10 @@ namespace
 									 !(no_rt && (!cc.TEST.ATE || cc.TEST.ATST <= ATST_ALWAYS));
 		if (GSConfig.UserHacks_CPUSpriteRenderBW != 0 && !(no_rt || !no_ds)) // CanUseSwPrimRender past its first checks
 			return X_CONFIG;
-		// IsConstantDirectWriteMemClear: a textured draw is no clear (NotClear)
+		// IsConstantDirectWriteMemClear: a textured draw is no clear (NotClear), plain quads can be
+		if (!prim.TME && !(d.denv.SCANMSK.MSK & 2) && !cc.TEST.ATE && !cc.TEST.DATE && (!cc.TEST.ZTE || cc.TEST.ZTST == ZTST_ALWAYS) &&
+			t.m_eq.rgba == 0xFFFF && (!prim.FGE || t.m_min.p.w == 255.0f) && pcsx2gs::TrianglesAreQuads(d.buf.data(), d.idx.data(), d.idx.size()))
+			return X_CLEAR;
 		// CalculatePrimitiveCoversWithoutGaps for triangles: gaps unless at the origin and in sixes that are quads (full-screen
 		// 2D, effects and scenery over the screen's top left corner)
 		if (m_r.x == 0 && m_r.y == 0 && (d.idx.size() % 6) == 0 && !pcsx2gs::g_nativeQuads.load(std::memory_order_relaxed))
