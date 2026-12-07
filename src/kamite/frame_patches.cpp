@@ -1973,6 +1973,11 @@ namespace kamite
         {
             ctx->f[0] *= 0.5f;
         }
+        // The same state's null speed z, (rate - 1.5) x 0.1 a frame (f21, before its swc1 at 0x11677C): halved at 60.
+        void halfF21(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            ctx->f[21] *= 0.5f;
+        }
         // Gene's stick turn step (f1) at the heading's load in mode 0 phases 0-3 (kamite.toml): a fixed step a frame,
         // halved at 60.
         void stickTurnHalfF1(uint8_t *, R5900Context *ctx, PS2Runtime *)
@@ -2557,6 +2562,15 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_slide92_f1_v0", &slideCopy<1, 2, 0x4u, 0x3F6B851Fu>);    // lwc1 f1,0x4(v0)
         ps2xRegisterHostHook("km_fps60_slide92_f0_v0", &slideCopy<0, 2, 0x8u, 0x3F6B851Fu>);    // lwc1 f0,0x8(v0)
         ps2xRegisterHostHook("km_fps60_geom_add_f1f1f2f4", &geomAdd<1, 1, 2, 4>);
+        // Gene's lunge toward his target (+0x1588, technique 99's +0x1598): null speed z += v; v *= 0.9 a frame.
+        ps2xRegisterHostHook("km_fps60_lunge_add_f2f1f0", &geomAdd<2, 1, 0, 3>);
+        ps2xRegisterHostHook("km_fps60_lunge_add_f0f2f0", &geomAdd<0, 2, 0, 3>);
+        ps2xRegisterHostHook("km_fps60_lunge_add_f0f0f1", &geomAdd<0, 0, 1, 2>);
+        ps2xRegisterHostHook("km_fps60_lunge_add_f1f1f0", &geomAdd<1, 1, 0, 2>);
+        ps2xRegisterHostHook("km_fps60_mul_root_f0f0f3", &mulRoot<0, 0, 3>);
+        ps2xRegisterHostHook("km_fps60_mul_root_f1f0f3", &mulRoot<1, 0, 3>);
+        ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
+        ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
         ps2xRegisterHostHook("km_fps60_r501_ball_move", &r501BallMove);
         ps2xRegisterHostHook("km_fps60_r501_banner_phase_a1", &r501BannerPhase<5>);

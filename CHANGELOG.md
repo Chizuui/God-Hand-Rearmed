@@ -12,6 +12,8 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: turning rings of particles (stage 4's rooms, a few cutscenes) turn at the 30 FPS speed (they turned twice as fast).
 - 60 FPS: the effects that follow the game's slow motion are slowed in the roulette and its moves, as at 30 (they ran on at full speed).
 - 60 FPS: the streamers trailing some effects (the demons' orbs, Conchita's attacks) wave and settle at the 30 FPS speed (they moved twice as fast).
+- 60 FPS: Gene slides toward his target at the 30 FPS speed when he attacks (he closed in twice as fast, so his moves reached further than on the PS2).
+- 60 FPS: the pit that pulls Gene in (stage 7) pulls, and lets go, at the 30 FPS speed (twice as fast before).
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 
 ## December 6, 2026
