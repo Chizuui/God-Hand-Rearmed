@@ -9037,3 +9037,10 @@ address = "0x001FD718"
 hook = "km_fps60_flash_frames_a2"
 flag = "fps60"
 replace = true
+
+# The enemies' lead on Gene (Dec 7, claude/rate-lab-b.md G1): frame_patches.cpp geneTrail.
+[[patches.hooks]] # Gene's update: +0x630 = his position one 30 FPS frame ago
+address = "0x00109848"
+hook = "km_fps60_gene_trail"
+flag = "fps60"
+replace = false

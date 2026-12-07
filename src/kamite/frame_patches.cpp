@@ -64,6 +64,7 @@
 #include "runtime/ps2_save_state.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -832,6 +833,76 @@ namespace kamite
         void r501BoatStep(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             ctx->f[4] = ctx->f[4] * ctx->f[0] * (motion60(rdram) ? 0.5f : 1.0f);
+        }
+
+        // Gene's position one 30 FPS frame ago (Dec 7, the rate lab): his update ends with +0x630 = the last update's end
+        // position, and func_0012A578 (called only by the enemies' common update, 0x209594) aims at pos + 3 x (pos -
+        // +0x630): where he will be in 3 frames, the point behind their "distance to Gene" (+0x1690, +0x618). At 60 an
+        // update is half a frame, so they looked 1.5 frames ahead (0.4 m for 0.8 when he runs). +0x630 keeps the position
+        // k updates back, so the 30 FPS frame's last update gives the PS2's point. Its other reader, the run's coat wind (|pos - +0x630| x 0.04,
+        // 0x10C5D8), gets a whole frame's way too. Whatever places Gene (a warp: his setPos writes +0x490) leaves no way behind
+        // him on the PS2: then the game's value stays. Runs after the store, before lw v0,0xF0(s1).
+        struct GeneTrail
+        {
+            using Point = std::array<uint32_t, 3>;
+            uint32_t frame = 0xFFFFFFFFu, object = 0;
+            Point ended{};            // where his last update ended
+            std::vector<Point> ends;  // the updates' ends before that, newest first (k - 1 of them)
+        };
+        GeneTrail g_geneTrail;
+        bool g_geneTrailRestored = false;
+        void geneTrail(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            static uint32_t loads = 0;
+            if (const uint32_t count = ps2x::savestate::loadCount(); count != loads)
+            {
+                if (!g_geneTrailRestored) // a state from before this
+                    g_geneTrail = GeneTrail{};
+                g_geneTrailRestored = false;
+                loads = count;
+            }
+            GeneTrail &trail = g_geneTrail;
+            const uint32_t object = GPR_U32(ctx, 17), now = gameFrames(rdram);
+            uint8_t *at = rdram + ((object + 0x630u) & PS2_RAM_MASK);
+            GeneTrail::Point end; // the last update's end
+            std::memcpy(end.data(), at, sizeof(end));
+            if (!motion60(rdram) || trail.frame + 1u != now || trail.object != object || trail.ended != end)
+                trail.ends.clear();
+            if (!trail.ends.empty())
+                std::memcpy(at, trail.ends.back().data(), sizeof(end));
+            trail.ends.insert(trail.ends.begin(), end);
+            trail.ends.resize(std::min<size_t>(trail.ends.size(), std::max(game::rate::k(), 2u) - 1u));
+            uint32_t position = 0;
+            std::memcpy(&position, rdram + ((object + 0xF0u) & PS2_RAM_MASK), 4);
+            std::memcpy(trail.ended.data(), rdram + (position & PS2_RAM_MASK), sizeof(end));
+            trail.frame = now, trail.object = object;
+        }
+        void installGeneTrailState() // "kamite.trail60": into save states, so test cases replay it
+        {
+            ps2x::savestate::registerExtension(
+                "kamite.trail60",
+                [](ps2x::state::Writer &out) {
+                    uint32_t version = 1u;
+                    std::vector<uint32_t> words{g_geneTrail.frame, g_geneTrail.object};
+                    words.insert(words.end(), g_geneTrail.ended.begin(), g_geneTrail.ended.end());
+                    for (const GeneTrail::Point &p : g_geneTrail.ends)
+                        words.insert(words.end(), p.begin(), p.end());
+                    ps2x::state::fields(out, version, words);
+                },
+                [](ps2x::state::Reader &in) {
+                    uint32_t version = 0u;
+                    std::vector<uint32_t> words;
+                    ps2x::state::fields(in, version, words);
+                    g_geneTrail = GeneTrail{};
+                    if (words.size() >= 5u)
+                    {
+                        g_geneTrail.frame = words[0], g_geneTrail.object = words[1];
+                        std::copy_n(words.begin() + 2, 3, g_geneTrail.ended.begin());
+                        for (size_t i = 5; i + 3u <= words.size(); i += 3u)
+                            g_geneTrail.ends.push_back({words[i], words[i + 1u], words[i + 2u]});
+                    }
+                    g_geneTrailRestored = true;
+                });
         }
 
         // The stage 5 cannon minigame at 60 (r501, K Nov 7, case cannon_minigame_too_fast): its tasks sleep(1) and step
@@ -2581,6 +2652,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
         ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
+        ps2xRegisterHostHook("km_fps60_gene_trail", &geneTrail);
         ps2xRegisterHostHook("km_fps60_r501_ball_move", &r501BallMove);
         ps2xRegisterHostHook("km_fps60_r501_banner_phase_a1", &r501BannerPhase<5>);
         ps2xRegisterHostHook("km_fps60_r501_banner_phase_a0", &r501BannerPhase<4>);
@@ -2776,6 +2848,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_rand_object_end", &randObjectEnd);
         installRandState();
         installClothState();
+        installGeneTrailState();
         // The body push on the 30 FPS grid (bodyPush): a replacement, so it follows the F2 60 FPS switch.
         if (!runtime.hasFunction(0x1348E8u) || !(g_origChkHit = runtime.lookupFunction(0x1348E8u)) ||
             !FunctionHooks::instance().replace(0x1348E8u, "cCollisionSolidManage_ChkHit (60 FPS body push)", &bodyPush,

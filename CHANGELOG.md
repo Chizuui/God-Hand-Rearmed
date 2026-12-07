@@ -24,6 +24,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: the health bars over enemies follow, flash and fade at the 30 FPS speed.
 - 60 FPS: women's chests swing in fights as much as at 30 (about half as much before).
 - 60 FPS: waiting enemies, floating midgets, falling civilians, enemies' twist on a hit and Elvis's arm rings move at the 30 FPS speed.
+- 60 FPS: enemies judge how far away Gene is as at 30 while he moves (they looked half as far ahead: up to a metre off in a dodge); his coat blows as hard when he runs.
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 - Internal: five of Gene's mash moves (Cobra Twist and the throws like it) run as native code that handles the frame rate itself; they play the same.
 
