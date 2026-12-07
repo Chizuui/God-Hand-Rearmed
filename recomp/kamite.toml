@@ -9171,3 +9171,15 @@ address = "0x002AE248"
 hook = "km_fps60_cloth_addwind"
 flag = "fps60"
 replace = true
+
+# A weapon breaking (cOmWeapon phase 11, func_001CC668): its fall had no rate (Dec 7, claude/rate-lab-b.md O12).
+[[patches.hooks]] # add.s f1,f1,f0: y += v
+address = "0x001CC874"
+hook = "km_fps60_launch_rise"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # sub.s f0,f0,f2: v -= 0.013
+address = "0x001CC880"
+hook = "km_fps60_launch_fall"
+flag = "fps60"
+replace = true

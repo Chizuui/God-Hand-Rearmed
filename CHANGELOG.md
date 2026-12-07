@@ -33,6 +33,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: the carrier that brings enemies (stage 1) comes down and leaves at the 30 FPS speed (twice as fast before).
 - 60 FPS: Gene slides to a lit bomb, and turns to the enemy with something he lifted, at the 30 FPS speed (twice as fast before).
 - 60 FPS: flags, banners, laundry and curtains swing at the 30 FPS speed (twice as fast before).
+- 60 FPS: a weapon that breaks falls at the 30 FPS speed.
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 - Internal: five of Gene's mash moves (Cobra Twist and the throws like it) run as native code that handles the frame rate itself; they play the same.
 
