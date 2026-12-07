@@ -7,6 +7,7 @@
 #include "GS/GSUtil.h"
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
 #include "NativeRender.h" // pcsx2gs (Kamite): rung 5's native rasterizer (compat/)
+#include "NativeScreen.h" // pcsx2gs (Kamite): the screen effects (compat/)
 #include "GS/Renderers/Vulkan/VKBuilders.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
 #include "GS/Renderers/Vulkan/VKSwapChain.h"
@@ -2319,6 +2320,7 @@ bool GSDeviceVK::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 		return false;
 
 	InitializeState();
+	pcsx2gs::screen::Prepare(this); // pcsx2gs (Kamite): the screen effects' pipelines, so a room's first frame never waits
 	StartWarmup(); // pcsx2gs (Kamite)
 	return true;
 }
@@ -2331,6 +2333,7 @@ void GSDeviceVK::Destroy()
 	m_warm_list.Close();
 
 	pcsx2gs::native::ReleaseDevice(this, false); // pcsx2gs (Kamite): rung 5's scratch copies back to the pool
+	pcsx2gs::screen::ReleaseDevice(this, false); // pcsx2gs (Kamite): the screen effects'
 	GSDevice::Destroy();
 
 	EndRenderPass();
@@ -2340,6 +2343,7 @@ void GSDeviceVK::Destroy()
 		WaitForGPUIdle();
 	}
 	pcsx2gs::native::ReleaseDevice(this, true); // pcsx2gs (Kamite): rung 5's pipelines and diff buffer
+	pcsx2gs::screen::ReleaseDevice(this, true);
 
 	m_swap_chain.reset();
 

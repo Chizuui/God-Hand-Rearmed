@@ -1,6 +1,7 @@
 #include "kamite/native/draw_list.h"
 
 #include "kamite/native/hud_draws.h"
+#include "kamite/native/screen_draws.h"
 
 #include "runtime/ps2_listed_packets.h"
 #include "runtime/ps2_async_vif.h"
@@ -201,8 +202,12 @@ namespace kamite::native::draw_list
                 tailAddr = tail;
                 shadow = e.shadow;
                 record = e.record;
-                if (record == kReadAtKick && (record = hud_draws::recordAt(g_ram, headAddr & kRamMask, tailOff)) == 0u)
-                    shadow = true; // another shape: copied, as before the records
+                if (record >= kScreenAtKick)
+                {
+                    record = (record == kReadAtKick ? hud_draws::recordAt : screen_draws::recordAt)(g_ram, headAddr & kRamMask, tailOff);
+                    if (record == 0u)
+                        shadow = true; // another shape: copied, as before the records
+                }
                 return true;
             }
             return false;

@@ -231,6 +231,24 @@ typedef struct Pcsx2GsNativeDraw
     uint32_t pad;
 } Pcsx2GsNativeDraw;
 
+// Program 7: a screen effect; its vertices are this instead (runtime/ps2_native_screen.h NativeScreenOp says what each does).
+enum
+{
+    PCSX2GS_SCREEN_PROGRAM = 7,
+    PCSX2GS_SCREEN_DEPTH_BLUR = 1,
+    PCSX2GS_SCREEN_LAST_PICTURE,
+    PCSX2GS_SCREEN_TONE,
+    PCSX2GS_SCREEN_GLOW_PICK,
+    PCSX2GS_SCREEN_GLOW_BLUR_X,
+    PCSX2GS_SCREEN_GLOW_BLUR_Y,
+    PCSX2GS_SCREEN_GLOW_ADD
+};
+typedef struct Pcsx2GsScreenOp
+{
+    uint32_t kind, value, count, pad;
+    uint32_t table[256];
+} Pcsx2GsScreenOp;
+
 #ifdef __cplusplus
 }
 #endif

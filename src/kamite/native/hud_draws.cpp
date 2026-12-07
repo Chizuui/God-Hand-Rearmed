@@ -1,5 +1,6 @@
 #include "kamite/native/hud_draws.h"
 
+#include "kamite/native/direct_walk.h"
 #include "kamite/native/draw_list.h"
 #include "kamite/native/effect_draws.h"
 #include "runtime/ps2_memory.h"
@@ -16,8 +17,6 @@ namespace kamite::native::hud_draws
 
     namespace
     {
-        constexpr uint32_t kRamSize = 0x02000000u;
-
         // A record: what its packet does, in order, as 64-bit words. An op's word: its kind, its size (<< 8), a strip's PRIM
         // (<< 48).
         enum Op : uint32_t
@@ -239,30 +238,10 @@ namespace kamite::native::hud_draws
             }
         };
 
-        // The packet's tags (CNT and REF, then its last, a NEXT): NOP or FLUSH (nothing to wait for here: VU1 has run), then
-        // DIRECT with all of the tag's data, or nothing.
         bool readPacket(const uint8_t *ram, uint32_t head, uint32_t tail, std::vector<uint64_t> &ops)
         {
             Reader reader(ops);
-            for (uint32_t at = head, tags = 0u; tags < 4096u; ++tags)
-            {
-                if (at + 16u > kRamSize)
-                    return false;
-                uint64_t tag[2];
-                std::memcpy(tag, ram + at, 16);
-                const uint32_t size = static_cast<uint32_t>(tag[0] & 0xFFFFu) * 16u, id = (tag[0] >> 28) & 7u, first = static_cast<uint32_t>(tag[1]);
-                const bool last = at == tail;
-                const uint64_t data = id == 3u ? tag[0] >> 32 : at + 16u;
-                if (id != (last ? 2u : id == 3u ? 3u : 1u) || (first != 0u && first != 0x11000000u) || data + size > kRamSize || (data & 15u) != 0u ||
-                    (tag[1] >> 32) != (size != 0u ? 0x50000000u | size / 16u : 0u) || !reader.direct(ram, static_cast<uint32_t>(data), size))
-                    return false;
-                if (last)
-                    return reader.end();
-                at += 16u + (id == 1u ? size : 0u);
-                if (at > tail)
-                    return false;
-            }
-            return false;
+            return walkDirects(ram, head, tail, [&](uint32_t at, uint32_t size) { return reader.direct(ram, at, size); }) && reader.end();
         }
     }
 

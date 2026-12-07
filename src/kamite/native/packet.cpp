@@ -8,6 +8,7 @@
 #include "kamite/native/draw_list.h"
 #include "kamite/native/effect_draws.h"
 #include "kamite/native/hud_draws.h"
+#include "kamite/native/screen_draws.h"
 #include "kamite/native/undo_log.h"
 #include "kamite/native/ee_ctx.h"
 #include "kamite/native/libvu0_core.h"
@@ -1595,13 +1596,16 @@ namespace kamite::native::packet
             if (q.inRange)
             {
                 env.call(); // jal func_0014FF00
-                // a 2D writer's packet: noted here, read as native draws when the chain is walked (hud_draws.h)
+                // a 2D writer's packet, a screen effect's: noted here, read as native draws when the chain is walked (hud_draws.h,
+                // screen_draws.h)
                 uint32_t head = 0u, headHalf = 0u;
-                const bool hud = std::is_same_v<Env, RealEnv> && hud_draws::g_enabled && hud_draws::writer(e::u32(ctx, e::ra)) &&
+                const uint32_t ra = e::u32(ctx, e::ra);
+                const bool screen = screen_draws::g_enabled && screen_draws::writer(ra);
+                const bool hud = std::is_same_v<Env, RealEnv> && (screen || (hud_draws::g_enabled && hud_draws::writer(ra))) &&
                                  plainRam(e::u32(ctx, e::a3), 16u, head) && plainRam(kFrameHalf, 4u, headHalf) && q.plan.tail >= head;
                 linkPacket(env, q.plan, e::u32(ctx, e::a3), !hud);
                 if (hud)
-                    hud_draws::queued(head, q.plan.tail, e::read64(env, head), e::read32(env, headHalf));
+                    (screen ? screen_draws::queued : hud_draws::queued)(head, q.plan.tail, e::read64(env, head), e::read32(env, headHalf));
                 // an effect writer's packet (0x2FF748) or an object's blob shadows (cObjBase_KageDraw), whole by now: as a native
                 // draw (effect_draws.h)
                 if constexpr (std::is_same_v<Env, RealEnv>)

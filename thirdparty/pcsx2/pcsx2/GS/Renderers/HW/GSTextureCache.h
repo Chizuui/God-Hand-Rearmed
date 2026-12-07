@@ -18,12 +18,14 @@ class GSHwHack;
 //#define DISABLE_HW_TEXTURE_CACHE
 
 namespace pcsx2gs::native { struct HW; } // pcsx2gs (Kamite): rung 5's friend (compat/NativeCapture.h)
+namespace pcsx2gs::screen { struct Targets; } // pcsx2gs (Kamite): the screen effects' (compat/NativeScreen.cpp)
 
 class GSTextureCache
 {
 public:
 	friend GSHwHack;
 	friend struct pcsx2gs::native::HW; // pcsx2gs (Kamite): rung 5 live's hand-back check reads the cache's state
+	friend struct pcsx2gs::screen::Targets;
 
 	enum
 	{

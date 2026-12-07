@@ -46,6 +46,7 @@ void ps2x::listed::cacheCounts(uint64_t &hits, uint64_t &misses) { hits = g_cach
 
 #include "kamite/native/draw_list.cpp"
 uint32_t kamite::native::hud_draws::recordAt(const uint8_t *, uint32_t, uint32_t) { return 0u; } // the 2D's records: none here
+uint32_t kamite::native::screen_draws::recordAt(const uint8_t *, uint32_t, uint32_t) { return 0u; } // the screen effects': none here
 
 #define XXH_INLINE_ALL
 #include "../../thirdparty/pcsx2/3rdparty/include/xxhash.h"

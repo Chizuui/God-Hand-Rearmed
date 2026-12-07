@@ -41,6 +41,7 @@ namespace kamite::native::draw_list
     // "uploads unlisted": 0 expected since the Txn collects its own, Nov 25)
     extern uint64_t g_uploadsUnlisted;
     constexpr uint32_t kReadAtKick = 0xFFFFFFFFu; // a record still to be read, when the chain is walked (hud_draws.h)
+    constexpr uint32_t kScreenAtKick = 0xFFFFFFFEu; // the same (screen_draws.h)
     // After a native committed (game thread): `count` packets it queued for frame half `half`, each as its head tag's
     // address, its tail tag's address and the head tag's first 8 bytes as now in RAM. records: the native draws that
     // stand for them (effect_draws.h), or none.

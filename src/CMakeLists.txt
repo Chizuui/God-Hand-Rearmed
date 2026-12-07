@@ -127,6 +127,7 @@ set(KAMITE_HOST_SOURCES
     kamite/native/draw_list.cpp
     kamite/native/effect_draws.cpp
     kamite/native/hud_draws.cpp
+    kamite/native/screen_draws.cpp
     kamite/crash_history.cpp
     kamite/hud_layout.cpp
     kamite/hotkeys.cpp

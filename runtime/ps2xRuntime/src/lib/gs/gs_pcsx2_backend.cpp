@@ -1,4 +1,5 @@
 #include "runtime/gs/gs_pcsx2_backend.h"
+#include "runtime/ps2_native_screen.h"
 #include "runtime/gs/gs_aspect.h"
 #include "runtime/gs/gs_shader_notice.h"
 
@@ -75,6 +76,8 @@ namespace
     void(__cdecl *g_nativeDraw)(const Pcsx2GsNativeDraw *) = nullptr; // pcsx2gs_native_draw (rung 5)
     void(__cdecl *g_nativeDrawEnd)() = nullptr;                      // pcsx2gs_native_draw_end
     uint32_t(__cdecl *g_nativeReport)(char *, uint32_t) = nullptr;   // pcsx2gs_native_report
+    uint32_t(__cdecl *g_nativeOn)() = nullptr;                       // pcsx2gs_native_on
+    std::atomic<bool> g_nativeOnNow{false};                          // its answer at the last vsync
     uint32_t(__cdecl *g_nativeEvidence)(const char *) = nullptr;     // pcsx2gs_native_evidence
     uint32_t(__cdecl *g_nativePictures)(const char *) = nullptr;     // pcsx2gs_native_pictures
     const std::chrono::steady_clock::time_point g_processStart = std::chrono::steady_clock::now();
@@ -553,6 +556,7 @@ bool GSPcsx2Backend::Requested()
         g_nativeDraw = reinterpret_cast<void(__cdecl *)(const Pcsx2GsNativeDraw *)>(GetProcAddress(module, "pcsx2gs_native_draw"));
         g_nativeDrawEnd = reinterpret_cast<void(__cdecl *)()>(GetProcAddress(module, "pcsx2gs_native_draw_end"));
         g_nativeReport = reinterpret_cast<uint32_t(__cdecl *)(char *, uint32_t)>(GetProcAddress(module, "pcsx2gs_native_report"));
+        g_nativeOn = reinterpret_cast<uint32_t(__cdecl *)()>(GetProcAddress(module, "pcsx2gs_native_on"));
         g_nativeEvidence = reinterpret_cast<uint32_t(__cdecl *)(const char *)>(GetProcAddress(module, "pcsx2gs_native_evidence"));
         g_nativePictures = reinterpret_cast<uint32_t(__cdecl *)(const char *)>(GetProcAddress(module, "pcsx2gs_native_pictures"));
         if (!g_api)
@@ -1089,6 +1093,9 @@ void GSPcsx2Backend::GsReset()
 static_assert(sizeof(NativeDrawVertex) == sizeof(Pcsx2GsNativeVertex) && offsetof(NativeDrawVertex, z) == offsetof(Pcsx2GsNativeVertex, z) &&
                   offsetof(NativeDrawVertex, fog) == offsetof(Pcsx2GsNativeVertex, fog),
               "native draw vertex layout");
+static_assert(sizeof(NativeScreenOp) == sizeof(Pcsx2GsScreenOp) && offsetof(NativeScreenOp, table) == offsetof(Pcsx2GsScreenOp, table) &&
+                  kScreenGlowAdd == PCSX2GS_SCREEN_GLOW_ADD && kNativeDrawScreen == PCSX2GS_SCREEN_PROGRAM,
+              "screen effect layout");
 
 void GSPcsx2Backend::NativeDrawBegin(const NativeDraw &draw)
 {
@@ -1113,6 +1120,7 @@ void GSPcsx2Backend::NativeDrawEnd()
         g_nativeDrawEnd();
 }
 
+bool gsPcsx2NativeOn() { return g_nativeOnNow.load(std::memory_order_relaxed); }
 uint32_t gsPcsx2NativeReport(char *dst, uint32_t size) { return g_nativeReport ? g_nativeReport(dst, size) : 0u; }
 uint32_t gsPcsx2NativeEvidence(const char *base) { return g_nativeEvidence ? g_nativeEvidence(base) : 0u; }
 uint32_t gsPcsx2NativePictures(const char *base) { return g_nativePictures ? g_nativePictures(base) : 0u; }
@@ -1249,6 +1257,7 @@ void GSPcsx2Backend::VSync(const GSVSyncRegs &regs)
         noticeEnd();
     const auto presentStart = std::chrono::steady_clock::now();
     g_api->vsync(reinterpret_cast<const Pcsx2GsPrivRegs *>(&regs));
+    g_nativeOnNow.store(g_nativeOn && g_nativeOn() != 0u, std::memory_order_relaxed);
     WriteFrameTime(presentStart);
     g_presents.fetch_add(1u, std::memory_order_relaxed);
     if (GifDump &dump = gifDump(); !dump.done)
@@ -1330,6 +1339,7 @@ void GSPcsx2Backend::Reset() {}
 void GSPcsx2Backend::GsReset() {}
 void GSPcsx2Backend::NativeDrawBegin(const NativeDraw &) {}
 void GSPcsx2Backend::NativeDrawEnd() {}
+bool gsPcsx2NativeOn() { return false; }
 uint32_t gsPcsx2NativeReport(char *, uint32_t) { return 0u; }
 uint32_t gsPcsx2NativeEvidence(const char *) { return 0u; }
 uint32_t gsPcsx2NativePictures(const char *) { return 0u; }

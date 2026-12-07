@@ -1,5 +1,6 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_native_draw.h"
+#include "runtime/ps2_native_screen.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_recording.h"
 #include "runtime/gs/gs_threaded_backend.h"
@@ -915,7 +916,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
                 // packet's bytes: it is rebuilt and goes as before (the back end told a packet follows).
                 const uint64_t tagLo = draw.tag[0];
                 const uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFFu);
-                if (g_gifCont.active || !m_rawGif || gsFullParse())
+                if (draw.program != kNativeDrawScreen && (g_gifCont.active || !m_rawGif || gsFullParse()))
                 {
                     thread_local std::vector<uint8_t> rebuilt;
                     rebuilt.clear();

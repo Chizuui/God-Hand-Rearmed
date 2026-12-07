@@ -2,6 +2,7 @@
 
 #include "kamite/native/draw_list.h"
 #include "kamite/native/hud_draws.h"
+#include "kamite/native/screen_draws.h"
 #include "runtime/ps2_listed_packets.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_save_state.h"
@@ -42,7 +43,7 @@ namespace kamite::native::effect_draws
         bool replace(PS2Memory &memory, uint32_t serial)
         {
             if ((serial & hud_draws::kRecord) != 0u)
-                return hud_draws::replace(memory, serial);
+                return (serial & screen_draws::kRecord) == screen_draws::kRecord ? screen_draws::replace(memory, serial) : hud_draws::replace(memory, serial);
             const Record &r = g_records[serial % kDraws];
             if (serial == 0u || r.serial != serial || g_vertexEnd.load(std::memory_order_acquire) - r.firstVertex > kVertices)
             {

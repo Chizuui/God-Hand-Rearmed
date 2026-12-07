@@ -1,0 +1,442 @@
+#include "kamite/native/screen_draws.h"
+
+#include "kamite/native/direct_walk.h"
+#include "kamite/native/draw_list.h"
+#include "kamite/native/effect_draws.h"
+#include "runtime/gs/gs_pcsx2_backend.h"
+#include "runtime/ps2_memory.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+
+namespace kamite::native::screen_draws
+{
+    bool g_enabled = false;
+
+    namespace
+    {
+        // The records, a ring (the game thread writes, the VU thread reads a frame or two later): at most 8 a frame.
+        constexpr uint32_t kRecords = 64u;
+        struct Record
+        {
+            std::atomic<uint32_t> serial{0u};
+            Packet packet;
+        };
+        Record g_records[kRecords];
+        uint32_t g_serial = 0u;
+        // game thread; VU thread
+        uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u;
+        std::atomic<uint64_t> g_sent{0u}, g_late{0u};
+
+        constexpr uint32_t kTopLeft = 0x72007000u, kScreen = 0x8E009000u; // 512 x 448 at 1792, 1824
+        constexpr uint64_t kPicture = 0x80070u, kPictureColour = 0xFF00000000080070u; // FRAME; its alpha kept
+
+        // A palette entry's place in a CSM1 upload.
+        uint32_t entry(const uint8_t *image, uint32_t i)
+        {
+            uint32_t value;
+            std::memcpy(&value, image + 4u * ((i & ~0x18u) | (i & 8u) << 1 | (i & 16u) >> 1), 4);
+            return value;
+        }
+        // The game's mask holds a distance step as the n-th number that is no multiple of 8 (func_00299DE0).
+        uint32_t code(uint32_t step) { return step + step / 7u + 1u; }
+    }
+
+    bool Reader::vertex(uint64_t xyz, bool draws)
+    {
+        const uint32_t kind = reg[0] & 7u, all = kind == 6u ? 2u : 4u, c = (reg[0] >> 9) & 1u;
+        if ((kind != 6u && kind != 4u) || (reg[0] & ~0x35Full) != 0u || (vertices >= all / 2u ? !draws : draws && kind == 4u && !fresh))
+            return false;
+        fresh = false;
+        v[vertices++] = {static_cast<uint32_t>(xyz), static_cast<uint32_t>(xyz >> 32), static_cast<uint32_t>(reg[3]), static_cast<uint32_t>(reg[1])};
+        if (vertices != all)
+            return true;
+        vertices = 0u;
+        const Vertex &a = v[0], &b = v[all - 1u];
+        const auto corner = [](uint32_t x, uint32_t y) { return (x & 0xFFFFu) | (y & 0xFFFF0000u); };
+        if (kind == 4u)
+            for (uint32_t i = 0u; i < 4u; ++i) // left, right, then the row below
+                if (v[i].xy != corner(i & 1u ? b.xy : a.xy, i & 2u ? b.xy : a.xy) || v[i].uv != corner(i & 1u ? b.uv : a.uv, i & 2u ? b.uv : a.uv) ||
+                    v[i].z != b.z || v[i].colour != b.colour)
+                    return false;
+        const uint64_t scissor = reg[0x40u + c];
+        const auto part = [scissor](uint32_t at) { return static_cast<uint32_t>(scissor >> at) & 0x7FFu; };
+        const bool textured = (reg[0] & 0x10u) != 0u;
+        const uint64_t blend = (reg[0] & 0x40u) != 0u ? reg[0x42u + c] : 0u;
+        const bool fix = (blend & 0x30u) == 0x20u; // else ALPHA's FIX is whatever the stack held
+        Quad q{reg[0x4Cu + c], reg[0x4Eu + c], reg[0x47u + c], fix ? blend : blend & 0xFFu, textured ? reg[6u + c] : 0u,
+               textured ? reg[0x14u + c] : 0u, textured ? reg[8u + c] : 0u, static_cast<uint32_t>(reg[0]), b.colour, a.xy, b.xy,
+               textured ? a.uv : 0u, textured ? b.uv : 0u, b.z, part(0), part(16), part(32), part(48), nullptr};
+        if (!quads.empty() && !quads.back().image && quads.back().right + 1u == q.left)
+        {
+            Quad joined = quads.back();
+            joined.left = q.left, joined.right = q.right;
+            if (joined == q)
+            {
+                quads.back().right = q.right;
+                return true;
+            }
+        }
+        quads.push_back(q);
+        return quads.size() <= 64u;
+    }
+
+    bool Reader::write(uint64_t value, uint32_t r)
+    {
+        switch (r)
+        {
+            case 0x5u: return vertex(value, true);
+            case 0xDu: return vertex(value, false);
+            case 0xFu: return true; // NOP
+            case 0x0u: vertices = 0u, fresh = true; break;
+            case 0x1u: case 0x3u: case 0x3Bu: case 0x3Fu: case 0x50u: case 0x51u: case 0x52u: case 0x53u: break;
+            case 0x18u: case 0x19u: if (value != 0x0000720000007000ull) return false; break;
+            case 0x46u: if (value != 1u) return false; break;
+            case 0x6u: case 0x7u: case 0x8u: case 0x9u: case 0x14u: case 0x15u: case 0x40u: case 0x41u: case 0x42u: case 0x43u: case 0x47u:
+            case 0x48u: case 0x4Cu: case 0x4Du: case 0x4Eu: case 0x4Fu: break;
+            default: return false;
+        }
+        reg[r] = value, seen[r >> 6] |= 1ull << (r & 63u);
+        return true;
+    }
+
+    bool Reader::direct(const uint8_t *gif, uint32_t size)
+    {
+        for (uint32_t at = 0u; at != size;)
+        {
+            uint64_t tag[2];
+            std::memcpy(tag, gif + at, 16), at += 16u;
+            const uint32_t loops = static_cast<uint32_t>(tag[0] & 0x7FFFu), format = (tag[0] >> 58) & 3u;
+            const uint32_t each = (tag[0] >> 60) != 0u ? static_cast<uint32_t>(tag[0] >> 60) : 16u, writes = loops * each;
+            if (format == 2u)
+            {
+                // the filters' palette, the only image they send
+                if (loops != 64u || size - at < 1024u || reg[0x50] != 0x00011C0400000000ull || reg[0x52] != 0x0000001000000010ull)
+                    return false;
+                Quad q{};
+                q.image = gif + at, at += 1024u;
+                quads.push_back(q);
+                continue;
+            }
+            const uint32_t bytes = format == 0u ? writes * 16u : (writes + 1u) / 2u * 16u;
+            if (format > 1u || bytes > size - at || ((tag[0] >> 46) & 1u) != 0u)
+                return false;
+            for (uint32_t i = 0u; i < writes; ++i)
+            {
+                const uint32_t name = static_cast<uint32_t>(tag[1] >> (4u * (i % each))) & 15u;
+                uint64_t w[2] = {0u, name};
+                std::memcpy(w, gif + at + (format == 0u ? 16u : 8u) * i, format == 0u ? 16u : 8u);
+                if ((format == 0u) != (name == 0xEu) || !write(w[0], static_cast<uint32_t>(w[1] & 0xFFu)))
+                    return false; // PACKED: A+D alone; REGLIST: never
+            }
+            at += bytes;
+        }
+        return true;
+    }
+
+    // The screen filters: classCFILTER_TAG_Filter_main's blocks, in the order the packet has them.
+    bool Reader::filters(std::vector<NativeScreenOp> &ops) const
+    {
+        constexpr uint64_t kNoZ = 0x000000010A0000F8ull, kWhole = 0x700007FC00Aull, kTall = 0xE00007FC00Aull, kSmall = 0x3F0003F05ull;
+        constexpr uint64_t kAlphaOnly = 0x00FFFFFF00000000ull, kPalette = 0x2003808E65B22800ull;
+        constexpr uint32_t kSmallEnd = 0x82008000u; // 256 x 256
+        size_t at = 0u;
+        bool mask = false; // the distance mask is drawn
+        const auto is = [&](uint64_t frame, uint64_t tex0, uint64_t clamp, uint64_t test, uint32_t uv0, uint32_t uv1, uint32_t xy0, uint32_t xy1,
+                            uint32_t right, uint32_t bottom, uint32_t z = 0xFFFFu, uint64_t tex1 = 0u, uint32_t prim = 0x316u, uint64_t alpha = 0u)
+        {
+            if (at == quads.size())
+                return false;
+            const Quad &q = quads[at];
+            const bool same = !q.image && q.frame == frame && q.tex0 == tex0 && q.clamp == clamp && q.test == test && q.uv0 == uv0 && q.uv1 == uv1 &&
+                              q.xy0 == xy0 && q.xy1 == xy1 && q.left == 0u && q.right == right && q.top == 0u && q.bottom == bottom && q.z == z &&
+                              q.tex1 == tex1 && q.prim == prim && q.alpha == alpha && q.zbuf == kNoZ;
+            at += same;
+            return same;
+        };
+        const auto palette = [&]() -> const uint8_t *
+        {
+            return at != quads.size() && quads[at].image ? quads[at++].image : nullptr;
+        };
+        // a byte of every pixel moved to its alpha: the picture as 16-bit columns, 8 pixels along
+        const auto shuffle = [&](uint64_t tex0, uint32_t bottom, uint64_t tex1 = 0u)
+        { return is(0x00003FFF02080140ull, tex0, kTall, 0x30000u, 0x00080008u, 0x38092009u, 0x72007080u, 0xAA009080u, 511u, bottom, 0xFFFFu, tex1); };
+
+        while (at != quads.size())
+        {
+            const size_t first = at;
+            if (!mask && is(0x80140u, 0x0000000E67A21F00ull, kWhole, 0x30000u, 0x00080008u, 0x1C092009u, kTopLeft, kScreen, 511u, 447u))
+            {
+                // the depth's bits 5-9, then a palette and six depth tests make the distance step of them, kept in the shown
+                // picture's alpha
+                const uint8_t *one = nullptr, *two = nullptr;
+                const auto look = [&](uint32_t z)
+                { return is(kAlphaOnly | 0x80140u, kPalette, kWhole, 0x50000u, 0x00080008u, 0x1C092009u, kTopLeft, kScreen, 511u, 447u, z); };
+                if (!shuffle(0x0000000EA4222800ull, 896u) || !(one = palette()) || !look(0x1BFFu) || !(two = palette()))
+                    return false;
+                for (uint32_t i = 0u; i < 32u; ++i)
+                    if (entry(one, 8u * i) >> 24 != code(31u - i))
+                        return false;
+                for (uint32_t i = 0u; i < 192u; ++i)
+                    if (entry(two, code(i)) >> 24 != code(i + 32u))
+                        return false;
+                for (uint32_t z = 0x3FFu; z < 0x1BFFu; z += 0x400u)
+                    if (!look(z))
+                        return false;
+                if (!is(kAlphaOnly | 0x80000u, 0x2000000E64022800ull, kWhole, 0x30000u, 0x00080008u, 0x1C092009u, kTopLeft, kScreen, 511u, 447u, 0x1BFFu))
+                    return false;
+                mask = true;
+                continue;
+            }
+            const uint8_t *table = palette();
+            if (table && mask && is(kAlphaOnly | 0x40140u, 0x2003808E65B20000ull, kSmall, 0x30000u, 0x00080008u, 0x1C082008u, kTopLeft, kSmallEnd, 255u, 255u))
+            {
+                // a 256 x 256 copy with the mask's shares in its alpha, blurred by two copies half a texel off, over the picture
+                if (!is(0xFF00000000040140ull, 0x4080000E64020E00ull, kSmall, 0x30000u, 0x00080008u, 0x1C082008u, kTopLeft, kSmallEnd, 255u, 255u, 0xFFFFu, 0x60u) ||
+                    !is(0x40160u, 0x4080000E20012800ull, kSmall, 0x30000u, 0u, 0x10001000u, kTopLeft, kSmallEnd, 255u, 255u, 0xFFFFu, 0x60u) ||
+                    !is(0x40140u, 0x4080000E20012C00ull, kSmall, 0x30000u, 0u, 0x10001000u, kTopLeft, kSmallEnd, 255u, 255u, 0xFFFFu, 0x60u) ||
+                    !is(kPictureColour, 0x2003808E20012800ull, kSmall, 0x30000u, 0x00100010u, 0x10101010u, kTopLeft, kScreen, 511u, 447u, 0xFFFFu, 0x60u,
+                        0x356u, 0x44u))
+                    return false;
+                NativeScreenOp &op = ops.emplace_back();
+                op.kind = kScreenDepthBlur;
+                for (uint32_t i = 0u; i < 256u; ++i)
+                    op.table[i] = entry(table, i < 224u ? code(i) : 8u * (i - 224u)) >> 24;
+                continue;
+            }
+            at = first;
+            const uint64_t filter = quads[at].tex1 & 0x60u; // (the depth blur's linear filter stays on: on texel centres, the same)
+            if (shuffle(0x0000000EA4220E00ull, 895u, filter) && (table = palette()) != nullptr &&
+                is(kPictureColour, kPalette, kTall, 0x30000u, 0x00080008u, 0x1C092009u, kTopLeft, kScreen, 511u, 447u, 0xFFFFu, filter, 0x356u, 0x44u))
+            {
+                NativeScreenOp &op = ops.emplace_back();
+                op.kind = kScreenTone;
+                for (uint32_t i = 0u; i < 256u; ++i)
+                    op.table[i] = entry(table, i);
+                continue;
+            }
+            at = first;
+            const uint64_t blend = quads[at].alpha;
+            if ((blend & ~0xFF00000000ull) == 0x64u && is(kPictureColour, 0x4080000A64020000ull, 0x6FC007FC00Aull, 0x30000u, 0u, 0x1C002000u, kTopLeft, kScreen,
+                                                          511u, 447u, 0xFFFFu, 0x60u, 0x356u, blend))
+            {
+                NativeScreenOp &op = ops.emplace_back();
+                op.kind = kScreenLastPicture;
+                op.value = static_cast<uint32_t>(blend >> 32);
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    // The glow's packets: three scratch images cleared, the bright parts picked, a blur each way, the sum over the picture.
+    bool Reader::glow(std::vector<NativeScreenOp> &ops) const
+    {
+        constexpr uint64_t kNoZ = 0x000000013A0000F8ull, kFix = 0x8000000000ull;
+        constexpr uint64_t kPick = 0x201C8u, kAcross = 0x201D0u, kDown = 0x201D8u;
+        const Quad &q = quads[0];
+        for (const Quad &o : quads)
+            if (o.image || o.zbuf != kNoZ || o.prim != q.prim || o.frame != q.frame || o.tex0 != q.tex0 || o.test != q.test || o.alpha != q.alpha)
+                return false;
+        if (q.prim == 6u) // a clear: the passes start from nothing
+            return quads.size() == 1u && q.colour == 0u && q.xy0 == kTopLeft && q.xy1 == 0x7A007800u && (q.frame == kPick || q.frame == kAcross || q.frame == kDown);
+        if (q.prim != 0x15Cu || q.tex1 != 0u || q.clamp != 0u) // (the packets leave TEX1 and CLAMP as they are: linear, repeat)
+            return false;
+        NativeScreenOp op;
+        if (quads.size() == 1u && q.frame == kPick && q.test == 0x3080Du && q.alpha == 0x48u && q.tex0 == 0x2000000664020E00ull && q.colour == 0x80808080u &&
+            q.xy0 == kTopLeft && q.xy1 == 0x790077F0u && q.uv0 == 0x00080008u && q.uv1 == 0x1C082008u)
+        {
+            op.kind = kScreenGlowPick, op.value = 0x80u;
+        }
+        else if (quads.size() == 1u && q.frame == kPictureColour && q.tex0 == 0x20000005DC00BB00ull && q.alpha == (kFix | 0x68u) && q.xy0 == kTopLeft && q.xy1 == kScreen && q.uv0 == 0x00080008u &&
+                 q.uv1 == 0x070807F8u)
+        {
+            op.kind = kScreenGlowAdd, op.value = q.colour & 0xFFFFFFu;
+        }
+        else if (((q.frame == kAcross && q.tex0 == 0x20000005DC00B900ull) || (q.frame == kDown && q.tex0 == 0x20000005DC00BA00ull)) && q.test == 0x30000u && q.alpha == (kFix | 0x68u))
+        {
+            const bool across = q.frame == kAcross;
+            op.kind = across ? kScreenGlowBlurX : kScreenGlowBlurY;
+            for (const Quad &o : quads)
+            {
+                // the copy moved whole pixels one way: its first corner or its texture's
+                const auto along = [across](uint32_t xy) { return static_cast<int>(across ? xy & 0xFFFFu : xy >> 16); };
+                const int moved = along(o.xy0) - along(kTopLeft), taken = along(o.uv0) - 8;
+                const uint32_t weight = o.colour & 0xFFu, step = across ? 1u : 0x10000u;
+                if (moved < 0 || taken < 0 || (moved & 15) != 0 || (taken & 15) != 0 || moved > 1024 || taken > 1024 || (o.colour & 0xFFFFFFu) != weight * 0x010101u ||
+                    o.xy0 != kTopLeft + static_cast<uint32_t>(moved) * step || o.uv0 != 0x00080008u + static_cast<uint32_t>(taken) * step ||
+                    o.uv1 - o.uv0 != 0x070007F0u - static_cast<uint32_t>(moved + taken) * step || o.xy1 - o.xy0 != o.uv1 - o.uv0)
+                    return false;
+                if (weight != 0u)
+                    op.table[op.count++] = weight | static_cast<uint32_t>((taken - moved) / 16 + 128) << 8;
+            }
+        }
+        else
+            return false;
+        ops.push_back(op);
+        return true;
+    }
+
+    bool Reader::end(Packet &out)
+    {
+        out.ops.clear();
+        out.after.clear();
+        // (a room with no filter on: registers alone)
+        if (vertices != 0u || (!quads.empty() && !((quads[0].prim & 0x200u) != 0u || quads[0].image ? filters(out.ops) : glow(out.ops))))
+            return false;
+        out.after.assign({0u, 0xEu});
+        for (uint32_t r = 0u; r < 0x50u; ++r)
+            if (((seen[r >> 6] >> (r & 63u)) & 1u) != 0u)
+                out.after.insert(out.after.end(), {reg[r], r});
+        out.after[0] = (out.after.size() / 2u - 1u) | 1ull << 15 | 1ull << 60; // EOP, PACKED, one register: A+D
+        return true;
+    }
+
+    bool writer(uint32_t ra)
+    {
+        switch (ra)
+        {
+            case 0x2999C0u: // GifPacket_closeAndQueue: the screen filters
+            case 0x2E8B04u: case 0x2E8EB8u: case 0x2E97D8u: case 0x2E9ABCu: // the glow (func_002E83D8, 2E8B38, 2E8EE8, 2E9808)
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void queued(uint32_t head, uint32_t tail, uint64_t headTag, uint32_t half)
+    {
+        const uint32_t record = draw_list::kScreenAtKick;
+        draw_list::listPackets(half, &head, &tail, &headTag, 1u, draw_list::Source::Proven, &record);
+        ++g_queued;
+    }
+
+    // The next 16 bytes VIF1 gets after the packet whose last tag is at (its tags' upper halves are sent too). False: other tags
+    // than cnt / next / ref.
+    static bool bytesAfter(const uint8_t *ram, uint32_t at, uint8_t (&out)[16])
+    {
+        constexpr uint32_t kRamSize = 0x02000000u;
+        uint32_t got = 0u;
+        for (uint32_t tags = 0u; tags < 64u; ++tags)
+        {
+            uint64_t tag;
+            std::memcpy(&tag, ram + at, 8);
+            const uint32_t size = static_cast<uint32_t>(tag & 0xFFFFu) * 16u, id = (tag >> 28) & 7u, address = static_cast<uint32_t>(tag >> 32);
+            at = id == 2u ? address : id == 1u ? at + 16u + size : at + 16u;
+            if (id < 1u || id > 3u || (at & 15u) != 0u || at > kRamSize - 16u)
+                return false;
+            std::memcpy(&tag, ram + at, 8);
+            const uint32_t data = ((tag >> 28) & 7u) == 3u ? static_cast<uint32_t>(tag >> 32) : at + 16u;
+            std::memcpy(out + got, ram + at + 8u, 8), got += 8u;
+            if (got != 16u && (tag & 0xFFFFu) != 0u)
+            {
+                if (data > kRamSize - 16u)
+                    return false;
+                std::memcpy(out + got, ram + data, 8), got += 8u;
+            }
+            if (got == 16u)
+                return true;
+        }
+        return false;
+    }
+
+    // A glow packet: one tag, its VIF codes among its data (0, 0, 0 or FLUSH, DIRECT). Its last DIRECT is a quadword too long:
+    // the GIF takes the next packet's first 16 bytes, VIF NOPs, as one more register (PRIM). Without the packet they are NOPs.
+    static bool walkInline(const uint8_t *ram, uint32_t head, Reader &reader)
+    {
+        uint64_t tag[2];
+        std::memcpy(tag, ram + head, 16);
+        const uint32_t size = static_cast<uint32_t>(tag[0] & 0xFFFFu) * 16u, data = head + 16u;
+        if (((tag[0] >> 28) & 7u) != 2u || tag[1] != 0u || data + size > 0x02000000u)
+            return false;
+        for (uint32_t at = 0u; at != size;)
+        {
+            uint32_t code[4];
+            std::memcpy(code, ram + data + at, 16), at += 16u;
+            const uint32_t bytes = (code[3] & 0xFFFFu) * 16u;
+            if (code[0] != 0u || code[1] != 0u || (code[2] != 0u && code[2] != 0x11000000u) || (code[3] & 0xFFFF0000u) != 0x50000000u || bytes > 1024u)
+                return false;
+            if (bytes <= size - at)
+            {
+                if (!reader.direct(ram + data + at, bytes))
+                    return false;
+                at += bytes;
+                continue;
+            }
+            uint8_t whole[1024], after[16];
+            constexpr uint8_t kNops[16] = {};
+            if (bytes != size - at + 16u || !bytesAfter(ram, head, after) || std::memcmp(after, kNops, 16) != 0)
+                return false;
+            std::memcpy(whole, ram + data + at, bytes - 16u);
+            std::memcpy(whole + bytes - 16u, after, 16);
+            return reader.direct(whole, bytes);
+        }
+        return true;
+    }
+
+    uint32_t recordAt(const uint8_t *ram, uint32_t head, uint32_t tail)
+    {
+        if (!g_enabled || !ram || !gsPcsx2NativeOn()) // (Direct3D 11, or Vulkan that fell back to it: the GS's own)
+            return 0u;
+        g_serial = g_serial % 0x3FFFFFFFu + 1u;
+        Record &r = g_records[g_serial % kRecords];
+        r.serial.store(0u, std::memory_order_release);
+        Reader reader;
+        uint64_t codes;
+        std::memcpy(&codes, ram + head + 8u, 8);
+        if (!(head == tail && codes == 0u ? walkInline(ram, head, reader) :
+                                            walkDirects(ram, head, tail, [&](uint32_t at, uint32_t size) { return reader.direct(ram + at, size); })) ||
+            !reader.end(r.packet))
+        {
+            ++g_unread;
+            return 0u;
+        }
+        r.serial.store(g_serial, std::memory_order_release);
+        ++g_read;
+        return g_serial | kRecord;
+    }
+
+    bool replace(PS2Memory &memory, uint32_t record)
+    {
+        const uint32_t serial = record & ~kRecord;
+        const Record &r = g_records[serial % kRecords];
+        if (r.serial.load(std::memory_order_acquire) != serial)
+        {
+            g_late.fetch_add(1u, std::memory_order_relaxed);
+            return false;
+        }
+        thread_local std::vector<uint8_t> side;
+        side.clear();
+        for (const NativeScreenOp &op : r.packet.ops)
+        {
+            NativeDrawVertex units[kNativeDrawScreenUnits] = {};
+            std::memcpy(units, &op, sizeof(op));
+            NativeDraw draw;
+            draw.program = kNativeDrawScreen;
+            draw.count = kNativeDrawScreenUnits;
+            draw.packetOmitted = true;
+            draw.vertices = units;
+            side.clear();
+            appendNativeDrawPacket(side, draw);
+            memory.submitGifPacket(GifPathId::Path2, side.data(), static_cast<uint32_t>(side.size()));
+        }
+        memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(r.packet.after.data()), static_cast<uint32_t>(r.packet.after.size() * 8u));
+        g_sent.fetch_add(1u, std::memory_order_relaxed);
+        return true;
+    }
+
+    void enable(bool on) { g_enabled = on && effect_draws::g_enabled; }
+
+#if !defined(KAMITE_RELEASE)
+    void report(std::FILE *file)
+    {
+        std::fprintf(file, "screen effects: records %s, packets queued %llu, read at the kick %llu, another shape (run as packets) %llu, sent %llu "
+                           "(overwritten before they ran %llu)\n",
+                     g_enabled ? "on" : "off", static_cast<unsigned long long>(g_queued), static_cast<unsigned long long>(g_read),
+                     static_cast<unsigned long long>(g_unread), static_cast<unsigned long long>(g_sent.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)));
+    }
+#endif
+}

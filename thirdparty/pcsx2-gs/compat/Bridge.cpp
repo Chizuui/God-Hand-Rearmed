@@ -17,6 +17,7 @@
 #include "GS/Renderers/HW/GSTextureCache.h" // g_texture_cache (DllMain)
 #include "GS/Renderers/HW/GSRendererHW.h" // rung 5: KamiteNativeNoDraw
 #include "NativeRender.h"                 // rung 5: the native rasterizer (NativeRenderVK.cpp)
+#include "NativeScreen.h"                 // the screen effects
 
 #include <algorithm>
 #include <array>
@@ -1525,6 +1526,14 @@ static bool nativeDrawsOn()
            g_gs_device->GetRenderAPI() == RenderAPI::Vulkan;
 }
 
+// 1: native draws are drawn here (Vulkan); the port asks before it sends what only they can draw (the screen effects).
+PCSX2GS_EXPORT uint32_t pcsx2gs_native_on(void)
+{
+    return g_open && nativeDrawsOn() && pcsx2gs::screen::Ready() ? 1u : 0u;
+}
+
+static bool g_screenDraw = false; // the draw was a screen effect: nothing to end
+
 PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
 {
     if (!draw || !g_open || !g_gs_renderer)
@@ -1532,8 +1541,17 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     const HostFpuMode fpu;
     if (!nativeDrawsOn())
     {
-        if (draw->packet_omitted) // step 6b: no packet follows, and no native draw here (Direct3D 11): the GS parses it
+        if (draw->packet_omitted && draw->program != PCSX2GS_SCREEN_PROGRAM) // step 6b: no packet follows, and no native draw here (Direct3D 11): the GS parses it
             nativeSendRebuilt(*draw);
+        return;
+    }
+    if (draw->program == PCSX2GS_SCREEN_PROGRAM) // a screen effect: after everything the GS has pending
+    {
+        Pcsx2GsScreenOp op;
+        std::memcpy(&op, draw->vertices, sizeof(op));
+        g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
+        pcsx2gs::screen::Run(op);
+        g_screenDraw = true;
         return;
     }
     if (pcsx2gs::g_nativeRecordOpen)
@@ -1589,6 +1607,8 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw_end(void)
 {
     if (!g_open || !g_gs_renderer || !nativeDrawsOn())
         return;
+    if (std::exchange(g_screenDraw, false))
+        return;
     const HostFpuMode fpu;
     if (!pcsx2gs::g_nativeRecordOpen)
         ++g_nativeStats.unpaired;
@@ -1627,6 +1647,7 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
                   static_cast<unsigned long long>(g_nativeStats.byProgram[6]), static_cast<unsigned long long>(g_nativeStats.verticesBy[6]),
                   static_cast<unsigned long long>(g_nativeStats.unpaired));
     text += line;
+    text += pcsx2gs::screen::Report();
     // batching's check (K, Dec 4): the GS's draws (FlushPrim with triangles) since the start, any mode; live draws as
     // many as =0 but where a native run meets a GS-drawn packet
     std::snprintf(line, sizeof(line), "GS draws %llu; batches the GS drew with other packets' triangles %llu\n",
