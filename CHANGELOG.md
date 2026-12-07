@@ -2,6 +2,13 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 7, 2026
+
+- 60 FPS: effects start on the same moment as at 30 (hit flashes, dust and the like came a sixtieth of a second late).
+- 60 FPS: particles that slow down in the air fly as far as at 30 (they slowed twice as fast: Elvis's ring of fire, the roulette's effects).
+- 60 FPS: effects that follow the game's slow motion fade out as fast as at 30 (they lingered 3 to 14% longer).
+- 60 FPS: turning rings of particles (stage 4's rooms, a few cutscenes) turn at the 30 FPS speed (they turned twice as fast).
+
 ## December 6, 2026
 
 - Performance: the particles (fire, sparks, dust, hit flashes) are drawn by native code, and on Vulkan by the port's own renderer.

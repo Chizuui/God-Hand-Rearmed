@@ -9457,11 +9457,14 @@ namespace
                     fn.name, ran, parked, stopped, declined, lockstepped, inCallee, held);
     }
 
+#include "esp_rate_test.inc"
     // kRateFix natives at 60 (the doors' swing): the native's two updates of a 30 FPS frame (first half, second half)
     // against the recompiled original's one update at 30, from the same state: the same heading (within 2 ulps: the
-    // half steps round apart), the same state bytes, one door sound.
+    // half steps round apart), the same state bytes, one door sound. (The effects: esp_rate_test.inc.)
     void checkRateFix(const NativeFunction &fn, Recompiled recompiled, int calls)
     {
+        if (checkEffectRate(fn, recompiled, calls))
+            return;
         int compared = 0, arrivals = 0, late = 0;
         for (int i = 0; i < calls; ++i)
         {

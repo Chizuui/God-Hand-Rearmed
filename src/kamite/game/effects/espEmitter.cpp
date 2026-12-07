@@ -8,10 +8,11 @@
 // range declines with nothing changed. Their calls' cycles are charged one by one where the original's segment ends. The ring's
 // (151 of the disc's 10,194 emitters) are guest calls, as in the original.
 //
-// Frame-rate lines are marked [fr]: at k = 1 they do nothing; at k > 1 they reproduce the six fps60 patches (recomp/kamite.toml
-// "Effects at 60 FPS"): every counter takes the game's slow-motion path, by the effect rate. Two mistakes are still here on purpose
-// (exact first; fixed in the move pass's one fix batch, K's Q2): the emission test cuts the first update's time of 0.5 to 0, so every
-// effect starts one update late at k = 2; a ring's turn and drift have no rate.
+// Frame-rate lines are marked [fr]: at k = 1 they do nothing. At k > 1 every counter takes the game's slow-motion path, by the
+// effect rate: the six fps60 patches of the recompiled functions (recomp/kamite.toml "Effects at 60 FPS"; compared equal at 60, Dec
+// 6). Two rules the patches lack are fixed here (kRateFix: the shadow compares at 30): the emission test reads the time its 30 FPS
+// frame ends on (frameTime; it cut the first update's 0.5 to 0, so every effect started an update late), and a ring turns a k-th
+// of its speed an update.
 
 #include "kamite/game/effects/esp_node.h"
 #include "kamite/game/guest_call.h"
@@ -57,7 +58,7 @@ namespace kamite::game::effects
         constexpr uint32_t kRecCount = 0xBCu, kRecInterval = 0xBDu, kRecRelease = 0xBEu, kRecRamp = 0x137u; // s8, u8, s8, s8
         constexpr uint32_t kRecRingEnd = 0x258u;       // float: the ring's speed factor at its end
         // The emitter past the decomp's espEmitter.
-        constexpr uint32_t kWait = 0x17Cu, kEnd = 0x188u, kRelease = 0x18Au, kSpeed = 0x1E0u, kSeed = 0x220u, kDue = 0x22Cu;
+        constexpr uint32_t kSpin = 0x128u, kWait = 0x17Cu, kEnd = 0x188u, kRelease = 0x18Au, kSpeed = 0x1E0u, kSeed = 0x220u, kDue = 0x22Cu;
         constexpr uint32_t kRadius = 0x240u, kRadiusSpeed = 0x244u, kRadiusAdd = 0x248u, kRadiusDrag = 0x24Cu, kSpeedNow = 0x250u, kAxis = 0x254u;
         constexpr uint32_t kOwnerFlags = 0x250u, kOwnerMode = 0x2F4u; // cGameObj objFlags (< 0: gone), mode (2: dying)
 
@@ -158,6 +159,16 @@ namespace kamite::game::effects
                     setF(o, FPU_ADD_S(f(o), 1.0f));
             }
 
+            // [fr] A counter as the 30 FPS frame this update belongs to leaves it: the frame's whole-number tests pass on its
+            // first update, as at 30. (On the frame's last update it reads a share too much; the whole part is the same.
+            // In slow motion, where a counter crosses a whole number mid-frame, up to one update early.)
+            float frameTime(uint32_t o) const
+            {
+                if (rate::k() == 1u)
+                    return f(o);
+                return FPU_ADD_S(f(o), FPU_MUL_S(FPU_MUL_S(m.f(kEffectRate), m.f(kGameRate)), number(static_cast<int32_t>(rate::k() - 1u))));
+            }
+
             // Where it is: its anchor's matrix (turned as its owner when the record says so) with its own rotation and offset
             // on top, or, on nothing, its own world matrix. false: decline.
             bool follow()
@@ -234,7 +245,7 @@ namespace kamite::game::effects
             int32_t emission()
             {
                 ++m.calls;
-                const float time = number(whole(em.time())); // [fr] at k = 2 0.5 is still 0: one update late (header)
+                const float time = number(whole(frameTime(view::espEmitterLayout::time)));
                 if (lessEqual(time, number(em.delay())))
                     return 0;
                 const int16_t last = get<int16_t>(kEnd);
@@ -278,7 +289,7 @@ namespace kamite::game::effects
                     float wait = number(interval);
                     if (ramp != 0) // the interval changes over its life
                     {
-                        const float part = FPU_MUL_S(ps2FpuDivide(ctx->fcr31, em.time(), number(last)), number(ramp));
+                        const float part = FPU_MUL_S(ps2FpuDivide(ctx->fcr31, frameTime(view::espEmitterLayout::time), number(last)), number(ramp));
                         wait = FPU_ADD_S(wait, number(whole(part)));
                         if (less(wait, bitsFloat(0u)))
                             wait = bitsFloat(0u);
@@ -333,7 +344,7 @@ namespace kamite::game::effects
                 stepTime(view::espEmitterLayout::time);
                 stepTime(view::espEmitterLayout::age);
                 const uint16_t life = em.life();
-                if (life != 0u && static_cast<int16_t>(whole(em.age())) >= life)
+                if (life != 0u && static_cast<int16_t>(whole(frameTime(view::espEmitterLayout::age))) >= life)
                 {
                     end();
                     return true;
@@ -373,7 +384,7 @@ namespace kamite::game::effects
                     endWithOwner();
                 stepTime(view::espEmitterLayout::age);
                 const uint16_t life = em.life();
-                if (life != 0u && lessEqual(number(life), em.age()))
+                if (life != 0u && lessEqual(number(life), frameTime(view::espEmitterLayout::age)))
                 {
                     end();
                     return true;
@@ -395,7 +406,7 @@ namespace kamite::game::effects
                 float speed = 1.0f;
                 if (!equal(last, bitsFloat(0u)) && length != 0)
                 {
-                    const float t = ps2FpuDivide(ctx->fcr31, em.time(), number(length));
+                    const float t = ps2FpuDivide(ctx->fcr31, frameTime(view::espEmitterLayout::time), number(length));
                     speed = FPU_ADD_S(FPU_SUB_S(1.0f, t), FPU_MUL_S(last, t));
                 }
                 setF(kSpeedNow, speed);
@@ -443,6 +454,20 @@ namespace kamite::game::effects
                 guest(kSetWorld, Ra{0x3047F8u}, {self, buffer(0u)});
                 return true;
             }
+            // Its method 7 (cGameObj_dampAndWrapRotation): the speed x a damp + an addition, then the angles + the speed.
+            // [fr] At k > 1 it runs on a k-th of the speed. Exact for all 151 rings on the disc: no damp, no addition. (None drifts
+            // or grows, or leaves its anchor later than at once: the rest of ringMove has nothing to divide.)
+            void turn()
+            {
+                const float k = number(static_cast<int32_t>(rate::k()));
+                if (rate::k() > 1u)
+                    for (uint32_t i = 0; i < 3u; ++i)
+                        setF(kSpin + 4u * i, ps2FpuDivide(ctx->fcr31, f(kSpin + 4u * i), k));
+                method(self, 7u, Ra{0x30439Cu});
+                if (rate::k() > 1u)
+                    for (uint32_t i = 0; i < 3u; ++i)
+                        setF(kSpin + 4u * i, FPU_MUL_S(f(kSpin + 4u * i), k));
+            }
             void ringMove()
             {
                 const float grow = f(kRadiusSpeed);
@@ -451,7 +476,7 @@ namespace kamite::game::effects
                 setF(kRadiusSpeed, next);
                 method(self, 9u, Ra{0x304374u});
                 method(self, 10u, Ra{0x304388u});
-                method(self, 7u, Ra{0x30439Cu});
+                turn();
                 method(self, 8u, Ra{0x3043B0u});
                 // (its methods may have let go of the anchor: read again)
                 const uint32_t on = em.parent();
@@ -507,14 +532,14 @@ namespace kamite::game::effects
     }
 
     // Native 60 FPS family "esp_move" (EspAnim.cpp). Checked (Dec 6): K's replay of 047619c, 0 mismatches and 0
-    // declined at 30 and 60 (func_003029C0 160,796 calls compared, the ring 1,219).
+    // declined at 30 and 60 (func_003029C0 160,796 calls compared, the ring 1,219); then the two [fr] fixes (kRateFix).
     // (An emitter with live particles, about half of them, unwinds the recompiled original: cNode_clearActiveRecursive's call to
     // itself is a goto there. The lockstep counts those as interrupted; the sandbox compares them: esp_emitter_test.inc.)
     void registerEmitterNatives()
     {
         auto add = [](const char *name, uint32_t address, uint32_t size, bool (*real)(RealEnv &, R5900Context *), bool (*shadow)(ShadowEnv &, R5900Context *)) {
             NativeFunction fn{name, address, "esp_move", true, real, shadow, nullptr};
-            fn.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls;
+            fn.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls | NativeFunction::kRateFix;
             fn.returns = 0u;
             fn.size = size;
             kamite::native::registerFunction(fn);

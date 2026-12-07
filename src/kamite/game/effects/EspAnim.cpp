@@ -9,12 +9,11 @@
 // pool slot for MoveEsp), its colour, texture cell, scale, spin and position, then its acceleration, drag and the
 // release from the emitter it was born on.
 //
-// Frame-rate lines are marked [fr]: at k = 1 (30 FPS) they do nothing (the game's logic); at k > 1 they reproduce the 13
-// fps60 patches the recompiled functions have (recomp/kamite.toml "Effects at 60 FPS"): every step takes the game's own
-// slow-motion path, which steps by the effect rate (D_00741DC0, 1 / k of a 30 FPS frame), and the plain colour fade the
-// k-th root of its factor. Two mistakes are still here on purpose (exact first; their fix is its own commit, K's Q3): the drag
-// (ScaleObj_applyScale has no slow-motion test: it runs every update) and the fade of a particle that follows the clock
-// (the slow-motion formula recomputes its step every update).
+// Frame-rate lines are marked [fr]: at k = 1 (30 FPS) they do nothing (the game's logic). At k > 1 every step takes the game's
+// own slow-motion path, which steps by the effect rate (D_00741DC0, 1 / k of a 30 FPS frame), and the plain colour fade the
+// k-th root of its factor: the 13 fps60 patches the recompiled functions have (recomp/kamite.toml "Effects at 60 FPS"; compared
+// equal at 60, Dec 6). Two rules the patches lack are fixed here (kRateFix: the shadow compares at 30): the drag once a 30 FPS
+// frame (it ran every update), and the fade of a particle that follows the clock, whose step is taken anew every update.
 //
 // Outside the particle it writes only its emitter's matrices, the sibling links and the kill mark, all after the last thing
 // that can decline; a decline puts the particle's bytes back. Declined (none seen in the cases' 75,616 live particles): a
@@ -488,10 +487,26 @@ namespace kamite::game::effects
                 const float t = x.div(x.sub(x.div(time, number(length)), start), x.sub(f(to), start));
                 return x.add(x.mul(f(from + 4u), x.sub(motion::one(), t)), x.mul(f(to + 4u), t));
             }
-            // [fr] the k-th root of a 30 FPS frame's factor (frame_patches.cpp fadeRoot: km_fps60_effect_fade_rgb / _a)
+            // [fr] the k-th root (k = 2) of a 30 FPS frame's factor (frame_patches.cpp fadeRoot: km_fps60_effect_fade_rgb / _a)
             static float fadeFactor(float factor)
             {
                 return rate::k() > 1u && factor > 0.0f ? std::sqrt(factor) : factor;
+            }
+            // The clock's fade: the colour goes `step` x the rate, the step being what one frame's factor takes off the colour.
+            // [fr] At k > 1 that share would be taken from a colour already faded, and the frame would fade less: each update
+            // goes the k-th part of the frame's way as a factor instead.
+            float fadeByStep(float colour, float step, float now)
+            {
+                const float zero = bitsFloat(0u);
+                if (rate::k() > 1u && fpuLess(zero, colour))
+                {
+                    if (fpuEqual(step, zero))
+                        return colour;
+                    const float frame = x.sub(colour, x.mul(step, x.mul(now, number(static_cast<int32_t>(rate::k())))));
+                    if (fpuLess(zero, frame))
+                        return std::sqrt(x.mul(colour, frame));
+                }
+                return x.sub(colour, x.mul(step, now));
             }
             bool colourFade()
             {
@@ -523,7 +538,7 @@ namespace kamite::game::effects
                 {
                     const float now = rateNow();
                     for (uint32_t i = 0; i < 4u; ++i)
-                        setF(kColour + 4u * i, x.sub(f(kColour + 4u * i), x.mul(f(kFadeStep + 4u * i), now)));
+                        setF(kColour + 4u * i, fadeByStep(f(kColour + 4u * i), f(kFadeStep + 4u * i), now));
                 }
                 else
                     for (uint32_t i = 0; i < 4u; ++i)
@@ -774,9 +789,19 @@ namespace kamite::game::effects
             }
 
             // ---- ScaleObj_applyScale 0x2FDD10 (slot 15): the drag. No slow-motion test: every update, unless it follows the clock ----
+            // [fr] "every update" at k > 1: with the acceleration, as the particle's frame number changes; in slow motion,
+            // where the game's own drag runs on at full speed, on the 30 FPS frame's last update.
+            bool dragNow()
+            {
+                if (!followsClock && rate::k() == 1u)
+                    return true;
+                if (!followsClock && (ee::read32(env, kFlags5E4) & kSlowmo) != 0u)
+                    return rate::subStepAt(frameCounter(env)) == rate::k() - 1u;
+                return esp.key() != esp.keyPrev();
+            }
             void ScaleObj_applyScale()
             {
-                if (followsClock && esp.key() == esp.keyPrev())
+                if (!dragNow())
                     return;
                 Vec3 v = vec(kVelocity);
                 scaleBy(v, f(kDrag));
@@ -969,11 +994,11 @@ namespace kamite::game::effects
 
     // Native 60 FPS family "esp_move" (KAMITE_NATIVE_ESP_MOVE; KAMITE_NATIVE_OFF=esp_move: the recompiled functions with their
     // patches). Checked (Dec 6): K's replay of c4622a2, 3,320,768 calls
-    // compared at 30 and 60 (30 cases each), 0 mismatches, 0 declined.
+    // compared at 30 and 60 (30 cases each), 0 mismatches, 0 declined; then the two [fr] fixes (kRateFix).
     void registerMoveNatives()
     {
         NativeFunction fn{"func_002FBED0", kAddress, "esp_move", true, &espStep<RealEnv>, &espStep<ShadowEnv>, nullptr};
-        fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
+        fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd | NativeFunction::kRateFix;
         fn.returns = 0u;
         kamite::native::registerFunction(fn);
     }

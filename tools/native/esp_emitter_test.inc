@@ -9,6 +9,8 @@
     constexpr uint32_t kEmSelf = 0x71B940u, kEmRec = 0x52000u, kEmOwner = 0x53000u, kEmAnchor = 0x54000u, kEmKids = 0x55000u,
                        kEmVt = 0x5A000u, kEmEspVt = 0x5A100u, kEmEsp = 0x69AFC0u, kEmStub = 0x00FFE000u; // + 0x10 x slot; + 0x100: the particle's
     uint32_t g_emitterUnder = 0u; // the emitter the stubs fold
+    bool g_emitterTurns = false;  // esp_rate_test.inc: the methods leave the emitter alone, the 7th adds its speed here
+    float g_emitterTurn = 0.0f;
     void emLog(uint8_t *rdram, R5900Context *ctx, int ints)
     {
         GuestCallLog l{};
@@ -53,7 +55,13 @@
     {
         emLog(rdram, ctx, Ints);
         const uint32_t pick = emMarker(rdram), target = ctx->pc;
-        if (target >= kEmStub && target < kEmStub + 0x100u) // the emitter's own: it turns, and may let go of its anchor
+        if (g_emitterTurns)
+        {
+            float spin;
+            std::memcpy(&spin, rdram + g_emitterUnder + 0x128u, 4);
+            g_emitterTurn += target == kEmStub + 0x70u ? spin : 0.0f;
+        }
+        else if (target >= kEmStub && target < kEmStub + 0x100u) // the emitter's own: it turns, and may let go of its anchor
         {
             const float turn = static_cast<float>(pick % 600u) * 0.01f - 3.0f;
             std::memcpy(rdram + g_emitterUnder + 0x30u, &turn, 4);
@@ -242,7 +250,7 @@
         }
         setGpr(call.ctx, 4, self);
         setGpr(call.ctx, 29, 0xF0000u + 0x10u * roll(64u));
-        const bool fps60 = roll(2u) != 0u;
+        const bool fps60 = roll(2u) != 0u && (fn.flags & NativeFunction::kRateFix) == 0u; // (the 60 rules: esp_rate_test.inc)
         kamite::game::rate::setFps60(fps60);
         ps2xSetPatchFlag("fps60", fps60);
     }

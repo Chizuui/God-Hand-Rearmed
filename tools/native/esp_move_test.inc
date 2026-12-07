@@ -236,6 +236,12 @@
         if (roll(8u))
             call.dueAt = 0;
         const bool fps60 = roll(2u) != 0u;
+        if (fps60 && (fn.flags & NativeFunction::kRateFix)) // what the natives fix at 60 out (esp_rate_test.inc): no drag, no clock's fade
+        {
+            setF32(self + 0x130u, 1.0f);
+            for (uint32_t o = 0x1C8u; o < 0x1D8u; o += 4u)
+                setU32(self + o, 0u);
+        }
         kamite::game::rate::setFps60(fps60);
         ps2xSetPatchFlag("fps60", fps60);
     }
