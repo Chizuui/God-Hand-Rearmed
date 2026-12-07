@@ -86,7 +86,7 @@ with kamite/git_commit.h):
        cSpline_getPoint_0x2d4ef8 func_003002B0_0x3002b0 sceVu0ScaleVectorXYZ_0x30aba0
        func_002E1A08_0x2e1a08 func_002E4E70_0x2e4e70 func_002EAF70_0x2eaf70 func_002EAAA8_0x2eaaa8
        func_002F34B0_0x2f34b0 func_002F8F30_0x2f8f30
-       func_003029C0_0x3029c0 func_003035D0_0x3035d0 func_003041B8_0x3041b8 func_00302918_0x302918
+       func_002E7E10_0x2e7e10 UvScroll_step_0x2ea9f0 ScrollObj_advanceScroll_0x2ec310 func_002F5BF8_0x2f5bf8 func_003029C0_0x3029c0 func_003035D0_0x3035d0 func_003041B8_0x3041b8 func_00302918_0x302918
        func_002FA3E0_0x2fa3e0 func_0031D098_0x31d098 func_003005D8_0x3005d8 func_002B6350_0x2b6350"
     # three at a time: more runs the sandbox out of memory
     echo $F | tr ' ' '\n' | xargs -P 3 -I{} g++ -std=c++20 -O2 -msse4.1 -ffp-contract=off $INC -c /tmp/gen/{}.cpp -o /tmp/nt/{}.o
@@ -96,7 +96,7 @@ with kamite/git_commit.h):
         src/kamite/native/recording.cpp src/kamite/game/frame_rate.cpp src/kamite/game/objects/om_modes.cpp \
         src/kamite/game/guest_call.cpp src/kamite/game/objects/cOmDoor.cpp src/kamite/game/enemies/cEmManage.cpp \
         src/kamite/game/step_hold.cpp src/kamite/game/enemies/cEm00_dispatch.cpp src/kamite/game/countdown_notes.cpp \
-        src/kamite/game/enemies/cEm00_hitReaction.cpp src/kamite/game/effects/EspAnim.cpp src/kamite/game/effects/espEmitter.cpp \
+        src/kamite/game/enemies/cEm00_hitReaction.cpp src/kamite/game/effects/EspAnim.cpp src/kamite/game/effects/espEmitter.cpp src/kamite/game/effects/esp_steps.cpp \
         -Ithirdparty/minicoro \
         src/kamite/texture_slots.cpp src/kamite/model_detail.cpp runtime/ps2xRuntime/src/lib/ps2_ee_float.cpp \
         /tmp/nt/*.o -o /tmp/nt/shadow_test
@@ -608,3 +608,4 @@ The effects' move pass (game/effects/EspAnim.cpp, Dec 6): setupEsp in esp_move_t
 KM_ESP=<esp.pool> (the kit's scripts/esp_pool.py: the cases' live particles); KM_ESP_PURE=1: those particles as they are (a
 decline there with ordinary values is a real one).
 The emitters (espEmitter.cpp, fibers): setupEmitter in esp_emitter_test.inc; KM_EMIT=<em.pool> (scripts/em_pool.py).
+The effects' 60 FPS rules (kRateFix): esp_rate_test.inc. The classes' own steps (esp_steps.cpp, fibers): esp_steps_test.inc.

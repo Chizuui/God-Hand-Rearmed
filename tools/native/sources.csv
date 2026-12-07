@@ -178,3 +178,7 @@ func_0025E600,0x0025E600,decomp,func_0025E600,src/cod/0025e600.c,4ebeaf0,74d8845
 cEm00_hitReaction,0x00254450,decomp,cEm00_hitReaction,src/cod/00254450.c,4ebeaf0,1c64707660ed,Native 60 FPS batch C (game/enemies/cEm00_hitReaction.cpp); on a fiber (guest calls); readable from the C (line added Dec 6)
 func_003029C0,0x003029C0,decomp,func_003029C0,src/cod/003029c0.c,4ebeaf0,851cf89c1c80,Native 60 FPS: an emitter's update on a fiber (game/effects/espEmitter.cpp); its matrices inline (esp_node.h); the emission test 3035D0 from the disassembly (unmatched at 4ebeaf0); creating a particle stays guest calls; kRenderPath|kGuestCalls
 func_003041B8,0x003041B8,asm,,,,,Native 60 FPS: the ring emitter's update on a fiber (game/effects/espEmitter.cpp); with the emission test 3035D0; its matrix helpers stay guest calls; kRenderPath|kGuestCalls
+func_002E7E10,0x002E7E10,decomp,func_002E7E10,src/cod/002e7e10.c,4ebeaf0,7f9c4cc1676d,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
+UvScroll_step,0x002EA9F0,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
+ScrollObj_advanceScroll,0x002EC310,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
+func_002F5BF8,0x002F5BF8,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls (esp31's chain)

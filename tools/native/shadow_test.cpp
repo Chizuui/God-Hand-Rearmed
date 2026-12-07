@@ -43,6 +43,7 @@ namespace kamite::game::effects
 {
     void registerMoveNatives(); // EspAnim.cpp
     void registerEmitterNatives(); // espEmitter.cpp
+    void registerEspStepNatives(); // esp_steps.cpp
 }
 #include "ps2_runtime_macros.h" // batch 2 vectors: the runtime's FPU / VU0 ops as the reference
 
@@ -387,6 +388,10 @@ KM_RECOMPILED(func_002B64C0_0x2b64c0)
 KM_RECOMPILED(func_002B6510_0x2b6510)
 KM_RECOMPILED(capVu0AddVectorXYZ_0x1f7ed8)
 KM_RECOMPILED(func_003029C0_0x3029c0)
+KM_RECOMPILED(func_002E7E10_0x2e7e10)
+KM_RECOMPILED(UvScroll_step_0x2ea9f0)
+KM_RECOMPILED(ScrollObj_advanceScroll_0x2ec310)
+KM_RECOMPILED(func_002F5BF8_0x2f5bf8)
 KM_RECOMPILED(func_003035D0_0x3035d0)
 KM_RECOMPILED(func_003041B8_0x3041b8)
 KM_RECOMPILED(func_00302918_0x302918)
@@ -685,7 +690,7 @@ namespace
     };
     // + batch 2's fixed addresses: the texture manager D_004664A0 (its tables up to +0x3F8AB) and the GS table 0x4A5D80, the allocator 0x566E10, the view matrix pointer 0x5CAFF0,
     // 0x7476B0 / 0x747A2C / 0x747AA8, the order table's descriptors 0x755780...
-    constexpr Region kRegions[] = {{0u, 1u << 20}, {0x3C3C00u, 0x100u}, {0x466000u, 0x40590u}, {0x566E00u, 0x20u},
+    constexpr Region kRegions[] = {{0u, 1u << 20}, {0x61B6E0u, 0x20u}, {0x3C3C00u, 0x100u}, {0x466000u, 0x40590u}, {0x566E00u, 0x20u},
                                    {0x5CAFF0u, 0x10u}, {0x747600u, 0x500u}, {0x755700u, 0x100u},
                                    {0x4F8000u, 0x18000u}, // batch 3: the frame allocator's areas around 0x506E10
                                    // step a: func_00154240's constants (D_003BD870..89F, D_004A6940) and the light set
@@ -9065,6 +9070,7 @@ namespace
 
 #include "esp_move_test.inc"
 #include "esp_emitter_test.inc"
+#include "esp_steps_test.inc"
 
     void setupCall(const NativeFunction &fn, Call &call, bool wild)
     {
@@ -9125,6 +9131,7 @@ namespace
         setupHitReaction(fn, call, wild, seg);
         setupEsp(fn, call, wild, seg);
         setupEmitter(fn, call, wild, seg);
+        setupStep(fn, call, wild, seg);
     }
 
     // Runs `run` from the call's state on `ram`; returns the context after, the cycles and checkpoint calls.
@@ -12100,6 +12107,7 @@ int main(int argc, char **argv)
     kamite::game::enemies::registerEnemyNatives(); // Native 60 FPS batch A: cEmManage_Main
     kamite::game::effects::registerMoveNatives();  // Native 60 FPS: the effects' particle step
     kamite::game::effects::registerEmitterNatives(); // ... and emitters (fibers)
+    kamite::game::effects::registerEspStepNatives(); // ... the classes' own steps (fibers)
     addEmitterStubs();
     ps2xRegisterHostHook("km_fps60_effect_world_slow", &espWorldSlow);
     ps2xRegisterHostHook("km_fps60_effect_fade_rgb", &espFadeRgb);
@@ -12200,7 +12208,9 @@ int main(int argc, char **argv)
         {0x2DA1F8u, &Turn_dest_dir_0x2da1f8}, {0x290250u, &cEmManage_Main_0x290250},
         {0x24C0F0u, &func_0024C0F0_0x24c0f0}, {0x25E600u, &func_0025E600_0x25e600},
         {0x254450u, &cEm00_hitReaction_0x254450}, {0x2FBED0u, &func_002FBED0_0x2fbed0},
-        {0x3029C0u, &func_003029C0_0x3029c0}, {0x3041B8u, &func_003041B8_0x3041b8}};
+        {0x3029C0u, &func_003029C0_0x3029c0}, {0x3041B8u, &func_003041B8_0x3041b8},
+        {0x2E7E10u, &func_002E7E10_0x2e7e10}, {0x2EA9F0u, &UvScroll_step_0x2ea9f0},
+        {0x2EC310u, &ScrollObj_advanceScroll_0x2ec310}, {0x2F5BF8u, &func_002F5BF8_0x2f5bf8}};
     g_callees.push_back({0x104010u, &func_00104010_0x104010}); // K2: the step (its native: the k2 mode) and its twister
     g_callees.push_back({0x31D000u, &fRand0_1_0x31d000});
     g_callees.push_back({0x31D020u, &fRand1_1_0x31d020});
@@ -12318,6 +12328,7 @@ int main(int argc, char **argv)
     kamite::model_detail::install();  // no_lod's hook at cModel_Tag_set_rate's entry (switched per call too)
     for (const auto &[address, f] : recompiled)
         g_callees.push_back({address, f});
+    addStepStubs(); // the effects' batch 3: over the base step's entry
     addHitStubs(); // batch C: the hit reaction's callees (hitOr falls back to these entries for the other natives)
     addHitHooks();
     auto recompiledOf = [&](const NativeFunction &fn) {

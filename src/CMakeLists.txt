@@ -51,6 +51,7 @@ set(KAMITE_HOST_SOURCES
     kamite/game/enemies/cEm00_hitReaction.cpp
     kamite/game/effects/EspAnim.cpp
     kamite/game/effects/espEmitter.cpp
+    kamite/game/effects/esp_steps.cpp
     kamite/game/guest_call.cpp
     kamite/frame_wait.cpp
     kamite/game_options.cpp
