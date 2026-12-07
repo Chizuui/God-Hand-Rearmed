@@ -1,158 +1,271 @@
 #!/usr/bin/env python3
-"""The state changes that fall straight into the new step (claude/fps60-notes.md family 10, Nov 29).
+"""The state changes that run straight on into the new step (claude/fps60-notes.md family 10, Nov 29; by paths since Dec 7).
 
-A handler with a step jump table on +0x2F6 often sets things up in one step, stores step + 1 and runs on into the
-next step's code in the same frame (setup step 2k, run step 2k + 1). At 30 that frame is the new step's first; at 60
-the enemy step hold (frame_patches.cpp enemyStepHold) held the next vblank, so the new step lost half a 30 FPS frame
-of its own work (a float timer by the rate, a move by the rate: the demon's blink in LEVELDIE_DEMON_ORB lasted 3
-frames for 2, Elvis's dash lost a half step). Lists every `sb rX,0x2F6(sN)` whose stored step t (a constant, or the
-case's own + 1) is followed, with no conditional branch or call, by case t's entry (unconditional branches followed,
-at most 10 instructions). Stores in a branch delay slot are left out (a hook there is refused): they keep the hold.
+A handler often sets things up in one step, stores the next step in +0x2F6 and runs on into that step's code in the same
+frame (setup step 2k, run step 2k + 1), or picks its first step just before it dispatches. At 30 that frame is the new
+step's first; at 60 the step hold (src/kamite/game/step_hold.h) would hold the next update, and the new step would lose
+half a 30 FPS frame of its own work (a turn or a timer by the rate, a move: an enemy's 0.39 m drop, half of a 22.5 degree turn).
 
-    fallthrough_census.py <SLUS_215.03> recomp/kamite_functions.csv [--toml]
+Walks every path of each handler with the step known: from the entry, which gives each step's first block (jump tables,
+compare trees and plain ifs alike), and on from each `sb rX,0x2F6(object)`: "must" = every path to the return runs the new
+step's block, "no" = none does ("may" has not come up). Branches on anything else are followed both ways.
 
---toml prints the [[patches.hooks]] block (an observer before each store: frame_patches.cpp stepFallThrough).
-Needs rabbitizer (pip install rabbitizer).
+    fallthrough_census.py <SLUS_215.03> recomp/kamite_functions.csv recomp/kamite.toml [0x<function>]   the list
+    fallthrough_census.py <SLUS_215.03> recomp/kamite_functions.csv recomp/kamite.toml --toml           the generated block
+
+--toml prints the [[patches.hooks]] block (an observer before each store: frame_patches.cpp stepFallThrough). A store that
+several steps share is listed only when each of them runs on. Needs rabbitizer (pip install rabbitizer).
 """
-import bisect, csv, struct, sys
+import csv, re, struct, sys
 import rabbitizer
+CAT = rabbitizer.InstrCategory.R5900
+
+class Elf:
+    def __init__(s, path):
+        d = s.d = open(path, 'rb').read()
+        ph, n = struct.unpack_from('<I', d, 0x1C)[0], struct.unpack_from('<H', d, 0x2C)[0]
+        s.segs = [(v[2], v[1], v[4]) for v in (struct.unpack_from('<8I', d, ph + 32 * i) for i in range(n)) if v[0] == 1]
+    def u32(s, a):
+        for va, off, fs in s.segs:
+            if va <= a < va + fs - 3:
+                return struct.unpack_from('<I', s.d, off + a - va)[0]
+        return None
+
+def sx16(w): return (w & 0xFFFF) - ((w & 0x8000) << 1)
+OBJ = 'obj'
+CALLER = list(range(1, 16)) + [24, 25]
+STEP = 0x2F6
+MAXSTEP = 48
+
+class Fn:
+    def __init__(s, elf, start, end, name):
+        s.elf, s.start, s.end, s.name = elf, start, end, name
+        s.ins = {}
+    def w(s, a): return s.elf.u32(a)
+    def dis(s, a):
+        i = s.ins.get(a)
+        if i is None:
+            i = s.ins[a] = rabbitizer.Instruction(s.w(a) or 0, vram=a, category=CAT)
+        return i
+
+def step_ins(fn, a, st, ev):
+    """one plain instruction on st (regs: int | 'obj' | None; st['step'] int | None); ev(kind, a, ...)"""
+    w = fn.w(a); op = w >> 26; rs, rt, rd = w >> 21 & 31, w >> 16 & 31, w >> 11 & 31
+    r = st['r']; get = lambda i: 0 if i == 0 else r.get(i)
+    def put(i, v):
+        if i: r[i] = v
+    dep = st['dep']  # registers whose value came from the step
+    def putd(i, v, *src):
+        put(i, v)
+        if any(x in dep for x in src): dep.add(i)
+        else: dep.discard(i)
+    if w == 0: return
+    if op == 0x24 or op == 0x20:  # lbu / lb
+        if get(rs) == OBJ and sx16(w) == STEP:
+            put(rt, st['step']); dep.add(rt); return
+        putd(rt, None); return
+    if op == 0x28:  # sb
+        if get(rs) == OBJ and sx16(w) == STEP:
+            ev('store', a, get(rt), rs, rt); st['step'] = get(rt) if isinstance(get(rt), int) else None
+            if st['step'] is not None: st['step'] &= 0xFF
+        else:
+            ev('effect', a)
+            if get(rs) == OBJ and sx16(w) == STEP - 1: ev('phase', a)
+        return
+    if op in (0x29, 0x2B, 0x3F, 0x1F, 0x39, 0x3E, 0x2A, 0x2E, 0x2C, 0x2D):  # stores
+        if get(rs) == OBJ and op == 0x2B and sx16(w) == 0x2F4: ev('whole', a); st['step'] = None
+        sp = rs == 29
+        if sp and op in (0x3F, 0x1F, 0x2B): st['stk'][sx16(w)] = get(rt)
+        elif not sp: ev('effect', a)
+        return
+    if op in (0x37, 0x1E, 0x23) and rs == 29:  # ld / lq / lw from the stack
+        putd(rt, st['stk'].get(sx16(w))); return
+    if op == 0x23 and isinstance(get(rs), int) and rs:  # a jump table's word
+        putd(rt, fn.elf.u32((get(rs) + sx16(w)) & 0xFFFFFFFF), rs); return
+    if op in (9, 0x19, 8):  # addiu / daddiu
+        v = get(rs)
+        putd(rt, (v + sx16(w)) & 0xFFFFFFFF if isinstance(v, int) else (OBJ if v == OBJ and sx16(w) == 0 else None), rs); return
+    if op == 0xF: putd(rt, (w & 0xFFFF) << 16); return
+    if op == 0xD:
+        v = get(rs); putd(rt, v | (w & 0xFFFF) if isinstance(v, int) else None, rs); return
+    if op == 0xC:
+        v = get(rs); putd(rt, v & (w & 0xFFFF) if isinstance(v, int) else None, rs); return
+    if op in (0xA, 0xB):  # slti / sltiu
+        v = get(rs)
+        if isinstance(v, int):
+            x = v - (1 << 32) if op == 0xA and v >> 31 else v
+            y = sx16(w) if op == 0xA else sx16(w) & 0xFFFFFFFF
+            putd(rt, int(x < y), rs)
+        else: putd(rt, None, rs)
+        return
+    if op == 0:
+        f = w & 63; x, y = get(rs), get(rt)
+        if f in (0x2D, 0x21, 0x25):  # daddu / addu / or
+            if y == 0 and rt == 0: putd(rd, x, rs)
+            elif x == 0 and rs == 0: putd(rd, y, rt)
+            elif isinstance(x, int) and isinstance(y, int): putd(rd, (x | y) if f == 0x25 else (x + y) & 0xFFFFFFFF, rs, rt)
+            else: putd(rd, None, rs, rt)
+            return
+        if f == 0: putd(rd, (y << (w >> 6 & 31)) & 0xFFFFFFFF if isinstance(y, int) else None, rt); return
+        if f in (2, 3) : putd(rd, (y & 0xFFFFFFFF) >> (w >> 6 & 31) if isinstance(y, int) and not (f == 3 and y >> 31) else None, rt); return
+        if f in (0x3C, 0x38, 0x3F, 0x3B, 0x3E, 0x3A):  # dsll32 ..: kept only for small values (sign-extension pairs)
+            sh = (w >> 6 & 31) + (32 if f in (0x3C, 0x3F, 0x3E) else 0)
+            if isinstance(y, int):
+                putd(rd, (y << sh) & 0xFFFFFFFFFFFFFFFF if f in (0x3C, 0x38) else y >> sh, rt)
+            else: putd(rd, None, rt)
+            return
+        if f == 0x23:
+            putd(rd, (x - y) & 0xFFFFFFFF if isinstance(x, int) and isinstance(y, int) else None, rs, rt); return
+        if f in (0x2A, 0x2B):
+            putd(rd, int(x < y) if isinstance(x, int) and isinstance(y, int) and x < 1 << 31 and y < 1 << 31 else None, rs, rt); return
+    i = fn.dis(a)
+    if i.modifiesRd(): putd(rd, None, rs, rt)
+    if i.modifiesRt(): putd(rt, None)
+    if i.doesStore(): ev('effect', a)
+
+def copy(st): return {'r': dict(st['r']), 'dep': set(st['dep']), 'stk': dict(st['stk']), 'step': st['step'], 'stored': st.get('stored'), 'cand': st.get('cand'), 'lev': st.get('lev', 0), 'gone': st.get('gone', False)}
+
+def cond(fn, a, st):
+    """(taken known? True / False / None, depends on the step)"""
+    w = fn.w(a); op = w >> 26; rs, rt = w >> 21 & 31, w >> 16 & 31
+    r = st['r']; x = 0 if rs == 0 else r.get(rs); y = 0 if rt == 0 else r.get(rt)
+    dep = rs in st['dep'] or (op in (4, 5, 20, 21) and rt in st['dep'])
+    if op in (4, 5, 20, 21):
+        if rs == rt: return (op in (4, 20)), False
+        if isinstance(x, int) and isinstance(y, int): return ((x == y) == (op in (4, 20))), dep
+        return None, dep
+    if isinstance(x, int):
+        neg = x >> 31 & 1
+        if op in (6, 22): return bool(neg or x == 0), dep
+        if op in (7, 23): return not (neg or x == 0), dep
+        if op == 1: return bool(neg) == (rt & 1 == 0), dep
+    return None, dep
+
+def walk(fn, a0, st0, on_block, on_ev, limit=4000):
+    """every path from a0; on_block(a, st, decided) -> True stops the path there; returns the set of exits"""
+    seen = set(); todo = [(a0, st0, False)]; n = 0; exits = []
+    while todo:
+        a, st, decided = todo.pop()
+        while True:
+            n += 1
+            if n > limit: return exits + ['limit']
+            if on_block(a, st, decided): break
+            if not fn.start <= a < fn.end: exits.append(a); break
+            i = fn.dis(a); w = fn.w(a)
+            if not i.hasDelaySlot():
+                step_ins(fn, a, st, lambda *e: on_ev(st, *e)); a += 4; decided = False; continue
+            op = w >> 26; fnc = w & 63
+            if op == 0 and fnc == 8:
+                rs = w >> 21 & 31
+                if rs == 31:
+                    step_ins(fn, a + 4, st, lambda *e: on_ev(st, *e)); exits.append('ret'); on_ev(st, 'ret', a); break
+                # jump table: the load's address was kept as a constant
+                t = st['r'].get(rs); step_ins(fn, a + 4, st, lambda *e: on_ev(st, *e))
+                if isinstance(t, int): a, decided = t, 'jr'; continue
+                exits.append('jr?'); break
+            if op == 3 or op == 0 and fnc == 9:
+                step_ins(fn, a + 4, st, lambda *e: on_ev(st, *e)); on_ev(st, 'effect', a)
+                for q in CALLER: st['r'].pop(q, None); st['dep'].discard(q)
+                a += 8; decided = False; continue
+            if op == 2:
+                t = (a & 0xF0000000) | (w & 0x3FFFFFF) << 2
+                step_ins(fn, a + 4, st, lambda *e: on_ev(st, *e)); a = t; continue
+            k = (a, st['step'], (st.get('stored') or (0,))[0])
+            if op == 0x11: known, dep, likely = None, False, bool(w >> 17 & 1)
+            else:
+                known, dep = cond(fn, a, st); likely = op in (20, 21, 22, 23) or op == 1 and (w >> 16 & 31) in (2, 3)
+            t = a + 4 + 4 * sx16(w)
+            if known is None:
+                if (k, 't') in seen: exits.append('loop'); break
+                seen.add((k, 't'))
+                s2 = copy(st); step_ins(fn, a + 4, s2, lambda *e: on_ev(s2, *e))
+                todo.append((t, s2, False))
+                if not likely: step_ins(fn, a + 4, st, lambda *e: on_ev(st, *e))
+                a += 8; decided = False; continue
+            if known and t <= a:  # a counted loop: round once, then out
+                if (k, 'b') in seen: known = False
+                seen.add((k, 'b'))
+            if known: step_ins(fn, a + 4, st, lambda *e: on_ev(st, *e)); a = t
+            else:
+                if not likely: step_ins(fn, a + 4, st, lambda *e: on_ev(st, *e))
+                a += 8
+            if dep: decided = True
+    return exits
+
+
+def fresh(t): return {'r': {4: OBJ, 29: None}, 'dep': set(), 'stk': {}, 'step': t, 'stored': None, 'cand': None, 'lev': 0}
+
+def analyse(fn):
+    """entry[t]: step t's first blocks. A group of step tests with nothing done in between is one level; code before the
+    dispatch can test the step too (`if (step != 0) ...`), so the blocks of up to four levels count"""
+    levels = [{} for _ in range(4)]; jr = {}
+    for t in range(MAXSTEP):
+        for l in levels: l[t] = set()
+        jr[t] = set()
+        def block(a, st, decided):
+            if decided == 'jr': jr[t].add(a); return True
+            if decided: st['cand'] = a
+            return st['lev'] >= len(levels)
+        def ev(st, kind, *x):
+            if st['cand'] is not None and st['lev'] < len(levels):
+                if kind != 'ret': levels[st['lev']][t].add(st['cand'])
+                st['cand'] = None; st['lev'] += 1
+            if kind in ('store', 'whole'): st['lev'] = len(levels)
+        walk(fn, fn.start, fresh(t), block, ev)
+    if not any(jr.values()): entry = {t: set().union(*(l[t] for l in levels)) for t in range(MAXSTEP)}
+    else: entry = {t: jr[t] | levels[0][t] for t in range(MAXSTEP)}
+    res = {}; regs = {}
+    for t in range(MAXSTEP):
+        def block(a, st, decided):
+            s = st['stored']
+            if s and s[1] is not None and s[1] < MAXSTEP and a in entry[s[1]] and a != 0:
+                res.setdefault(s, set()).add('hit'); return True
+            return False
+        def ev(st, kind, *x):
+            if kind == 'store':
+                a, v, base, rt = x
+                if st.get('gone'): return
+                st['stored'] = (a, v if isinstance(v, int) else None); regs[a] = (base, rt)
+            if kind == 'whole' or kind == 'phase': st['stored'] = None; st['gone'] = True  # another phase: not this handler's step
+            if kind == 'ret' and st['stored']: res.setdefault(st['stored'], set()).add('miss')
+        walk(fn, fn.start, fresh(t), block, ev, 20000)
+    return entry, res, regs
+
+def functions(path):
+    out = []
+    for r in csv.reader(open(path)):
+        try: out.append((int(r[1], 16), int(r[2], 16), r[0]))
+        except (ValueError, IndexError): pass
+    return sorted(out)
 
 RANGES = ((0x10A000, 0x128000, "Gene's states"), (0x208000, 0x290000, "the common enemy code"))
 REG = {16: 's0', 17: 's1', 18: 's2', 19: 's3', 2: 'v0', 3: 'v1', 4: 'a0', 5: 'a1'}
 
 
-def load(elf, functions):
-    d = open(elf, 'rb').read()
-    phoff, phnum = struct.unpack_from('<I', d, 0x1C)[0], struct.unpack_from('<H', d, 0x2C)[0]
-    segs = []
-    for i in range(phnum):
-        t, off, va, pa, fs, ms, fl, al = struct.unpack_from('<8I', d, phoff + 32 * i)
-        if t == 1:
-            segs.append((va, off, fs))
-
-    def u32(a):
-        for va, off, fs in segs:
-            if va <= a < va + fs:
-                return struct.unpack_from('<I', d, off + a - va)[0]
-        return 0
-    starts = []
-    with open(functions, newline='') as f:
-        for row in csv.reader(f):
-            try:
-                starts.append(int(row[1], 16))
-            except (ValueError, IndexError):
-                pass
-    return u32, sorted(set(starts))
-
-
-def census(u32, starts, lo, hi):
-    def ins(a):
-        return rabbitizer.Instruction(u32(a), vram=a, category=rabbitizer.InstrCategory.R5900)
-
-    def table(f, e):
-        a = f
-        while a < min(e, f + 0x200):
-            i = ins(a)
-            if i.getOpcodeName() == 'lbu' and (i.getProcessedImmediate() & 0xFFFF) == 0x2F6:
-                n = hi16 = lo16 = None
-                for b in range(a + 4, a + 64, 4):
-                    j = ins(b)
-                    op = j.getOpcodeName()
-                    if op == 'sltiu' and n is None:
-                        n = j.getProcessedImmediate()
-                    if op == 'lui':
-                        hi16 = j.getProcessedImmediate() & 0xFFFF
-                    if op == 'addiu' and hi16 is not None and lo16 is None and j.getProcessedImmediate() != 1:
-                        lo16 = j.getProcessedImmediate()
-                    if op == 'jr':
-                        if n and n <= 40 and hi16 is not None and lo16 is not None:
-                            base = ((hi16 << 16) + lo16) & 0xFFFFFFFF
-                            ents = {s: u32(base + 4 * s) for s in range(n)}
-                            if all(f <= v < e for v in ents.values()):
-                                return ents
-                        break
-            a += 4
-        return None
-
-    def reaches(a, e, target, budget=10):
-        while budget > 0:
-            if a == target:
-                return True
-            if not (lo <= a < e):
-                return False
-            i = ins(a)
-            if i.isBranch() or i.isJump():
-                if not (i.isUnconditionalBranch() or i.getOpcodeName() == 'j'):
-                    return False
-                return a + 4 == target or reaches(i.getBranchVramGeneric(), e, target, budget - 2)
-            if i.isFunctionCall():
-                return False
-            a += 4
-            budget -= 1
-        return False
-
-    def stored(a, f):
-        rx = ins(a).rt.value
-        if rx == 0:
-            return ('c', 0)
-        for b in range(a - 4, max(f, a - 40) - 4, -4):
-            j = ins(b)
-            dst = j.getDestinationGpr()
-            if dst is None or dst.value != rx:
-                continue
-            op = j.getOpcodeName()
-            if op in ('addiu', 'ori') and j.rs.value == 0:
-                return ('c', j.getProcessedImmediate())
-            if op == 'addiu' and j.getProcessedImmediate() == 1:
-                src = j.rs.value
-                for c in range(b - 4, max(f, b - 32) - 4, -4):
-                    k = ins(c)
-                    if k.getOpcodeName() == 'lbu' and (k.getProcessedImmediate() & 0xFFFF) == 0x2F6 and k.rt.value == src:
-                        return ('inc',)
-                    kd = k.getDestinationGpr()
-                    if kd is not None and kd.value == src:
-                        return None
-            return None
-        return None
-
-    sites = []
-    for idx, f in enumerate(starts):
-        if not (lo <= f < hi):
-            continue
-        e = starts[idx + 1] if idx + 1 < len(starts) else f + 0x4000
-        ents = table(f, e)
-        if not ents:
-            continue
-        order = sorted(ents.items(), key=lambda kv: kv[1])
-        for a in range(f, e, 4):
-            i = ins(a)
-            if i.getOpcodeName() != 'sb' or (i.getProcessedImmediate() & 0xFFFF) != 0x2F6:
-                continue
-            prev = ins(a - 4)
-            if prev.isBranch() or prev.isJump():
-                continue  # in a delay slot: no hook there, the hold stays
-            v = stored(a, f)
-            if v is None:
-                continue
-            case = max((s for s, at in order if at <= a), default=None, key=lambda s: ents[s])
-            t = v[1] if v[0] == 'c' else (case + 1 if case is not None else None)
-            if t not in ents or (v[0] == 'inc' and not (ents.get(t - 1, -1) <= a < ents[t])):
-                continue
-            if reaches(a + 4, e, ents[t]):
-                sites.append((a, f, t, i.rs.value, i.rt.value))
-    return sites
-
-
 def main(argv):
-    if len(argv) < 2:
+    if len(argv) < 3:
         print(__doc__)
         return 1
-    u32, starts = load(argv[0], argv[1])
+    elf, fns, patches = Elf(argv[0]), functions(argv[1]), open(argv[2], newline='').read()
+    have = set(int(x, 16) for x in re.findall(r'address = "(0x[0-9A-Fa-f]+)"\r?\nhook = "km_fps60_step_ft', patches))
     toml = '--toml' in argv
-    total = 0
+    only = [int(x, 16) for x in argv[3:] if x.startswith('0x')]
     for lo, hi, label in RANGES:
-        sites = census(u32, starts, lo, hi)
-        total += len(sites)
+        rows, sites = [], []
+        for start, end, name in fns:
+            if not lo <= start < hi or only and start not in only:
+                continue
+            fn = Fn(elf, start, end, name)
+            if not any(fn.w(a) >> 26 == 0x28 and fn.w(a) & 0xFFFF == STEP for a in range(start, end, 4)):
+                continue
+            _, res, regs = analyse(fn)
+            by = {}
+            for (a, v), k in res.items():
+                by.setdefault(a, {})[v] = 'must' if k == {'hit'} else 'may' if 'hit' in k else 'no'
+            for a, v in sorted(by.items()):
+                rows.append(f"{name} 0x{a:X} " + ', '.join(f'-> {t} {k}' for t, k in v.items()) + ('' if a not in have else ' (hooked)'))
+                if set(v.values()) == {'must'}:
+                    sites.append((a, start, '/'.join(map(str, sorted(v))), *regs[a]))
         if toml:
             print(f"# {label}: {len(sites)} stores")
             for a, f, t, base, val in sites:
@@ -161,9 +274,8 @@ def main(argv):
                 print(f'hook = "km_fps60_step_ft_{REG[base]}_{REG[val]}"')
                 print('flag = "fps60"')
         else:
-            print(f"{label}: {len(sites)} fall-through stores in {len(set(s[1] for s in sites))} functions")
-    if not toml:
-        print(f"total {total}")
+            print('\n'.join(rows))
+            print(f"{label}: {len(sites)} fall-through stores")
     return 0
 
 

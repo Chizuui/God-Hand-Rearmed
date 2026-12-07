@@ -2720,6 +2720,8 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_step_ft_s2_v0", &stepFallThrough<18, 2>);
         ps2xRegisterHostHook("km_fps60_step_ft_s2_v1", &stepFallThrough<18, 3>);
         ps2xRegisterHostHook("km_fps60_step_ft_s3_v0", &stepFallThrough<19, 2>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s3_v1", &stepFallThrough<19, 3>);
+        ps2xRegisterHostHook("km_fps60_step_ft_a0_v0", &stepFallThrough<4, 2>);
         ps2xRegisterHostHook("km_fps60_hold_null_rotation", &nullRotationCalled);
         ps2xRegisterHostHook("km_fps60_hold_null_speed", &nullSpeedCalled);
         ps2xRegisterHostHook("km_fps60_hold_handler_end", &handlerEnd);
