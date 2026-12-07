@@ -289,6 +289,7 @@ namespace kamite::game::rate::hold
                 m.stepped = true;
                 m.motion = word(rdram, obj + kMotion);
                 settleTurn(rdram, obj, m);
+                m.heading = real(rdram, obj + kHeading);
                 if (playerState(rdram) != s.geneState)
                     m.turn = 0.0f; // it caught Gene: his catch places both
                 // The handler set its height itself after its move (a landing's snap to the floor): not moved again. It caught

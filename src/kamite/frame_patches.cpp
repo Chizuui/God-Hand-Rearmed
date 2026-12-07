@@ -1172,6 +1172,10 @@ namespace kamite
                  inEnemyList(rdram, GPR_U32(ctx, 16))) ||
                 std::binary_search(std::begin(kTgtTurnObjectSites), std::end(kTgtTurnObjectSites), site))
                 step *= 2.0f;
+            // A snap (pi a frame at 30: the knock-backs' set-ups 0x252174 / 0x253130 / 0x253EB0, 0x218508, 0x239D64, Gene's
+            // 0x114B3C): most run once, so half a snap left him up to 90 degrees short.
+            if (step * static_cast<float>(game::rate::k()) > 3.1415f)
+                step = 3.1415927f;
             ctx->f[13] = step;
         }
 

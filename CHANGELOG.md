@@ -22,6 +22,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: enemies and Gene no longer lose half a frame of a turn, a fall or a timer when a move starts (400 more places, found by walking the game's code).
 - 60 FPS: enemies knocked across the room slide, hit walls and land exactly as at 30 (they stuck to the air up to 0.7 m short of a wall and stood still for a moment between the parts of a flight).
 - 60 FPS: enemies that charge, slide or brake no longer stop for a sixtieth of a second when the move changes.
+- 60 FPS: enemies turn toward Gene as far as at 30 when a turn ends in an attack or a new move (up to 15 degrees short before), and all the way when they snap round.
 - 60 FPS: the demons' charge no longer stops twice as easily when it scrapes something.
 - 60 FPS: the roulette move that pulls an enemy in front of Gene pulls at the 30 FPS speed (twice as fast before); so do launched enemies' spins and enemies crushed flat.
 - 60 FPS: the health bars over enemies follow, flash and fade at the 30 FPS speed.

@@ -207,7 +207,7 @@ namespace kamite::game::rate::hold
                 act.setF32(kMotionStep, m.step);
                 act.setF32(kSpeedRate, m.rate);
             }
-            if (p.turn != 0.0f)
+            if (p.turn != 0.0f && act.read32(kHeading) == std::bit_cast<uint32_t>(m.heading)) // nobody turned it since
                 act.setF32(kHeading, wrapped(std::bit_cast<float>(act.read32(kHeading)) + p.turn));
             for (int i = 0; i < m.move; ++i)
                 act.call(kMoveMotion, obj, 0.0f);
