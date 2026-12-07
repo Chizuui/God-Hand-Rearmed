@@ -978,6 +978,21 @@ namespace kamite
 
 
 
+        // Thrown and dropped things (y += v r; v -= g r, r = GetSpeedRate in f20; family 12b): k updates of the frame fell g r^2 k (k - 1)
+        // / 2 short of the PS2's arc. Replaces sub.s V,V,G (G = g r), after the y step: y (+0xF0 -> +4) += G r (k - 1) / 2.
+        template <int V, int G, int Base>
+        void arcFall(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const float g = ctx->f[G];
+            ctx->f[V] = ctx->f[V] - g;
+            uint32_t at = 0;
+            std::memcpy(&at, rdram + ((GPR_U32(ctx, Base) + 0xF0u) & PS2_RAM_MASK), sizeof(at));
+            float y = 0.0f;
+            std::memcpy(&y, rdram + ((at + 4u) & PS2_RAM_MASK), sizeof(y));
+            y += g * ctx->f[20] * static_cast<float>(game::rate::k() - 1u) * 0.5f;
+            std::memcpy(rdram + ((at + 4u) & PS2_RAM_MASK), &y, sizeof(y));
+        }
+
         // The stage 5 cannon minigame at 60 (r501, K Nov 7, case cannon_minigame_too_fast): its tasks sleep(1) and step
         // once a game frame with no rate, so every target, the crosshair and the banner ran at twice the speed. The tasks
         // keep running every vblank (they draw: holding them every other vblank flickered, 68e079a), and each step is
@@ -2725,6 +2740,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
         ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
+        ps2xRegisterHostHook("km_fps60_arc_f0f2_s0", &arcFall<0, 2, 16>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s2_568", &countdownGuard<18, 0x568u, 2, 2, 1>);
         ps2xRegisterHostHook("km_fps60_spark_toggle_s1", &toggleLoad<17, 0x56Au, 2, 2>);
         ps2xRegisterHostHook("km_fps60_sleep_undo_s0_up", &regStepUndo<16, 1>);

@@ -9240,3 +9240,10 @@ address = "0x001C1AA0"
 hook = "km_fps60_cd_guard_s2_568"
 flag = "fps60"
 replace = true
+
+# A dropped weapon keeps the PS2's arc (Dec 8, claude/rate-lab-b.md O14; frame_patches.cpp arcFall).
+[[patches.hooks]] # cOmWeapon phase 0 step 1: sub.s f0,f0,f2
+address = "0x001C9BFC"
+hook = "km_fps60_arc_f0f2_s0"
+flag = "fps60"
+replace = true
