@@ -70,6 +70,17 @@ namespace kamite::game::rate::hold
             m.turnOpen = false;
         }
 
+#include "kamite/fps60_setup_steps.inc"
+        // Does an enemy's step begin by starting a motion? (state: mode, phase, step, argument)
+        bool startsMotion(uint32_t state)
+        {
+            const uint32_t mode = state & 0xFFu, phase = state >> 8 & 0xFFu, step = state >> 16 & 0xFFu;
+            const uint32_t steps = mode == 0u && phase < std::size(kSetupSteps0)   ? kSetupSteps0[phase]
+                                   : mode == 1u && phase < std::size(kSetupSteps1) ? kSetupSteps1[phase]
+                                                                                   : 0u;
+            return step < 32u && (steps >> step & 1u) != 0u;
+        }
+
         // A hook's host call: the guest function run to its end on the context as the hook found it (a0 / f12 or a0..t2
         // set), the context put back after (game_options.cpp callGuest's way; a hooked function finds its hook by the pc).
         struct HookCall
@@ -170,6 +181,7 @@ namespace kamite::game::rate::hold
             // every enemy its step again before the hold. Same motion only.
             p.setStep = p.moves.stepped && p.moves.motion == d.motion;
             p.ownSpeed = !d.gene && p.moves.ownSpeed;
+            p.rootDone = !d.gene && startsMotion(d.state);
             p.turn = d.gene ? 0.0f : p.moves.turn / static_cast<float>(k() - 1u);
         }
         if (!d.gene)

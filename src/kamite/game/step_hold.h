@@ -163,6 +163,10 @@ namespace kamite::game::rate::hold
         bool setStep = false;     // the tick's motion step and rate again (same motion)
         bool ownSpeed = false;    // the handler's own null speed again (enemies)
         float turn = 0.0f;        // this update's share of the turn the tick left (enemies)
+        // The motion's own movement ended on the tick (enemies): the next step starts another motion, so at 30 the pose this
+        // update goes on to never comes. Moved by it, every motion took the enemy half a frame further than at 30: up to 0.2 m
+        // in a charge, 15 - 19 degrees in a spin (Dec 7, the rate lab: mode 0 phases 13 and 99, mode 1 phase 7).
+        bool rootDone = false;
         bool enemyFlags = false;  // the per-frame bits the tick's handler set
         uint32_t flagsAdd[2] = {};
         bool geneFlags = false;
@@ -216,11 +220,12 @@ namespace kamite::game::rate::hold
                 for (uint32_t i = 0; i < 3u; ++i)
                     if (i != 1u || m.ownY)
                         act.setF32(kNullSpeedAt + 4u * i, m.speed[i]);
-            for (int i = 0; i < m.rot; ++i)
+            const bool rootDone = p.rootDone && m.move != 0u, still = rootDone && !p.ownSpeed;
+            for (int i = rootDone ? m.rot : 0; i < m.rot; ++i)
                 act.call(kNullRotation, obj, m.rotF12);
-            for (int i = 0; i < m.null; ++i)
+            for (int i = still ? m.null : 0; i < m.null; ++i)
                 act.call(kNullSpeed, obj, m.nullF12);
-            for (int i = 0; i < m.byNull; ++i)
+            for (int i = still ? m.byNull : 0; i < m.byNull; ++i)
                 act.call(kMoveByNull, obj, m.byNullF12);
             for (int i = 0; i < m.requests; ++i)
                 act.request(m.request[i]);
