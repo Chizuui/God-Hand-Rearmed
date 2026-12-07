@@ -5377,6 +5377,14 @@ flag = "fps60"
 address = "0x0014F928"
 hook = "km_fps60_hold_null_speed"
 flag = "fps60"
+[[patches.hooks]] # Turn_dest, the angle before its clamp: the rest of a 30 FPS frame's turn (enemies)
+address = "0x002DA174"
+hook = "km_fps60_hold_turn_dest"
+flag = "fps60"
+[[patches.hooks]] # Turn_dest_dir, the same
+address = "0x002DA264"
+hook = "km_fps60_hold_turn_dest_dir"
+flag = "fps60"
 [[patches.hooks]]
 address = "0x0010B750"
 hook = "km_fps60_hold_handler_end"

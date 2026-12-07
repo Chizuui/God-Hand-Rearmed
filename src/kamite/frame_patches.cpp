@@ -562,6 +562,14 @@ namespace kamite
         {
             game::rate::hold::motionCalled(rdram, 1, GPR_U32(ctx, 4), ctx->f[12]);
         }
+        void turnDestAsked(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // 0x2DA174: the angle wrapped, before the clamp
+        {
+            game::rate::hold::turnAsked(rdram, ctx->f[23], ctx->f[12], ctx->f[22]);
+        }
+        void turnDestDirAsked(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // 0x2DA264
+        {
+            game::rate::hold::turnAsked(rdram, ctx->f[12], ctx->f[13], ctx->f[14]);
+        }
         void nullSpeedCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             game::rate::hold::motionCalled(rdram, 2, GPR_U32(ctx, 4), ctx->f[12]);
@@ -2930,6 +2938,8 @@ namespace kamite
         game::enemies::registerEnemySteps();
         ps2xRegisterHostHook("km_fps60_hold_null_rotation", &nullRotationCalled);
         ps2xRegisterHostHook("km_fps60_hold_null_speed", &nullSpeedCalled);
+        ps2xRegisterHostHook("km_fps60_hold_turn_dest", &turnDestAsked);
+        ps2xRegisterHostHook("km_fps60_hold_turn_dest_dir", &turnDestDirAsked);
         ps2xRegisterHostHook("km_fps60_hold_move_by_null", &moveByNullCalled);
         ps2xRegisterHostHook("km_fps60_hold_handler_end", &handlerEnd);
         ps2xRegisterHostHook("km_fps60_hold_action_request", &actionRequested<0x1F7858u>);

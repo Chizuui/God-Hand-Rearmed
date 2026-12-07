@@ -72,9 +72,16 @@ namespace kamite::game::rate::hold
         uint8_t byNull = 0;                  // cObjBase_MoveByNullSpeed 0x14FA60 (mode 0 phase 50)
         float byNullF12 = 1.0f;
         uint32_t late = 0; // a test the handler asked for that belongs at the 30 FPS frame's end (askLater)
+        // Enemies: the rest of the 30 FPS frame's turn (Dec 7, the rate lab: every step change made while turning lost half a
+        // frame's turn, 2.8 - 15 degrees). Turn_dest's steps (cGameObj_SetTgtTurn's and the handlers' own) are 1 / k of the 30
+        // FPS ones: `turn` is how far that game's heading is ahead after the tick. Open: a Turn_dest answer not yet seen in
+        // the heading (+0x104; some callers only ask for the angle).
+        float turn = 0.0f, heading = 0.0f; // heading: as the last turn (and the motion's rotation since) left it
+        bool turnOpen = false;
+        float turnFrom = 0.0f, turnStep = 0.0f, turnTo = 0.0f; // the heading asked with, the answer, `turn` with it
         bool operator==(const HandlerMoves &o) const
         {
-            bool same = ownSpeed == o.ownSpeed && ownY == o.ownY && byNull == o.byNull && late == o.late && std::memcmp(root, o.root, sizeof(root)) == 0 &&
+            bool same = ownSpeed == o.ownSpeed && ownY == o.ownY && byNull == o.byNull && late == o.late && std::memcmp(root, o.root, sizeof(root)) == 0 && turn == o.turn && turnOpen == o.turnOpen &&
                         std::memcmp(speed, o.speed, sizeof(speed)) == 0 && counter == o.counter && move == o.move && rot == o.rot && null == o.null &&
                         requests == o.requests && stepped == o.stepped && motion == o.motion;
             for (int i = 0; i < 6; ++i)
@@ -101,6 +108,7 @@ namespace kamite::game::rate::hold
     constexpr uint32_t kMoveByNull = 0x14FA60u;  // cObjBase_MoveByNullSpeed(obj, f12)
     constexpr uint32_t kSetSpeedRate = 0x292F38u; // cEmManage_SetSpeedRate(manager, f12)
     constexpr uint32_t kMotionStep = 0x444u, kSpeedRate = 0x5A8u, kMotion = 0x428u, kState = 0x2F4u, kNullSpeedAt = 0x330u;
+    constexpr uint32_t kHeading = 0x104u, kRootTurn = 0x364u; // what addNullSpeed_Rotation adds to the heading (x f12)
     constexpr uint32_t kEnemyFrameFlags[2] = {0x16D0u, 0x16D4u};
     constexpr uint32_t kEnemyFrameMask[2] = {~0x77288B82u, ~0xFFB1DBBBu}; // the bits the update clears every frame
     constexpr uint32_t kGeneFrameFlags = 0x15F4u; // Gene's per-frame flags (the action chooser's "an action is available")
@@ -153,6 +161,7 @@ namespace kamite::game::rate::hold
         HandlerMoves moves;
         bool setStep = false;     // the tick's motion step and rate again (same motion)
         bool ownSpeed = false;    // the handler's own null speed again (enemies)
+        float turn = 0.0f;        // this update's share of the turn the tick left (enemies)
         bool enemyFlags = false;  // the per-frame bits the tick's handler set
         uint32_t flagsAdd[2] = {};
         bool geneFlags = false;
@@ -179,6 +188,9 @@ namespace kamite::game::rate::hold
     // natives call it there): pops the handler, records the state, motion, step, rate and frame flags it left.
     void handlerEnd(uint8_t *rdram);
 
+    // An angle in -pi .. pi.
+    float wrapped(float angle);
+
     // The held update's work, one implementation for the hooks and the natives. Act: callsBegin() / callsEnd() (the
     // commit heldCalls, or nothing in a shadow run), read32 / write32 / setF32 (an offset into the object), call(fn, a0,
     // f12) and request(const ActionRequest &) (host calls: the hooks make them with callGuest, run to their end, the
@@ -195,6 +207,8 @@ namespace kamite::game::rate::hold
                 act.setF32(kMotionStep, m.step);
                 act.setF32(kSpeedRate, m.rate);
             }
+            if (p.turn != 0.0f)
+                act.setF32(kHeading, wrapped(std::bit_cast<float>(act.read32(kHeading)) + p.turn));
             for (int i = 0; i < m.move; ++i)
                 act.call(kMoveMotion, obj, 0.0f);
             if (p.ownSpeed)
@@ -238,6 +252,8 @@ namespace kamite::game::rate::hold
     void motionCalled(uint8_t *rdram, int which, uint32_t obj, float f12);
     // moveMotion is done (its epilogue): the root delta it left in the null speed.
     void motionMoved(uint8_t *rdram, uint32_t obj);
+    // Turn_dest / Turn_dest_dir inside a handler: the heading asked with, the angle to the goal, the most it may turn.
+    void turnAsked(uint8_t *rdram, float heading, float angle, float most);
     // A test (a guest function of the object, answered "no" on this update) that the 30 FPS game asks at the frame's end: when
     // the handler is held there, the hold asks it. On a tick, inside the object's handler.
     void askLater(uint8_t *rdram, uint32_t obj, uint32_t fn);

@@ -57,6 +57,19 @@ namespace kamite::game::rate::hold
             return it != s.moves.end() && it->second.counter == counterOf(rdram) ? &it->second : nullptr;
         }
 
+        // The open Turn_dest answer: a turn if the object's heading now has it. Any other change of the heading since (a catch
+        // or a snap that set it) ends the frame's turn.
+        void settleTurn(const uint8_t *rdram, uint32_t obj, HandlerMoves &m)
+        {
+            const float now = real(rdram, obj + kHeading);
+            const auto at = [now](float heading) { return std::fabs(wrapped(now - heading)) < 0.001f; };
+            if (m.turnOpen && m.turnStep != 0.0f && at(m.turnFrom + m.turnStep))
+                m.turn = m.turnTo, m.heading = now;
+            else if (m.turn != 0.0f && !at(m.heading))
+                m.turn = 0.0f;
+            m.turnOpen = false;
+        }
+
         // A hook's host call: the guest function run to its end on the context as the hook found it (a0 / f12 or a0..t2
         // set), the context put back after (game_options.cpp callGuest's way; a hooked function finds its hook by the pc).
         struct HookCall
@@ -114,6 +127,7 @@ namespace kamite::game::rate::hold
     }
 
     State &state() { return g_state; }
+    float wrapped(float angle) { return std::remainder(angle, 6.2831853f); }
     bool inHookCall() { return g_hookCalls > 0; }
 
     Plan decide(const Dispatch &d)
@@ -156,6 +170,7 @@ namespace kamite::game::rate::hold
             // every enemy its step again before the hold. Same motion only.
             p.setStep = p.moves.stepped && p.moves.motion == d.motion;
             p.ownSpeed = !d.gene && p.moves.ownSpeed;
+            p.turn = d.gene ? 0.0f : p.moves.turn / static_cast<float>(k() - 1u);
         }
         if (!d.gene)
         {
@@ -273,6 +288,9 @@ namespace kamite::game::rate::hold
                 HandlerMoves &m = mv->second;
                 m.stepped = true;
                 m.motion = word(rdram, obj + kMotion);
+                settleTurn(rdram, obj, m);
+                if (playerState(rdram) != s.geneState)
+                    m.turn = 0.0f; // it caught Gene: his catch places both
                 // The handler set its height itself after its move (a landing's snap to the floor): not moved again. It caught
                 // Gene (his state changed under it): his catch places both, so no further move of its own.
                 if (m.ownSpeed)
@@ -325,7 +343,11 @@ namespace kamite::game::rate::hold
         if (which == 0)
             m->move = static_cast<uint8_t>(m->move + 1 < 3 ? m->move + 1 : 3);
         else if (which == 1)
+        {
             m->rot = static_cast<uint8_t>(m->rot + 1 < 3 ? m->rot + 1 : 3), m->rotF12 = f12;
+            settleTurn(rdram, obj, *m);
+            m->heading += real(rdram, obj + kRootTurn) * f12;
+        }
         else if (which == 3)
             m->byNull = static_cast<uint8_t>(m->byNull + 1 < 3 ? m->byNull + 1 : 3), m->byNullF12 = f12;
         else
@@ -335,6 +357,23 @@ namespace kamite::game::rate::hold
             m->ownSpeed = m->ownY = m->move != 0u && std::memcmp(m->speed, m->root, sizeof(m->root)) != 0;
             m->heightAfter = height(rdram, obj) + m->speed[1] * real(rdram, obj + 0x114u) * f12; // +0x114: the scale's y
         }
+    }
+
+    void turnAsked(uint8_t *rdram, float heading, float angle, float most)
+    {
+        State &s = g_state;
+        const uint32_t obj = s.handlerDepth > 0 ? s.handlerStack[s.handlerDepth - 1] : 0u;
+        HandlerMoves *m = tickMoves(rdram, obj);
+        if (!m || obj == s.geneFlagsObj)
+            return;
+        settleTurn(rdram, obj, *m);
+        if (std::bit_cast<uint32_t>(heading) != word(rdram, obj + kHeading))
+            return;
+        const auto held = [](float a, float b) { return a > b ? b : a < -b ? -b : a; };
+        m->turnOpen = true;
+        m->turnFrom = heading;
+        m->turnStep = held(angle, most);
+        m->turnTo = m->turn + held(wrapped(angle - m->turn), most * static_cast<float>(k())) - m->turnStep;
     }
 
     void askLater(uint8_t *rdram, uint32_t obj, uint32_t fn)

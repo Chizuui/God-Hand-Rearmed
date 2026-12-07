@@ -8747,6 +8747,7 @@ namespace
             m.stepped = g_rng() % 4u != 0u;
             m.motion = g_rng() % 3u ? motion : motion + 1u;
             m.step = static_cast<float>(g_rng() % 100u) / 50.0f, m.rate = static_cast<float>(g_rng() % 100u) / 40.0f;
+            m.turn = g_rng() % 3u ? 0.0f : static_cast<float>(g_rng() % 200u) / 400.0f - 0.25f;
             st.moves[key] = m;
         }
         if (g_rng() % 2u)
