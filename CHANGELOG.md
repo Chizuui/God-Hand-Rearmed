@@ -28,6 +28,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: the poisoned villager (stage 1) lives for 7 minutes, as at 30 (3:30 before); reinforcements in two stage 2 rooms come after 15 seconds (7.5 before); the cannons at the mast (stage 3) fire as often as at 30.
 - 60 FPS: stage 2's fireballs and shot traps wait as long between shots as at 30 (half as long before).
 - 60 FPS: the rocks Gene can kick (stage 2) roll and fall at the 30 FPS speed (twice as fast before).
+- 60 FPS: a door has to be pushed as long as at 30 before it opens (half as long before).
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 - Internal: five of Gene's mash moves (Cobra Twist and the throws like it) run as native code that handles the frame rate itself; they play the same.
 

@@ -9094,3 +9094,10 @@ address = "0x001B0630"
 hook = "km_fps60_rock_gravity"
 flag = "fps60"
 replace = true
+
+# Doors open after 5 frames of pushing (func_001BD430, every cOmDoor; Dec 7, claude/rate-lab-b.md O2).
+[[patches.hooks]] # +0x630: updates an actor has pushed the door; it opens at 5
+address = "0x001BD4B0"
+hook = "km_fps60_countup_self"
+flag = "fps60"
+replace = true
