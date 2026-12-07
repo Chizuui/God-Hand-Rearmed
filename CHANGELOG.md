@@ -26,6 +26,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: waiting enemies, floating midgets, falling civilians, enemies' twist on a hit and Elvis's arm rings move at the 30 FPS speed.
 - 60 FPS: enemies judge how far away Gene is as at 30 while he moves (they looked half as far ahead: up to a metre off in a dodge); his coat blows as hard when he runs.
 - 60 FPS: the poisoned villager (stage 1) lives for 7 minutes, as at 30 (3:30 before); reinforcements in two stage 2 rooms come after 15 seconds (7.5 before); the cannons at the mast (stage 3) fire as often as at 30.
+- 60 FPS: stage 2's fireballs and shot traps wait as long between shots as at 30 (half as long before).
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 - Internal: five of Gene's mash moves (Cobra Twist and the throws like it) run as native code that handles the frame rate itself; they play the same.
 

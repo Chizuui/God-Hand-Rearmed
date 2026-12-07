@@ -9044,3 +9044,36 @@ address = "0x00109848"
 hook = "km_fps60_gene_trail"
 flag = "fps60"
 replace = false
+
+# Two traps' waits the countdown census missed (the load far above; Dec 7, claude/rate-lab-b.md O10): r200's fireballs (cOmbd, func_001B8A50),
+# r205's shots (cOmb6, func_001B6A30).
+[[patches.hooks]] # r200 cOmbd +0x628: 90, then 180 frames between shots (b delay slot)
+address = "0x001B8C68"
+hook = "km_fps60_countdown"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # its test
+address = "0x001B8B28"
+hook = "km_fps60_cd_guard_s1_628"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # r200 cOmbd +0x628: 15 frames of flight before the ground test (b delay slot)
+address = "0x001B8F28"
+hook = "km_fps60_countdown"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # its test
+address = "0x001B8D54"
+hook = "km_fps60_cd_guard_s1_628"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # r205 cOmb6 +0x628: 40 frames before each shot
+address = "0x001B6BE8"
+hook = "km_fps60_countdown"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # its test (bnel delay slot)
+address = "0x001B6AE4"
+hook = "km_fps60_cd_guard_s1_628"
+flag = "fps60"
+replace = true
