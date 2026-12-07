@@ -6017,9 +6017,9 @@ namespace kamite::native::packet
             fn.maxRanges = 1024u; // a range a vertex and more (a long trail: 254 vertices)
             registerFunction(fn);
         }
-        // The 2D / HUD rung, step 3: the 2D's quad writer (hud_quad.inc). Unchecked: shadowed in dev replays.
+        // The 2D / HUD rung, step 3: the 2D's quad writer (hud_quad.inc). Checked by K's replays of 4237f9f (2.6 M calls).
         {
-            auto fn = NativeFunction{"Gp_draw_polyFT4", kHudQuad, "hud", false, &hudQuad<RealEnv>, &hudQuad<ShadowEnv>, nullptr};
+            auto fn = NativeFunction{"Gp_draw_polyFT4", kHudQuad, "hud", true, &hudQuad<RealEnv>, &hudQuad<ShadowEnv>, nullptr};
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
             fn.returns = NativeFunction::kReturnsV0;
             fn.deadStack = kHudQuadWindow;
