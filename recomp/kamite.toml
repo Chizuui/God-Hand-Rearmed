@@ -9128,3 +9128,33 @@ flag = "fps60"
 address = "0x001A7BD4"
 value = "0x3C013D4C"
 flag = "fps60"
+
+# Gene's small per-update steps (Dec 7, claude/rate-lab-b.md G2, G3, G5).
+[[patches.conditional]] # 0/48: turning to the enemy with a lifted object, 12.86 deg an update
+address = "0x00115624"
+value = "0x3C013DE5"
+flag = "fps60"
+[[patches.conditional]] # 0/19: the slide to a lit bomb, 0.1 of the rest -> 1 - sqrt 0.9
+address = "0x00110090"
+value = "0x3C013D52"
+flag = "fps60"
+[[patches.conditional]] # 0/19
+address = "0x00110094"
+value = "0x34213176"
+flag = "fps60"
+[[patches.conditional]] # the hip dip on slopes x 0.85 -> sqrt 0.85
+address = "0x0010976C"
+value = "0x3C013F6C"
+flag = "fps60"
+[[patches.conditional]] # the hip dip
+address = "0x00109770"
+value = "0x34210535"
+flag = "fps60"
+[[patches.conditional]] # the hip dip + 0.15 -> 1 - sqrt 0.85
+address = "0x0010977C"
+value = "0x3C013D9F"
+flag = "fps60"
+[[patches.conditional]] # the hip dip
+address = "0x00109780"
+value = "0x3421D659"
+flag = "fps60"
