@@ -9209,3 +9209,15 @@ flag = "fps60"
 address = "0x001BF368"
 value = "0x3C013DB2"
 flag = "fps60"
+
+# cOl0e (r700) fades in and out by Gene's distance (func_00172570; Dec 7, claude/rate-lab-b.md O7).
+[[patches.hooks]] # cOl0e +0xD94: its fade, 61 updates
+address = "0x0017270C"
+hook = "km_fps60_countup_self"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # cOl0e +0xD94
+address = "0x001727A8"
+hook = "km_fps60_countup_self"
+flag = "fps60"
+replace = true
