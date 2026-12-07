@@ -22,6 +22,7 @@
 // played at 30 merges each pair of samples (a button pressed in either counts, the sticks take the later), so no tap
 // is lost.
 #include "kamite/test_mode.h"
+#include "kamite/rate_lab.h"
 #include "kamite/paths.h"
 #include "kamite/widescreen.h"
 #include "kamite/frame_patches.h"
@@ -1135,6 +1136,13 @@ namespace kamite::test_mode
                     }
                     return;
                 }
+                if (rate_lab::on()) // its own log; the state is loaded again for every trial
+                {
+                    rate_lab::loaded();
+                    run.polls = 0;
+                    run.phase = Run::Phase::Running;
+                    return;
+                }
                 if (!run.stateIsTemp.empty())
                 {
                     std::error_code ec;
@@ -1177,6 +1185,15 @@ namespace kamite::test_mode
             }
             case Run::Phase::Running:
             {
+                if (rate_lab::on())
+                {
+                    const rate_lab::Next next = rate_lab::frame(rdram);
+                    if (next == rate_lab::Next::Reload)
+                        run.phase = Run::Phase::Boot;
+                    else if (next == rate_lab::Next::Finish)
+                        finishRun(runtime, true);
+                    return;
+                }
                 run.readsLastFrame = run.readsThisFrame;
                 run.readsThisFrame = 0;
                 const uint8_t *sample = run.sampleUsed >= 0 ? run.rec.samples.data() + static_cast<size_t>(run.sampleUsed) * kSample : nullptr;
@@ -1369,6 +1386,14 @@ namespace kamite::test_mode
             run.rollCount = RollCounter{};
             run.rollStats.clear();
             run.rollLast.clear();
+            if (rate_lab::on()) // nobody at the pad
+            {
+                run.rec.samples.assign(kSample, 0u);
+                run.rec.samples[2] = run.rec.samples[3] = 0xFFu;
+                run.rec.samples[4] = run.rec.samples[5] = run.rec.samples[6] = run.rec.samples[7] = 0x80u;
+                run.reads = ReadTrack{};
+                run.host = HostTrack{};
+            }
             return true;
         }
 
@@ -1953,13 +1978,15 @@ namespace kamite::test_mode
         uint32_t g_rollSite = 0, g_rollObject = 0, g_rollK = 0;
     }
 
-    uint32_t rollBefore(uint32_t site, uint32_t object, uint32_t drawn)
+    uint32_t rollBefore(uint32_t site, uint32_t object, uint32_t drawn, [[maybe_unused]] bool real)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_rollUse = RollUse::None;
         if (!keptRoll(site))
             return drawn;
         Run &run = g_run;
+        if (run.phase == Run::Phase::Running && rate_lab::on())
+            return rate_lab::roll(site, object, real);
         if (run.phase == Run::Phase::Running && !run.record)
         {
             g_rollUse = RollUse::Run;

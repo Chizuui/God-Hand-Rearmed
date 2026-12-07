@@ -137,6 +137,7 @@ set(KAMITE_HOST_SOURCES
     kamite/presets.cpp
     kamite/ini_file.cpp
     kamite/counter_finder.cpp
+    kamite/rate_lab.cpp
     kamite/test_mode.cpp
     kamite/message_guard.cpp
     kamite/bone_tweaks.cpp
@@ -376,6 +377,10 @@ else()
     # The cloth step's native (rung 4 K2) carries the step's body as generated C++ (cloth_step_gen.inc, the step itself
     # 2,158 instructions): the options the generated game code gets for the same shape (kamite_game_code above)
     set_source_files_properties(kamite/native/cloth.cpp PROPERTIES COMPILE_OPTIONS "/bigobj;/d2OptimizeHugeFunctions")
+endif()
+if(KAMITE_RATE_LAB)
+    target_compile_definitions(kamite PRIVATE KAMITE_RATE_LAB=1)
+    target_compile_definitions(ps2_runtime PRIVATE KAMITE_RATE_LAB=1)
 endif()
 if(KAMITE_RELEASE) # CMakeLists.txt: GHR.exe's own code and the runtime, not the generated game code
     target_compile_definitions(kamite PRIVATE KAMITE_RELEASE=1)

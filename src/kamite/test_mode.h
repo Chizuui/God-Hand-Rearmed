@@ -56,6 +56,6 @@ namespace kamite::test_mode
     // the other frame rate than the case's hands back the recorded value of the same roll (the AI makes the tester's
     // choices); otherwise the number is returned as it is. rollAfter gets the value the game is given: a recording
     // keeps it, a replay counts it per site (the report's roll check).
-    [[nodiscard]] uint32_t rollBefore(uint32_t site, uint32_t object, uint32_t drawn);
+    [[nodiscard]] uint32_t rollBefore(uint32_t site, uint32_t object, uint32_t drawn, bool real = false); // real: a float's bits
     void rollAfter(uint32_t value);
 }

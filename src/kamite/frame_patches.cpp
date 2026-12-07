@@ -418,9 +418,9 @@ namespace kamite
         }
         // Every roll (the hooks are always on): a case's roll track first (test_mode: a replay at the other frame rate
         // takes the recorded value, a recording keeps the value the game gets), the 60 FPS pairing between.
-        uint32_t rollValue(uint8_t *rdram, uint32_t ra, uint32_t drawn)
+        uint32_t rollValue(uint8_t *rdram, uint32_t ra, uint32_t drawn, bool real = false)
         {
-            uint32_t value = test_mode::rollBefore(ra, g_randObject, drawn);
+            uint32_t value = test_mode::rollBefore(ra, g_randObject, drawn, real);
             if (ram8(rdram, game::GameWork::address(game::GameWork::kVblankDivider)) == 1u && randSite(ra))
                 value = randPaired(rdram, ra, value);
             test_mode::rollAfter(value);
@@ -434,7 +434,7 @@ namespace kamite
         {
             uint32_t bits = 0;
             std::memcpy(&bits, &ctx->f[0], sizeof(bits));
-            bits = rollValue(rdram, callerRa(rdram, ctx), bits);
+            bits = rollValue(rdram, callerRa(rdram, ctx), bits, true);
             std::memcpy(&ctx->f[0], &bits, sizeof(bits));
         }
         void randObjectBegin(uint8_t *, R5900Context *ctx, PS2Runtime *) { g_randObject = GPR_U32(ctx, 5); } // MoveObj 0x30F160

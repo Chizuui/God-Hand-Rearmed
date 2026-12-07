@@ -23,6 +23,8 @@ set(URBAN_BUILD_TOOLS ${KAMITE_BUILD_TOOLS})
 # (src/CMakeLists.txt), so switching it does not recompile the generated game code; the built-in default GHR.ini gets
 # the players' values (a window, no time limit).
 option(KAMITE_RELEASE "Build a player release" OFF)
+# The rate lab (src/kamite/rate_lab.h): a developer's check of every state at 30 and 60 FPS; never in K's or the players' builds.
+option(KAMITE_RATE_LAB "Build the rate lab into GHR" OFF)
 
 # In-game ImGui "Runtime Debugger" (threads, kernel, IOP/SIF, RPC history, GS, DMA, memory); F1 toggles it.
 option(KAMITE_DEBUG_UI "Build the ImGui runtime debugger into GHR.exe" ON)

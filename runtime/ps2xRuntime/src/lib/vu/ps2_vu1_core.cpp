@@ -1594,6 +1594,11 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
                          uint8_t *vuData, uint32_t dataSize,
                          GS &gs, PS2Memory *memory, uint32_t maxCycles)
 {
+#ifdef KAMITE_RATE_LAB // the rate lab and its replays draw nothing (claude/rate-lab.md)
+    static const bool noDraw = std::getenv("KAMITE_LAB_NO_DRAW") != nullptr;
+    if (m_unit == Unit::VU1 && noDraw)
+        return;
+#endif
     if (m_unit == Unit::VU1)
     {
         captureVu1Program(vuCode, codeSize, memory, m_state.pc);
