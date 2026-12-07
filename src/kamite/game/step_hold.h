@@ -71,6 +71,7 @@ namespace kamite::game::rate::hold
         float heightAfter = 0.0f;            // the height addNullSpeed left
         uint8_t byNull = 0;                  // cObjBase_MoveByNullSpeed 0x14FA60 (mode 0 phase 50)
         float byNullF12 = 1.0f;
+        bool ended = false;   // the motion (one that does not loop) ended in the tick's moveMotion
         uint32_t late = 0;    // a test the handler asked for that belongs at the 30 FPS frame's end (askLater)
         float lateFrom[3] = {}; // the position an update before (+0x490) then: the 30 FPS frame's start
         // Enemies: the rest of the 30 FPS frame's turn (Dec 7, the rate lab: every step change made while turning lost half a
@@ -82,7 +83,7 @@ namespace kamite::game::rate::hold
         float turnFrom = 0.0f, turnStep = 0.0f, turnTo = 0.0f; // the heading asked with, the answer, `turn` with it
         bool operator==(const HandlerMoves &o) const
         {
-            bool same = ownSpeed == o.ownSpeed && ownY == o.ownY && byNull == o.byNull && late == o.late && std::memcmp(root, o.root, sizeof(root)) == 0 && turn == o.turn && turnOpen == o.turnOpen &&
+            bool same = ownSpeed == o.ownSpeed && ownY == o.ownY && byNull == o.byNull && ended == o.ended && late == o.late && std::memcmp(root, o.root, sizeof(root)) == 0 && turn == o.turn && turnOpen == o.turnOpen &&
                         std::memcmp(speed, o.speed, sizeof(speed)) == 0 && counter == o.counter && move == o.move && rot == o.rot && null == o.null &&
                         requests == o.requests && stepped == o.stepped && motion == o.motion;
             for (int i = 0; i < 6; ++i)
@@ -163,8 +164,8 @@ namespace kamite::game::rate::hold
         bool setStep = false;     // the tick's motion step and rate again (same motion)
         bool ownSpeed = false;    // the handler's own null speed again (enemies)
         float turn = 0.0f;        // this update's share of the turn the tick left (enemies)
-        // The motion's own movement ended on the tick (enemies): the next step starts another motion, so at 30 the pose this
-        // update goes on to never comes. Moved by it, every motion took the enemy half a frame further than at 30: up to 0.2 m
+        // The motion's own movement ended on the tick (enemies): it reached its end, or the next step starts another motion, so
+        // at 30 the pose this update goes on to never comes. Moved by it, every motion took the enemy half a frame further than at 30: up to 0.2 m
         // in a charge, 15 - 19 degrees in a spin (Dec 7, the rate lab: mode 0 phases 13 and 99, mode 1 phase 7).
         bool rootDone = false;
         bool enemyFlags = false;  // the per-frame bits the tick's handler set
@@ -257,7 +258,9 @@ namespace kamite::game::rate::hold
     // 2 null speed, 3 cObjBase_MoveByNullSpeed), an action request, a fall-through store.
     void motionCalled(uint8_t *rdram, int which, uint32_t obj, float f12);
     // moveMotion is done (its epilogue): the root delta it left in the null speed.
-    void motionMoved(uint8_t *rdram, uint32_t obj);
+    void motionMoved(uint8_t *rdram, uint32_t obj, bool ended);
+    // Is this one of the enemies' handlers running on a tick, for this enemy? (a state change it makes now is held)
+    bool inTickHandler(const uint8_t *rdram, uint32_t obj);
     // Turn_dest / Turn_dest_dir inside a handler: the heading asked with, the angle to the goal, the most it may turn.
     void turnAsked(uint8_t *rdram, float heading, float angle, float most);
     // A test (a guest function of the object, answered "no" on this update) that the 30 FPS game asks at the frame's end: when

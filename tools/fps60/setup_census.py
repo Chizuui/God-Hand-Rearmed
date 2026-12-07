@@ -11,7 +11,7 @@ every path starts one.
 import sys
 from fallthrough_census import Elf, Fn, MAXSTEP, analyse, functions, sx16
 START, MOVE = 0x2A8578, 0x157C18
-TABLES = ((0, 0x3BF1C8, 174), (1, 0x3BF738, 40))
+TABLES = ((0, 0x3BF1C8, 174), (1, 0x3BF738, 40), (2, 0x3BF878, 5))
 
 
 def table(fn, a):

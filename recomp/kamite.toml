@@ -1601,6 +1601,11 @@ address = "0x00157F48"
 hook = "km_fps60_motion_snap"
 replace = true
 flag = "fps60"
+[[patches.hooks]] # the end of a motion that does not loop, by the 30 FPS step (frame_patches.cpp motionEnd, enemies)
+address = "0x00158060"
+hook = "km_fps60_motion_end"
+replace = true
+flag = "fps60"
 # The seq words (+0x3AC level, +0x3A0/2/4 events) a frame later on the second half (family 15, Nov 1, shockwave30):
 # their values before Motion_seq_ctr (frame_patches.cpp seqBefore; after the call: motionSpeedHold, frameStart).
 [[patches.hooks]]

@@ -77,6 +77,7 @@ namespace kamite::game::rate::hold
             const uint32_t mode = state & 0xFFu, phase = state >> 8 & 0xFFu, step = state >> 16 & 0xFFu;
             const uint32_t steps = mode == 0u && phase < std::size(kSetupSteps0)   ? kSetupSteps0[phase]
                                    : mode == 1u && phase < std::size(kSetupSteps1) ? kSetupSteps1[phase]
+                                   : mode == 2u && phase < std::size(kSetupSteps2) ? kSetupSteps2[phase]
                                                                                    : 0u;
             return step < 32u && (steps >> step & 1u) != 0u;
         }
@@ -181,7 +182,7 @@ namespace kamite::game::rate::hold
             // every enemy its step again before the hold. Same motion only.
             p.setStep = p.moves.stepped && p.moves.motion == d.motion;
             p.ownSpeed = !d.gene && p.moves.ownSpeed;
-            p.rootDone = !d.gene && startsMotion(d.state);
+            p.rootDone = !d.gene && (p.moves.ended || startsMotion(d.state));
             p.turn = d.gene ? 0.0f : p.moves.turn / static_cast<float>(k() - 1u);
         }
         if (!d.gene)
@@ -362,7 +363,11 @@ namespace kamite::game::rate::hold
             m->heading += real(rdram, obj + kRootTurn) * f12;
         }
         else if (which == 3)
+        {
             m->byNull = static_cast<uint8_t>(m->byNull + 1 < 3 ? m->byNull + 1 : 3), m->byNullF12 = f12;
+            std::memcpy(m->speed, rdram + ((obj + kNullSpeedAt) & PS2_RAM_MASK), sizeof(m->speed));
+            m->ownSpeed = m->move != 0u && std::memcmp(m->speed, m->root, sizeof(m->root)) != 0;
+        }
         else
         {
             m->null = static_cast<uint8_t>(m->null + 1 < 3 ? m->null + 1 : 3), m->nullF12 = f12;
@@ -405,10 +410,15 @@ namespace kamite::game::rate::hold
         return sub != 0u && it != g_state.moves.end() && it->second.counter + sub == counter && it->second.late == fn ? &it->second : nullptr;
     }
 
-    void motionMoved(uint8_t *rdram, uint32_t obj)
+    bool inTickHandler(const uint8_t *rdram, uint32_t obj) { return obj != g_state.geneFlagsObj && tickMoves(rdram, obj) != nullptr; }
+
+    void motionMoved(uint8_t *rdram, uint32_t obj, bool ended)
     {
         if (HandlerMoves *m = tickMoves(rdram, obj))
+        {
             std::memcpy(m->root, rdram + ((obj + kNullSpeedAt) & PS2_RAM_MASK), sizeof(m->root));
+            m->ended = ended;
+        }
     }
 
     void requestMade(uint8_t *rdram, uint32_t fn, const uint32_t args[7])

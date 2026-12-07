@@ -66,6 +66,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -554,9 +555,16 @@ namespace kamite
         {
             game::rate::hold::motionCalled(rdram, 0, GPR_U32(ctx, 4), ctx->f[12]);
         }
-        void moveMotionDone(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // its epilogue: s1 = the object
+        bool motionLoops(uint8_t *rdram, uint32_t obj)
         {
-            game::rate::hold::motionMoved(rdram, GPR_U32(ctx, 17));
+            uint32_t motion = 0;
+            std::memcpy(&motion, &ram8(rdram, obj + 0x428u), sizeof(motion));
+            return (ram8(rdram, motion + 7u) & 1u) != 0u && (ram8(rdram, obj + 0x434u) & 8u) == 0u;
+        }
+        void moveMotionDone(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // its epilogue: s1 = the object, v0 = the end
+        {
+            const uint32_t obj = GPR_U32(ctx, 17);
+            game::rate::hold::motionMoved(rdram, obj, GPR_U32(ctx, 2) != 0u && !motionLoops(rdram, obj));
         }
         void nullRotationCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
@@ -622,6 +630,8 @@ namespace kamite
             uint32_t counter;
             uint32_t motion;
             float speed;
+            float frame; // posed last (+0x430 before the step)
+            bool onTick; // the motion began on a 30 FPS frame's first update
         };
         std::unordered_map<uint32_t, MotionSpeed> g_motionSpeed;
         // moveMotion's own test for its 60 Hz mode (GameWork +0x569 == 1: the advance is halved); cutscenes run at 30.
@@ -757,15 +767,19 @@ namespace kamite
             std::memcpy(&motion, &ram8(rdram, obj + 0x428u), sizeof(motion));
             const uint32_t counter = gameFrames(rdram);
             auto it = g_motionSpeed.find(obj);
+            const float frame = ramF32(rdram, obj + 0x430u);
+            const bool runsOn = it != g_motionSpeed.end() && counter - it->second.counter <= 2u && it->second.motion == motion && frame >= it->second.frame;
+            const bool onTick = runsOn ? it->second.onTick : !thinkSkipped(rdram);
             if (thinkSkipped(rdram) && it != g_motionSpeed.end() && it->second.counter + 1u == counter &&
                 it->second.motion == motion)
             {
                 setRamF32(rdram, obj + 0x440u, it->second.speed);
+                it->second.frame = frame, it->second.onTick = onTick;
                 return;
             }
             float speed = 1.0f;
             std::memcpy(&speed, &ram8(rdram, obj + 0x440u), sizeof(speed));
-            g_motionSpeed[obj] = MotionSpeed{counter, motion, speed};
+            g_motionSpeed[obj] = MotionSpeed{counter, motion, speed, frame, onTick};
             if ((counter & 0x3FFu) == 0u)
                 for (auto e = g_motionSpeed.begin(); e != g_motionSpeed.end();)
                     e = counter - e->second.counter > 2u ? g_motionSpeed.erase(e) : std::next(e);
@@ -780,6 +794,25 @@ namespace kamite
                 ctx->f[1] = step; // c.eq.s f21, f1: snap
             else if (step == 1.0f)
                 ctx->f[1] = -1.0f; // a 2.0 step at 30: no snap
+        }
+
+        // The end of a motion that does not loop (enemies; Dec 7, the rate lab): the game ends it on the pose whose next step
+        // would pass the last frame, so a motion stepping 2 a frame with 10 frames ends on frame 8. By half steps it went on to
+        // 9, and the enemy moved and turned with it: mode 0 phase 99's spin 15 degrees too far, the spinning knock-back (1/7)
+        // 19; every motion on the faster difficulty levels, up to half a step. The tick asks with the whole 30 FPS step.
+        // Replaces cvt.s.w f0,f0 at 0x158060 (f0 the last frame, f1 the next one, f21 the step; then c.le.s f1,f0).
+        void motionEnd(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t obj = GPR_U32(ctx, 17);
+            const float last = static_cast<float>(std::bit_cast<int32_t>(ctx->f[0])), step = ctx->f[21];
+            const float next = ctx->f[1] + step * static_cast<float>(game::rate::k() - 1u);
+            ctx->f[0] = last;
+            if (!motion60(rdram) || thinkSkipped(rdram) || ctx->f[1] > last || next <= last || step == 0.5f)
+                return;
+            if (motionLoops(rdram, obj) || !game::rate::hold::inTickHandler(rdram, obj))
+                return;
+            if (const auto it = g_motionSpeed.find(obj); it != g_motionSpeed.end() && it->second.onTick)
+                ctx->f[1] = next;
         }
 
         // The launched enemy's flight (mode 1 phase 9 step 1, func_002557F8 0x255AEC / 0x255AF8): y += vy, vy -= 0.026
@@ -2962,6 +2995,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_em_rate_read", &managerRateRead);
         ps2xRegisterHostHook("km_fps60_em_rate_reset", &managerRateReset);
         ps2xRegisterHostHook("km_fps60_motion_snap", &motionSnap);
+        ps2xRegisterHostHook("km_fps60_motion_end", &motionEnd);
         ps2xRegisterHostHook("km_fps60_tgt_turn_rate", &tgtTurnRate);
         ps2xRegisterHostHook("km_fps60_launch_rise", &launchRise);
         ps2xRegisterHostHook("km_fps60_launch_fall", &launchFall);
