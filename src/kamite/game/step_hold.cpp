@@ -380,7 +380,17 @@ namespace kamite::game::rate::hold
     void askLater(uint8_t *rdram, uint32_t obj, uint32_t fn)
     {
         if (HandlerMoves *m = tickMoves(rdram, obj))
+        {
             m->late = fn;
+            std::memcpy(m->lateFrom, rdram + ((obj + 0x490u) & PS2_RAM_MASK), sizeof(m->lateFrom));
+        }
+    }
+
+    const HandlerMoves *askedOnTick(const uint8_t *rdram, uint32_t obj, uint32_t fn)
+    {
+        const uint32_t counter = counterOf(rdram), sub = subStepAt(counter);
+        const auto it = g_state.moves.find(obj);
+        return sub != 0u && it != g_state.moves.end() && it->second.counter + sub == counter && it->second.late == fn ? &it->second : nullptr;
     }
 
     void motionMoved(uint8_t *rdram, uint32_t obj)

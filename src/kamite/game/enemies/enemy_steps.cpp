@@ -111,29 +111,42 @@ namespace kamite::game::enemies
             std::memcpy(rdram + at, p, sizeof(p));
         }
 
-        // func_00271EB0 (a0 = the enemy; v0: did he fly into a wall): the knock-backs' test (mode 1 phases 3, 4 and 35), a trace
-        // from his last position to 0.7 m ahead of where the flight has taken him. He covers up to 1.6 m a frame, so at 30 he
-        // has mostly reached the wall when it first answers yes; asked after every 60 FPS update it answered half a frame
-        // earlier and he stuck to the air up to 0.7 m short of the wall. Asked where the 30 FPS game asks: after the frame's
-        // last update (by the step hold when his handler is held there).
+        // func_00271EB0 (a0 = the enemy; v0: did he fly into a wall): the knock-backs' test (mode 1 phases 3, 4 and 35), two traces
+        // from his last position to 0.7 m ahead of where the flight has taken him, 0.3 m to each side. He covers up to 1.6 m a
+        // frame, so at 30 he has mostly reached the wall when it first answers yes; asked after every 60 FPS update it answered
+        // half a frame earlier and he stuck to the air up to 0.7 m short of the wall. Asked where the 30 FPS game asks: after
+        // the frame's last update (by the step hold when his handler is held there), and from where the 30 FPS frame began: a
+        // corner is in the way of one trace and not of the shorter one (the rate lab: Elvis slid along the wall, no slam).
+        constexpr uint32_t kHitWall = 0x271EB0u;
         kamite::GuestFunction g_hitWall = nullptr;
         void hitWall(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
-            if (ctx->pc == 0x271EB0u && rate::subStep(rdram) + 1u != rate::k())
+            if (ctx->pc == kHitWall && rate::subStep(rdram) + 1u != rate::k())
             {
-                rate::hold::askLater(rdram, GPR_U32(ctx, 4), 0x271EB0u); // the flight ends on this update: its held one asks
+                rate::hold::askLater(rdram, GPR_U32(ctx, 4), kHitWall);
                 SET_GPR_U32(ctx, 2, 0u);
                 ctx->pc = GPR_U32(ctx, 31);
                 return;
             }
             g_hitWall(rdram, ctx, runtime);
         }
+        void hitWallFrom(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // 0x272078: s1 = the enemy, the traces' start at sp+0x50
+        {
+            if (const rate::hold::HandlerMoves *m = rate::hold::askedOnTick(rdram, GPR_U32(ctx, 17), kHitWall))
+                std::memcpy(rdram + ((GPR_U32(ctx, 29) + 0x50u) & PS2_RAM_MASK), m->lateFrom, sizeof(m->lateFrom));
+        }
+        // The knock-back asks on the motion's frames flagged 0x10 (0x25019C: andi v0, v0, 0x10): a frame whose flag was up on the
+        // tick only still asks at its end.
+        void hitWallFlag(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            SET_GPR_U32(ctx, 2, rate::hold::askedOnTick(rdram, GPR_U32(ctx, 18), kHitWall) ? 0x10u : GPR_U32(ctx, 2) & 0x10u);
+        }
     }
 
     void installEnemySteps(PS2Runtime &runtime)
     {
-        if (!runtime.hasFunction(0x271EB0u) || !(g_hitWall = runtime.lookupFunction(0x271EB0u)) ||
-            !FunctionHooks::instance().replace(0x271EB0u, "func_00271EB0 (the knock-backs' wall test)", &hitWall,
+        if (!runtime.hasFunction(kHitWall) || !(g_hitWall = runtime.lookupFunction(kHitWall)) ||
+            !FunctionHooks::instance().replace(kHitWall, "func_00271EB0 (the knock-backs' wall test)", &hitWall,
                                                ReplacementStatus::Native, "60 FPS: asked once a 30 FPS frame, at its end"))
         {
             g_hitWall = nullptr;
@@ -160,6 +173,8 @@ namespace kamite::game::enemies
         ps2xRegisterHostHook("km_rate_em_fall_15A4", &fallMove<0x15A4u>);
         ps2xRegisterHostHook("km_rate_em_slide_rate", &slideRate);
         ps2xRegisterHostHook("km_rate_em_hit_twist", &hitTwist);
+        ps2xRegisterHostHook("km_rate_em_wall_flag", &hitWallFlag);
+        ps2xRegisterHostHook("km_rate_em_wall_from", &hitWallFrom);
         ps2xRegisterHostHook("km_rate_em_swing_point", &swingPoint<0u>);
         ps2xRegisterHostHook("km_rate_em_swing_point_a2", &swingPoint<0x3C0460u>);
         ps2xRegisterHostHook("km_rate_em_swing_point_a5", &swingPoint<0x3C0488u>);

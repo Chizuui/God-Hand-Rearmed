@@ -1903,6 +1903,16 @@ address = "0x0028F8B8"
 hook = "km_rate_em_root_f2f1f2"
 flag = "fps60"
 replace = true
+# The knock-backs' wall test at the 30 FPS frame's end, from the frame's start (enemy_steps.cpp hitWall).
+[[patches.hooks]]
+address = "0x0025019C"
+hook = "km_rate_em_wall_flag"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00272078"
+hook = "km_rate_em_wall_from"
+flag = "fps60"
 # The twist of the upper body on a hit that causes no reaction (func_0026A3D8).
 [[patches.hooks]]
 address = "0x0026A508"

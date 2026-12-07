@@ -71,7 +71,8 @@ namespace kamite::game::rate::hold
         float heightAfter = 0.0f;            // the height addNullSpeed left
         uint8_t byNull = 0;                  // cObjBase_MoveByNullSpeed 0x14FA60 (mode 0 phase 50)
         float byNullF12 = 1.0f;
-        uint32_t late = 0; // a test the handler asked for that belongs at the 30 FPS frame's end (askLater)
+        uint32_t late = 0;    // a test the handler asked for that belongs at the 30 FPS frame's end (askLater)
+        float lateFrom[3] = {}; // the position an update before (+0x490) then: the 30 FPS frame's start
         // Enemies: the rest of the 30 FPS frame's turn (Dec 7, the rate lab: every step change made while turning lost half a
         // frame's turn, 2.8 - 15 degrees). Turn_dest's steps (cGameObj_SetTgtTurn's and the handlers' own) are 1 / k of the 30
         // FPS ones: `turn` is how far that game's heading is ahead after the tick. Open: a Turn_dest answer not yet seen in
@@ -257,6 +258,8 @@ namespace kamite::game::rate::hold
     // A test (a guest function of the object, answered "no" on this update) that the 30 FPS game asks at the frame's end: when
     // the handler is held there, the hold asks it. On a tick, inside the object's handler.
     void askLater(uint8_t *rdram, uint32_t obj, uint32_t fn);
+    // The tick's record of such a test, for the frame's later updates (null: it was not asked on the tick).
+    const HandlerMoves *askedOnTick(const uint8_t *rdram, uint32_t obj, uint32_t fn);
     void requestMade(uint8_t *rdram, uint32_t fn, const uint32_t args[7]);
     void fallThroughStored(uint8_t *rdram, uint32_t obj, uint8_t step);
     // Gene's cEmManage_SetSpeedRate on this update (his slow-motion states call it every frame).
