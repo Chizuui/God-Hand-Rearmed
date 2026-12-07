@@ -779,11 +779,12 @@ namespace kamite::native::cloth
             return true;
         }
 
-        // ---- func_001067B8 (p a0, q a1, list a2; asm) -> v0: 1 when p was moved (the bend helper) ----------------------
-        // L = |p - q| (capVu0LengthSq, sqrt.s; the sqrtf after `c.eq.s f21, f21` never runs). Per volume (the list's
-        // records; their sphere fields +0x90 / +0xB0 whatever the type) with p inside it (|p - c|^2 < r^2): d = |c - q|,
-        // a = capVu0Acos((r^2 - L^2 - d^2) / (-2 L d)); 0.01 < a < 3.1316: p = q + R(axis (c - q) x (p - q), a) n(c - q) L
-        // (OuterProduct, 0x15AF30 into the frame's +0x00, the thunk, vmulx, ApplyMatrix); else p = c + n(c - q) (r + 1).
+        // ---- func_001067B8, PushStep_keepOutOfSpheres (pos a0 = p, center a1 = q, list a2; src/cod/001067b8.c) -----------
+        // p pushed out of every sphere of the list it is inside; v0: 1 when it moved (the bend helper).
+        // len = |p - q| (capVu0LengthSq, sqrt.s; the sqrtf after `c.eq.s f21, f21` never runs). Per sphere (the list's
+        // records; their sphere fields +0x90 / +0xB0 whatever the type) with p inside it (|p - c|^2 < r^2): d = c - q, dist
+        // = |d|, ang = capVu0Acos((r^2 - len^2 - dist^2) / (-2 len dist)); 0.01 < ang < 3.1316: e = p - q, axis = d x e, p =
+        // q + R(axis, ang) n(d) len (OuterProduct, 0x15AF30 into mtx, the thunk, vmulx, ApplyMatrix); else p = c + n(d) (r + 1).
         // Fused on a frame image [sp - 0xE0, sp + 0x160): its callees' dead frames as the original leaves them (capVu0Acos
         // sd ra at -0x10, 0x15AF30's 0xE0 frame with the saves of s0 / s1 / s2 as they are at that call, f20, ra, then
         // the thunk's ra at -0x10). capVu0Acos / Atan2 exact (cloth_core.h); 0x15AF30 by rotDirBody (motion_core's
@@ -814,7 +815,8 @@ namespace kamite::native::cloth
             for (int k = 0; k < 5; ++k) // f24 +0x150 .. f20 +0x130
                 F.sf(0x150 - 8 * k, ctx->f[24 - k]);
             const __m128 vf0 = ctx->vu0_vf[0];
-            F.sq(0x40, vf0), F.sq(0x50, vf0), F.sq(0x60, vf0);
+            constexpr int kMtx = 0x00, kD = 0x40, kE = 0x50, kAxis = 0x60, kRet = 0x70, kTmp = 0x80; // the decomp's locals
+            F.sq(kD, vf0), F.sq(kE, vf0), F.sq(kAxis, vf0);
             uint32_t v1 = 0, op = 0;
             int calls = 0, loops = 0;
             float P[3] = {};
@@ -865,85 +867,83 @@ namespace kamite::native::cloth
                 std::memcpy(Q, env.at(oq, 12u), 12);
                 uint32_t fcr = 0;
                 const float one = bitsf(0x3F800000u), zero = bitsf(0u);
-                // L: vf4 = p's quadword, vf5 = q's, vsub.xyz, sq +0x80, +0x70 = it, capVu0LengthSq(+0x70)
-                F.sq(0x80, vf0);
+                // len: vf4 = p's quadword, vf5 = q's, vsub.xyz, sq tmp, ret = it, capVu0LengthSq(ret)
+                F.sq(kTmp, vf0);
                 {
                     __m128 a, b;
                     std::memcpy(&a, env.at(opq, 16u), 16);
                     std::memcpy(&b, env.at(oqq, 16u), 16);
-                    F.sq(0x80, lanes(a, vsub(a, b), 7));
+                    F.sq(kTmp, lanes(a, vsub(a, b), 7));
                 }
-                F.sq(0x70, F.lq(0x80));
-                const float f21 = ps2FpuSqrt(fcr, lengthSqExact(F.lq(0x70)));
+                F.sq(kRet, F.lq(kTmp));
+                const float len = ps2FpuSqrt(fcr, lengthSqExact(F.lq(kRet)));
                 calls += 1;
-                const float f24 = f21;
+                // the frame's vector at `to` = a - b
+                const auto difference = [&](int to, const float a[3], const float b[3]) {
+                    for (int i = 0; i < 3; ++i)
+                        F.sf(to + 4 * i, fsub(a[i], b[i]));
+                };
+                const auto lengthSqD = [&] { // (d.x d.x + d.y d.y) + d.z d.z
+                    const float x = F.lf(kD), y = F.lf(kD + 4), z = F.lf(kD + 8);
+                    return fadd(fadd(fmul(x, x), fmul(y, y)), fmul(z, z));
+                };
+                // d = cVec_unitOf(d) (the thunk's length, its ra at -0x10) through tmp and ret, then x scale
+                const auto unitDTimes = [&](float scale, uint32_t ra) {
+                    F.sq(kTmp, vf0);
+                    F.sd(-0x10, ra);
+                    const float length = segLength(vf0, F.lq(kD));
+                    calls += 2;
+                    if (FPU_C_OLT_S(zero, length))
+                    {
+                        const float inverse = ps2FpuDivide(fcr, one, length);
+                        for (int i = 0; i < 3; ++i)
+                            F.sf(kTmp + 4 * i, fmul(F.lf(kD + 4 * i), inverse));
+                        F.sf(kTmp + 12, F.lf(kD + 12));
+                    }
+                    F.sq(kRet, F.lq(kTmp));
+                    for (int i = 0; i < 3; ++i)
+                        F.sf(kD + 4 * i, F.lf(kRet + 4 * i));
+                    const __m128 d = F.lq(kD);
+                    F.sq(kD, lanes(d, vmul(d, _mm_set1_ps(scale)), 7)); // vmulx.xyz vf4, vf4, vf5x
+                };
                 for (uint32_t k = 0; k < count; ++k)
                 {
                     if (k)
                         ++loops;
-                    const Vol &v = vols[k];
-                    float f2 = fsub(P[0], v.c[0]);
-                    F.sf(0x40, f2);
-                    f2 = fmul(f2, f2);
-                    float f1 = fsub(P[1], v.c[1]);
-                    F.sf(0x44, f1);
-                    f1 = fmul(f1, f1);
-                    float f3 = fsub(P[2], v.c[2]);
-                    f2 = fadd(f2, f1);
-                    F.sf(0x48, f3);
-                    f3 = fmul(f3, f3);
-                    f2 = fadd(f2, f3);
-                    const float f4 = fmul(v.r, v.r);
-                    if (!FPU_C_OLT_S(f2, f4))
+                    const Vol &s = vols[k];
+                    difference(kD, P, s.c);
+                    const float r2 = fmul(s.r, s.r);
+                    if (!FPU_C_OLT_S(lengthSqD(), r2))
                         continue;
-                    f2 = fsub(v.c[0], Q[0]);
-                    F.sf(0x40, f2);
-                    f2 = fmul(f2, f2);
-                    float f0 = fsub(v.c[1], Q[1]);
-                    F.sf(0x44, f0);
-                    f0 = fmul(f0, f0);
-                    f1 = fsub(v.c[2], Q[2]);
-                    f2 = fadd(f2, f0);
-                    f0 = fmul(f1, f1);
-                    F.sf(0x48, f1);
-                    f2 = fadd(f2, f0);
-                    f2 = ps2FpuSqrt(fcr, f2);
-                    f0 = fmul(f21, f21);
-                    float f12 = bitsf(0xC0000000u);
-                    f1 = fmul(f2, f2);
-                    f12 = fmul(f21, f12);
-                    f0 = fsub(f4, f0);
-                    f12 = fmul(f12, f2);
-                    f0 = fsub(f0, f1);
-                    f12 = ps2FpuDivide(fcr, f0, f12);
-                    // capVu0Acos(f12): sd ra at -0x10; f12 = sqrt.s(1 - x x); capVu0Atan2(f12, x)
+                    difference(kD, s.c, Q);
+                    const float dist = ps2FpuSqrt(fcr, lengthSqD());
+                    const float over = fsub(fsub(r2, fmul(len, len)), fmul(dist, dist));
+                    const float cosine = ps2FpuDivide(fcr, over, fmul(fmul(len, bitsf(0xC0000000u)), dist));
+                    // capVu0Acos(x): sd ra at -0x10; y = sqrt.s(1 - x x); capVu0Atan2(y, x)
                     F.sd(-0x10, 0x106980u);
-                    const float f20 = acosExact(f12, rin.c, vf0);
+                    const float ang = acosExact(cosine, rin.c, vf0);
                     calls += 2;
-                    float add[3];
-                    if (FPU_C_OLT_S(bitsf(0x3C23D70Au), f20) && FPU_C_OLT_S(f20, bitsf(0x40486C04u)))
+                    const float *from; // p = from + d
+                    if (FPU_C_OLT_S(bitsf(0x3C23D70Au), ang) && FPU_C_OLT_S(ang, bitsf(0x40486C04u)))
                     {
-                        // turn p about q: axis (c - q) x (p - q), by a
-                        f3 = fsub(P[0], Q[0]);
-                        f2 = fsub(P[1], Q[1]);
-                        f0 = fsub(P[2], Q[2]);
-                        F.sf(0x50, f3), F.sf(0x54, f2), F.sf(0x58, f0);
-                        F.sq(0x60, outerExact(F.lq(0x40), F.lq(0x50), _mm_setzero_ps()));
+                        // turn p about q: axis d x e, by ang
+                        difference(kE, P, Q);
+                        F.sq(kAxis, outerExact(F.lq(kD), F.lq(kE), _mm_setzero_ps()));
                         calls += 1;
-                        // 0x15AF30(out sp, dir sp + 0x60, pos 0x3BD880, roll f20): its frame below sp, then out
-                        rin.dx = F.lf(0x60), rin.dy = F.lf(0x64), rin.dz = F.lf(0x68), rin.roll = f20;
+                        // 0x15AF30(mtx, axis, D_003BD880, ang): its frame below sp, then mtx
+                        rin.dx = F.lf(kAxis), rin.dy = F.lf(kAxis + 4), rin.dz = F.lf(kAxis + 8), rin.roll = ang;
                         RotDirOut ro;
                         if (!rotDirBody(rin, ro))
                             return false;
                         {
                             __m128i s0v = ctx->r[16], s1v = ctx->r[17], s2v = ctx->r[18];
-                            const int64_t s0lo = static_cast<int32_t>(first + 0xC0u * k), s2lo = static_cast<int32_t>(sp + 0x40u);
+                            const int64_t s0lo = static_cast<int32_t>(first + 0xC0u * k), s2lo = static_cast<int32_t>(sp + kD);
                             const int64_t s1lo = static_cast<int64_t>(e::u64(ctx, e::a0));
                             std::memcpy(&s0v, &s0lo, 8), std::memcpy(&s1v, &s1lo, 8), std::memcpy(&s2v, &s2lo, 8);
                             std::memcpy(F.at(-0x20), &s0v, 16);
                             std::memcpy(F.at(-0x30), &s1v, 16);
                             std::memcpy(F.at(-0x40), &s2v, 16);
-                            F.sf(-0x10, f20);
+                            F.sf(-0x10, ang);
                             F.sd(-0x50, 0x106A18u);
                             for (int r = 0; r < 4; ++r)
                                 std::memcpy(F.at(-0xE0 + 16 * r), &ro.m.r[r], 16);
@@ -951,63 +951,27 @@ namespace kamite::native::cloth
                                 std::memcpy(F.at(-0xA0 + 16 * r), &ro.inv.r[r], 16);
                             std::memcpy(F.at(-0x60), &ro.v, 16);
                             for (int r = 0; r < 4; ++r)
-                                std::memcpy(F.at(16 * r), &ro.out.r[r], 16);
-                            F.sw(0x3C, 0x3F800000u);
+                                std::memcpy(F.at(kMtx + 16 * r), &ro.out.r[r], 16);
+                            F.sw(kMtx + 0x3C, 0x3F800000u);
                         }
                         calls += 1 + ro.calls;
                         loops += ro.loops;
-                        F.sq(0x80, vf0);
-                        F.sd(-0x10, 0x106A24u);
-                        f0 = segLength(vf0, F.lq(0x40));
-                        calls += 2;
-                        f3 = F.lf(0x40);
-                        if (FPU_C_OLT_S(zero, f0))
-                        {
-                            f2 = ps2FpuDivide(fcr, one, f0);
-                            const float f4b = F.lf(0x44);
-                            f1 = F.lf(0x48);
-                            F.sf(0x8C, F.lf(0x4C));
-                            F.sf(0x88, fmul(f1, f2)), F.sf(0x80, fmul(f3, f2)), F.sf(0x84, fmul(f4b, f2));
-                        }
-                        F.sq(0x70, F.lq(0x80));
-                        F.sf(0x40, F.lf(0x70)), F.sf(0x44, F.lf(0x74)), F.sf(0x48, F.lf(0x78));
-                        {
-                            const __m128 a = F.lq(0x40);
-                            F.sq(0x40, lanes(a, vmul(a, _mm_set1_ps(f24)), 7)); // vmulx.xyz vf4, vf4, vf5x (vf5.x = f24)
-                        }
+                        unitDTimes(len, 0x106A24u);
                         __m128 m[4];
                         for (int r = 0; r < 4; ++r)
-                            m[r] = F.lq(16 * r);
-                        F.sq(0x40, segApply(m, F.lq(0x40)));
+                            m[r] = F.lq(kMtx + 16 * r);
+                        F.sq(kD, segApply(m, F.lq(kD)));
                         calls += 1;
-                        add[0] = fadd(Q[0], F.lf(0x40)), add[1] = fadd(Q[1], F.lf(0x44)), add[2] = fadd(Q[2], F.lf(0x48));
+                        from = Q;
                     }
                     else
                     {
-                        // push p out along c - q to r + 1 from c
-                        F.sq(0x80, vf0);
-                        F.sd(-0x10, 0x106AE4u);
-                        f0 = segLength(vf0, F.lq(0x40));
-                        calls += 2;
-                        f3 = F.lf(0x40);
-                        if (FPU_C_OLT_S(zero, f0))
-                        {
-                            f2 = ps2FpuDivide(fcr, one, f0);
-                            const float f4b = F.lf(0x44);
-                            f1 = F.lf(0x48);
-                            F.sf(0x8C, F.lf(0x4C));
-                            F.sf(0x88, fmul(f1, f2)), F.sf(0x80, fmul(f3, f2)), F.sf(0x84, fmul(f4b, f2));
-                        }
-                        F.sq(0x70, F.lq(0x80));
-                        F.sf(0x40, F.lf(0x70)), F.sf(0x44, F.lf(0x74)), F.sf(0x48, F.lf(0x78));
-                        const float scale = fadd(v.r, one);
-                        {
-                            const __m128 a = F.lq(0x40);
-                            F.sq(0x40, lanes(a, vmul(a, _mm_set1_ps(scale)), 7));
-                        }
-                        add[0] = fadd(v.c[0], F.lf(0x40)), add[1] = fadd(v.c[1], F.lf(0x44)), add[2] = fadd(v.c[2], F.lf(0x48));
+                        // push p out along d to r + 1 from c
+                        unitDTimes(fadd(s.r, one), 0x106AE4u);
+                        from = s.c;
                     }
-                    P[0] = add[0], P[1] = add[1], P[2] = add[2];
+                    for (int i = 0; i < 3; ++i)
+                        P[i] = fadd(from[i], F.lf(kD + 4 * i));
                     wroteP = true;
                     v1 = 1;
                 }

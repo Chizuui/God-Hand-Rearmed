@@ -121,7 +121,7 @@ ChkLine,0x00131E10,asm,,,,,rung 4 collision C4: a line query on D_005CAE50 fused
 IK_InverseKinematics,0x00152A20,asm,,,,,rung 4 IK fused: the walk over the parts; per limb the target, ChkLine's ground ray (inline), the hard or smoothed ground step, aimIkPart or MulMatrix / InversMatrix, func_00153158, each bone's local (InversMatrix / MulMatrix / 0x147C88 / calcLocal), the toe's calcLocal + 0x1501D0; its frame and each ray's ChkLine frame written as the original; on a journal; kRenderPath|kChargeAtEnd
 func_001329C0,0x001329C0,asm,,,,,rung 4 collision C5: the floor fused (the ground move's length by capVu0LengthSq + sqrt.s, dir by the thunk; 1.5 m and up a 0x12ED60 query (stepped byte 1) every 1.5 m from posA, the ray's top following the floor; then ChkLine stepped from 1 m over the position to range below it; 4096 steps at most); its frame in place on the journal, the thunk's ra and ChkLine's frame after the commit; kRenderPath|kChargeAtEnd
 func_00135348,0x00135348,asm,,,,,rung 4 collision C5 W1: the closest point of a triangle to a point by regions (InnerProduct / OuterProduct inline); every frame byte in the asm's order on a journal; kRenderPath|kChargeAtEnd
-SphereTriangle,0x00135B18,asm,,,,,rung 4 collision C5 W1: a sphere against a triangle (the centroid bound, then 0x135348 inline with its frame); kRenderPath|kChargeAtEnd
+SphereTriangle,0x00135B18,decomp,SphereTriangle,src/cod/00135b18.c,3a183ef,e17d38903f88,rung 4 collision C5 W1: a sphere against a triangle (the centroid bound, then 0x135348 inline with its frame); kRenderPath|kChargeAtEnd
 SphereSquare,0x00135D50,decomp,SphereSquare,src/cod/00135d50.c,98ceb84,646cae6a0914,rung 4 collision C5 W1: record (the C agrees with the asm the native follows): 0x135348 twice inline (a b d, b c d), the nearer point; kRenderPath|kChargeAtEnd
 func_0012FC20,0x0012FC20,asm,,,,,rung 4 collision C5 W2: one polygon against the scroll's sphere (its box and the cells by gridRange / the re-clear / 0x133408 inline; the normal and the vertex directions by OuterProduct / Normalize / the thunk + capVu0Length / InnerProduct; SphereTriangle / SphereSquare with their frames; the push by SubVector / ScaleVector / sqrt.s / DivVector); every frame byte in the asm's order on a journal; kRenderPath|kChargeAtEnd
 func_001311A0,0x001311A0,asm,,,,,rung 4 collision C5 W2: the solids against the scroll's sphere (a board's face / a box's six by the corner tables; SphereSquare with its frame; the push as 0x12FC20's; the owner list +0x34 / +0x54); kMaxSolids as C3's; every frame byte in the asm's order on a journal; kRenderPath|kChargeAtEnd
@@ -132,11 +132,11 @@ sceVu0DivVector,0x0030A468,decomp,sceVu0DivVector,src/cod/0030a468.c,98ceb84,19d
 Adjust_theta,0x001F7D48,asm,,,,,rung 4 cloth K1: whole context; the cvt.w.s clamp + add overflow (the recompiled code's exception) declined
 capVu0Sin,0x001F7EF0,asm,,,,,rung 4 cloth K1: whole context; the VU program as generated (cloth_core.h)
 strcmp,0x003A5678,asm,,,,,rung 4 cloth K1: newlib's EE strcmp (MMI word scan) transcribed from the generated code; kChargeAtEnd
-func_0015AF30,0x0015AF30,decomp,func_0015AF30,src/cod/0015af30.c,68958b9,502be1b98af6,rung 4 cloth K1: fused (its callees' checked bodies: motion_core.h's)
+func_0015AF30,0x0015AF30,decomp,func_0015AF30,src/cod/0015af30.c,3a183ef,06bfd7f94191,rung 4 cloth K1: fused (its callees' checked bodies: motion_core.h's)
 func_00107C68,0x00107C68,asm,,,,,rung 4 cloth K1: every node's position from its part's pose; ApplyMatrix inline
 func_00107360,0x00107360,asm,,,,,rung 4 cloth K1: fused on a frame image (the thunk + capVu0Length and ApplyMatrix inline)
 func_00106218,0x00106218,asm,,,,,rung 4 cloth K1: fused on frame / record images (ApplyMatrix, capVu0LengthSq, OuterProduct, the thunk, MtxInverse)
-func_001067B8,0x001067B8,asm,,,,,rung 4 cloth K1: fused (capVu0Acos / Atan2 exact, OuterProduct, 0x15AF30 with its dead frame, the thunk, ApplyMatrix)
+func_001067B8,0x001067B8,decomp,PushStep_keepOutOfSpheres,src/cod/001067b8.c,3a183ef,cdb804c35b92,rung 4 cloth K1: fused (capVu0Acos / Atan2 exact, OuterProduct, 0x15AF30 with its dead frame, the thunk, ApplyMatrix)
 func_00106BF8,0x00106BF8,asm,,,,,rung 4 cloth K1: as 0x1067B8; the tangent case (libm asinf) declined up front (K, Dec 1: option 1)
 func_00104010,0x00104010,asm,,,,,rung 4 cloth K2: the step and its inline callees generated from the recompiled code (step_gen.py) in place on guest RAM; everything checked before the first write; ChkLine run ahead on an overlay and replayed (the floor path: shadow-only; 0x80 declined)
 func_00173E60,0x00173E60,decomp,func_00173E60,src/cod/00173e60.c,339845a,a976e6f42296,Native 60 FPS pilot: om_modes hit recoil (game/objects/om_modes.cpp); readable from the C
@@ -180,8 +180,8 @@ cEm00_hitReaction,0x00254450,decomp,cEm00_hitReaction,src/cod/00254450.c,4ebeaf0
 func_003029C0,0x003029C0,decomp,func_003029C0,src/cod/003029c0.c,4ebeaf0,851cf89c1c80,Native 60 FPS: an emitter's update on a fiber (game/effects/espEmitter.cpp); its matrices inline (esp_node.h); the emission test 3035D0 from the disassembly (unmatched at 4ebeaf0); creating a particle stays guest calls; kRenderPath|kGuestCalls
 func_003041B8,0x003041B8,asm,,,,,Native 60 FPS: the ring emitter's update on a fiber (game/effects/espEmitter.cpp); with the emission test 3035D0; its matrix helpers stay guest calls; kRenderPath|kGuestCalls
 func_002E7E10,0x002E7E10,decomp,func_002E7E10,src/cod/002e7e10.c,4ebeaf0,7f9c4cc1676d,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
-UvScroll_step,0x002EA9F0,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
-ScrollObj_advanceScroll,0x002EC310,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
+UvScroll_step,0x002EA9F0,decomp,UvScroll_step,src/cod/001169d8.c,3a183ef,1623b60245b2,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
+ScrollObj_advanceScroll,0x002EC310,decomp,ScrollObj_advanceScroll,src/cod/00149378.c,3a183ef,1c75aa506d15,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
 func_002F5BF8,0x002F5BF8,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls|kRateFix (esp31's chain)
 func_00118158,0x00118158,decomp,func_00118158,src/cod/00118158.c,3a183ef,c006ba4d6e36,gene/mash_moves.cpp
 func_00118B68,0x00118B68,decomp,func_00118B68,src/cod/00118b68.c,3a183ef,9b2e96e0d1b0,gene/mash_moves.cpp

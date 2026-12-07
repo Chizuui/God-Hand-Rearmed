@@ -1434,7 +1434,8 @@ namespace kamite::native::collision
         return r != 0u ? 1u : 0u;
     }
 
-    // ---- W1 (C5): func_00135348, SphereTriangle 0x135B18, SphereSquare 0x135D50 (asm; claude/rung4-collision-map.md "C5")
+    // ---- W1 (C5): func_00135348, SphereTriangle 0x135B18, SphereSquare 0x135D50 (claude/rung4-collision-map.md "C5"; asm,
+    // SphereTriangle the decomp's C)
     // collision.cpp runs them on GridMem (window 0: every frame byte written in the asm's order, the callees' too),
     // libvu0_check on an image (<vectors>.sph). Every memory access in the asm's order, frame temporaries re-read as the
     // asm does; InnerProduct / OuterProduct inline with their natives' checks (xyz below 2^62; OuterProduct's vf6.w not
@@ -1628,7 +1629,7 @@ namespace kamite::native::collision
             r.f[k] = m.lw(F + 0x160u + 8u * static_cast<uint32_t>(k));
     }
     constexpr uint32_t kClosestFrame = 0x1A0u, kSphereTriangleFrame = 0x90u, kSphereSquareFrame = 0xA0u;
-    // SphereTriangle up to its epilogue (sphereTriangleBody below adds the reloads)
+    // SphereTriangle (the decomp's src/cod/00135b18.c) up to its epilogue (sphereTriangleBody below adds the reloads)
     template <class M>
     uint32_t sphereTriangleRun(M &m, Exact &x, SphereVu &vu, SphereRegs &r, uint32_t F, const uint64_t a[4], uint64_t t0,
                                float radius)
@@ -1637,91 +1638,65 @@ namespace kamite::native::collision
         const uint64_t c64 = a[0], v0p = a[1], v1p = a[2], v2p = a[3], out64 = t0;
         const uint32_t C = static_cast<uint32_t>(c64), V0 = static_cast<uint32_t>(v0p), V1 = static_cast<uint32_t>(v1p),
                        V2 = static_cast<uint32_t>(v2p);
-        auto lwf = [&](uint32_t at) { return bitsFloat(m.lw(at)); };
+        // the decomp's frame (TriFrame)
+        const uint32_t nearest = F, centroid = F + 0x10u, sum = F + 0x20u, ret = F + 0x30u, tmp = F + 0x40u;
+        struct Xyz
+        {
+            float x, y, z;
+        };
+        auto xyz = [&](uint32_t at) {
+            const float px = bitsFloat(m.lw(at)), py = bitsFloat(m.lw(at + 4u)), pz = bitsFloat(m.lw(at + 8u));
+            return Xyz{px, py, pz};
+        };
+        auto distSq = [&](const Xyz &p, const Xyz &q) { // cVec_distSq: (dx dx + dy dy) + dz dz
+            const float dx = x.sub(p.x, q.x), dy = x.sub(p.y, q.y), dz = x.sub(p.z, q.z);
+            return x.add(x.add(x.mul(dx, dx), x.mul(dy, dy)), x.mul(dz, dz));
+        };
+        auto maxf = [](float p, float q) { return lessThan(p, q) ? q : p; }; // c.lt.s
+        auto copy = [&](uint32_t to, uint32_t from) { m.sq(to, m.lq(from)); };
+        auto addToTmp = [&](uint32_t v) { // vadd.xyz (w tmp's)
+            const Vec4 t = m.lq(tmp), w = m.lq(v);
+            m.sq(tmp, x.xyz(blend<7>(t, add(t, w))));
+        };
         // sq s0 +0x70, sq s1 +0x60, sd ra +0x50, swc1 f20 +0x80, sqc2 vf0 +0x00 (the moves between: t1 = a2, t2 = a3,
         // s0 = a0, s1 = t0)
         m.sqBytes(F + 0x70u, r.s[0]), m.sqBytes(F + 0x60u, r.s[1]), m.sd(F + 0x50u, r.ra), m.sw(F + 0x80u, r.f[0]);
-        m.sq(F + 0x00u, vf0);
-        // G (+0x10) = ((v0 + v1) + v2) * 0x3EAAAAAB through +0x40 / +0x30 / +0x20 (vadd.xyz twice, vmulx.xyz; w v0's)
-        m.sq(F + 0x40u, m.lq(V0));
+        m.sq(nearest, vf0);
+        // centroid = ((v0 + v1) + v2) * 0x3EAAAAAB (w v0's)
+        copy(tmp, V0), addToTmp(V1), copy(ret, tmp);
+        copy(tmp, ret), addToTmp(V2), copy(sum, tmp);
+        copy(tmp, sum);
         {
-            const Vec4 u = m.lq(F + 0x40u), v = m.lq(V1);
-            m.sq(F + 0x40u, x.xyz(blend<7>(u, add(u, v))));
+            const Vec4 t = m.lq(tmp);
+            m.sq(tmp, x.xyz(blend<7>(t, mul(t, splat(bitsFloat(0x3EAAAAABu))))));
         }
-        m.sq(F + 0x30u, m.lq(F + 0x40u));
-        m.sq(F + 0x40u, m.lq(F + 0x30u));
-        {
-            const Vec4 u = m.lq(F + 0x40u), v = m.lq(V2);
-            m.sq(F + 0x40u, x.xyz(blend<7>(u, add(u, v))));
-        }
-        m.sq(F + 0x20u, m.lq(F + 0x40u));
-        m.sq(F + 0x40u, m.lq(F + 0x20u));
-        {
-            const Vec4 u = m.lq(F + 0x40u);
-            m.sq(F + 0x40u, x.xyz(blend<7>(u, mul(u, splat(bitsFloat(0x3EAAAAABu))))));
-        }
-        m.sq(F + 0x10u, m.lq(F + 0x40u));
-        // m = the largest |G - v_k|^2 (((dx dx + dy dy) + dz dz); c.lt.s twice); the loads in the asm's order
-        const float gx = lwf(F + 0x10u), gy = lwf(F + 0x14u);
-        float v0x = lwf(V0), v0y = lwf(V0 + 4u), v1x = lwf(V1);
-        const float d0x = x.sub(gx, v0x);
-        float v1y = lwf(V1 + 4u);
-        const float d0y = x.sub(gy, v0y), d1x = x.sub(gx, v1x);
-        const float gz = lwf(F + 0x18u);
-        const float d1y = x.sub(gy, v1y);
-        const float v0z = lwf(V0 + 8u), v1z = lwf(V1 + 8u);
-        const float s0x = x.mul(d0x, d0x);
-        const float v2x = lwf(V2);
-        const float s0y = x.mul(d0y, d0y), s1y = x.mul(d1y, d1y);
-        const float v2y = lwf(V2 + 4u);
-        const float d0z = x.sub(gz, v0z);
-        const float v2z = lwf(V2 + 8u);
-        const float s1x = x.mul(d1x, d1x), d1z = x.sub(gz, v1z), d2x = x.sub(gx, v2x), d2y = x.sub(gy, v2y);
-        const float q1 = x.add(s1x, s1y), q0 = x.add(s0x, s0y);
-        const float s0z = x.mul(d0z, d0z), s1z = x.mul(d1z, d1z), s2x = x.mul(d2x, d2x), s2y = x.mul(d2y, d2y);
-        const float d2z = x.sub(gz, v2z);
-        const float m0 = x.add(q0, s0z), m1 = x.add(q1, s1z), q2 = x.add(s2x, s2y), s2z = x.mul(d2z, d2z);
-        const float m2 = x.add(q2, s2z);
-        float big = lessThan(m1, m0) ? m0 : m1;
-        big = lessThan(big, m2) ? m2 : big;
-        // |C - G|^2 > m + r^2 (c.lt.s) -> 0
-        const float cx = lwf(C);
-        const float r2 = x.mul(radius, radius);
-        const float cy = lwf(C + 4u);
-        const float ex = x.sub(cx, gx);
-        const float cz = lwf(C + 8u);
-        const float ey = x.sub(cy, gy), ez = x.sub(cz, gz);
-        const float exx = x.mul(ex, ex), eyy = x.mul(ey, ey), ezz = x.mul(ez, ez);
-        const float lim = x.add(big, r2);
-        const float dist = x.add(x.add(exx, eyy), ezz);
-        if (lessThan(lim, dist))
+        copy(centroid, tmp);
+        // the centre further from the centroid than the furthest corner and the radius (squares added) -> 0
+        const Xyz g = xyz(centroid);
+        const float d0 = distSq(g, xyz(V0)), d1 = distSq(g, xyz(V1)), d2 = distSq(g, xyz(V2));
+        const float furthest = maxf(maxf(d1, d0), d2);
+        const float rr = x.mul(radius, radius);
+        if (lessThan(x.add(furthest, rr), distSq(xyz(C), g)))
             return 0u;
-        // 0x135348(+0x00, C, v0, v1, v2): its frame below; s0 = C, s1 = out (the upper halves kept), f20 = r^2, ra 0x135CD0;
+        // 0x135348(nearest, C, v0, v1, v2): its frame below; s0 = C, s1 = out (the upper halves kept), f20 = r^2, ra 0x135CD0;
         // back: s0, s1, f20 as its epilogue reloads them (an out in its frame changes them), its return to ra
         m.call();
         setLow64(r.s[0], c64), setLow64(r.s[1], out64);
-        r.ra = 0x135CD0u, r.f[0] = floatBits(r2);
-        closestBody(m, x, vu, r, F - kClosestFrame, signExtend(F), c64, v0p, v1p, v2p);
+        r.ra = 0x135CD0u, r.f[0] = floatBits(rr);
+        closestBody(m, x, vu, r, F - kClosestFrame, signExtend(nearest), c64, v0p, v1p, v2p);
         if (r.ra != 0x135CD0u) // a return elsewhere (its saved ra overwritten): not followed
             m.ok = false;
         const uint32_t Cb = static_cast<uint32_t>(low64(r.s[0]));
-        const uint64_t outb = low64(r.s[1]);
-        const float r2b = bitsFloat(r.f[0]);
-        // |C - P|^2 <= r^2 (c.le.s) -> out (not 0, not +0x00) = P (swc1 z, x, y), 1
-        const float px = lwf(F + 0x00u), py = lwf(F + 0x04u);
-        const float qx = lwf(Cb), qy = lwf(Cb + 4u);
-        const float hx = x.sub(qx, px);
-        const float pz = lwf(F + 0x08u);
-        const float hy = x.sub(qy, py);
-        const float qz = lwf(Cb + 8u);
-        const float hxx = x.mul(hx, hx), hz = x.sub(qz, pz), hyy = x.mul(hy, hy), hzz = x.mul(hz, hz);
-        const float d = x.add(x.add(hxx, hyy), hzz);
-        if (!lessEqual(d, r2b))
+        const uint64_t hit = low64(r.s[1]);
+        const float rrb = bitsFloat(r.f[0]);
+        // the triangle's nearest point within the radius (c.le.s) -> hit (not 0, not nearest itself) = it (swc1 z, x, y), 1
+        const Xyz n = xyz(nearest);
+        if (!lessEqual(distSq(xyz(Cb), n), rrb))
             return 0u;
-        if (outb == 0u || outb == signExtend(F))
+        if (hit == 0u || hit == signExtend(nearest))
             return 1u;
-        const uint32_t ob = static_cast<uint32_t>(outb);
-        m.sw(ob + 8u, floatBits(pz)), m.sw(ob, floatBits(px)), m.sw(ob + 4u, floatBits(py));
+        const uint32_t h = static_cast<uint32_t>(hit);
+        m.sw(h + 8u, floatBits(n.z)), m.sw(h, floatBits(n.x)), m.sw(h + 4u, floatBits(n.y));
         return 1u;
     }
     // SphereTriangle 0x135B18 (centre a0, v0 a1, v1 a2, v2 a3, out t0, radius f12): v0 0 / 1. r: the registers at its

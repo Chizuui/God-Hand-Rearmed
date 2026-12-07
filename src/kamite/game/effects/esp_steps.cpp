@@ -1,6 +1,6 @@
 // The particle classes' own steps with a frame-rate rule (Native 60 FPS, the effects' move pass batch 3; claude/native-60-map.md
 // "Effects' move pass, batch 3"): the effect light's, the scrolling textures', the trails' and esp31's chain. Each runs the base step
-// (func_002FBED0, EspAnim.cpp) and adds its own. From the disassembly, func_002E7E10 from the decomp's C
+// (func_002FBED0, EspAnim.cpp) and adds its own. From the decomp's C, func_002F5BF8 from the disassembly
 // (tools/native/sources.csv), the decomp's names. They run on fibers (guest_call.h): every callee is a guest call at the
 // original's place.
 //
@@ -108,34 +108,36 @@ namespace kamite::game::effects
                 }
             }
 
-            // ---- UvScroll_step 0x2EA9F0 (esp08): the texture's place + its speed, kept within -2 .. 2, then the base step ----
+            // ---- UvScroll_step 0x2EA9F0 (esp08): u and v + their speeds, each folded back into -2 .. 2, then the base step ----
             void UvScroll_step()
             {
-                const float two = bitsFloat(0x40000000u), minusTwo = bitsFloat(0xC0000000u);
-                setF(0x2B8u, FPU_ADD_S(f(0x2B8u), part(f(0x2C0u)))); // [fr] km_fps60_uvscroll_u / _v
-                setF(0x2BCu, FPU_ADD_S(f(0x2BCu), part(f(0x2C4u))));
-                for (uint32_t o : {0x2B8u, 0x2BCu})
-                    if (less(two, f(o)))
-                        setF(o, FPU_SUB_S(f(o), two));
-                for (uint32_t o : {0x2B8u, 0x2BCu})
-                    if (less(f(o), minusTwo))
-                        setF(o, FPU_ADD_S(f(o), two));
+                constexpr uint32_t u = 0x2B8u, v = 0x2BCu, du = 0x2C0u, dv = 0x2C4u;
+                const float wrap = 2.0f, minusWrap = -2.0f; // UV_WRAP
+                setF(u, FPU_ADD_S(f(u), part(f(du)))); // [fr] km_fps60_uvscroll_u / _v
+                setF(v, FPU_ADD_S(f(v), part(f(dv))));
+                for (uint32_t o : {u, v})
+                    if (less(wrap, f(o)))
+                        setF(o, FPU_SUB_S(f(o), wrap));
+                for (uint32_t o : {u, v})
+                    if (less(f(o), minusWrap))
+                        setF(o, FPU_ADD_S(f(o), wrap));
                 guest(kBaseStep, Ra{0x2EAA98u}, {self});
             }
 
-            // ---- ScrollObj_advanceScroll 0x2EC310 (the trails): the base step, then the texture's place + its speed in 0 .. 1 ----
+            // ---- ScrollObj_advanceScroll 0x2EC310 (the trails): the base step, then the scroll + its speed, wrapped into 0 .. 1 ----
             void ScrollObj_advanceScroll()
             {
-                const float one = 1.0f, zero = bitsFloat(0u);
+                constexpr uint32_t scroll = 0x2D8u;
+                const float one = 1.0f, zero = 0.0f;
                 guest(kBaseStep, Ra{0x2EC324u}, {self});
                 const float speed = f(0x2DCu);
                 if (equal(speed, zero))
                     return;
-                setF(0x2D8u, FPU_ADD_S(f(0x2D8u), part(speed))); // [fr] km_fps60_scrollobj
-                if (less(one, f(0x2D8u)))
-                    setF(0x2D8u, FPU_SUB_S(f(0x2D8u), one));
-                if (less(f(0x2D8u), zero))
-                    setF(0x2D8u, FPU_ADD_S(f(0x2D8u), one));
+                setF(scroll, FPU_ADD_S(f(scroll), part(speed))); // [fr] km_fps60_scrollobj
+                if (less(one, f(scroll)))
+                    setF(scroll, FPU_SUB_S(f(scroll), one));
+                if (less(f(scroll), zero))
+                    setF(scroll, FPU_ADD_S(f(scroll), one));
             }
 
             // ---- func_002F5BF8 (esp31): a trail whose points hang on one another ----
