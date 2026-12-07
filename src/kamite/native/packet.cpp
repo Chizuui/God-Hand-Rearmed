@@ -7,6 +7,7 @@
 #include "kamite/native/native.h"
 #include "kamite/native/draw_list.h"
 #include "kamite/native/effect_draws.h"
+#include "kamite/native/hud_draws.h"
 #include "kamite/native/undo_log.h"
 #include "kamite/native/ee_ctx.h"
 #include "kamite/native/libvu0_core.h"
@@ -1443,7 +1444,7 @@ namespace kamite::native::packet
         // 0x31A650's work from its plan (queuePlan), readable: the link 0x14FF00 makes. The slot becomes a NEXT tag to
         // the packet; the packet's last tag becomes a NEXT to what the slot linked to before, its QWC / flags kept.
         template <class Env>
-        void linkPacket(Env &env, const Link &link, uint32_t packet)
+        void linkPacket(Env &env, const Link &link, uint32_t packet, bool list = true)
         {
             const uint64_t before = e::read32(env, (link.slot + 4u) & PS2_RAM_MASK); // lwu: the slot's old address
             e::write64(env, link.slot, (static_cast<uint64_t>(packet) << 32) | 0x20000000u);
@@ -1452,7 +1453,7 @@ namespace kamite::native::packet
             // Step b3 A (draw_list.h Source::Queue): every packet the queue natives link (0x31A650 / 0x31A600 /
             // 0x14FF00 / 0x14C5A0), read in place when double-buffered. A one-tag packet (head = tail) is not listed.
             if constexpr (std::is_same_v<Env, RealEnv>)
-                if (draw_list::g_on && (packet & PS2_RAM_MASK) != link.tail)
+                if (list && draw_list::g_on && (packet & PS2_RAM_MASK) != link.tail)
                 {
                     uint32_t off, halfOff;
                     if (plainRam(packet, 8u, off) && plainRam(kFrameHalf, 4u, halfOff))
@@ -1593,7 +1594,14 @@ namespace kamite::native::packet
             if (q.inRange)
             {
                 env.call(); // jal func_0014FF00
-                linkPacket(env, q.plan, e::u32(ctx, e::a3));
+                // a 2D quad (polyFT4): noted here, read as a native draw when the chain is walked (hud_draws.h)
+                uint32_t quad = 0u, quadHalf = 0u;
+                const bool hud = std::is_same_v<Env, RealEnv> && hud_draws::g_enabled && hud_draws::writer(e::u32(ctx, e::ra)) &&
+                                 plainRam(e::u32(ctx, e::a3), hud_draws::kQuadTail + 0x10u, quad) && plainRam(kFrameHalf, 4u, quadHalf) &&
+                                 quad + hud_draws::kQuadTail == q.plan.tail;
+                linkPacket(env, q.plan, e::u32(ctx, e::a3), !hud);
+                if (hud)
+                    hud_draws::queued(quad, e::read64(env, quad), e::read32(env, quadHalf));
                 // an effect writer's packet (0x2FF748) or an object's blob shadows (cObjBase_KageDraw), whole by now: as a native
                 // draw (effect_draws.h)
                 if constexpr (std::is_same_v<Env, RealEnv>)

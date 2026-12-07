@@ -1,5 +1,7 @@
 #include "kamite/native/draw_list.h"
 
+#include "kamite/native/hud_draws.h"
+
 #include "runtime/ps2_listed_packets.h"
 #include "runtime/ps2_async_vif.h"
 #if !defined(KAMITE_RELEASE)
@@ -198,7 +200,7 @@ namespace kamite::native::draw_list
                 ++g_found;
                 tailAddr = tail;
                 shadow = e.shadow;
-                record = e.record;
+                record = e.record == kReadAtKick ? hud_draws::recordAt(g_ram, headAddr & kRamMask) : e.record;
                 return true;
             }
             return false;

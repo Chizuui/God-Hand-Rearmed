@@ -1,6 +1,7 @@
 #include "kamite/render/native_render.h"
 
 #include "kamite/native/effect_draws.h"
+#include "kamite/native/hud_draws.h"
 
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/ps2_vu1_hooks.h"
@@ -10,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+
+bool ps2xGsGifContinuationEnabled(); // gs/gs_frontend.cpp: an IMAGE tag and its data as two GIF packets (the 2D's uploads)
 
 namespace kamite::render::native_render
 {
@@ -47,6 +50,7 @@ namespace kamite::render::native_render
         const bool step = devReplay || !mode.empty();
         if (step && (g_shadow || g_live) && GSPcsx2Backend::Requested())
             GSPcsx2Backend::SetOption("native_quads", "1");
+        native::hud_draws::enable(step && ps2xGsGifContinuationEnabled());
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());
@@ -131,6 +135,7 @@ namespace kamite::render::native_render
                      static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawClipScenery)));
         std::fprintf(file, "packets omitted (step 6b: the record alone) %llu\n", static_cast<unsigned long long>(nativeDrawsOmitted()));
         native::effect_draws::report(file);
+        native::hud_draws::report(file);
         std::string text(size_t(1) << 20, '\0'); // the census can be long
         if (const uint32_t n = gsPcsx2NativeReport(text.data(), static_cast<uint32_t>(text.size())); n != 0u)
         {
