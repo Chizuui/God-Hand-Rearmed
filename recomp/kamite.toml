@@ -9233,3 +9233,10 @@ address = "0x00118AE8"
 hook = "km_fps60_spark_toggle_s1"
 flag = "fps60"
 replace = true
+
+# A picked-up item rises 0.2 a frame while +0x568 counts: its last half step was lost (the 1 -> 0 step; Dec 8, claude/rate-lab-b.md).
+[[patches.hooks]] # lh v0,0x568(s2)
+address = "0x001C1AA0"
+hook = "km_fps60_cd_guard_s2_568"
+flag = "fps60"
+replace = true
