@@ -9221,3 +9221,15 @@ address = "0x001727A8"
 hook = "km_fps60_countup_self"
 flag = "fps60"
 replace = true
+
+# The mash moves' hit sparks: one every other frame of the seq window (family 20; Dec 7, claude/rate-lab-b.md M3).
+[[patches.hooks]] # lh v0,0x56A(s1): Stinger (0/59)
+address = "0x00117EFC"
+hook = "km_fps60_spark_toggle_s1"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # lh v0,0x56A(s1): Spanking (0/62)
+address = "0x00118AE8"
+hook = "km_fps60_spark_toggle_s1"
+flag = "fps60"
+replace = true

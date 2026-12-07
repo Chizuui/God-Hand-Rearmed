@@ -37,6 +37,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: sliding gates, the pyramid's pieces (stage 7) and the gondola ride out (stage 8) take as long as at 30 (half as long before).
 - 60 FPS: a toppling prop (stage 3), the iron ball dropping into its hole (stage 5), the casino's ticket boxes and weapons circling an enemy move at the 30 FPS speed.
 - 60 FPS: a prop in stage 7 that fades as Gene comes near fades at the 30 FPS speed (twice as fast before).
+- 60 FPS: the Stinger and the Spanking throw as many hit sparks as at 30 (about twice as many before).
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 - Internal: five of Gene's mash moves (Cobra Twist and the throws like it) run as native code that handles the frame rate itself; they play the same.
 - Internal: 79 functions of the breakable props, gimmicks, the arena and the dog race run as native code that handles the frame rate itself; they play the same.

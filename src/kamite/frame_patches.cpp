@@ -2432,12 +2432,12 @@ namespace kamite
             uint32_t addr[16], value[16];
         };
         ToggleNotes g_toggleNotes;
-        template <int Base, uint32_t Offset, int Dst>
+        template <int Base, uint32_t Offset, int Dst, int Bytes = 4> // Bytes 2: an lh of a 0 / 1 toggle
         void toggleLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             const uint32_t addr = (GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK;
             uint32_t value = 0;
-            std::memcpy(&value, rdram + addr, 4);
+            std::memcpy(&value, rdram + addr, Bytes);
             const uint32_t now = gameFrames(rdram);
             if (!skipFrame(rdram))
             {
@@ -2725,6 +2725,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
         ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
+        ps2xRegisterHostHook("km_fps60_spark_toggle_s1", &toggleLoad<17, 0x56Au, 2, 2>);
         ps2xRegisterHostHook("km_fps60_sleep_undo_s0_up", &regStepUndo<16, 1>);
         ps2xRegisterHostHook("km_fps60_cloth_solver_dt", &floatDivPerVblank<20, 12, 0>);
         ps2xRegisterHostHook("km_fps60_cloth_addwind", &floatMovPerUpdate<21, 13>);
