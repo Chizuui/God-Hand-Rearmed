@@ -9104,7 +9104,9 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt, 
 	// (triangles) unfiltered, 2 = the 2D too (sprites: HUD, text, menus, movies). A texture that is a copy of the screen
 	// (a render target: depth of field, glow, heat haze) always keeps the game's filtering, or the blur turns to blocks.
 	const int crunchy = pcsx2gs::g_crunchy.load(std::memory_order_relaxed);
-	const bool crunch = crunchy != 0 && !tex->m_target && (crunchy >= 2 || m_vt.m_primclass == GS_TRIANGLE_CLASS);
+	// The 2D's records (HUD, menus) are triangles as well: known by their class.
+	const bool record_2d = (pcsx2gs::g_nativeLivePair || pcsx2gs::g_nativeShadowPair) && pcsx2gs::native::BatchClass() == pcsx2gs::native::K_HUD;
+	const bool crunch = crunchy != 0 && !tex->m_target && (crunchy >= 2 || (m_vt.m_primclass == GS_TRIANGLE_CLASS && !record_2d));
 	if (crunch)
 		bilinear = false;
 	int trilinear = 0;

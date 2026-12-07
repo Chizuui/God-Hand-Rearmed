@@ -1855,7 +1855,7 @@ namespace
 			const bool trilinear_manual = need_mipmap && GSConfig.HWMipmap && !hd_mips;
 			bool bilinear = t.IsLinear();
 			const int crunchy = pcsx2gs::g_crunchy.load(std::memory_order_relaxed);
-			const bool crunch = crunchy != 0 && (crunchy >= 2 || t.m_primclass == GS_TRIANGLE_CLASS);
+			const bool crunch = crunchy != 0 && (crunchy >= 2 || BatchClass() != K_HUD); // (the 2D's records are strips too)
 			if (crunch)
 				bilinear = false;
 			int trilinear = 0;
