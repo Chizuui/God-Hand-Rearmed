@@ -155,7 +155,7 @@ namespace kamite::rate_lab
         if (!g_poked)
         {
             npc_tools::setAiOff(true);
-            if (++g_since <= kSettle * k || !game::rate::tick(rdram)) // the coming update is a 30 FPS frame's first
+            if (++g_since <= kSettle * k || (k > 1u && game::rate::tick(rdram))) // the counter moves before the update: its 30 FPS frame's first
                 return Next::Continue;
             g_object = objectOf(rdram, t.who);
             if (g_object == 0u)

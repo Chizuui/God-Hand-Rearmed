@@ -76,9 +76,30 @@ def report(path, stem, everything):
         pos30, pos60 = (np.frombuffer(o[:, 12 + OBJECT:].tobytes(), '<f4').reshape(-1, 12) for o in (a, b))
         same = s30[:n] == s60[:2 * n:2]
         part = int(np.argmin(same)) if not same.all() else n     # the first frame with another state
-        gap = np.linalg.norm(pos30[:part, :3] - pos60[:2 * part:2, :3], axis=1) if part else np.zeros(1)
+        # moveMotion poses the frame before its advance, so frame n of the 30 FPS run lies between the 60 FPS run's updates
+        # 2n - 2 and 2n: the distance to that path
+        gap, turn = np.zeros(1), np.zeros(1)
+        if part > 1:
+            path = pos60[:2 * part, :3]
+            spots = np.stack([path[np.clip(2 * np.arange(part) + o, 0, len(path) - 1)] for o in (-2, -1, 0)], 0)
+            ends = [(spots[i], spots[i + 1]) for i in range(2)]
+            best = []
+            for p0, p1 in ends:
+                d = p1 - p0
+                u = np.clip(((pos30[:part, :3] - p0) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0, 1)
+                best.append(np.linalg.norm(pos30[:part, :3] - p0 - u[:, None] * d, axis=1))
+            gap = np.minimum(*best)
+            ry30, ry60 = (np.frombuffer(o[:, 0x104:0x108].tobytes(), '<f4') for o in (obj30, obj60))
+            near = np.stack([ry60[np.clip(2 * np.arange(part) + o, 0, len(ry60) - 1)] for o in (-2, -1, 0)], 0)
+            lo, hi = near.min(0), near.max(0)
+            turn = np.where(hi - lo > 3.0, 0.0, np.maximum(0.0, np.maximum(lo - ry30[:part], ry30[:part] - hi)))
+            turn = np.where(turn > 3.0, 0.0, turn)
         flags = []
         if part > 3:
+            p, q = (np.frombuffer(o.tobytes(), '<f4').reshape(len(o), -1) for o in (obj30, obj60))
+            m = min(part, len(q) // 2)
+            with np.errstate(all='ignore'):
+                close = (np.abs(p[:m] - q[:2 * m:2]).max(axis=0) < 0.02) & (np.abs(p[:m]).max(axis=0) > 1e-5)
             for kind in ('<f4', '<i4', '<i2', 'i1'):
                 w = np.dtype(kind).itemsize
                 x, y = (np.frombuffer(o.tobytes(), kind).reshape(len(o), -1).astype(np.float64) for o in (obj30, obj60))
@@ -95,6 +116,8 @@ def report(path, stem, everything):
                     steps = np.count_nonzero(np.diff(x[:k], axis=0), axis=0)
                 hit = np.nonzero(moves & real & (right > max(tol, 0.5 * (w != 4 or kind != '<f4'))) & (double <= tol) & (steps >= 3))[0]
                 for f in hit:
+                    if kind != '<f4' and close[f * w // 4]:  # a float's own bits
+                        continue
                     if not any(abs(f * w - o) < 4 for o, *_ in flags):
                         flags.append((int(f * w), kind[-2:], x[0, f], x[min(3, m - 1), f], y[min(6, len(y) - 1), f]))
         ends = [f'{v & 255}/{v >> 8 & 255}/{v >> 16 & 255}' for v in (s30[min(part, len(s30) - 1)], s60[min(2 * part, len(s60) - 1)])]
@@ -103,8 +126,8 @@ def report(path, stem, everything):
             hits = np.nonzero(s60 == s30[part])[0]
             hits = hits[hits > 2 * part - 60]
             late = f'  states part at frame {part}: {ends[0]} at 30, {ends[1]} at 60' + (f' (60 gets there at {hits[0] / 2:.1f})' if len(hits) else '')
-        if everything or flags or late or gap.max() > 0.03:
-            print(f'{words[0]:16} {part:3} frames  apart {gap.max():.3f} m' + late)
+        if everything or flags or late or gap.max() > 0.03 or turn.max() > 0.05:
+            print(f'{words[0]:16} {part:3} frames  apart {gap.max():.3f} m, {np.degrees(turn.max()):.1f} deg' + late)
             for o, kind, v0, v3, w6 in flags:
                 print(f'      DOUBLE +0x{o:X} {kind}: {v0:.4g} -> {v3:.4g} after 3 frames at 30, {w6:.4g} at 60')
 
