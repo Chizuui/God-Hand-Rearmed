@@ -64,7 +64,7 @@ namespace kamite::rate_lab
         {
             std::vector<uint32_t> out;
             // cEmManage's list, as test_mode reads it
-            uint32_t slot = rd32(rdram, 0x5864F0u);
+            uint32_t slot = rd32(rdram, 0x5864F0u + 0x500u);
             for (int guard = 0; guard < 64 && slot >= 0x100000u && slot < 0x1FFFFF0u; ++guard)
             {
                 const uint32_t em = rd32(rdram, slot + 8u);

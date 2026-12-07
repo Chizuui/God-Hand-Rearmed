@@ -40,7 +40,7 @@ def run(ghr, case, path, stem):
             size = os.path.getsize(out)
             try:
                 code = subprocess.run([ghr, '--headless', '--replay-case', case, '--fps60', str(fps60)], env=env, stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL, timeout=60 + 3 * (total - at)).returncode
+                                      stderr=subprocess.DEVNULL, timeout=120 + 12 * (total - at)).returncode
             except subprocess.TimeoutExpired:
                 code = 'hang'
             last = at
@@ -126,8 +126,13 @@ def report(path, stem, everything):
             hits = np.nonzero(s60 == s30[part])[0]
             hits = hits[hits > 2 * part - 60]
             late = f'  states part at frame {part}: {ends[0]} at 30, {ends[1]} at 60' + (f' (60 gets there at {hits[0] / 2:.1f})' if len(hits) else '')
+        mf = np.frombuffer(obj30[:, 0x41C:0x420].tobytes(), '<f4')
+        still = np.nonzero((np.diff(mf[:12]) == 0) & (np.diff((s30[:12] >> 16 & 0xFF).astype(int)) != 0))[0]  # steps race past a motion that stands still
+        if len(still) >= 2:
+            late += '  (no motion for this kind?)'
         if everything or flags or late or gap.max() > 0.03 or turn.max() > 0.05:
-            print(f'{words[0]:16} {part:3} frames  apart {gap.max():.3f} m, {np.degrees(turn.max()):.1f} deg' + late)
+            first = f' from frame {int(np.argmax(gap > 0.04))}' if gap.max() > 0.04 else ''
+            print(f'{words[0]:16} {part:3} frames  apart {gap.max():.3f} m{first}, {np.degrees(turn.max()):.1f} deg' + late)
             for o, kind, v0, v3, w6 in flags:
                 print(f'      DOUBLE +0x{o:X} {kind}: {v0:.4g} -> {v3:.4g} after 3 frames at 30, {w6:.4g} at 60')
 
