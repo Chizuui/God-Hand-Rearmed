@@ -20,7 +20,7 @@ def trials(argv):
     who = argv[0]
     opt = dict(zip(argv[1::2], argv[2::2]))
     frames = opt.get('--frames', '60')
-    limits = {0: 71, 1: 40, 2: 5} if who == 'gene' else {0: 112, 1: 40, 2: 5}
+    limits = {0: 71, 1: 40, 2: 5} if who == 'gene' else {0: 174, 1: 40, 2: 5}
     other = 'em0' if who == 'gene' else 'gene'
     for mode in map(int, opt.get('--modes', '0,1').split(',')):
         a, b = map(int, opt['--phases'].split('-')) if '--phases' in opt else (0, limits[mode] - 1)
@@ -50,7 +50,7 @@ def run(ghr, case, path, stem):
                     f.truncate(n * RECORD)
                     f.seek((n - 1) * RECORD)
                     last = struct.unpack('<I', f.read(4))[0]
-            if code == 0:
+            if code == 0 and last >= total - 1:
                 break
             print(f'{60 if fps60 else 30} FPS: trial {last} ended the run ({code})', flush=True)
             at = last + 1
