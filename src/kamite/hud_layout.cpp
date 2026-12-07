@@ -381,7 +381,7 @@ namespace kamite::hud
             return ra == 0x0013CFA0u || ra == 0x0013EC38u || ra == 0x001406CCu || ra == 0x001406FCu;
         }
 
-        // n vertices, x at address + i*16 (y at +4), in GS units: screen*16 + offset (offset 0 for the font drawer).
+        // n vertices, x at vertices + i*16 (y at +4), in GS units: screen*16 + offset (offset 0 for the font drawer).
         // hideDrawsFrom: entries whose draws from a y down go with no width, this game frame.
         struct HiddenFrom
         {
@@ -406,16 +406,22 @@ namespace kamite::hud
             return false;
         }
 
-        void narrowVertices(uint8_t *rdram, uint32_t address, int n, uint32_t caller, const char *tag, bool withOffset = true)
+        void narrowVertices(const uint8_t *rdram, uint8_t *vertices, int n, uint32_t caller, const char *tag, bool withOffset = true)
         {
+            const auto at = [vertices](int i, int k) {
+                int32_t value;
+                std::memcpy(&value, vertices + 16 * i + 4 * k, 4);
+                return value;
+            };
+            const auto put = [vertices](int i, int k, int32_t value) { std::memcpy(vertices + 16 * i + 4 * k, &value, 4); };
             const float width = screenWidth(rdram);
             const int32_t offset = withOffset ? gsOffset(rdram) : 0;
             const int32_t yOffset = withOffset ? static_cast<int32_t>(read32(rdram, kScreenYOffset)) * 16 : 0;
             float xs[4], x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
             for (int i = 0; i < n; ++i)
             {
-                xs[i] = static_cast<float>(static_cast<int32_t>(read32(rdram, address + 16u * i)) - offset) / 16.0f;
-                const float y = static_cast<float>(static_cast<int32_t>(read32(rdram, address + 16u * i + 4u)) - yOffset) / 16.0f;
+                xs[i] = static_cast<float>(at(i, 0) - offset) / 16.0f;
+                const float y = static_cast<float>(at(i, 1) - yOffset) / 16.0f;
                 x0 = std::min(x0, xs[i]);
                 x1 = std::max(x1, xs[i]);
                 y0 = std::min(y0, y);
@@ -432,9 +438,9 @@ namespace kamite::hud
                 // hideDrawsFrom: seen where it is, then no width (every vertex at the first one's x as written by now).
                 if (g_inIdTrans && hiddenFrom(rdram, g_entry, b0))
                 {
-                    const uint32_t first = read32(rdram, address);
+                    const int32_t first = at(0, 0);
                     for (int i = 1; i < n; ++i)
-                        write32(rdram, address + 16u * i, first);
+                        put(i, 0, first);
                 }
             };
             // F6: each layout entry's draw slot (list, position), once per entry.
@@ -472,9 +478,9 @@ namespace kamite::hud
                 for (int i = 0; i < n; ++i)
                 {
                     xs[i] += dx;
-                    write32(rdram, address + 16u * i, static_cast<uint32_t>(static_cast<int32_t>(std::lround(xs[i] * 16.0f)) + offset));
-                    const int32_t y = static_cast<int32_t>(read32(rdram, address + 16u * i + 4u));
-                    write32(rdram, address + 16u * i + 4u, static_cast<uint32_t>(y + static_cast<int32_t>(std::lround(dy * 16.0f))));
+                    put(i, 0, static_cast<int32_t>(std::lround(xs[i] * 16.0f)) + offset);
+                    const int32_t y = at(i, 1);
+                    put(i, 1, y + static_cast<int32_t>(std::lround(dy * 16.0f)));
                 }
                 x0 += dx;
                 x1 += dx;
@@ -537,7 +543,7 @@ namespace kamite::hud
                 for (int i = 0; i < n; ++i)
                 {
                     const float x = cut + (xs[i] - x0) * (x1 - cut) / (x1 - x0);
-                    write32(rdram, address + 16u * i, static_cast<uint32_t>(static_cast<int32_t>(std::lround(x * 16.0f)) + offset));
+                    put(i, 0, static_cast<int32_t>(std::lround(x * 16.0f)) + offset);
                 }
                 return;
             }
@@ -589,12 +595,38 @@ namespace kamite::hud
             for (int i = 0; i < n; ++i)
             {
                 const float x = anchor + (xs[i] - anchor) * g_k;
-                write32(rdram, address + 16u * i, static_cast<uint32_t>(static_cast<int32_t>(std::lround(x * 16.0f)) + offset));
+                put(i, 0, static_cast<int32_t>(std::lround(x * 16.0f)) + offset);
             }
             drawnAt(anchor + (x0 - anchor) * g_k, anchor + (x1 - anchor) * g_k, y0, y1);
             if (!g_inIdTrans) // where it is drawn now (narrowed), as the mouse maps the picture
                 menu_mouse::onFont(caller, anchor + (x0 - anchor) * g_k, anchor + (x1 - anchor) * g_k, y0, y1);
         }
+
+        // Gp_draw_polyFT4's native asked first (quadVertices below), then the recompiled function runs all the same (the
+        // native shadowed, or it declined after asking): the same points get the same answer, so that what a draw leaves
+        // here (extents, the mouse's items) counts once.
+        constexpr uint32_t kFt4RaSlot = 0xA0u;
+        struct QuadAnswer
+        {
+            bool held = false;
+            uint32_t caller = 0u;
+            int32_t asked[4][2], answer[4][2];
+            bool take(uint8_t *vertices, uint32_t from)
+            {
+                if (!held)
+                    return false;
+                held = false;
+                if (from != caller)
+                    return false;
+                for (int i = 0; i < 4; ++i)
+                    if (std::memcmp(vertices + 16 * i, asked[i], 8) != 0)
+                        return false;
+                for (int i = 0; i < 4; ++i)
+                    std::memcpy(vertices + 16 * i, answer[i], 8);
+                return true;
+            }
+        };
+        QuadAnswer g_quad;
 
         // After the vertex loop of a Gp_draw_* function: n vertices at $s0+0x10, the caller's $ra saved at sp+raSlot.
         template <int N, uint32_t RaSlot>
@@ -604,7 +636,12 @@ namespace kamite::hud
             const int32_t delta = static_cast<int32_t>(s0 - sp);
             if (delta < -0x20 || delta > 0x100)
                 return; // the 3D path
-            narrowVertices(rdram, s0 + 0x10u, N, read32(rdram, sp + RaSlot), N == 2 ? "sprite" : N == 3 ? "poly3" : "quad");
+            const uint32_t caller = read32(rdram, sp + RaSlot);
+            uint8_t *const vertices = rdram + ((s0 + 0x10u) & PS2_RAM_MASK);
+            if constexpr (N == 4 && RaSlot == kFt4RaSlot)
+                if (g_quad.take(vertices, caller))
+                    return;
+            narrowVertices(rdram, vertices, N, caller, N == 2 ? "sprite" : N == 3 ? "poly3" : "quad");
         }
 
         // func_002A53A8 (text glyphs and inline button icons) at 0x2A5704: its two corners converted (screen*16, the
@@ -652,7 +689,7 @@ namespace kamite::hud
         {
             const uint32_t sp = GPR_U32(ctx, 29);
             placeStyleGlyph(rdram, sp + 0x20u);
-            narrowVertices(rdram, sp + 0x20u, 2, read32(rdram, sp + 0x40u), "glyph", false);
+            narrowVertices(rdram, rdram + ((sp + 0x20u) & PS2_RAM_MASK), 2, read32(rdram, sp + 0x40u), "glyph", false);
         }
 
         // func_0015C410 before "sw $a3,0x40($sp)": one strip vertex's GS x in $a3.
@@ -1111,6 +1148,19 @@ namespace kamite::hud
             reportLoose();
     }
 
+    void quadVertices(const uint8_t *rdram, int32_t (&v)[4][4], uint32_t caller)
+    {
+        for (int i = 0; i < 4; ++i)
+            std::memcpy(g_quad.asked[i], v[i], 8);
+        narrowVertices(rdram, reinterpret_cast<uint8_t *>(v), 4, caller, "quad");
+        for (int i = 0; i < 4; ++i)
+            std::memcpy(g_quad.answer[i], v[i], 8);
+        g_quad.caller = caller;
+        g_quad.held = true;
+    }
+
+    void quadDone() { g_quad.held = false; }
+
     void install(bool wide, float k)
     {
         g_wide = wide;
@@ -1130,7 +1180,7 @@ namespace kamite::hud
         ps2xRegisterHostHook("km_hud_line", &gpVertices<2, 0x70u>);
         ps2xRegisterHostHook("km_hud_poly3", &gpVertices<3, 0x80u>);
         ps2xRegisterHostHook("km_hud_poly4", &gpVertices<4, 0x90u>);
-        ps2xRegisterHostHook("km_hud_polyft4", &gpVertices<4, 0xA0u>);
+        ps2xRegisterHostHook("km_hud_polyft4", &gpVertices<4, kFt4RaSlot>);
         ps2xRegisterHostHook("km_hud_polyg4", &gpVertices<4, 0x90u>);
         ps2xRegisterHostHook("km_hud_sprite_d168", &gpVertices<2, 0x40u>);
         ps2xRegisterHostHook("km_hud_sprite_d6e8", &gpVertices<2, 0x40u>);

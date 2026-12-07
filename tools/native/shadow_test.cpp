@@ -15,7 +15,9 @@
 //   again, here; prints where they differ (and whether this host agrees with what the game saw).
 #include "kamite/native/native.h"
 #include "kamite/native/draw_list.h"
+#include "kamite/hud_layout.h"
 #include "kamite/native/effect_draws.h"
+#include "kamite/native/hud_draws.h"
 #include "runtime/ps2_listed_packets.h"
 #include "kamite/native/shadow.h"
 #include "kamite/native/libvu0_core.h"
@@ -146,6 +148,14 @@ KM_RECOMPILED(cModel_Tag_set_rate_0x14ac90)
 // the effects rung: the billboard writer's subtree
 KM_RECOMPILED(func_002FEC38_0x2fec38)
 KM_RECOMPILED(func_002EC398_0x2ec398)
+KM_RECOMPILED(Gp_draw_polyFT4_0x15bcf0)
+KM_RECOMPILED(func_0015E0A0_0x15e0a0)
+KM_RECOMPILED(func_0015E2E0_0x15e2e0)
+KM_RECOMPILED(func_0015DDF8_0x15ddf8)
+KM_RECOMPILED(func_0015E510_0x15e510)
+KM_RECOMPILED(func_0015E708_0x15e708)
+KM_RECOMPILED(func_0015E8B8_0x15e8b8)
+KM_RECOMPILED(sceVu0RotTransPers_0x30ab48)
 KM_RECOMPILED(func_002EDF70_0x2edf70)
 KM_RECOMPILED(func_002E1A08_0x2e1a08)
 KM_RECOMPILED(func_002E4E70_0x2e4e70)
@@ -524,6 +534,17 @@ namespace kamite::native::draw_list
     }
     void rewriting(uint32_t, uint32_t, uint32_t) {}
 }
+
+// hud_layout.cpp isn't linked: what it does to the 2D quad writer's points, for the native (hud_cases.inc).
+void (*g_hudQuad)(int32_t (&v)[4][4], uint32_t caller) = nullptr;
+int g_hudAsked = 0, g_hudDone = 0;
+void kamite::hud::quadVertices(const uint8_t *, int32_t (&v)[4][4], uint32_t caller)
+{
+    ++g_hudAsked;
+    if (g_hudQuad)
+        g_hudQuad(v, caller);
+}
+void kamite::hud::quadDone() { ++g_hudDone; }
 
 // The patch flags and host hooks the generated code reads (ps2_runtime.cpp's; not linked here): the TIM2 loader's
 // texture_slots hook at 0x151C70, registered by texture_slots::install() and switched per call by the setups.
@@ -11753,6 +11774,7 @@ void kmStepAuditMiss(uint32_t offset, uint32_t size, bool write)
 namespace
 {
 #include "fx_cases.inc"
+#include "hud_cases.inc"
 
     // KM_K2=<dir> (the sandbox's step_cases.py: NN.ram, the 32 MB of a case's guest RAM, and NN.cloths, "self work model
     // layout" per line): each cloth stepped `steps` times in a row from the case's state, each step from a random pace
@@ -12154,6 +12176,7 @@ int main(int argc, char **argv)
         {0x2D81A0u, &func_002D81A0_0x2d81a0},    {0x14BEF8u, &cModel_nodeLayer_0x14bef8},
         {0x14B810u, &func_0014B810_0x14b810},    {0x14C6B8u, &cModel_queuePacket_0x14c6b8},
         {0x14AAB8u, &cModel_Tag_set_scr_0x14aab8}, {0x2FEC38u, &func_002FEC38_0x2fec38}, {0x2EC398u, &func_002EC398_0x2ec398},
+        {0x15BCF0u, &Gp_draw_polyFT4_0x15bcf0},
         {0x1F7DA0u, &Adjust_theta_vec_0x1f7da0}, {0x1476D0u, &MtxInitTransVec_0x1476d0},
         {0x147728u, &MtxInitRotVec_0x147728},    {0x147A08u, &MtxInitScaleVec_0x147a08},
         {0x147B60u, &MtxMulRotVec_0x147b60},     {0x147BF8u, &MtxMulScaleVec_0x147bf8},
@@ -12232,6 +12255,11 @@ int main(int argc, char **argv)
              {0x30A4A0u, &sceVu0AddVector_0x30a4a0}, {0x30A570u, &sceVu0FTOI4Vector_0x30a570}})
         g_callees.push_back({address, f}); // the effects' billboard writer's callees (inline in its native)
     g_callees.push_back({0x309C30u, &Tim2CalcBufWidth_0x309c30});
+    for (const auto &[address, f] : std::initializer_list<std::pair<uint32_t, void (*)(uint8_t *, R5900Context *, PS2Runtime *)>>{
+             {0x15E0A0u, &func_0015E0A0_0x15e0a0}, {0x15E2E0u, &func_0015E2E0_0x15e2e0}, {0x15DDF8u, &func_0015DDF8_0x15ddf8},
+             {0x15E510u, &func_0015E510_0x15e510}, {0x15E708u, &func_0015E708_0x15e708}, {0x15E8B8u, &func_0015E8B8_0x15e8b8},
+             {0x30AB48u, &sceVu0RotTransPers_0x30ab48}})
+        g_callees.push_back({address, f}); // the 2D's quad writer's callees (inline in its native)
     g_callees.push_back({0x31DE10u, &ps2___muldi3_0x31de10});
     g_callees.push_back({0x31CDC0u, &SearchDataByTwoNames_0x31cdc0});
     g_callees.push_back({0x1522C0u, &cIDBase_getSlotPtr_0x1522c0});
@@ -12370,6 +12398,8 @@ int main(int argc, char **argv)
     }
     if (argc > 1 && std::strcmp(argv[1], "fx") == 0) // the effects rung: the billboard writer on the replays' whole RAM
         return checkEffects(argc - 2, argv + 2);
+    if (argc > 1 && std::strcmp(argv[1], "hud") == 0) // the 2D / HUD rung: the quad writer on the replays' whole RAM
+        return checkHud(argc - 2, argv + 2);
     if (argc > 1 && std::strcmp(argv[1], "k2") == 0) // K2: the step on the cases' whole RAM (KM_K2)
         return checkStepCases(std::getenv("KM_K2"), argc > 2 ? std::atoi(argv[2]) : 3, argc > 3 ? std::atoi(argv[3]) : 12);
     if (argc > 2 && std::strcmp(argv[1], "rerun") == 0)
@@ -12462,7 +12492,7 @@ int main(int argc, char **argv)
     }
     // K2's step runs on the cases' whole RAM (the k2 mode), not on these setups' regions
     // (and the effects' billboard writer: the fx mode)
-    auto k2 = [](const NativeFunction &fn) { return fn.address == 0x104010u || fn.address == 0x2FEC38u || fn.address == 0x2EC398u; };
+    auto k2 = [](const NativeFunction &fn) { return fn.address == 0x104010u || fn.address == 0x2FEC38u || fn.address == 0x2EC398u || fn.address == 0x15BCF0u; };
     // Natives that call guest code (batch 2) have their own checks (fibers, parks, the lockstep harness)
     auto guest = [](const NativeFunction &fn) { return (fn.flags & NativeFunction::kGuestCalls) != 0u; };
     for (const NativeFunction &fn : g_natives)

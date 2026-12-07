@@ -12,6 +12,7 @@
 #include "kamite/native/ee_ctx.h"
 #include "kamite/native/libvu0_core.h"
 #include "kamite/native/motion_core.h"
+#include "kamite/hud_layout.h"
 #include "kamite/texture_slots.h"
 
 #include <algorithm>
@@ -5866,6 +5867,7 @@ namespace kamite::native::packet
 
 #include "kamite/native/effects_billboard.inc"
 #include "kamite/native/effects_trail.inc"
+#include "kamite/native/hud_quad.inc"
     }
 
     void registerFunctions()
@@ -6013,6 +6015,14 @@ namespace kamite::native::packet
             fn.returns = 0u; // void
             fn.deadStack = kTrailWindow;
             fn.maxRanges = 1024u; // a range a vertex and more (a long trail: 254 vertices)
+            registerFunction(fn);
+        }
+        // The 2D / HUD rung, step 3: the 2D's quad writer (hud_quad.inc). Unchecked: shadowed in dev replays.
+        {
+            auto fn = NativeFunction{"Gp_draw_polyFT4", kHudQuad, "hud", false, &hudQuad<RealEnv>, &hudQuad<ShadowEnv>, nullptr};
+            fn.flags = NativeFunction::kRenderPath | NativeFunction::kChargeAtEnd;
+            fn.returns = NativeFunction::kReturnsV0;
+            fn.deadStack = kHudQuadWindow;
             registerFunction(fn);
         }
     }

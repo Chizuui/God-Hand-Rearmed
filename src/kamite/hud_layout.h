@@ -40,6 +40,11 @@ namespace kamite::hud
     // position is drawn later, over a higher one). False until the minimap has been drawn.
     bool radarSlot(int &list, int &pos);
 
+    // Gp_draw_polyFT4's native (native/hud_quad.inc; game thread): its four screen points (x, y, z, w; GS units) moved as
+    // km_hud_polyft4 moves the recompiled function's. quadDone: the native ran, the recompiled function won't.
+    void quadVertices(const uint8_t *rdram, int32_t (&v)[4][4], uint32_t caller);
+    void quadDone();
+
     // For the font and gauge width hooks of widescreen.cpp: whether those draws still need narrowing there.
     bool narrowFont();
     bool narrowGauge();

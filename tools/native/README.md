@@ -66,6 +66,8 @@ with kamite/git_commit.h):
        func_002B62F8_0x2b62f8 func_002B6328_0x2b6328 cNode_clearActiveRecursive_0x2b6370 func_002B6400_0x2b6400
        cNode_updateWorldMatrix_0x2b6420 func_002B64C0_0x2b64c0 func_002B6510_0x2b6510 sceVu0AddVector_0x30a4a0
        sceVu0FTOI4Vector_0x30a570
+       Gp_draw_polyFT4_0x15bcf0 func_0015E0A0_0x15e0a0 func_0015E2E0_0x15e2e0 func_0015DDF8_0x15ddf8
+       func_0015E510_0x15e510 func_0015E708_0x15e708 func_0015E8B8_0x15e8b8 sceVu0RotTransPers_0x30ab48
        func_00173E60_0x173e60 func_00174C28_0x174c28 func_0017A180_0x17a180 func_0017CA90_0x17ca90
        func_00181C98_0x181c98 func_00186E08_0x186e08 func_0018B718_0x18b718 func_0018C520_0x18c520
        func_0018D310_0x18d310 func_0018E0C8_0x18e0c8 func_00199440_0x199440 func_0019C9F8_0x19c9f8
@@ -543,6 +545,10 @@ at random; every call's context and cycles, all 32 MB after each round (KM_FX_EA
 particle's record also goes through effect_draws.cpp (made by the native, or read from the original's packet at its queue
 call), and what it would send to the GS must be the packet's own register writes; so for the writers that stay recompiled
 (esp01 / 03 / 08 / 22 / 37). tools/native/fx_cases.inc.
+
+The 2D's quad writer, Gp_draw_polyFT4 (the 2D / HUD rung), has a mode of its own too: `hud <calls> <case>.<rate>.snap.bin ...`
+calls it with the textures the snapshots hold and random points, attributes and lists, the recompiled function on RAM A,
+the native on RAM B. tools/native/hud_cases.inc.
 
 The cloth step itself, func_00104010 (rung 4 K2), is not in the call loop: its setups are whole guest RAMs. `k2
 [sequences] [steps]` with `KM_K2=<dir>` (a sandbox's step_cases.py output, never committed: NN.ram, a case's 32 MB of
