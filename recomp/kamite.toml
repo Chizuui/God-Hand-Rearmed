@@ -9101,3 +9101,20 @@ address = "0x001BD4B0"
 hook = "km_fps60_countup_self"
 flag = "fps60"
 replace = true
+
+# Room 0x201's grab-arm machine (cOm5c func_001ADDF8 step 4: the spin; cOm59 func_001AB168 step 4: the pull-back; Dec 7, claude/rate-lab-b.md O3).
+[[patches.hooks]] # cOm5c: 6 deg an update
+address = "0x001AE50C"
+hook = "km_fps60_om5c_spin"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # cOm5c: for 61 updates
+address = "0x001AE520"
+hook = "km_fps60_countup_v1"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # cOm59 +0x9E8: its hurt volume off after 61 updates
+address = "0x001AB688"
+hook = "km_fps60_countup_self"
+flag = "fps60"
+replace = true
