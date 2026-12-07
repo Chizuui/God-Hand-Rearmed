@@ -360,3 +360,10 @@ address = "0x0079A1BC"
 hook = "km_fps60_countup_a0"
 flag = "fps60"
 replace = true
+
+# Dec 7, claude/rate-lab-b.md R8.
+[[patches.hooks]] # Move +0x390: 20 updates before MakeBoss2
+address = "0x0079A8DC"
+hook = "km_fps60_countup_self"
+flag = "fps60"
+replace = true

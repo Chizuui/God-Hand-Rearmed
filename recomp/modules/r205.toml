@@ -22,3 +22,9 @@ skip = []
 stubs = []
 # No runtime relocations: every import resolves to a boot .sndata export at static-link time
 # (r205_runtime_relocations.csv has 0 rows).
+
+# Dec 7, claude/rate-lab-b.md R6 / R7: moved once a poll (sleep(1)) with no rate.
+[[patches.conditional]] # dr_01: 0.1 (ori stays)
+address = "0x00799FD8"
+value = "0x3C013D4C"
+flag = "fps60"

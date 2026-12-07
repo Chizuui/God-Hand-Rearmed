@@ -30,3 +30,13 @@ address = "0x00799BA8"
 hook = "km_fps60_sleep_undo_s5_down"
 flag = "fps60"
 replace = false
+
+# Dec 7, claude/rate-lab-b.md R6 / R7: moved once a poll (sleep(1)) with no rate.
+[[patches.conditional]] # the pyramid pieces: y += 0.25
+address = "0x0079A650"
+value = "0x3C013E00"
+flag = "fps60"
+[[patches.conditional]] # z += 0.5
+address = "0x0079A7AC"
+value = "0x3C013E80"
+flag = "fps60"

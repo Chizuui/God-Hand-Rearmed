@@ -30,3 +30,17 @@ address = "0x0079A13C"
 hook = "km_fps60_countup_v1"
 flag = "fps60"
 replace = true
+
+# Dec 7, claude/rate-lab-b.md R6 / R7: moved once a poll (sleep(1)) with no rate.
+[[patches.conditional]] # om094: 0.1 (ori stays)
+address = "0x00799B4C"
+value = "0x3C013D4C"
+flag = "fps60"
+[[patches.conditional]] # om094: -20 deg (ori stays)
+address = "0x0079A368"
+value = "0x3C01BE32"
+flag = "fps60"
+[[patches.conditional]] # om094: 20 deg
+address = "0x0079A448"
+value = "0x3C013E32"
+flag = "fps60"

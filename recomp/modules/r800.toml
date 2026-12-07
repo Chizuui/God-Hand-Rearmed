@@ -22,3 +22,15 @@ skip = []
 stubs = []
 # No runtime relocations: every import resolves to a boot .sndata export at static-link time
 # (r800_runtime_relocations.csv has 0 rows).
+
+# The gondola leaving (execGondola; cOmSub_move runs on the rate; Dec 7, claude/rate-lab-b.md R5).
+[[patches.hooks]] # s0 counts 60 polls
+address = "0x00799970"
+hook = "km_fps60_sleep_undo_s0_up"
+flag = "fps60"
+replace = false
+[[patches.hooks]] # 30 polls with the fade
+address = "0x007999C0"
+hook = "km_fps60_sleep_undo_s0_up"
+flag = "fps60"
+replace = false

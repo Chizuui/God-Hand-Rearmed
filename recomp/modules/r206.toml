@@ -42,3 +42,9 @@ address = "0x007999D0"
 hook = "km_fps60_sleep_undo_s0_down"
 flag = "fps60"
 replace = false
+
+# Dec 7, claude/rate-lab-b.md R6 / R7: moved once a poll (sleep(1)) with no rate.
+[[patches.conditional]] # gate_01: 0.1 (ori stays)
+address = "0x0079A364"
+value = "0x3C013D4C"
+flag = "fps60"

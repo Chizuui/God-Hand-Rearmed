@@ -34,6 +34,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: Gene slides to a lit bomb, and turns to the enemy with something he lifted, at the 30 FPS speed (twice as fast before).
 - 60 FPS: flags, banners, laundry and curtains swing at the 30 FPS speed (twice as fast before).
 - 60 FPS: a weapon that breaks falls at the 30 FPS speed.
+- 60 FPS: sliding gates, the pyramid's pieces (stage 7) and the gondola ride out (stage 8) take as long as at 30 (half as long before).
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 - Internal: five of Gene's mash moves (Cobra Twist and the throws like it) run as native code that handles the frame rate itself; they play the same.
 

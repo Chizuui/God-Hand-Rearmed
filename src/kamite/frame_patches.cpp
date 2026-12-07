@@ -976,6 +976,8 @@ namespace kamite
             ctx->f[Dst] = ctx->f[Src] / static_cast<float>(game::rate::k());
         }
 
+
+
         // The stage 5 cannon minigame at 60 (r501, K Nov 7, case cannon_minigame_too_fast): its tasks sleep(1) and step
         // once a game frame with no rate, so every target, the crosshair and the banner ran at twice the speed. The tasks
         // keep running every vblank (they draw: holding them every other vblank flickered, 68e079a), and each step is
@@ -2723,6 +2725,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
         ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
+        ps2xRegisterHostHook("km_fps60_sleep_undo_s0_up", &regStepUndo<16, 1>);
         ps2xRegisterHostHook("km_fps60_cloth_solver_dt", &floatDivPerVblank<20, 12, 0>);
         ps2xRegisterHostHook("km_fps60_cloth_addwind", &floatMovPerUpdate<21, 13>);
         ps2xRegisterHostHook("km_fps60_sub_half_f0f0f22", &floatSubHalf<0, 0, 22>);
