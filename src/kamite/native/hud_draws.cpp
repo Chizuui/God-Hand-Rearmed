@@ -42,7 +42,7 @@ namespace kamite::native::hud_draws
         const uint8_t *g_ram = nullptr;
 
         // game thread; VU thread
-        uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u, g_strips = 0u, g_sprites = 0u;
+        uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u, g_strips = 0u, g_sprites = 0u, g_kept = 0u;
         std::atomic<uint64_t> g_sent{0u}, g_late{0u};
 
         // Reads one packet's GIF stream (its DIRECT payloads, piece by piece) into ops.
@@ -54,8 +54,10 @@ namespace kamite::native::hud_draws
             NativeDrawVertex vertices[64];
             uint32_t count = 0u;
             uint32_t prim = 0u, image = 0u;       // image: bytes of an IMAGE tag still to come
+            uint32_t gsPrim = ~0u;                // PRIM as the ops so far leave it (~0: not set by them)
             uint64_t rgbaq = 0u, st = 0u, uv = 0u, tex0 = 0u;
-            bool hasPrim = false, hasColour = false, hasSt = false, hasUv = false, hasTex0 = false, sprite = false;
+            bool hasPrim = false, hasColour = false, hasSt = false, hasUv = false, hasTex0 = false;
+            bool asSprite = false, half = false; // a sprite kept as one, its first vertex sent
 
             explicit Reader(std::vector<uint64_t> &to) : ops(to) {}
 
@@ -81,18 +83,27 @@ namespace kamite::native::hud_draws
             {
                 state(nullptr);
                 op(kStrip, n, as);
+                gsPrim = as;
                 const size_t at = ops.size();
                 ops.resize(at + vertexWords(n));
                 std::memcpy(ops.data() + at, v, n * sizeof(NativeDrawVertex));
                 ++g_strips;
             }
+            bool put(uint64_t value, uint64_t reg)
+            {
+                if (waiting == 24u)
+                    state(nullptr);
+                regs[2u * waiting] = value, regs[2u * waiting + 1u] = reg;
+                ++waiting;
+                return true;
+            }
             // The vertices so far, before anything else the packet does.
             bool draw()
             {
+                if (half || (count != 0u && (prim & 7u) == 6u))
+                    return false; // half a sprite
                 if (count == 0u)
                     return true;
-                if ((prim & 7u) == 6u)
-                    return false; // half a sprite
                 strip(vertices, count, prim);
                 count = 0u;
                 return true;
@@ -104,6 +115,22 @@ namespace kamite::native::hud_draws
                 if (!hasPrim || !hasColour || (kind != 4u && kind != 5u && kind != 6u) || (prim & ~0x15Fu) != 0u || count == 64u ||
                     (textured && (texels ? !hasUv || !hasTex0 || kind != 6u : !hasSt)) || (xyz >> 56) != 0u) // (a record's Z: 24 bits)
                     return false;
+                // Alpha over 0x80 goes to the GS's own draw whatever we send. It blends several sprites (text) exactly only
+                // while they are sprites: kept as they are
+                if (kind == 6u && count == 0u && ((rgbaq >> 24) & 0xFFu) > 0x80u)
+                    asSprite = true;
+                if (asSprite)
+                {
+                    if (gsPrim != prim)
+                        put(prim, 0u), gsPrim = prim;
+                    put(rgbaq, 1u);
+                    if (textured)
+                        put(texels ? uv : st, texels ? 3u : 2u);
+                    half = !half;
+                    asSprite = half;
+                    g_kept += !half;
+                    return put(xyz, adc ? 0xDu : 5u);
+                }
                 NativeDrawVertex &v = vertices[count++];
                 std::memset(&v, 0, sizeof(v));
                 uint64_t coordinates = st;
@@ -138,7 +165,6 @@ namespace kamite::native::hud_draws
                 }
                 strip(vertices, 4u, (prim & ~0x107u) | 4u);
                 count = 0u;
-                sprite = true;
                 ++g_sprites;
                 return true;
             }
@@ -155,11 +181,7 @@ namespace kamite::native::hud_draws
                     case 8u: case 0x14u: case 0x3Fu: case 0x42u: case 0x47u: case 0x50u: case 0x51u: case 0x52u: case 0x53u: break;
                     default: return false;
                 }
-                if (!draw() || waiting == 24u)
-                    return false;
-                regs[2u * waiting] = value, regs[2u * waiting + 1u] = reg;
-                ++waiting;
-                return true;
+                return draw() && put(value, reg);
             }
             // `size` bytes at RAM offset `at`.
             bool direct(const uint8_t *ram, uint32_t at, uint32_t size)
@@ -210,13 +232,8 @@ namespace kamite::native::hud_draws
             {
                 if (!draw() || image != 0u)
                     return false;
-                if (sprite) // PRIM as the packet leaves it
-                {
-                    if (waiting == 24u)
-                        return false;
-                    regs[2u * waiting] = prim, regs[2u * waiting + 1u] = 0u;
-                    ++waiting;
-                }
+                if (hasPrim && gsPrim != prim) // PRIM as the packet leaves it
+                    put(prim, 0u);
                 state(nullptr);
                 return true;
             }
@@ -344,11 +361,11 @@ namespace kamite::native::hud_draws
     void report(std::FILE *file)
     {
         std::fprintf(file, "2D: records %s, packets queued %llu, read at the kick %llu, another shape (run as packets) %llu, sent %llu "
-                           "(overwritten before they ran %llu); strips %llu (sprites %llu)\n",
+                           "(overwritten before they ran %llu); strips %llu (sprites %llu), sprites kept (alpha over 0x80) %llu\n",
                      g_enabled ? "on" : "off", static_cast<unsigned long long>(g_queued), static_cast<unsigned long long>(g_read),
                      static_cast<unsigned long long>(g_unread), static_cast<unsigned long long>(g_sent.load(std::memory_order_relaxed)),
                      static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_strips),
-                     static_cast<unsigned long long>(g_sprites));
+                     static_cast<unsigned long long>(g_sprites), static_cast<unsigned long long>(g_kept));
     }
 #endif
 }
