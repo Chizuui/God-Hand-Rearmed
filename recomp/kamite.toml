@@ -9183,3 +9183,29 @@ address = "0x001CC880"
 hook = "km_fps60_launch_fall"
 flag = "fps60"
 replace = true
+
+# Props' looks, stepped once an update with no rate (Dec 7, claude/rate-lab-b.md O6, O7, O13).
+[[patches.conditional]] # cOl16 topples: w += 0.008
+address = "0x00178984"
+value = "0x3C013B83"
+flag = "fps60"
+[[patches.conditional]] # cOl16: rot.x += w^2 deg
+address = "0x001789B4"
+value = "0x3C013C0E"
+flag = "fps60"
+[[patches.conditional]] # cOmWeapon phase 12: the orbit's speed += 1 deg
+address = "0x001CCCF4"
+value = "0x3C013C0E"
+flag = "fps60"
+[[patches.conditional]] # r505's iron ball in its hole x 0.9 -> sqrt 0.9
+address = "0x001B3580"
+value = "0x3C013F72"
+flag = "fps60"
+[[patches.conditional]] # r505's iron ball
+address = "0x001B3584"
+value = "0x3421DCE9"
+flag = "fps60"
+[[patches.conditional]] # the casino's ticket box lid: 10 deg
+address = "0x001BF368"
+value = "0x3C013DB2"
+flag = "fps60"
