@@ -80,7 +80,7 @@ def report(path, stem, everything):
         # 2n - 2 and 2n: the distance to that path
         gap, turn = np.zeros(1), np.zeros(1)
         if part > 1:
-            path = pos60[:2 * part, :3]
+            path = pos60[:2 * part, :3] - (pos60[0, :3] - pos30[0, :3])  # the four frames before the poke parted them a little
             spots = np.stack([path[np.clip(2 * np.arange(part) + o, 0, len(path) - 1)] for o in (-2, -1, 0)], 0)
             ends = [(spots[i], spots[i + 1]) for i in range(2)]
             best = []
@@ -90,6 +90,7 @@ def report(path, stem, everything):
                 best.append(np.linalg.norm(pos30[:part, :3] - p0 - u[:, None] * d, axis=1))
             gap = np.minimum(*best)
             ry30, ry60 = (np.frombuffer(o[:, 0x104:0x108].tobytes(), '<f4') for o in (obj30, obj60))
+            ry60 = ry60 - (ry60[0] - ry30[0])
             near = np.stack([ry60[np.clip(2 * np.arange(part) + o, 0, len(ry60) - 1)] for o in (-2, -1, 0)], 0)
             lo, hi = near.min(0), near.max(0)
             turn = np.where(hi - lo > 3.0, 0.0, np.maximum(0.0, np.maximum(lo - ry30[:part], ry30[:part] - hi)))

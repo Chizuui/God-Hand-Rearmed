@@ -1617,12 +1617,32 @@ namespace kamite
             std::memcpy(&ram8(rdram, at), &rate, sizeof(rate));
         }
 
+        // What the last update left for the next one (the step hold's and the countdowns' records, the motions' speed and seq
+        // words, the bodies' and the busts' halves) belongs to the game before a load: a state loaded over and over (the rate
+        // lab, a quickload) has the same frame counter, and its first frames took the old run's notes (Dec 7: a turn of a
+        // countdown that stood at 0).
+        void forgetHalvesAfterLoad()
+        {
+            static uint32_t loads = 0;
+            const uint32_t now = ps2x::savestate::loadCount();
+            if (now == loads)
+                return;
+            loads = now;
+            game::rate::hold::state() = {};
+            game::rate::countdown::state() = {};
+            g_motionSpeed.clear();
+            g_seqTick.clear();
+            g_bodyMatrix.clear();
+            g_bustHold.clear();
+        }
+
         void frameStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             pcsampler::noteMainContext(ctx);
             ++g_gameFrame;
             game::rate::hold::frameStart(); // no dispatcher's handler spans a frame (a load or a rate switch left one open)
             forgetStickAfterLoad();
+            forgetHalvesAfterLoad();
             forgetRandAfterLoad(rdram);
             forgetClothAfterLoad(rdram);
             deadPanFrame(rdram, ctx, runtime);
