@@ -921,6 +921,45 @@ namespace kamite
             SET_GPR_U32(ctx, 2, GPR_S32(ctx, 2) < 0x1C3 ? 1u : 0u);
         }
 
+        // The kickable rocks (cOm5e, r206; func_001B0540; Dec 7): pos += v; v *= d (0.7 rolling, 0.95 falling); v.y -= g (0.02), a
+        // game frame with no rate. An update's share, s = d^(1/k), w = (1 - s) / (1 - d): pos += v w (y while it moves + g w^2 /
+        // (1 - s) (1 - 1 / (w k))), v *= s, v.y -= g w: k updates = one 30 FPS frame. At rest only v.y steps (w = 1 / k).
+        struct RockStep
+        {
+            float w = 0.0f, rise = 0.0f;
+        };
+        RockStep rockStep(uint8_t *rdram, uint32_t object)
+        {
+            const bool falling = ram8(rdram, object + 0x624u) == 1u, rolling = ram8(rdram, object + 0x625u) == 1u;
+            const float k = static_cast<float>(game::rate::k());
+            if (!falling && !rolling)
+                return {1.0f / k, 0.0f};
+            const float d = falling ? 0.95f : 0.7f, s = game::rate::root(d), w = (1.0f - s) / (1.0f - d);
+            return {w, 0.02f * w * w / (1.0f - s) * (1.0f - 1.0f / (w * k))};
+        }
+        void rockMove(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // vadd.xyz vf4,vf4,vf5 (0x1B05DC)
+        {
+            const RockStep step = rockStep(rdram, GPR_U32(ctx, 17));
+            alignas(16) float a[4], b[4];
+            _mm_store_ps(a, ctx->vu0_vf[4]);
+            _mm_store_ps(b, ctx->vu0_vf[5]);
+            for (int i = 0; i < 3; ++i)
+                a[i] += step.w * b[i];
+            a[1] += step.rise;
+            ctx->vu0_vf[4] = _mm_load_ps(a);
+        }
+        void rockDamp(uint8_t *, R5900Context *ctx, PS2Runtime *) // mfc1 t0,f0 (0x1B060C), t0 = d
+        {
+            const float s = game::rate::root(ctx->f[0]);
+            uint32_t bits = 0;
+            std::memcpy(&bits, &s, sizeof(bits));
+            SET_GPR_S32(ctx, 8, static_cast<int32_t>(bits));
+        }
+        void rockGravity(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // add.s f0,f0,f1 (0x1B0630), f1 = -0.02
+        {
+            ctx->f[0] = ctx->f[0] + ctx->f[1] * rockStep(rdram, GPR_U32(ctx, 17)).w;
+        }
+
         // The stage 5 cannon minigame at 60 (r501, K Nov 7, case cannon_minigame_too_fast): its tasks sleep(1) and step
         // once a game frame with no rate, so every target, the crosshair and the banner ran at twice the speed. The tasks
         // keep running every vblank (they draw: holding them every other vblank flickered, 68e079a), and each step is
@@ -2668,6 +2707,9 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
         ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
+        ps2xRegisterHostHook("km_fps60_rock_move", &rockMove);
+        ps2xRegisterHostHook("km_fps60_rock_damp", &rockDamp);
+        ps2xRegisterHostHook("km_fps60_rock_gravity", &rockGravity);
         ps2xRegisterHostHook("km_fps60_countup_v1", &countupReg<3>);
         ps2xRegisterHostHook("km_fps60_r204_wait", &r204WaitStep);
         ps2xRegisterHostHook("km_fps60_r201_second_wave", &r201SecondWave);

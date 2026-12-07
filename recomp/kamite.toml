@@ -9077,3 +9077,20 @@ address = "0x001B6AE4"
 hook = "km_fps60_cd_guard_s1_628"
 flag = "fps60"
 replace = true
+
+# The kickable rocks (cOm5e, func_001B0540; Dec 7, claude/rate-lab-b.md O9): no rate at all; frame_patches.cpp rockMove.
+[[patches.hooks]] # vadd.xyz vf4,vf4,vf5: pos += v
+address = "0x001B05DC"
+hook = "km_fps60_rock_move"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # mfc1 t0,f0: the damping
+address = "0x001B060C"
+hook = "km_fps60_rock_damp"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # add.s f0,f0,f1: v.y -= 0.02
+address = "0x001B0630"
+hook = "km_fps60_rock_gravity"
+flag = "fps60"
+replace = true
