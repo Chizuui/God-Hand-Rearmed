@@ -181,4 +181,4 @@ func_003041B8,0x003041B8,asm,,,,,Native 60 FPS: the ring emitter's update on a f
 func_002E7E10,0x002E7E10,decomp,func_002E7E10,src/cod/002e7e10.c,4ebeaf0,7f9c4cc1676d,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
 UvScroll_step,0x002EA9F0,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
 ScrollObj_advanceScroll,0x002EC310,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls
-func_002F5BF8,0x002F5BF8,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls (esp31's chain)
+func_002F5BF8,0x002F5BF8,asm,,,,,Native 60 FPS: on a fiber (game/effects/esp_steps.cpp); its callees guest calls; kRenderPath|kGuestCalls|kRateFix (esp31's chain)

@@ -11,6 +11,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: effects that follow the game's slow motion fade out as fast as at 30 (they lingered 3 to 14% longer).
 - 60 FPS: turning rings of particles (stage 4's rooms, a few cutscenes) turn at the 30 FPS speed (they turned twice as fast).
 - 60 FPS: the effects that follow the game's slow motion are slowed in the roulette and its moves, as at 30 (they ran on at full speed).
+- 60 FPS: the streamers trailing some effects (the demons' orbs, Conchita's attacks) wave and settle at the 30 FPS speed (they moved twice as fast).
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 
 ## December 6, 2026

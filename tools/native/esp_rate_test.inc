@@ -1,4 +1,4 @@
-    // ---- The effects' 60 FPS rules the patches lack (kRateFix: EspAnim.cpp, espEmitter.cpp) -----------------------------
+    // ---- The effects' 60 FPS rules the patches lack (kRateFix: EspAnim.cpp, espEmitter.cpp, esp_steps.cpp) --------------
     // Included by shadow_test.cpp after esp_emitter_test.inc. The recompiled originals at 30 (no patch) against the natives at 60,
     // both from one state over several 30 FPS frames: a particle's speed (drag) and colour (the clock's fade) at the end; an
     // emitter's births, each on the first update of the frame the 30 FPS one has it in, and how far a ring has turned. At the rates
@@ -206,11 +206,103 @@
         std::printf("%-26s rate fix: %d emitters, %d births on their 30 FPS frame's first update (%d emitters in slow motion), %d with a life limit, %d turning rings\n",
                     fn.name, compared, births, slowed, lives, turns);
     }
+    // esp31's chain: every point's place and speed, the phase and the scroll after each 30 FPS frame; on its first update point 0 on
+    // the particle and (no link cut that frame) the others half of the way
+    void checkChainRate(const NativeFunction &fn, Recompiled recompiled, int calls)
+    {
+        int compared = 0, places = 0, slowed = 0, cuts = 0, gusts = 0, halves = 0;
+        for (int i = 0; i < calls; ++i)
+        {
+            Call call;
+            setupCall(fn, call, false);
+            call.dueAt = 0;
+            auto roll = [](uint32_t n) { return static_cast<uint32_t>(g_rng() % n); };
+            auto f = [](const uint8_t *ram, uint32_t at) { float v; std::memcpy(&v, ram + at, 4); return v; };
+            auto putF = [](uint32_t at, float v) { std::memcpy(g_ramA + at, &v, 4); };
+            auto putU = [](uint32_t at, uint32_t v) { std::memcpy(g_ramA + at, &v, 4); };
+            const uint32_t self = gpr32(&call.ctx, 4) & PS2_RAM_MASK, points = g_ramA[self + 0x249u];
+            const bool world = roll(3u) == 0u;
+            const float rate = roll(2u) ? kRateSlows[roll(5u)] : 1.0f;
+            uint32_t flags;
+            std::memcpy(&flags, g_ramA + 0x747A84u, 4);
+            putU(0x747A84u, world ? flags | 0x20000u : flags & ~0x20000u);
+            putF(0x747A14u, roll(4u) ? 1.0f : 0.5f);
+            putF(self + 0x314u, 0.05f + 0.002f * static_cast<float>(roll(101u))); // springs that don't blow up
+            if (roll(2u))
+                putF(self + 0x310u, 0.0f);
+            std::memset(g_ramA + self + 4u, 0, 4); // on no emitter
+            const float move[3] = {0.01f * static_cast<float>(roll(41u)) - 0.2f, 0.01f * static_cast<float>(roll(41u)) - 0.2f, 0.01f * static_cast<float>(roll(41u)) - 0.2f};
+            const uint32_t counter = 0x1000u + 2u * roll(1000u), before = counter - 1u;
+            std::vector<uint8_t> input;
+            saveRam(input, g_ramA);
+            restoreRam(g_ramB, input);
+            kamite::game::rate::setFps60(true);
+            std::memcpy(g_ramB + 0x7474A0u + 0x210u, &before, 4);
+            kamite::game::rate::restartGrid(g_ramB); // `counter` is a first half
+            g_stepMoves = true;
+            bool accepted = true, same = true;
+            std::string what;
+            auto near = [&](const char *name, int frame, uint32_t n, float a, float b, float by) {
+                if (same && !(std::fabs(a - b) <= by))
+                {
+                    char text[160];
+                    std::snprintf(text, sizeof(text), "frame %d %s %u: %.6f at 30, %.6f at 60", frame, name, n, a, b);
+                    same = false, what = text;
+                }
+            };
+            const bool cut = f(g_ramA, self + 0x310u) != 0.0f;
+            constexpr int kFrames = 5;
+            std::vector<float> start(4u * points), middle(4u * points);
+            for (int n = 0; n < kFrames && accepted; ++n)
+            {
+                std::memcpy(start.data(), g_ramA + kStepPlaces, 16u * points);
+                std::copy(move, move + 3, g_stepMove);
+                rateRegime(g_ramA, false, counter, rate);
+                runFrom(call, [&](R5900Context *ctx) { recompiled(g_ramA, ctx, g_rt); });
+                for (float &m : g_stepMove)
+                    m *= 0.5f;
+                for (uint32_t half = 0; half < 2u && accepted; ++half)
+                {
+                    rateRegime(g_ramB, true, counter + 2u * static_cast<uint32_t>(n) + half, rate);
+                    std::memset(g_ramB + 0x61B6E0u, 0x3F, 12); // another chain's wind
+                    accepted = rateNative(fn, call);
+                    if (half == 0u)
+                        std::memcpy(middle.data(), g_ramB + kStepPlaces, 16u * points);
+                }
+                if (!accepted)
+                    break;
+                for (uint32_t p = 0; p < points; ++p)
+                    for (uint32_t c = 0; c < 4u; ++c)
+                    {
+                        const float end = f(g_ramA, kStepPlaces + 16u * p + 4u * c);
+                        near("place", n, 4u * p + c, end, f(g_ramB, kStepPlaces + 16u * p + 4u * c), 2e-4f);
+                        near("speed", n, 4u * p + c, f(g_ramA, kStepSpeeds + 16u * p + 4u * c), f(g_ramB, kStepSpeeds + 16u * p + 4u * c), 1e-4f);
+                        if (!cut && (p != 0u || n != 0)) // (point 0's first place isn't the particle's)
+                            near("halfway place", n, 4u * p + c, 0.5f * (start[4u * p + c] + end), middle[4u * p + c], 2e-4f), ++halves;
+                        ++places;
+                    }
+                near("phase", n, 0u, f(g_ramA, self + 0x330u), f(g_ramB, self + 0x330u), 1e-5f);
+                near("scroll", n, 0u, f(g_ramA, self + 0x2D8u), f(g_ramB, self + 0x2D8u), 1e-5f);
+            }
+            g_stepMoves = false;
+            rateRegime(g_ramA, false, counter, rate);
+            if (!accepted)
+                continue;
+            ++compared, slowed += rate != 1.0f, cuts += cut, gusts += g_ramA[kEmRec + 0x197u] != 0u;
+            if (!same)
+                fail((std::string(fn.name) + " call " + std::to_string(i) + " (rate " + std::to_string(rate) + (world ? ", world slow): " : "): ") + what).c_str());
+        }
+        resetRam();
+        std::printf("%-26s rate fix: %d chains, each of 5 frames at 30 = its 2 updates at 60 (%d places, %d halfway; %d chains slowed, %d with a longest link, %d with wind)\n",
+                    fn.name, compared, places, halves, slowed, cuts, gusts);
+    }
     bool checkEffectRate(const NativeFunction &fn, Recompiled recompiled, int calls)
     {
         if (fn.address == kEspStep)
             return checkParticleRate(fn, recompiled, calls), true;
         if (fn.address == kEmUpdate || fn.address == kEmRing)
             return checkEmitterRate(fn, recompiled, calls), true;
+        if (fn.address == kStepChain)
+            return checkChainRate(fn, recompiled, calls), true;
         return false;
     }

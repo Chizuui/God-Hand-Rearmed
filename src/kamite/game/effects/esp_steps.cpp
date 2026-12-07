@@ -4,9 +4,11 @@
 // (tools/native/sources.csv), the decomp's names. They run on fibers (guest_call.h): every callee is a guest call at the
 // original's place.
 //
-// Frame-rate lines are marked [fr]: at k = 1 they do nothing; at k > 1 they are the six fps60 patches of the recompiled functions
-// (recomp/kamite.toml): a k-th of the spin and of the scrolls an update (at 30 none of them knows slow motion), esp31's turn and pull
-// by the effect rate. One mistake is still here on purpose (exact first): esp31's chain has no rate, so at 60 it moves twice as fast.
+// Frame-rate lines are marked [fr]: at k = 1 they do nothing; at k > 1 the spin and the scrolls are the fps60 patches of the
+// recompiled functions (recomp/kamite.toml): a k-th an update (at 30 none of them knows slow motion). esp31's chain is fixed here
+// (kRateFix: the shadow compares at 30): its springs, damp, wind and beat had no rate and ran twice as fast at 60. Now the 30 FPS
+// frame's first update does the frame's work (the turn and the pull at the whole frame's rate, slowed as at 30) and every
+// update moves the points a k-th of the frame's move; point 0 stays on the particle.
 
 #include "kamite/game/effects/esp_node.h"
 #include "kamite/game/guest_call.h"
@@ -26,7 +28,7 @@ namespace kamite::game::effects
         using kamite::native::ShadowEnv;
         using kamite::native::Vec4;
 
-        constexpr uint32_t kBaseStep = 0x2FBED0u, kAdvanceScroll = 0x2EC310u;
+        constexpr uint32_t kBaseStep = 0x2FBED0u, kAdvanceScroll = 0x2EC310u, kChainStep = 0x2F5BF8u;
         constexpr uint32_t kAdjustTheta = 0x1F7D48u, kSin = 0x1F7EF0u, kCos = 0x1F7FB8u, kLength = 0x1F7DF8u;
         constexpr uint32_t kMtxInitRotVec = 0x147728u, kApplyMatrix = 0x30A2B0u, kScaleVector = 0x30A4E8u;
         constexpr uint32_t kSetTranslation = 0x2B6288u, kWorldPos = 0x2B6160u; // cNode_setLocalTranslation, StoreVecFromFieldB0_2B6160
@@ -144,27 +146,51 @@ namespace kamite::game::effects
             uint32_t place(int32_t i) const { return (word(0x2BCu) & PS2_RAM_MASK) + 16u * static_cast<uint32_t>(i); }
             uint32_t speed(int32_t i) const { return (word(0x2F0u) & PS2_RAM_MASK) + 16u * static_cast<uint32_t>(i); }
             int32_t points() const { return static_cast<int8_t>(byte(0x249u)); }
+            bool worldSlow() const { return (ee::read32(env, kFlags5E4) & kSlowmo) != 0u; }
             bool clocked() const
             {
                 const uint32_t rec = word(kRec) & PS2_RAM_MASK;
-                return ((ee::read32(env, rec + 4u) & kRecPause) == 0u && (byte(0x11Du) & 1u) != 0u) || (ee::read32(env, kFlags5E4) & kSlowmo) != 0u ||
-                       rate::k() > 1u; // [fr] km_fps60_effect_world_slow
+                return ((ee::read32(env, rec + 4u) & kRecPause) == 0u && (byte(0x11Du) & 1u) != 0u) || worldSlow();
             }
-            float rateNow() const { return FPU_MUL_S(at_(kEffectRate), at_(kGameRate)); }
+            float frameRate() const // a 30 FPS frame's (clocked() only)
+            {
+                float effect = at_(kEffectRate);
+                if (rate::k() > 1u) // [fr]
+                    effect = FPU_MUL_S(rate::effectSlowRate(), static_cast<float>(rate::k()));
+                return FPU_MUL_S(effect, at_(kGameRate));
+            }
+            bool gusts(int32_t i) const { return env.at((word(kRec) & PS2_RAM_MASK) + 0x197u, 1u)[0] != 0u && i < static_cast<int32_t>(byte(0x32Cu)); }
             void func_002F5BF8()
             {
                 guest(kAdvanceScroll, Ra{0x2F5C30u}, {self});
+                const Vec4 vf0 = ee::vf(ctx, 0);
+                if (!tick(env)) // [fr] the frame's later updates
+                {
+                    if (points() > 1 && gusts(1))
+                        turnAndWind(vf0); // as on the first: the static wind is every chain's
+                    movePoints(false);
+                    return;
+                }
                 const float phase = FPU_ADD_S(f(0x330u), f(0x320u));
                 setF(0x330u, phase);
                 setF(0x330u, guestF(kAdjustTheta, Ra{0x2F5C50u}, {}, phase));
-                // the turn's matrix (sp), the wind and the pull through it
-                const Vec4 vf0 = ee::vf(ctx, 0);
+                turnAndWind(vf0);
+                setQ(spRam + 0x50u, q(at + 0x300u));
+                if (clocked())
+                    guestF(kScaleVector, Ra{0x2F5DACu}, {sp + 0x50u, sp + 0x50u}, frameRate());
+                guest(kApplyMatrix, Ra{0x2F5DBCu}, {sp + 0x50u, sp, sp + 0x50u});
+                pullLinks(vf0);
+                movePoints(true);
+            }
+            // the turn's matrix (sp) and the wind through it
+            void turnAndWind(Vec4 vf0)
+            {
                 setQ(spRam + 0x40u, vf0);
                 ee::write32(env, spRam + 0x44u, word(0x324u));
                 ee::write32(env, spRam + 0x48u, word(0x328u));
                 ee::write32(env, spRam + 0x40u, 0u);
                 if (clocked())
-                    guestF(kScaleVector, Ra{0x2F5CCCu}, {sp + 0x40u, sp + 0x40u}, rateNow());
+                    guestF(kScaleVector, Ra{0x2F5CCCu}, {sp + 0x40u, sp + 0x40u}, frameRate());
                 guest(kMtxInitRotVec, Ra{0x2F5CDCu}, {sp, sp + 0x40u, 4u});
                 if (ee::read32(env, kWindSet) == 0u)
                 {
@@ -177,10 +203,9 @@ namespace kamite::game::effects
                 ee::write32(env, kWind + 4u, 0u);
                 ee::write32(env, kWind + 8u, floatBits(FPU_MUL_S(f(0x31Cu), z)));
                 guest(kApplyMatrix, Ra{0x2F5D48u}, {kWind, sp, kWind});
-                setQ(spRam + 0x50u, q(at + 0x300u));
-                if (clocked())
-                    guestF(kScaleVector, Ra{0x2F5DACu}, {sp + 0x50u, sp + 0x50u}, rateNow());
-                guest(kApplyMatrix, Ra{0x2F5DBCu}, {sp + 0x50u, sp, sp + 0x50u});
+            }
+            void pullLinks(Vec4 vf0)
+            {
                 // each point drawn to the one before it, from the end
                 for (int32_t i = points() - 1; i > 0;)
                 {
@@ -209,22 +234,28 @@ namespace kamite::game::effects
                     if (++i < points() - 1)
                         backEdge(env);
                 }
-                // the wind (less from point to point), the pull, the damp, the move
+            }
+            // the wind (less from point to point), the pull and the damp (the frame's first update), the move; point 0 on the particle
+            void movePoints(bool first)
+            {
                 float wind = 1.0f;
                 for (int32_t i = 1; i < points();)
                 {
-                    if (env.at((word(kRec) & PS2_RAM_MASK) + 0x197u, 1u)[0] != 0u && i < static_cast<int32_t>(byte(0x32Cu)))
+                    if (gusts(i))
                     {
                         const Vec4 gust = scale(q(kWind), wind);
                         setQ(spRam + 0x70u, gust);
                         setQ(spRam + 0x60u, gust);
-                        setQ(place(i), add(q(place(i)), gust));
+                        setQ(place(i), add(q(place(i)), partOf(gust)));
                         wind = FPU_MUL_S(wind, bitsFloat(0x3F7851ECu));
                     }
-                    setQ(speed(i), add(q(speed(i)), q(spRam + 0x50u)));
-                    const uint32_t v = word(0x2F0u) + 16u * static_cast<uint32_t>(i);
-                    guestF(kScaleVector, Ra{0x2F60E4u}, {v, v}, f(0x318u));
-                    setQ(place(i), add(q(place(i)), q(speed(i))));
+                    if (first)
+                    {
+                        setQ(speed(i), add(q(speed(i)), q(spRam + 0x50u)));
+                        const uint32_t v = word(0x2F0u) + 16u * static_cast<uint32_t>(i);
+                        guestF(kScaleVector, Ra{0x2F60E4u}, {v, v}, f(0x318u));
+                    }
+                    setQ(place(i), add(q(place(i)), partOf(q(speed(i)))));
                     if (++i < points())
                         backEdge(env);
                 }
@@ -261,6 +292,7 @@ namespace kamite::game::effects
             static bool less(float a, float b) { return ee::fpuKey(floatBits(a)) < ee::fpuKey(floatBits(b)); }
             static bool equal(float a, float b) { return ee::fpuKey(floatBits(a)) == ee::fpuKey(floatBits(b)); }
             static float share() { return 1.0f / static_cast<float>(rate::k()); }                          // [fr]
+            static Vec4 partOf(Vec4 move) { return rate::k() > 1u ? scale(move, share()) : move; }          // [fr]
             static float part(float speed) { return rate::k() > 1u ? FPU_MUL_S(speed, share()) : speed; } // [fr]
         };
 
@@ -309,7 +341,8 @@ namespace kamite::game::effects
     }
 
     // Native 60 FPS family "esp_move" (EspAnim.cpp). Checked (Dec 7): K's replay of eccd961, 0 mismatches and 0 declined at 30 and
-    // 60 (the light 3,081 calls compared, UvScroll_step 1,762, ScrollObj_advanceScroll 37,917, the chain 13,582).
+    // 60 (the light 3,081 calls compared, UvScroll_step 1,762, ScrollObj_advanceScroll 37,917, the chain 13,582); then the chain's
+    // [fr] fix (kRateFix).
     void registerEspStepNatives()
     {
         auto add = [](const char *name, uint32_t address, uint32_t size, bool (*real)(RealEnv &, R5900Context *), bool (*shadow)(ShadowEnv &, R5900Context *)) {
@@ -317,11 +350,13 @@ namespace kamite::game::effects
             fn.flags = NativeFunction::kRenderPath | NativeFunction::kGuestCalls;
             fn.returns = 0u;
             fn.size = size;
+            if (address == kChainStep)
+                fn.flags |= NativeFunction::kRateFix;
             kamite::native::registerFunction(fn);
         };
         add("func_002E7E10", 0x2E7E10u, 0x198u, &guest::onFiber<&run<kLight, RealEnv>>, &run<kLight, ShadowEnv>);
         add("UvScroll_step", 0x2EA9F0u, 0xB4u, &guest::onFiber<&run<kUvScroll, RealEnv>>, &run<kUvScroll, ShadowEnv>);
         add("ScrollObj_advanceScroll", kAdvanceScroll, 0x84u, &guest::onFiber<&run<kScroll, RealEnv>>, &run<kScroll, ShadowEnv>);
-        add("func_002F5BF8", 0x2F5BF8u, 0x580u, &guest::onFiber<&run<kChain, RealEnv>>, &run<kChain, ShadowEnv>);
+        add("func_002F5BF8", kChainStep, 0x580u, &guest::onFiber<&run<kChain, RealEnv>>, &run<kChain, ShadowEnv>);
     }
 }

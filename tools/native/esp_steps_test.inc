@@ -5,6 +5,8 @@
     constexpr uint32_t kStepLight = 0x2E7E10u, kStepUv = 0x2EA9F0u, kStepScroll = 0x2EC310u, kStepChain = 0x2F5BF8u;
     constexpr uint32_t kStepPlaces = 0x56000u, kStepSpeeds = 0x57000u, kStepLightData = 0x58000u;
     uint32_t g_stepUnder = 0u; // the particle under test (0: the base step is the recompiled function)
+    float g_stepMove[3];       // esp_rate_test.inc: the base step moves the particle by this (g_stepMoves)
+    bool g_stepMoves = false;
     void stepLog(uint8_t *rdram, R5900Context *ctx, int ints)
     {
         GuestCallLog l{};
@@ -30,6 +32,20 @@
         if (g_stepUnder == 0u)
         {
             func_002FBED0_0x2fbed0(rdram, ctx, runtime);
+            return;
+        }
+        if (g_stepMoves)
+        {
+            for (uint32_t i = 0; i < 3u; ++i)
+            {
+                float v;
+                std::memcpy(&v, rdram + g_stepUnder + 0x40u + 4u * i, 4);
+                v += g_stepMove[i];
+                std::memcpy(rdram + g_stepUnder + 0x40u + 4u * i, &v, 4);
+            }
+            rdram[g_stepUnder + 0x16u] = 0u; // cNode flagC: its matrices are built anew
+            std::memset(rdram + g_stepUnder + 0x90u, 0, 4);
+            stubFinish(ctx);
             return;
         }
         stepLog(rdram, ctx, 1);
@@ -130,7 +146,7 @@
         static const float rates[] = {1.0f, 0.5f, 0.5f, 0.05f, 0.1f};
         setF32(0x741DC0u, rates[roll(5u)]), setF32(0x747A14u, roll(8u) ? 1.0f : span(0.2f, 2.0f));
         setU32(0x747A84u, (static_cast<uint32_t>(g_rng()) & ~0x20000u) | (roll(4u) ? 0u : 0x20000u));
-        const bool fps60 = roll(2u) != 0u;
+        const bool fps60 = roll(2u) != 0u && (fn.flags & NativeFunction::kRateFix) == 0u; // (the chain's 60 rule: esp_rate_test.inc)
         kamite::game::rate::setFps60(fps60);
         ps2xSetPatchFlag("fps60", fps60);
         setGpr(call.ctx, 4, self);
