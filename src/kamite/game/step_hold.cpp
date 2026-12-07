@@ -9,6 +9,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 
+#include <cmath>
 #include <cstring>
 #include <iterator>
 
@@ -26,6 +27,14 @@ namespace kamite::game::rate::hold
             return v;
         }
         void setWord(uint8_t *rdram, uint32_t address, uint32_t v) { std::memcpy(rdram + (address & PS2_RAM_MASK), &v, sizeof(v)); }
+        float real(const uint8_t *rdram, uint32_t address)
+        {
+            float v;
+            std::memcpy(&v, rdram + (address & PS2_RAM_MASK), sizeof(v));
+            return v;
+        }
+        float height(const uint8_t *rdram, uint32_t obj) { return real(rdram, word(rdram, obj + 0xF0u) + 4u); }
+        uint32_t playerState(const uint8_t *rdram) { return word(rdram, word(rdram, GameWork::address(GameWork::kPlayerObj)) + kState); }
         uint32_t counterOf(const uint8_t *rdram) { return word(rdram, GameWork::address(GameWork::kFrameCount)); }
         // The update after the 30 FPS frame's first (the hold only runs at k > 1, where this is frame_patches' oddHalf).
         bool heldUpdate(uint32_t counter) { return subStepAt(counter) != 0u; }
@@ -146,6 +155,7 @@ namespace kamite::game::rate::hold
             // the second-half snap cut the frame. Enemies too (same case after 5e99f09): cEmManage's update hands
             // every enemy its step again before the hold. Same motion only.
             p.setStep = p.moves.stepped && p.moves.motion == d.motion;
+            p.ownSpeed = !d.gene && p.moves.ownSpeed;
         }
         if (!d.gene)
         {
@@ -203,6 +213,7 @@ namespace kamite::game::rate::hold
         }
         else
         {
+            s.geneState = playerState(rdram);
             EnemyFlags &f = s.flags[d.obj];
             if (f.counter != d.counter) // a second dispatch in the same update adds to the first's record
             {
@@ -262,6 +273,13 @@ namespace kamite::game::rate::hold
                 HandlerMoves &m = mv->second;
                 m.stepped = true;
                 m.motion = word(rdram, obj + kMotion);
+                // The handler set its height itself after its move (a landing's snap to the floor): not moved again. It caught
+                // Gene (his state changed under it): his catch places both, so no further move of its own.
+                if (m.ownSpeed)
+                {
+                    m.ownY = std::fabs(height(rdram, obj) - m.heightAfter) < 0.001f;
+                    m.ownSpeed = obj == s.geneFlagsObj || playerState(rdram) == s.geneState;
+                }
                 std::memcpy(&m.step, rdram + ((obj + kMotionStep) & PS2_RAM_MASK), sizeof(m.step));
                 std::memcpy(&m.rate, rdram + ((obj + kSpeedRate) & PS2_RAM_MASK), sizeof(m.rate));
             }
@@ -308,8 +326,27 @@ namespace kamite::game::rate::hold
             m->move = static_cast<uint8_t>(m->move + 1 < 3 ? m->move + 1 : 3);
         else if (which == 1)
             m->rot = static_cast<uint8_t>(m->rot + 1 < 3 ? m->rot + 1 : 3), m->rotF12 = f12;
+        else if (which == 3)
+            m->byNull = static_cast<uint8_t>(m->byNull + 1 < 3 ? m->byNull + 1 : 3), m->byNullF12 = f12;
         else
+        {
             m->null = static_cast<uint8_t>(m->null + 1 < 3 ? m->null + 1 : 3), m->nullF12 = f12;
+            std::memcpy(m->speed, rdram + ((obj + kNullSpeedAt) & PS2_RAM_MASK), sizeof(m->speed));
+            m->ownSpeed = m->ownY = m->move != 0u && std::memcmp(m->speed, m->root, sizeof(m->root)) != 0;
+            m->heightAfter = height(rdram, obj) + m->speed[1] * real(rdram, obj + 0x114u) * f12; // +0x114: the scale's y
+        }
+    }
+
+    void askLater(uint8_t *rdram, uint32_t obj, uint32_t fn)
+    {
+        if (HandlerMoves *m = tickMoves(rdram, obj))
+            m->late = fn;
+    }
+
+    void motionMoved(uint8_t *rdram, uint32_t obj)
+    {
+        if (HandlerMoves *m = tickMoves(rdram, obj))
+            std::memcpy(m->root, rdram + ((obj + kNullSpeedAt) & PS2_RAM_MASK), sizeof(m->root));
     }
 
     void requestMade(uint8_t *rdram, uint32_t fn, const uint32_t args[7])

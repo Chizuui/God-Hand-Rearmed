@@ -51,6 +51,7 @@ set(KAMITE_HOST_SOURCES
     kamite/game/enemies/cEm00_hitReaction.cpp
     kamite/game/state_natives.cpp
     kamite/game/gene/mash_moves.cpp
+    kamite/game/enemies/enemy_steps.cpp
     kamite/game/effects/EspAnim.cpp
     kamite/game/effects/espEmitter.cpp
     kamite/game/effects/esp_steps.cpp

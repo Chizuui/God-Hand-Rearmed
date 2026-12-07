@@ -7,6 +7,7 @@
 #include "ps2_runtime.h"
 #include "runtime/ps2_save_state.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace kamite::game::rate
@@ -34,6 +35,19 @@ namespace kamite::game::rate
     uint32_t k()
     {
         return g_fps60 ? 2u : 1u;
+    }
+
+    float root(float f)
+    {
+        const uint32_t n = k();
+        if (n == 1u || f <= 0.0f)
+            return f;
+        return n == 2u ? std::sqrt(f) : std::pow(f, 1.0f / static_cast<float>(n));
+    }
+
+    float pull(float a)
+    {
+        return a < 1.0f ? (k() == 1u ? a : 1.0f - root(1.0f - a)) : a;
     }
 
     uint32_t subStepAt(uint32_t value)

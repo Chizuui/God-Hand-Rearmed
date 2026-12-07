@@ -14,6 +14,11 @@ namespace kamite::game::rate
     // Updates per 30 FPS frame: 1 or 2. Game thread.
     uint32_t k();
 
+    // A factor applied every 30 FPS frame (x *= f), as one update's share: f^(1/k), so k updates multiply by f.
+    float root(float f);
+    // A pull toward a target every 30 FPS frame (x += (target - x) a), as one update's share: 1 - (1 - a)^(1/k).
+    float pull(float a);
+
     // Which update of its 30 FPS frame the coming one is: 0..k-1 on the grid (the game's frame counter, GameWork
     // +0x210, relative to the base a rate switch or a load sets). Game thread.
     uint32_t subStep(const uint8_t *rdram);

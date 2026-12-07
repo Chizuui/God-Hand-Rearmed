@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <cstring>
 #include <unordered_map>
 
 struct R5900Context;
@@ -62,9 +63,19 @@ namespace kamite::game::rate::hold
         uint32_t motion = 0;  // +0x428 as the handler left it
         float step = 1.0f;    // +0x444 (SetMotionStep)
         float rate = 1.0f;    // +0x5A8
+        // The handler's own speed (Dec 7, the rate lab: a knocked-back enemy's slide, 0.26 m an update, stood still for the
+        // held update at each step change): moveMotion leaves the motion's root delta in the null speed +0x330; a handler
+        // that writes its own there before addNullSpeed (slides, charges, brakes) moves by that again on a held update.
+        float root[3] = {}, speed[3] = {}; // what moveMotion left; what addNullSpeed added
+        bool ownSpeed = false, ownY = false; // ownY: its height too (not when the handler set the height itself after it)
+        float heightAfter = 0.0f;            // the height addNullSpeed left
+        uint8_t byNull = 0;                  // cObjBase_MoveByNullSpeed 0x14FA60 (mode 0 phase 50)
+        float byNullF12 = 1.0f;
+        uint32_t late = 0; // a test the handler asked for that belongs at the 30 FPS frame's end (askLater)
         bool operator==(const HandlerMoves &o) const
         {
-            bool same = counter == o.counter && move == o.move && rot == o.rot && null == o.null &&
+            bool same = ownSpeed == o.ownSpeed && ownY == o.ownY && byNull == o.byNull && late == o.late && std::memcmp(root, o.root, sizeof(root)) == 0 &&
+                        std::memcmp(speed, o.speed, sizeof(speed)) == 0 && counter == o.counter && move == o.move && rot == o.rot && null == o.null &&
                         requests == o.requests && stepped == o.stepped && motion == o.motion;
             for (int i = 0; i < 6; ++i)
                 same = same && request[i] == o.request[i];
@@ -87,8 +98,9 @@ namespace kamite::game::rate::hold
     constexpr uint32_t kMoveMotion = 0x157C18u;  // moveMotion(obj)
     constexpr uint32_t kNullRotation = 0x14F9F0u; // cObjBase_addNullSpeed_Rotation(obj, f12)
     constexpr uint32_t kNullSpeed = 0x14F928u;   // cObjBase_addNullSpeed(obj, f12)
+    constexpr uint32_t kMoveByNull = 0x14FA60u;  // cObjBase_MoveByNullSpeed(obj, f12)
     constexpr uint32_t kSetSpeedRate = 0x292F38u; // cEmManage_SetSpeedRate(manager, f12)
-    constexpr uint32_t kMotionStep = 0x444u, kSpeedRate = 0x5A8u, kMotion = 0x428u, kState = 0x2F4u;
+    constexpr uint32_t kMotionStep = 0x444u, kSpeedRate = 0x5A8u, kMotion = 0x428u, kState = 0x2F4u, kNullSpeedAt = 0x330u;
     constexpr uint32_t kEnemyFrameFlags[2] = {0x16D0u, 0x16D4u};
     constexpr uint32_t kEnemyFrameMask[2] = {~0x77288B82u, ~0xFFB1DBBBu}; // the bits the update clears every frame
     constexpr uint32_t kGeneFrameFlags = 0x15F4u; // Gene's per-frame flags (the action chooser's "an action is available")
@@ -108,6 +120,7 @@ namespace kamite::game::rate::hold
         uint32_t genePressCarry = 0, genePressAt = 0;
         uint32_t slowRateAt = 0, slowRateManager = 0;
         float slowRateValue = 1.0f;
+        uint32_t geneState = 0; // Gene's state as an enemy's handler found it (a catch changes it)
         uint32_t geneFlagsObj = 0, geneFlagsAt = 0, geneFlagsBefore = 0, geneFlagsAdded = 0;
         bool operator==(const State &o) const
         {
@@ -139,6 +152,7 @@ namespace kamite::game::rate::hold
         bool fromTick = false;    // the tick's record (`moves`); else moveMotion + both null speeds at 1.0
         HandlerMoves moves;
         bool setStep = false;     // the tick's motion step and rate again (same motion)
+        bool ownSpeed = false;    // the handler's own null speed again (enemies)
         bool enemyFlags = false;  // the per-frame bits the tick's handler set
         uint32_t flagsAdd[2] = {};
         bool geneFlags = false;
@@ -183,12 +197,20 @@ namespace kamite::game::rate::hold
             }
             for (int i = 0; i < m.move; ++i)
                 act.call(kMoveMotion, obj, 0.0f);
+            if (p.ownSpeed)
+                for (uint32_t i = 0; i < 3u; ++i)
+                    if (i != 1u || m.ownY)
+                        act.setF32(kNullSpeedAt + 4u * i, m.speed[i]);
             for (int i = 0; i < m.rot; ++i)
                 act.call(kNullRotation, obj, m.rotF12);
             for (int i = 0; i < m.null; ++i)
                 act.call(kNullSpeed, obj, m.nullF12);
+            for (int i = 0; i < m.byNull; ++i)
+                act.call(kMoveByNull, obj, m.byNullF12);
             for (int i = 0; i < m.requests; ++i)
                 act.request(m.request[i]);
+            if (m.late != 0u)
+                act.call(m.late, obj, 0.0f);
         }
         else
         {
@@ -212,8 +234,13 @@ namespace kamite::game::rate::hold
     // shadowed): the object in ObjReg, the handler in FnReg.
     void dispatchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int objReg, int fnReg, bool gene);
     // The recorders, while a dispatcher's handler runs on a tick: the motion calls (which: 0 moveMotion, 1 rotation,
-    // 2 null speed), an action request, a fall-through store.
+    // 2 null speed, 3 cObjBase_MoveByNullSpeed), an action request, a fall-through store.
     void motionCalled(uint8_t *rdram, int which, uint32_t obj, float f12);
+    // moveMotion is done (its epilogue): the root delta it left in the null speed.
+    void motionMoved(uint8_t *rdram, uint32_t obj);
+    // A test (a guest function of the object, answered "no" on this update) that the 30 FPS game asks at the frame's end: when
+    // the handler is held there, the hold asks it. On a tick, inside the object's handler.
+    void askLater(uint8_t *rdram, uint32_t obj, uint32_t fn);
     void requestMade(uint8_t *rdram, uint32_t fn, const uint32_t args[7]);
     void fallThroughStored(uint8_t *rdram, uint32_t obj, uint8_t step);
     // Gene's cEmManage_SetSpeedRate on this update (his slow-motion states call it every frame).

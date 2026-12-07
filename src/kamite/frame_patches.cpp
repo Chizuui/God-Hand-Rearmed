@@ -36,6 +36,7 @@
 #include "kamite/game/countdown_notes.h"
 #include "kamite/game/frame_rate.h"
 #include "kamite/game/guest_call.h" // guest::siteOf: a native's call shows its original site to the caller tests
+#include "kamite/game/enemies/enemy_steps.h"
 #include "kamite/game/step_hold.h"
 #include "kamite/cloth_pace.h"
 
@@ -552,6 +553,10 @@ namespace kamite
         {
             game::rate::hold::motionCalled(rdram, 0, GPR_U32(ctx, 4), ctx->f[12]);
         }
+        void moveMotionDone(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // its epilogue: s1 = the object
+        {
+            game::rate::hold::motionMoved(rdram, GPR_U32(ctx, 17));
+        }
         void nullRotationCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             game::rate::hold::motionCalled(rdram, 1, GPR_U32(ctx, 4), ctx->f[12]);
@@ -559,6 +564,10 @@ namespace kamite
         void nullSpeedCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             game::rate::hold::motionCalled(rdram, 2, GPR_U32(ctx, 4), ctx->f[12]);
+        }
+        void moveByNullCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            game::rate::hold::motionCalled(rdram, 3, GPR_U32(ctx, 4), ctx->f[12]);
         }
         template <uint32_t Fn>
         void actionRequested(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
@@ -2711,6 +2720,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_gene_step_hold", &enemyStepHold<6, 7, true>);
         ps2xRegisterHostHook("km_fps60_motion_speed_hold", &motionSpeedHold);
         ps2xRegisterHostHook("km_fps60_hold_move_motion", &moveMotionCalled);
+        ps2xRegisterHostHook("km_fps60_hold_move_motion_done", &moveMotionDone);
         ps2xRegisterHostHook("km_fps60_step_ft_s0_v0", &stepFallThrough<16, 2>);
         ps2xRegisterHostHook("km_fps60_step_ft_s0_v1", &stepFallThrough<16, 3>);
         ps2xRegisterHostHook("km_fps60_step_ft_s0_a0", &stepFallThrough<16, 4>);
@@ -2722,8 +2732,10 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_step_ft_s3_v0", &stepFallThrough<19, 2>);
         ps2xRegisterHostHook("km_fps60_step_ft_s3_v1", &stepFallThrough<19, 3>);
         ps2xRegisterHostHook("km_fps60_step_ft_a0_v0", &stepFallThrough<4, 2>);
+        game::enemies::registerEnemySteps();
         ps2xRegisterHostHook("km_fps60_hold_null_rotation", &nullRotationCalled);
         ps2xRegisterHostHook("km_fps60_hold_null_speed", &nullSpeedCalled);
+        ps2xRegisterHostHook("km_fps60_hold_move_by_null", &moveByNullCalled);
         ps2xRegisterHostHook("km_fps60_hold_handler_end", &handlerEnd);
         ps2xRegisterHostHook("km_fps60_hold_action_request", &actionRequested<0x1F7858u>);
         ps2xRegisterHostHook("km_fps60_hold_action_request2", &actionRequested<0x1F7900u>);
@@ -2787,6 +2799,7 @@ namespace kamite
             g_origMoveBust = nullptr;
             KM_WARN(Game, "fps60: cObjSimple_MoveBust is not hookable");
         }
+        game::enemies::installEnemySteps(runtime);
         if (!runtime.hasFunction(0x1EF180u) || !(g_origRingResult = runtime.lookupFunction(0x1EF180u)) ||
             !FunctionHooks::instance().replace(0x1EF180u, "ColiseumBattle_StepResult (60 FPS round end)", &ringResult,
                                                ReplacementStatus::Native, "60 FPS: the round end's steps per 30 FPS frame"))

@@ -17,6 +17,13 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: Gene steps in on the enemy he pummels at the 30 FPS speed (twice as fast before).
 - 60 FPS: an enemy knocked out of the arena flies back in over a second, as at 30 (half a second before).
 - 60 FPS: enemies and Gene no longer lose half a frame of a turn, a fall or a timer when a move starts (400 more places, found by walking the game's code).
+- 60 FPS: enemies knocked across the room slide, hit walls and land exactly as at 30 (they stuck to the air up to 0.7 m short of a wall and stood still for a moment between the parts of a flight).
+- 60 FPS: enemies that charge, slide or brake no longer stop for a sixtieth of a second when the move changes.
+- 60 FPS: the demons' charge no longer stops twice as easily when it scrapes something.
+- 60 FPS: the roulette move that pulls an enemy in front of Gene pulls at the 30 FPS speed (twice as fast before); so do launched enemies' spins and enemies crushed flat.
+- 60 FPS: the health bars over enemies follow, flash and fade at the 30 FPS speed.
+- 60 FPS: women's chests swing in fights as much as at 30 (about half as much before).
+- 60 FPS: waiting enemies, floating midgets, falling civilians, enemies' twist on a hit and Elvis's arm rings move at the 30 FPS speed.
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 - Internal: five of Gene's mash moves (Cobra Twist and the throws like it) run as native code that handles the frame rate itself; they play the same.
 

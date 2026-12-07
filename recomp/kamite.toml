@@ -1801,6 +1801,194 @@ address = "0x0010F924"
 hook = "km_fps60_mul_root_f0f0f2"
 replace = true
 flag = "fps60"
+# The enemies' steps with no speed rate in them (Dec 7, claude/rate-lab.md "Part A"; src/kamite/game/enemies/enemy_steps.cpp):
+# each ran twice as fast at 60. For any k.
+# Mode 1 phase 6 (an enemy pulled in front of Gene, 30 frames: Gene's phase 38): position += 0.2 x the gap a frame.
+[[patches.hooks]]
+address = "0x00253C8C"
+hook = "km_rate_em_pull_f0f21f0"
+flag = "fps60"
+replace = true
+# Mode 1 phase 11 step 3 (a launched enemy spins): the root part +80 degrees a frame.
+[[patches.hooks]]
+address = "0x00257438"
+hook = "km_rate_em_add_f0f0f1"
+flag = "fps60"
+replace = true
+# Mode 1 phase 4 (the big knock-back): step 7's slide x 0.95 a frame; step 1 gives up after 6 frames against a wall.
+[[patches.hooks]]
+address = "0x00251F3C"
+hook = "km_rate_em_slide_rate"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00251F40"
+hook = "km_rate_em_root_f0f0f1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00251130"
+hook = "km_fps60_countup_self"
+flag = "fps60"
+replace = true
+# Mode 1 phase 19 (crushed flat): the height scale -0.3 a frame.
+[[patches.hooks]]
+address = "0x00259900"
+hook = "km_rate_em_sub_f0f0f2"
+flag = "fps60"
+replace = true
+# Mode 0 phase 46 (the demons' charge): stopped once two frames in a row moved less than half his speed (0.5 x +0x5C8).
+[[patches.hooks]]
+address = "0x00229868"
+hook = "km_rate_em_mul_f1f1f2"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00229884"
+hook = "km_fps60_countup_self"
+flag = "fps60"
+replace = true
+# Waiting enemies pulled back to their place, x = x (1 - a) + home a a frame: mode 0 phases 1 and 2, the civilians
+# (cEma2 phases 1-3, cEma5 phase 0); kind 0x211's hover height (phases 127 and 130).
+[[patches.hooks]]
+address = "0x002106F0"
+hook = "km_rate_em_keep_f3f2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x002111F0"
+hook = "km_rate_em_keep_f3f2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x002866A4"
+hook = "km_rate_em_keep_f3f2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00286854"
+hook = "km_rate_em_keep_f3f2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00286C18"
+hook = "km_rate_em_keep_f3f2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0028A65C"
+hook = "km_rate_em_keep_f3f2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00243190"
+hook = "km_rate_em_keep_f2f3"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00244374"
+hook = "km_rate_em_keep_f2f3"
+flag = "fps60"
+# The health bars over enemies (func_0028EDD0, every draw): the bar follows by 0.3 of the gap, fades x 0.8 on a death,
+# its hit flash x 0.7.
+[[patches.hooks]]
+address = "0x0028F02C"
+hook = "km_rate_em_pull_f0"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0028F2A0"
+hook = "km_rate_em_root_f0f1f0"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0028F6F4"
+hook = "km_rate_em_root_f0f1f0"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0028F8B8"
+hook = "km_rate_em_root_f2f1f2"
+flag = "fps60"
+replace = true
+# The twist of the upper body on a hit that causes no reaction (func_0026A3D8).
+[[patches.hooks]]
+address = "0x0026A508"
+hook = "km_rate_em_hit_twist"
+flag = "fps60"
+replace = true
+# Falls without a rate (cEm30, the civilians cEma2 / cEma5): v -= 0.02; y += v.
+[[patches.hooks]]
+address = "0x00277728"
+hook = "km_rate_em_sub_f1f1f0"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00277734"
+hook = "km_rate_em_fall_1564"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00285B98"
+hook = "km_rate_em_sub_f1f1f0"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00285BA4"
+hook = "km_rate_em_fall_15B4"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0028A224"
+hook = "km_rate_em_sub_f1f1f0"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0028A230"
+hook = "km_rate_em_fall_15A4"
+flag = "fps60"
+replace = true
+# Elvis's sliding arm parts (func_0026F478): gravity's 0.03 a frame into their speed.
+[[patches.hooks]]
+address = "0x0026F608"
+hook = "km_rate_em_mul_f22f0f1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0026F930"
+hook = "km_rate_em_mul_f22f0f1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0026FC58"
+hook = "km_rate_em_mul_f22f0f1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0026FF58"
+hook = "km_rate_em_mul_f22f0f1"
+flag = "fps60"
+replace = true
+# The bust's swing in fights (func_00270338, cEma2 func_002890A0, cEma5 func_0028AE18, cEma6 func_0028CB90): the push comes from the
+# bone's move since the last update, so it was too weak; cEma6's push and speed had no rate at all.
+[[patches.hooks]]
+address = "0x00270444"
+hook = "km_rate_em_swing_point"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00289198"
+hook = "km_rate_em_swing_point_a2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0028AF10"
+hook = "km_rate_em_swing_point_a5"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0028CC4C"
+hook = "km_rate_em_swing_point"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0028CCD8"
+hook = "km_rate_em_add_f0f0f1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0028CCE4"
+hook = "km_rate_em_add_f0f0f1"
+flag = "fps60"
+replace = true
 # An enemy knocked out of the arena flies back in over 30 frames (func_00252070, mode 1 phase 5 step 2: the timer 30.0, his way / timer a
 # frame; found by the rate lab, Dec 7): 60 updates at 60.
 [[patches.conditional]]
@@ -5172,6 +5360,14 @@ flag = "fps60"
 [[patches.hooks]]
 address = "0x00157C18"
 hook = "km_fps60_hold_move_motion"
+flag = "fps60"
+[[patches.hooks]] # cObjBase_MoveByNullSpeed (mode 0 phase 50)
+address = "0x0014FA60"
+hook = "km_fps60_hold_move_by_null"
+flag = "fps60"
+[[patches.hooks]] # its epilogue: the root delta it left in the null speed
+address = "0x00158168"
+hook = "km_fps60_hold_move_motion_done"
 flag = "fps60"
 [[patches.hooks]]
 address = "0x0014F9F0"
