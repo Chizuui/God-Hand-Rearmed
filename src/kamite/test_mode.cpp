@@ -930,6 +930,8 @@ namespace kamite::test_mode
             if (run.rec.divider == 2u && fps60())
                 use |= 1u;
             use = use < last ? use : last;
+            if (rate_lab::on())
+                rate_lab::pad(run.rec.samples.data() + static_cast<size_t>(use) * kSample);
             fromStatus(run.rec.samples.data() + static_cast<size_t>(use) * kSample, state);
             run.sampleUsed = use;
         }
@@ -1082,7 +1084,7 @@ namespace kamite::test_mode
                 runtime->requestStop();
         }
 
-        void runFrame(uint8_t *rdram, PS2Runtime *runtime)
+        void runFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             Run &run = g_run;
             ++run.hookFrames;
@@ -1190,7 +1192,7 @@ namespace kamite::test_mode
                     native_fuzz::run(rdram, *runtime);
                 if (rate_lab::on())
                 {
-                    const rate_lab::Next next = rate_lab::frame(rdram);
+                    const rate_lab::Next next = rate_lab::frame(rdram, ctx, runtime);
                     if (next == rate_lab::Next::Reload)
                         run.phase = Run::Phase::Boot;
                     else if (next == rate_lab::Next::Finish)
@@ -1903,13 +1905,13 @@ namespace kamite::test_mode
         g_run.phase = Run::Phase::Boot;
     }
 
-    void onFrame(uint8_t *rdram, R5900Context *, PS2Runtime *runtime)
+    void onFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         std::lock_guard<std::mutex> lock(g_mutex); // the tap on the IOP thread waits while a frame is handled
         if (g_run.phase == Run::Phase::Off)
             recorderFrame(rdram);
         else if (g_run.phase != Run::Phase::Done)
-            runFrame(rdram, runtime);
+            runFrame(rdram, ctx, runtime);
     }
 
     bool failed()
