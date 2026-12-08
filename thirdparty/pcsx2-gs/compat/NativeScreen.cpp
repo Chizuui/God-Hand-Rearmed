@@ -648,10 +648,14 @@ void pcsx2gs::screen::Movie(const Pcsx2GsScreenOp& op, const uint8_t* pixels, si
 	GSTexture* const rt = picture->m_texture;
 	PC pc = {};
 	pc.picture[0] = static_cast<float>(op.pad & 0xFFFFu) * 0x1p-32f;
-	pc.value[0] = static_cast<float>(w) / (512.0f * picture->m_scale);
-	pc.value[1] = static_cast<float>(h) / (448.0f * picture->m_scale);
+	// its shape (ps2_native_screen.h kScreenMovie): the share of its rows shown, of the picture's width used
+	const float shape = static_cast<float>((op.pad >> 16) & 0x7FFFu) / 0x7FFF, rows = std::max(shape, 0.75f), across = std::min(shape / 0.75f, 1.0f);
+	pc.value[0] = static_cast<float>(w) / (512.0f * picture->m_scale * across);
+	pc.value[1] = static_cast<float>(h) * rows / (448.0f * picture->m_scale);
 	pc.value[2] = 1.0f / static_cast<float>(w);
 	pc.value[3] = 1.0f / static_cast<float>(h);
+	pc.picture[2] = static_cast<float>(w) * 0.5f * (1.0f - 1.0f / across);
+	pc.picture[3] = static_cast<float>(h) * 0.5f * (1.0f - rows);
 	Draw(P_MOVIE, rt, rt->GetWidth(), rt->GetHeight(), s.movie.tex, nullptr, nullptr, pc, nullptr, nullptr, 0, depth->m_texture);
 	picture->m_rt_alpha_scale = true; // its alpha: 0x80 all over
 	picture->m_alpha_min = picture->m_alpha_max = 0x80;

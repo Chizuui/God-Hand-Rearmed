@@ -41,8 +41,10 @@ enum : uint32_t
                           // table[kScreenFillAt]: left | top << 16, right | bottom << 16 (1/16 PS2 pixels), the depth it leaves. Else
                           // as kScreenClear
     kScreenMovie,         // a movie's frame over the whole picture, part by part. value: its width | height << 16; count: the part's first column
-                          // | its columns << 16; pad: the depth it leaves | 1 << 31 on the last part, which draws. In the table's place the
-                          // columns' pixels: RGBA, 16 wide, one below the other (kScreenMovieColumns a part: what a side packet holds)
+                          // | its columns << 16; pad: the depth it leaves | its shape << 16 | 1 << 31 on the last part, which draws. Shape:
+                          // 0x7FFF over the whole picture, less = (4/3) / the picture's aspect ratio, of 0x7FFF: undistorted, its own
+                          // bars above and below cut as far as 16:9, black beside it past that. In the table's place the columns'
+                          // pixels: RGBA, 16 wide, one below the other (kScreenMovieColumns a part: what a side packet holds)
 };
 struct NativeScreenOp
 {

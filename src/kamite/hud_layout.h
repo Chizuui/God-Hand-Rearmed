@@ -22,6 +22,9 @@ namespace kamite::hud
     void install(bool wide, float k);
     // The aspect ratio changed while playing (EE thread): the same two values.
     void setAspect(bool wide, float k);
+    // (4/3) / the aspect ratio when the film playing is to be drawn undistorted into the wide picture (the credits, which have bars
+    // of their own), 1: the film over the whole picture. Game thread.
+    float filmShape(const uint8_t *rdram);
 
     // Top of every game frame.
     void onFrame(uint8_t *rdram);

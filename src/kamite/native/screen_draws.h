@@ -36,7 +36,7 @@ namespace kamite::native::screen_draws
     {
         std::vector<NativeScreenOp> ops;
         std::vector<uint64_t> after;
-        uint32_t movie = 0u, size = 0u, depth = 0u; // a movie's frame: its copy's number, its width | height << 16, the depth it leaves
+        uint32_t movie = 0u, size = 0u, depth = 0u; // a movie's frame: its copy's number, its width | height << 16, the depth it leaves | its shape << 16
     };
     class Reader
     {
@@ -70,6 +70,7 @@ namespace kamite::native::screen_draws
     };
 
     void enable(bool on); // render/native_render.cpp, after effect_draws::enable
+    bool drawn();         // these draws are ours now, not the GS's
 #if !defined(KAMITE_RELEASE)
     void report(std::FILE *file); // render.txt's line
 #endif

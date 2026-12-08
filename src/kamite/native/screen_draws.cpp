@@ -1,5 +1,6 @@
 #include "kamite/native/screen_draws.h"
 
+#include "kamite/hud_layout.h"
 #include "kamite/native/direct_walk.h"
 #include "kamite/native/draw_list.h"
 #include "kamite/native/effect_draws.h"
@@ -788,7 +789,7 @@ namespace kamite::native::screen_draws
         frame.serial.store(0u, std::memory_order_release);
         frame.pixels.assign(ram + pixels, ram + pixels + w * h * 4u);
         frame.serial.store(g_movieSerial, std::memory_order_release);
-        out.movie = g_movieSerial, out.size = w | h << 16, out.depth = static_cast<uint32_t>(z);
+        out.movie = g_movieSerial, out.size = w | h << 16, out.depth = static_cast<uint32_t>(z) | static_cast<uint32_t>(hud::filmShape(ram) * 0x7FFF) << 16;
         return true;
     }
     static void sendMovie(PS2Memory &memory, const Packet &packet)
@@ -820,9 +821,11 @@ namespace kamite::native::screen_draws
         g_movieSent.fetch_add(1u, std::memory_order_relaxed);
     }
 
+    bool drawn() { return g_enabled && gsPcsx2NativeOn(); }
+
     uint32_t recordAt(const uint8_t *ram, uint32_t head, uint32_t tail)
     {
-        if (!g_enabled || !ram || !gsPcsx2NativeOn()) // (Direct3D 11, or Vulkan that fell back to it: the GS's own)
+        if (!ram || !drawn()) // (Direct3D 11, or Vulkan that fell back to it: the GS's own)
             return 0u;
         if (g_takenAt < g_taken.size() && g_taken[g_takenAt] == head)
         {
@@ -918,7 +921,7 @@ namespace kamite::native::screen_draws
             {1u, 0x46u}, {0u, 0x45u}, {0x50000u, 0x47u}, {kPicture, 0x4Du}, {0xA0000F8u, 0x4Fu}, {0x720000007000ull, 0x19u}, {0x1BF000001FF0000ull, 0x41u},
             {1u, 0x1Au}, {1u, 0x46u}, {0u, 0x45u}, {0x50000u, 0x48u}, {0x30000u, 0x47u}, {6u, 0u}, {kAny, 1u}, {kTopLeft, 5u}, {kScreen, 5u}, {0x50000u, 0x47u}};
         const bool show = size == sizeof(kShow);
-        if ((!show && size != sizeof(kClear)) || !g_enabled || !gsPcsx2NativeOn())
+        if ((!show && size != sizeof(kClear)) || !drawn())
             return false;
         const uint64_t(*const like)[2] = show ? kShow : kClear;
         uint64_t packet[30][2], after[31][2] = {{0x1000000000008000ull, 0xEu}};

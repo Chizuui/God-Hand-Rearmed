@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 8, 2026
 
+- The credits film fills a 16:9 screen, undistorted (Vulkan).
 - Movies keep their 4:3 shape on wide screens (Menu Layout: stretched still stretches them) and are a little sharper (Vulkan).
 - Fixed the casino's signs and light chains being washed out (Vulkan).
 - Movies, the memory card messages and the last odd blends (the water under the walkways, the casino's lights) are now drawn by the port's own renderer on Vulkan too.
