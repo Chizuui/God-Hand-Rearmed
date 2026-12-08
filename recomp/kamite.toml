@@ -8828,6 +8828,11 @@ hook = "km_fps60_cd_guard_s1_56a"
 flag = "fps60"
 replace = true
 [[patches.hooks]]
+address = "0x00235F58"
+hook = "km_fps60_cd_guard_s0_56a"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
 address = "0x00237214"
 hook = "km_fps60_cd_guard_s0_56a"
 flag = "fps60"
@@ -9316,3 +9321,18 @@ address = "0x001C9BFC"
 hook = "km_fps60_arc_f0f2_s0"
 flag = "fps60"
 replace = true
+
+# Gene's step hold in mode 1 too (hit reactions, held by an enemy; func_0011A820, his object in s0, jalr a2 at 0x11A8DC): on the b's delay
+# slot and the fall-through before the jalr, as 0x10B740 / 44 (Dec 8, claude/rate-lab-b.md M1; src/kamite/game/step_hold.cpp decide).
+[[patches.hooks]]
+address = "0x0011A8D4"
+hook = "km_fps60_gene_step_hold_s0"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0011A8D8"
+hook = "km_fps60_gene_step_hold_s0"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0011A8E4"
+hook = "km_fps60_hold_handler_end"
+flag = "fps60"

@@ -114,6 +114,8 @@ namespace kamite::game::rate::hold
     constexpr uint32_t kEnemyFrameFlags[2] = {0x16D0u, 0x16D4u};
     constexpr uint32_t kEnemyFrameMask[2] = {~0x77288B82u, ~0xFFB1DBBBu}; // the bits the update clears every frame
     constexpr uint32_t kGeneFrameFlags = 0x15F4u; // Gene's per-frame flags (the action chooser's "an action is available")
+    constexpr uint32_t kModelFlags = 0x250u, kNeverClipped = 0x10000u; // cModel_isClip 0x14B4A8
+    constexpr uint32_t kGeneAim[2] = {0x640u, 0x648u};                 // the object his camera looks at, and a byte
 
     // The module's records (game thread). Tools read and set them through state() (shadow_test: seeded per check,
     // compared after each run).
@@ -127,23 +129,27 @@ namespace kamite::game::rate::hold
         uint32_t dispatchStack[8] = {}; // the object of every dispatch, ticks and held updates alike
         int handlerDepth = 0;
         bool holdCalling = false; // a held update's repeats run: the recorders ignore them
-        uint32_t genePressCarry = 0, genePressAt = 0;
+        std::unordered_map<uint32_t, EnemyStep> press; // the pad's pressed word on an object's held update: state = the bits, counter
+        uint32_t pressAdded[8] = {}; // by handler: the bits put back for it alone
         uint32_t slowRateAt = 0, slowRateManager = 0;
         float slowRateValue = 1.0f;
         std::unordered_map<uint32_t, EnemyStep> contact; // what an attack hit, seen between ticks (frameContact): state, counter
         uint32_t geneState = 0; // Gene's state as an enemy's handler found it (a catch changes it)
         uint32_t geneFlagsObj = 0, geneFlagsAt = 0, geneFlagsBefore = 0, geneFlagsAdded = 0;
+        bool geneShown = false;
+        uint32_t geneAim[2] = {};
+        uint32_t geneAtStart = 0; // Gene's state when the update began (he updates first: a later change of it is his own)
         bool operator==(const State &o) const
         {
             bool same = step == o.step && fallThrough == o.fallThrough && moves == o.moves && flags == o.flags &&
                         handlerDepth == o.handlerDepth && holdCalling == o.holdCalling &&
-                        genePressCarry == o.genePressCarry && genePressAt == o.genePressAt &&
+                        press == o.press &&
                         slowRateAt == o.slowRateAt && slowRateManager == o.slowRateManager &&
                         std::bit_cast<uint32_t>(slowRateValue) == std::bit_cast<uint32_t>(o.slowRateValue) &&
                         geneFlagsObj == o.geneFlagsObj && geneFlagsAt == o.geneFlagsAt &&
                         geneFlagsBefore == o.geneFlagsBefore && geneFlagsAdded == o.geneFlagsAdded;
             for (int i = 0; i < 8; ++i)
-                same = same && handlerStack[i] == o.handlerStack[i] && dispatchStack[i] == o.dispatchStack[i];
+                same = same && handlerStack[i] == o.handlerStack[i] && dispatchStack[i] == o.dispatchStack[i] && pressAdded[i] == o.pressAdded[i];
             return same;
         }
     };
@@ -173,6 +179,9 @@ namespace kamite::game::rate::hold
         uint32_t flagsAdd[2] = {};
         bool geneFlags = false;
         uint32_t geneFlagsAdd = 0;
+        bool geneShown = false;   // the "never clipped" bit the tick's handler set (the grabs)
+        bool geneAim = false;     // mode 1: what the tick left in kGeneAim
+        uint32_t geneAimAt[2] = {};
         bool slowRate = false;    // Gene: the tick's cEmManage_SetSpeedRate again
         uint32_t slowManager = 0;
         float slowValue = 1.0f;
@@ -180,14 +189,13 @@ namespace kamite::game::rate::hold
     Plan decide(const Dispatch &d);
 
     // The commits (the hooks and RealEnv natives; never a shadow run: the original's hooks commit there).
-    // Gene: a press on the held update before is carried into this one (his handlers read the pad's pressed edge,
-    // which exists for one update only). Before the dispatch reads anything.
-    void genePressBefore(uint8_t *rdram, uint32_t counter);
-    // The dispatch's records (before the plan's work): its state, the handler stack, the tick's empty records.
+    // The dispatch's records (before the plan's work): its state, the handler stack, the tick's empty records. A press on the
+    // object's held update before is put back for its handler (handlers read the pad's pressed edge, which exists for one
+    // update only: Gene's moves, the enemy that counts his presses in a grab); handlerEnd takes it out again.
     void begin(const Dispatch &d, uint8_t *rdram);
     // Around a held update's repeats: the recorders ignore the calls.
     void heldCalls(bool on);
-    // After the plan's work: Gene's press on this held update, for the next.
+    // After the plan's work: the press on this held update, for the object's next.
     void afterHeld(const Dispatch &d, uint8_t *rdram);
     // Every 1024 updates: the records two updates old go.
     void upkeep(uint32_t counter);
@@ -246,6 +254,13 @@ namespace kamite::game::rate::hold
                 act.write32(kEnemyFrameFlags[i], act.read32(kEnemyFrameFlags[i]) | p.flagsAdd[i]);
         if (p.geneFlags)
             act.write32(kGeneFrameFlags, act.read32(kGeneFrameFlags) | p.geneFlagsAdd);
+        if (p.geneShown)
+            act.write32(kModelFlags, act.read32(kModelFlags) | kNeverClipped);
+        if (p.geneAim)
+        {
+            act.write32(kGeneAim[0], p.geneAimAt[0]);
+            act.write32(kGeneAim[1], (act.read32(kGeneAim[1]) & ~0xFFu) | (p.geneAimAt[1] & 0xFFu));
+        }
         act.noop();
         if (p.slowRate)
             act.call(kSetSpeedRate, p.slowManager, p.slowValue);
@@ -277,7 +292,7 @@ namespace kamite::game::rate::hold
     // Gene's cEmManage_SetSpeedRate on this update (his slow-motion states call it every frame).
     void slowRateCalled(uint8_t *rdram, uint32_t manager, float value);
     // At each frame's start: no handler spans a frame (a load or a rate switch left one open).
-    void frameStart();
+    void frameStart(const uint8_t *rdram);
 
     // A hook's host call is running (shadow.cpp's lockstep matches a shadowed native's hostCall against it).
     bool inHookCall();

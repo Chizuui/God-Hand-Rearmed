@@ -17,6 +17,7 @@ namespace kamite::game::rate::hold
 {
     namespace
     {
+        constexpr uint32_t kPressedAt = GameWork::address(GameWork::kPadBtn);
         State g_state;
         int g_hookCalls = 0;
 
@@ -162,6 +163,12 @@ namespace kamite::game::rate::hold
         // (Elvis 0.1 s ahead of the 30 FPS run after 9 s). Gene's dispatcher holds every change (Nov 1).
         if (!d.gene && changed && d.state != last.after)
             changed = false;
+        // Gene hit or held (mode 1, func_0011A820; Dec 8): a catch, and the steps his holder writes, come from the holder's handler, after
+        // his update: at 30 they take effect the next frame, when the holder's move is done (run on the second half, he was
+        // put where the holder had been half a frame before: 0.19 m off in demon Elvis's grab). A hit is written inside his
+        // own update, ahead of the dispatch, and takes effect at once.
+        if (d.gene && changed && (d.state & 0xFFu) == 1u && d.state != s.geneAtStart)
+            changed = false;
         if (changed && d.state == last.after && fellThrough(d.obj, counter, last.state, d.state))
             changed = false; // the new step already began on the tick (fall-through): its second half runs now
         p.held = changed && heldUpdate(counter);
@@ -201,6 +208,12 @@ namespace kamite::game::rate::hold
             // 2, K's video; case 2026-11-02_11-38-52 frames 145 and 147: 0x520 -> 0x20). The bits the tick's handler added.
             p.geneFlags = d.obj == s.geneFlagsObj && s.geneFlagsAt + 1u == counter && s.geneFlagsAdded != 0u;
             p.geneFlagsAdd = s.geneFlagsAdded;
+            // His update clears the "never clipped" bit (0x1092E0) and func_0011A820 the camera's target, each handler sets them again.
+            const bool tick = d.obj == s.geneFlagsObj && s.geneFlagsAt + 1u == counter;
+            p.geneShown = tick && s.geneShown;
+            p.geneAim = tick && (d.state & 0xFFu) == 1u;
+            for (int i = 0; i < 2; ++i)
+                p.geneAimAt[i] = s.geneAim[i];
             // Gene's slow-motion states call cEmManage_SetSpeedRate every frame (the roulette moves 0.1 / 0.05, the
             // dodge's slow-mo); held, the world ran one update at full speed after each such state change (Nov 1, case
             // shockwave30). The tick's call again.
@@ -209,15 +222,6 @@ namespace kamite::game::rate::hold
             p.slowValue = s.slowRateValue;
         }
         return p;
-    }
-
-    void genePressBefore(uint8_t *rdram, uint32_t counter)
-    {
-        State &s = g_state;
-        const uint32_t pressedAt = GameWork::address(GameWork::kPadBtn);
-        if (s.genePressCarry != 0u && s.genePressAt + 1u == counter)
-            setWord(rdram, pressedAt, word(rdram, pressedAt) | s.genePressCarry);
-        s.genePressCarry = 0u;
     }
 
     void begin(const Dispatch &d, uint8_t *rdram)
@@ -229,6 +233,15 @@ namespace kamite::game::rate::hold
         if (s.handlerDepth >= 8)
             s.handlerDepth = 0;
         s.dispatchStack[s.handlerDepth] = d.obj;
+        uint32_t &added = s.pressAdded[s.handlerDepth];
+        added = 0u;
+        if (const auto it = s.press.find(d.obj); it != s.press.end() && it->second.counter + 1u == d.counter)
+        {
+            const uint32_t pressed = word(rdram, kPressedAt);
+            added = it->second.state & ~pressed;
+            if (added != 0u)
+                setWord(rdram, kPressedAt, pressed | added);
+        }
         s.handlerStack[s.handlerDepth++] = held ? 0u : d.obj;
         if (held)
             return;
@@ -259,10 +272,8 @@ namespace kamite::game::rate::hold
 
     void afterHeld(const Dispatch &d, uint8_t *rdram)
     {
-        if (!d.gene)
-            return;
-        g_state.genePressCarry = word(rdram, GameWork::address(GameWork::kPadBtn));
-        g_state.genePressAt = d.counter;
+        if (const uint32_t pressed = word(rdram, kPressedAt); pressed != 0u)
+            g_state.press[d.obj] = EnemyStep{pressed, d.counter};
     }
 
     void upkeep(uint32_t counter)
@@ -276,6 +287,8 @@ namespace kamite::game::rate::hold
             it = counter - it->second.counter > 2u ? s.moves.erase(it) : std::next(it);
         for (auto it = s.fallThrough.begin(); it != s.fallThrough.end();)
             it = counter - it->second.counter > 2u ? s.fallThrough.erase(it) : std::next(it);
+        for (auto it = s.press.begin(); it != s.press.end();)
+            it = counter - it->second.counter > 2u ? s.press.erase(it) : std::next(it);
         for (auto it = s.flags.begin(); it != s.flags.end();)
             it = counter - it->second.counter > 2u ? s.flags.erase(it) : std::next(it);
     }
@@ -287,6 +300,12 @@ namespace kamite::game::rate::hold
             return;
         const uint32_t counter = counterOf(rdram);
         const uint32_t obj = s.handlerStack[--s.handlerDepth];
+        // The press put back for this handler is its alone (Dec 8): everyone else read it on the held update.
+        if (uint32_t &added = s.pressAdded[s.handlerDepth]; added != 0u)
+        {
+            setWord(rdram, kPressedAt, word(rdram, kPressedAt) & ~added);
+            added = 0u;
+        }
         if (const uint32_t any = s.dispatchStack[s.handlerDepth]; any != 0u)
         {
             auto st = s.step.find(any);
@@ -324,14 +343,17 @@ namespace kamite::game::rate::hold
                     it->second.added[i] |= word(rdram, obj + kEnemyFrameFlags[i]) & ~it->second.before[i] & kEnemyFrameMask[i];
         }
         if (obj != 0u && obj == s.geneFlagsObj && s.geneFlagsAt == counter)
+        {
             s.geneFlagsAdded = word(rdram, obj + kGeneFrameFlags) & ~s.geneFlagsBefore;
+            s.geneShown = (word(rdram, obj + kModelFlags) & kNeverClipped) != 0u;
+            for (int i = 0; i < 2; ++i)
+                s.geneAim[i] = word(rdram, obj + kGeneAim[i]);
+        }
     }
 
     void dispatchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int objReg, int fnReg, bool gene)
     {
         const uint32_t counter = counterOf(rdram);
-        if (gene)
-            genePressBefore(rdram, counter);
         Dispatch d;
         d.obj = GPR_U32(ctx, objReg);
         d.state = word(rdram, d.obj + kState);
@@ -460,5 +482,9 @@ namespace kamite::game::rate::hold
         g_state.slowRateValue = value;
     }
 
-    void frameStart() { g_state.handlerDepth = 0; }
+    void frameStart(const uint8_t *rdram)
+    {
+        g_state.handlerDepth = 0;
+        g_state.geneAtStart = playerState(rdram);
+    }
 }

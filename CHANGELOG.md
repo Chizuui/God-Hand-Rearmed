@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 8, 2026
 
+- 60 FPS: Gene hit, knocked down or grabbed moves in step with the enemy holding him, as at 30 (his side ran a sixtieth of a second early, up to 0.19 m off); the struggle counts every press once and lasts its full time.
 - Internal: 99 more of the enemies' and Gene's functions (idling, walking, his throws, finishers and being held) run as native code that handles the frame rate itself; they play the same.
 - Internal: 147 more of the enemies' functions (attacks, grab prompts, the smaller enemy classes) run as native code that handles the frame rate itself; they play the same.
 - Internal: the enemies' hit reactions, grabs and throws and four more of Gene's mash moves (67 functions) run as native code that handles the frame rate itself; they play the same.

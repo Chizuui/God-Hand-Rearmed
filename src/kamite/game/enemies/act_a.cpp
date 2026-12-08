@@ -474,7 +474,7 @@ namespace kamite::game::enemies
                     if (this->moveMotion(0x235F2Cu))
                         this->em().step() = uint8_t{2};
                     this->nullSpeeds(0x235F4Cu, 0x235F58u);
-                    if (this->c56A() > 0)
+                    if (this->guardLoad(this->c56A(), 1, k56A) > 0) // [fr]
                     {
                         this->countDown(this->c56A()); // [fr]
                         this->poll(0x235F70u);

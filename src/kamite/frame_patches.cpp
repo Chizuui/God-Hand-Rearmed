@@ -1685,7 +1685,7 @@ namespace kamite
         {
             pcsampler::noteMainContext(ctx);
             ++g_gameFrame;
-            game::rate::hold::frameStart(); // no dispatcher's handler spans a frame (a load or a rate switch left one open)
+            game::rate::hold::frameStart(rdram); // no dispatcher's handler spans a frame (a load or a rate switch left one open)
             forgetStickAfterLoad();
             forgetHalvesAfterLoad();
             forgetRandAfterLoad(rdram);
@@ -2927,6 +2927,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_enemy_step_hold", &enemyStepHold<17>);
         ps2xRegisterHostHook("km_fps60_enemy_step_hold_s0", &enemyStepHold<16>);
         ps2xRegisterHostHook("km_fps60_gene_step_hold", &enemyStepHold<6, 7, true>);
+        ps2xRegisterHostHook("km_fps60_gene_step_hold_s0", &enemyStepHold<16, 6, true>);
         ps2xRegisterHostHook("km_fps60_motion_speed_hold", &motionSpeedHold);
         ps2xRegisterHostHook("km_fps60_hold_move_motion", &moveMotionCalled);
         ps2xRegisterHostHook("km_fps60_hold_move_motion_done", &moveMotionDone);
