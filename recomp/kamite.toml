@@ -1918,6 +1918,17 @@ replace = true
 address = "0x00272078"
 hook = "km_rate_em_wall_from"
 flag = "fps60"
+# Once a 30 FPS frame: the self-heal (mode 0 phase 103), the roll for a second blow (phase 43).
+[[patches.hooks]]
+address = "0x0023ABF0"
+hook = "km_rate_em_heal"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00228BEC"
+hook = "km_rate_em_roll_43"
+flag = "fps60"
+replace = true
 # What an enemy's attack has hit, seen once a 30 FPS frame: the charges' end and func_00262A10 (enemy_steps.cpp attackHit).
 [[patches.hooks]]
 address = "0x00223C4C"

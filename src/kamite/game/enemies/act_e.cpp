@@ -321,8 +321,8 @@ namespace kamite::game::enemies
             }
         }
 
-        // func_0023AAD0: the healing guard: a motion (0xC08) until its end, then the same again while hp climbs one a call to
-        // its maximum (no [fr]: it climbs twice as fast at 60) until Gene is close (+0x510 < 8, on the enemy's think), hit
+        // func_0023AAD0: the healing guard: a motion (0xC08) until its end, then the same again while hp climbs one a frame to
+        // its maximum, until Gene is close (+0x510 < 8, on the enemy's think), hit
         // (+0x16EC) or the motion ends with the timer (+0x5F0) down; then the stand-up (0xC10)
         EM_ACT(F23AAD0, 0x30u)
         {
@@ -352,7 +352,7 @@ namespace kamite::game::enemies
                 }
                 const int32_t hp = this->i16(0x54Au), max = this->i16(0x548u);
                 this->flags(0x400000);
-                int32_t grown = hp + 1;
+                int32_t grown = hp + (this->held() ? 0 : 1); // [fr] km_rate_em_heal
                 if (max < grown)
                     grown = max;
                 this->i16(0x54Au) = static_cast<int16_t>(max <= grown ? max : grown);

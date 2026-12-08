@@ -448,7 +448,7 @@ namespace kamite::game::enemies
                     {
                         bool cut;
                         if constexpr (C::kByRoll)
-                            cut = this->u8(k1864) == 0u && static_cast<int32_t>(this->level(C::kLevel)) >= 2 && (this->irand(C::kRoll) & 1u) != 0u;
+                            cut = this->u8(k1864) == 0u && static_cast<int32_t>(this->level(C::kLevel)) >= 2 && !this->held() && (this->irand(C::kRoll) & 1u) != 0u; // [fr] km_rate_em_roll_43
                         else
                             cut = flt(this->em().playerDist(), 5.29f);
                         if (cut)

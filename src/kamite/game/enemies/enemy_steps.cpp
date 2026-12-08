@@ -148,6 +148,13 @@ namespace kamite::game::enemies
             }
             g_hitWall(rdram, ctx, runtime);
         }
+        // Mode 0 phase 103 heals 1 HP a frame (0x23ABF0: addiu a2, a2, 1); phase 43 rolls its second blow (1 in 2) once a frame of the
+        // mark 0x10 (0x228BEC: slti v0, v0, 2, taken = no roll). Both native (act_e.cpp, act_c.cpp): these are for the fuzzer.
+        void selfHeal(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { SET_GPR_S32(ctx, 6, GPR_S32(ctx, 6) + (rate::tick(rdram) ? 1 : 0)); }
+        void secondBlowRoll(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            SET_GPR_U32(ctx, 2, GPR_S32(ctx, 2) < 2 || !rate::tick(rdram) ? 1u : 0u);
+        }
         void hitWallFrom(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // 0x272078: s1 = the enemy, the traces' start at sp+0x50
         {
             if (const rate::hold::HandlerMoves *m = rate::hold::askedOnTick(rdram, GPR_U32(ctx, 17), kHitWall))
@@ -196,6 +203,8 @@ namespace kamite::game::enemies
         ps2xRegisterHostHook("km_rate_em_attack_hit_v0", &attackHit<2, 2>);
         ps2xRegisterHostHook("km_rate_em_wall_flag", &hitWallFlag);
         ps2xRegisterHostHook("km_rate_em_wall_from", &hitWallFrom);
+        ps2xRegisterHostHook("km_rate_em_heal", &selfHeal);
+        ps2xRegisterHostHook("km_rate_em_roll_43", &secondBlowRoll);
         ps2xRegisterHostHook("km_rate_em_swing_point", &swingPoint<0u>);
         ps2xRegisterHostHook("km_rate_em_swing_point_a2", &swingPoint<0x3C0460u>);
         ps2xRegisterHostHook("km_rate_em_swing_point_a5", &swingPoint<0x3C0488u>);
