@@ -65,7 +65,7 @@ namespace kamite::native
         }
 
         // The installed natives: one trampoline per slot (a template instance per index), no lookup on the call.
-        constexpr size_t kMaxNatives = 640; // 256 until the state handlers (Native 60 FPS, Dec 7: ~190 natives then)
+        constexpr size_t kMaxNatives = 1024; // 256 until the state handlers (Native 60 FPS, Dec 7: ~190 natives then)
         struct Installed
         {
             NativeFunction fn;
@@ -246,7 +246,8 @@ namespace kamite::native
     {
         // Natives that run under the features' hooks at their address (rung 4 M4, K's round 1: the pose under
         // frame_patches', game_options' and style_pose's wrappers): the slot keeps FunctionHooks' trampoline from boot.
-        constexpr uint32_t kUnderHooks[] = {0x158328u};
+        // 0x23D7D0: the enemies' idle under npc_tools' AI off (tools/native/hook_clash.py lists such addresses).
+        constexpr uint32_t kUnderHooks[] = {0x158328u, 0x23D7D0u};
         template <size_t I>
         void underHooksEntry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
@@ -259,6 +260,8 @@ namespace kamite::native
         (void)runtime;
         if (!FunctionHooks::instance().keepUnderHooks(kUnderHooks[0], "func_00158328 (motion pose)", &underHooksEntry<0>))
             std::fprintf(stderr, "[native] func_00158328: its natives can't go under its hooks\n");
+        if (!FunctionHooks::instance().keepUnderHooks(kUnderHooks[1], "cEm00_idleChooseNext", &underHooksEntry<1>))
+            std::fprintf(stderr, "[native] func_0023D7D0: its native can't go under its hooks\n");
     }
 
     void registerFunction(const NativeFunction &function)

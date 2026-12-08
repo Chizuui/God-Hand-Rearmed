@@ -57,6 +57,9 @@ set(KAMITE_HOST_SOURCES
     kamite/game/objects/om_big_breaks.cpp
     kamite/game/objects/om_states.cpp
     kamite/game/events/arena.cpp
+    kamite/game/gene/states_a.cpp
+    kamite/game/enemies/act_f.cpp
+    kamite/game/enemies/act_e.cpp
     kamite/game/enemies/act_d.cpp
     kamite/game/enemies/act_c.cpp
     kamite/game/enemies/cls_c.cpp
@@ -402,6 +405,9 @@ if(NOT MSVC)
                                 kamite/game/objects/om_big_breaks.cpp
                                 kamite/game/objects/om_states.cpp
                                 kamite/game/events/arena.cpp
+                                kamite/game/gene/states_a.cpp
+                                kamite/game/enemies/act_f.cpp
+                                kamite/game/enemies/act_e.cpp
                                 kamite/game/enemies/act_d.cpp
                                 kamite/game/enemies/act_c.cpp
                                 kamite/game/enemies/cls_c.cpp

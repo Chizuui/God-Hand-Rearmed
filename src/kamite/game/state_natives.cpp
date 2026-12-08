@@ -7,6 +7,7 @@ namespace kamite::game
     {
         void registerMashNatives();     // gene/mash_moves.cpp
         void registerMashMoreNatives(); // gene/mash_more.cpp: the pit of room 700, the rush punch
+        void registerStatesANatives(); // gene/states_a.cpp: his throws, finishers and being held
     }
 
     namespace objects
@@ -30,6 +31,8 @@ namespace kamite::game
         void registerClsCNatives(); // enemies/cls_c.cpp: ... (0x285F78..)
         void registerActCNatives(); // enemies/act_c.cpp: more attacks of mode 0
         void registerActDNatives(); // enemies/act_d.cpp: bosses' and prompts' states of mode 0
+        void registerActENatives(); // enemies/act_e.cpp: idling, circling and other states of mode 0
+        void registerActFNatives(); // enemies/act_f.cpp: waiting, walking and turning in mode 0
     }
     namespace events
     {
@@ -57,5 +60,8 @@ namespace kamite::game
         enemies::registerClsCNatives();
         enemies::registerActCNatives();
         enemies::registerActDNatives();
+        enemies::registerActENatives();
+        enemies::registerActFNatives();
+        gene::registerStatesANatives();
     }
 }
