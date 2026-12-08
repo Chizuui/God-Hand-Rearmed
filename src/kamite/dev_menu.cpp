@@ -10,7 +10,7 @@
 //   L3 dash, roulette timer        frame_patches: atomics read by the frame hook
 //   mute music                     game_options: the patch flag, at the music's next volume call
 // What cannot (shown with "set in the launcher"): the renderer and graphics API, the texture pack (loaded at start),
-// the character (a disc overlay). The aspect ratio, display mode, internal resolution and post effects change in the
+// the character (a disc overlay). The aspect ratio, display mode and internal resolution change in the
 // OPTIONS screen (Nov 13). The Gameplay enhancements are all live (Nov 13; Wild Curry Funk from the next room).
 #include "kamite/dev_menu.h"
 #include "kamite/hd_textures.h"
@@ -143,7 +143,6 @@ namespace kamite::dev_menu
             launcherOnly(ui, "Renderer", env("PS2X_GS_RENDERER", "pcsx2"));
             launcherOnly(ui, "Graphics API", env("PS2X_PCSX2_API", "vulkan") != "dx11" ? "Vulkan" : "Direct3D 11");
             inOptions(ui, "Internal resolution", env("PS2X_GS_SCALE", "3") + "x");
-            launcherOnly(ui, "Post effects", env("PS2X_PCSX2_NATIVE_SCALING", "upscaled"));
             inOptions(ui, "Replacement textures", std::string(hd_textures::packOn() ? "on, " : "off, ") + hd_textures::summary());
             launcherOnly(ui, "Character", env("KAMITE_CHARACTER", "gene"));
         }

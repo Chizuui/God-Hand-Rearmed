@@ -58,9 +58,6 @@ namespace kamite::settings
                                            {"3", "3x  1536x1344", "3X"},        {"4", "4x  2048x1792", "4X"},
                                            {"5", "5x  2560x2240", "5X"},        {"6", "6x  3072x2688", "6X"},
                                            {"8", "8x  4096x3584", "8X"}};
-        constexpr Choice kPostEffects[] = {{"ps2", "PS2 resolution (PCSX2's fix)", "PS2 RESOLUTION"},
-                                           {"upscaled", "Upscaled", "UPSCALED"},
-                                           {"off", "No fix", "NO FIX"}};
         // GRAPHICS (K, Nov 15; claude/graphics-options.md). The values are the renderer's own (pcsx2gs options).
         constexpr Choice kTextureFilters[] = {{"0", "PS2 (Bilinear)", "PS2"},
                                               {"1", "Crunchy (Unfiltered 3D)", "CRUNCHY"},
@@ -361,11 +358,6 @@ namespace kamite::settings
         live(choice(Tab::Graphics, "Effects", "Anti-Aliasing", "FXAA smooths jagged edges.\nMakes the picture a little softer. Like you.",
                     "Video", "AntiAliasing", "1", kAntiAliasings)),
         live(brightness("100% is the game as it was.\nTurn it up if you can't see who's kicking you.")),
-        // Launcher-only (K, Nov 13: Upscaled has caused no issues; a dev option, clutter in game).
-        choice(Tab::Graphics, "Effects", "Post Effects",
-               "The blur effects (depth of field, heat haze) are drawn from small copies of the frame. PS2 resolution "
-               "keeps them aligned but grainy at high internal resolutions; Upscaled draws them sharp.",
-               "Video", "PostEffects", "upscaled", kPostEffects),
         live(note(toggle(Tab::Graphics, "Effects", "Depth of Field",
                          "Blur in the distance.\nIt can't hurt you.",
                          "Video", "DepthOfField", true),

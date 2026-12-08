@@ -96,7 +96,7 @@
   },
   "looks": {
     "allowed": false,
-    "reason": "God Hand: Rearmed has its own picture options (Anti-Aliasing, Texture Filtering, Post Effects)."
+    "reason": "God Hand: Rearmed has its own picture options (Anti-Aliasing, Texture Filtering)."
   },
   "settings": [
     {
@@ -1261,35 +1261,6 @@
       },
       "defaults": {
         "Video/Brightness": "100"
-      }
-    },
-    {
-      "id": "PostEffects",
-      "label": "Post Effects",
-      "help": "The blur effects (depth of field, heat haze) are drawn from small copies of the frame. PS2 resolution keeps them aligned but grainy at high internal resolutions; Upscaled draws them sharp.",
-      "group": "Effects",
-      "choices": [
-        {
-          "label": "PS2 resolution (PCSX2's fix)",
-          "set": {
-            "Video/PostEffects": "ps2"
-          }
-        },
-        {
-          "label": "Upscaled",
-          "set": {
-            "Video/PostEffects": "upscaled"
-          }
-        },
-        {
-          "label": "No fix",
-          "set": {
-            "Video/PostEffects": "off"
-          }
-        }
-      ],
-      "defaults": {
-        "Video/PostEffects": "upscaled"
       }
     },
     {

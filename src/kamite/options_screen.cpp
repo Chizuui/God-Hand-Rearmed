@@ -1205,7 +1205,7 @@ namespace kamite::options_screen
             return commit(s, before, value);
         }
 
-        // The row's change waiting for the cursor to leave it (Aspect Ratio, Internal Resolution, Post Effects), at once
+        // The row's change waiting for the cursor to leave it (Aspect Ratio, Internal Resolution), at once
         // (the screen is closing: the game's own closing fade covers it).
         void flushPending()
         {

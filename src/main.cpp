@@ -482,7 +482,6 @@ namespace
         {"game", "trackpadtango", "KAMITE_TRACKPAD_TANGO"},
         {"game", "touchpadsensitivity", "KAMITE_TOUCHPAD_SENSITIVITY"},
         {"video", "startfullscreen", "KAMITE_START_FULLSCREEN"},
-        {"video", "posteffects", "PS2X_PCSX2_NATIVE_SCALING"},
         {"video", "depthoffield", "PS2X_PCSX2_DOF"},
         // GRAPHICS (claude/graphics-options.md); VSync in DISPLAY.
         {"video", "texturefiltering", "PS2X_PCSX2_CRUNCHY"},

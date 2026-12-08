@@ -5,6 +5,7 @@ Newest first, one line per change; the code comments say how.
 ## December 8, 2026
 
 - The desert cutscene with the giant spider gets the new heat haze too; impacts that bend the picture keep the game's own look.
+- Launcher: the Post Effects option is gone; the effects are always drawn upscaled, as by default.
 - 60 FPS: the cannon game's result screen counts up at the 30 FPS speed.
 - 60 FPS: a part of the spears shrinks at the 30 FPS speed (twice as fast before).
 - 60 FPS: the six-sided breakable shakes and can be hit again at the 30 FPS speed.

@@ -180,7 +180,7 @@ def manifest(data):
         },
         "looks": {
             "allowed": False,
-            "reason": "God Hand: Rearmed has its own picture options (Anti-Aliasing, Texture Filtering, Post Effects).",
+            "reason": "God Hand: Rearmed has its own picture options (Anti-Aliasing, Texture Filtering).",
         },
         "settings": rows,
     }
