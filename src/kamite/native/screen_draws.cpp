@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <initializer_list>
 
 namespace kamite::native::screen_draws
 {
@@ -28,6 +29,10 @@ namespace kamite::native::screen_draws
         // game thread; VU thread
         uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u;
         std::atomic<uint64_t> g_sent{0u}, g_late{0u};
+        uint64_t g_puffs = 0u, g_copies = 0u;       // haze, game thread
+        std::vector<uint32_t> g_taken;              // the haze packets after the one that took them in, in the chain's order
+        size_t g_takenAt = 0u;
+        constexpr uint32_t kNothing = kRecord;      // serial 0: a packet already taken in
 
         constexpr uint32_t kTopLeft = 0x72007000u, kScreen = 0x8E009000u; // 512 x 448 at 1792, 1824
         constexpr uint64_t kPicture = 0x80070u, kPictureColour = 0xFF00000000080070u; // FRAME; its alpha kept
@@ -299,6 +304,7 @@ namespace kamite::native::screen_draws
         switch (ra)
         {
             case 0x2999C0u: // GifPacket_closeAndQueue: the screen filters
+            case 0x2FFA28u: case 0x2FA9E0u: // the heat haze (esp18, through func_002FF8A0): a puff, the copy of the picture before it
             case 0x2E8B04u: case 0x2E8EB8u: case 0x2E97D8u: case 0x2E9ABCu: // the glow (func_002E83D8, 2E8B38, 2E8EE8, 2E9808)
                 return true;
             default:
@@ -311,6 +317,23 @@ namespace kamite::native::screen_draws
         const uint32_t record = draw_list::kScreenAtKick;
         draw_list::listPackets(half, &head, &tail, &headTag, 1u, draw_list::Source::Proven, &record);
         ++g_queued;
+    }
+
+    // The tag of the packet after a one-tag packet at: the list's empty links skipped. 0xFFFFFFFF: none to be had.
+    static uint32_t nextPacket(const uint8_t *ram, uint32_t at)
+    {
+        for (uint32_t links = 0u; links < 64u; ++links)
+        {
+            uint64_t tag;
+            std::memcpy(&tag, ram + at, 8);
+            at = static_cast<uint32_t>(tag >> 32);
+            if (((tag >> 28) & 7u) != 2u || (at & 15u) != 0u || at > 0x02000000u - 16u)
+                break;
+            std::memcpy(&tag, ram + at, 8);
+            if ((tag & 0xFFFFu) != 0u)
+                return at;
+        }
+        return 0xFFFFFFFFu;
     }
 
     // The next 16 bytes VIF1 gets after the packet whose last tag is at (its tags' upper halves are sent too). False: other tags
@@ -376,17 +399,150 @@ namespace kamite::native::screen_draws
         return true;
     }
 
+    // A heat haze packet: a puff (a fan around its middle, which lays the half-size copy of the picture over it, most in the middle,
+    // nothing at the edge), or the copy the game makes of the whole picture before each. Only where and how strong a puff is counts
+    // here: the haze itself is our own (native_screen.glsl).
+    enum class Haze { No, Puff, Copy, Other };
+    static Haze hazePacket(const uint8_t *ram, uint32_t at, uint32_t (&puff)[6])
+    {
+        uint64_t q[2];
+        const auto qword = [&](uint32_t offset) { std::memcpy(q, ram + at + offset, 16); return q[0]; };
+        const auto is = [&](uint32_t offset, uint64_t low, uint64_t high) { qword(offset); return q[0] == low && q[1] == high; };
+        if (at > 0x02000000u - 0x3D0u)
+            return Haze::No;
+        const uint32_t words = static_cast<uint32_t>(qword(0u)) & 0xFFFFu;
+        if (words == 0x3Cu && q[1] == 0u) // (a quadword too long, as the glow's: its last one is whatever lies behind it)
+            return is(0x20u, 0x1000000000008004ull, 0xEu) && is(0x30u, 0xFF000000000401E0ull, 0x4Cu) && is(0x40u, 0x13A0000F8ull, 0x4Eu) &&
+                           is(0x50u, 0x30000u, 0x47u) && is(0x60u, 0x8000000044ull, 0x42u) && is(0x90u, 0x116u, 0x2000000664020E00ull) &&
+                           is(0x3A0u, kPicture, 0x4Cu) && is(0x3B0u, 0x3A0000F8u, 0x4Eu) ?
+                       Haze::Copy : Haze::No;
+        if (words != 0x1Cu || q[1] != 0x5000001C00000000ull || !is(0x10u, 0x102EC0000000801Bull, 0xEu))
+            return Haze::No;
+        uint32_t edge = 0u;
+        for (uint32_t i = 0u; i < 6u; ++i) // ST, RGBAQ, XYZ2 each: the middle, four corners, the first again
+        {
+            const uint64_t colour = qword(0xA0u + i * 0x30u), rgb = colour & 0xFFFFFFu;
+            const bool plain = q[1] == 1u && (rgb == 0x808080u || rgb == 0x7F7F7Fu);
+            const uint64_t xyz = qword(0xB0u + i * 0x30u);
+            if (!plain || q[1] != 5u)
+                return Haze::Other;
+            if (i == 0u)
+                puff[5] = static_cast<uint32_t>(colour >> 24) & 0xFFu;
+            else
+                edge |= static_cast<uint32_t>(colour >> 24) & 0xFFu;
+            const uint32_t x = (static_cast<uint32_t>(xyz) - (kTopLeft & 0xFFFFu)) & 0xFFFFu, y = static_cast<uint32_t>(xyz & 0xFFFF0000u) - (kTopLeft & 0xFFFF0000u);
+            if (i < 5u)
+                puff[i] = x | y;
+        }
+        // another blend, the last shown picture, a full-screen zoom (esp07: its corners are the screen's): the GS's
+        return edge == 0u && (puff[1] != 0u || puff[3] != kScreen - kTopLeft) && is(0x30u, 0x5000Cu, 0x47u) && is(0x50u, kPictureColour, 0x4Cu) && is(0x70u, 0x8000000044ull, 0x42u) &&
+                       is(0x80u, 0x2000000620113C00ull, 6u) && is(0x1C0u, kPicture, 0x4Cu) ?
+                   Haze::Puff : Haze::Other;
+    }
+
+    // The next haze packet behind one, past a few billboards (dust among the puffs: drawn after the haze then).
+    static uint32_t nextHaze(const uint8_t *ram, uint32_t at)
+    {
+        for (uint32_t billboards = 0u; billboards < 32u; ++billboards)
+        {
+            at = nextPacket(ram, at);
+            uint64_t tag[2] = {};
+            if (at <= 0x02000000u - 16u)
+                std::memcpy(tag, ram + at, 16);
+            if ((tag[0] & 0x7000FFFFu) != 0x20000017u || tag[1] != 0x5000001700000000ull)
+                break;
+        }
+        return at;
+    }
+
+    // The packet's puffs and those of every haze packet behind it, as one effect: one copy of the picture for all.
+    static bool haze(const uint8_t *ram, uint32_t head, Packet &out)
+    {
+        out.ops.clear(), out.after.clear();
+        g_taken.clear(), g_takenAt = 0u;
+        uint32_t last = 0u, copy = 0u, puffs = 0u, puff[6] = {};
+        bool copied = false; // the last one taken is a copy
+        for (uint32_t at = head; puffs < 1024u;)
+        {
+            const Haze kind = hazePacket(ram, at, puff);
+            if (kind != Haze::Puff && kind != Haze::Copy)
+            {
+                if (kind == Haze::Other && copied) // a draw of the GS's may want the last copy
+                    g_taken.pop_back(), copied = false, --g_copies;
+                break;
+            }
+            if (kind == Haze::Puff)
+            {
+                if (puffs % 42u == 0u)
+                {
+                    if (puffs != 0u)
+                        out.ops.back().value = 1u;
+                    out.ops.emplace_back().kind = kScreenHaze;
+                }
+                std::memcpy(out.ops.back().table + 6u * out.ops.back().count++, puff, 24);
+                ++puffs, last = at;
+            }
+            else
+                ++g_copies, copy = at;
+            copied = kind == Haze::Copy;
+            if (at != head)
+                g_taken.push_back(at);
+            else if (copied && hazePacket(ram, nextHaze(ram, at), puff) != Haze::Puff)
+            {
+                --g_copies;
+                return false;
+            }
+            at = nextHaze(ram, at);
+        }
+        if (puffs == 0u)
+            return false;
+        g_puffs += puffs;
+        // what they leave set
+        out.after = {0x1000000000008000ull, 0xEull};
+        const auto leaves = [&](uint32_t packet, std::initializer_list<uint32_t> offsets) {
+            for (const uint32_t offset : offsets)
+            {
+                uint64_t q[2];
+                std::memcpy(q, ram + packet + offset, 16);
+                out.after.insert(out.after.end(), {q[0], q[1]});
+            }
+        };
+        out.after.insert(out.after.end(), {0x5Dull, 0ull});
+        leaves(last, {0x20u, 0x30u, 0x60u, 0x70u, 0x80u, 0x1B0u, 0x1C0u});
+        if (copied)
+        {
+            out.after.insert(out.after.end(), {0x116ull, 0ull, 0x2000000664020E00ull, 6ull});
+            leaves(copy, {0x50u, 0x60u, 0x3A0u, 0x3B0u});
+        }
+        out.after[0] |= out.after.size() / 2u - 1u;
+        return true;
+    }
+
     uint32_t recordAt(const uint8_t *ram, uint32_t head, uint32_t tail)
     {
         if (!g_enabled || !ram || !gsPcsx2NativeOn()) // (Direct3D 11, or Vulkan that fell back to it: the GS's own)
             return 0u;
-        g_serial = g_serial % 0x3FFFFFFFu + 1u;
+        if (g_takenAt < g_taken.size() && g_taken[g_takenAt] == head)
+        {
+            ++g_takenAt;
+            return kNothing;
+        }
+        uint32_t puff[6];
+        const Haze kind = head == tail ? hazePacket(ram, head, puff) : Haze::No;
+        if (kind == Haze::Other)
+            return 0u;
+        g_serial = g_serial % 0x3FFFFFFEu + 1u;
         Record &r = g_records[g_serial % kRecords];
         r.serial.store(0u, std::memory_order_release);
         Reader reader;
         uint64_t codes;
         std::memcpy(&codes, ram + head + 8u, 8);
-        if (!(head == tail && codes == 0u ? walkInline(ram, head, reader) :
+        if (kind != Haze::No)
+        {
+            if (!haze(ram, head, r.packet))
+                return 0u;
+        }
+        else if (!(head == tail && codes == 0u ? walkInline(ram, head, reader) :
                                             walkDirects(ram, head, tail, [&](uint32_t at, uint32_t size) { return reader.direct(ram + at, size); })) ||
             !reader.end(r.packet))
         {
@@ -401,6 +557,8 @@ namespace kamite::native::screen_draws
     bool replace(PS2Memory &memory, uint32_t record)
     {
         const uint32_t serial = record & ~kRecord;
+        if (record == kNothing)
+            return true;
         const Record &r = g_records[serial % kRecords];
         if (r.serial.load(std::memory_order_acquire) != serial)
         {
@@ -433,10 +591,11 @@ namespace kamite::native::screen_draws
     void report(std::FILE *file)
     {
         std::fprintf(file, "screen effects: records %s, packets queued %llu, read at the kick %llu, another shape (run as packets) %llu, sent %llu "
-                           "(overwritten before they ran %llu)\n",
+                           "(overwritten before they ran %llu), haze puffs %llu (copies left out %llu)\n",
                      g_enabled ? "on" : "off", static_cast<unsigned long long>(g_queued), static_cast<unsigned long long>(g_read),
                      static_cast<unsigned long long>(g_unread), static_cast<unsigned long long>(g_sent.load(std::memory_order_relaxed)),
-                     static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)));
+                     static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_puffs),
+                     static_cast<unsigned long long>(g_copies));
     }
 #endif
 }

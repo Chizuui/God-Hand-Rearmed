@@ -11,7 +11,19 @@ layout(push_constant) uniform PC
 	uvec4 Taps[4]; // the glow's blur: 16 bits each, weight | (offset + 128) << 8
 };
 
-#if defined(VERTEX_SHADER)
+#if defined(FAN_VERTEX_SHADER) // a haze puff: its middle Value.xy, strength Value.z, its corners in Taps, in PS2 pixels
+
+layout(location = 0) out float strength;
+
+void main()
+{
+	const int corner = gl_VertexIndex % 3, i = (gl_VertexIndex / 3 + corner - 1) & 3;
+	const vec2 p = corner == 0 ? Value.xy : uintBitsToFloat((i & 1) == 0 ? Taps[i >> 1].xy : Taps[i >> 1].zw);
+	strength = corner == 0 ? Value.z : 0.0f;
+	gl_Position = vec4(p / vec2(256.0f, 224.0f) - 1.0f, 0.0f, 1.0f);
+}
+
+#elif defined(VERTEX_SHADER)
 
 void main()
 {
@@ -25,6 +37,9 @@ layout(set = 0, binding = 1) uniform sampler2D B;
 layout(set = 0, binding = 2) uniform sampler2D Table; // 256 x 1
 layout(set = 0, binding = 3) uniform sampler2D C;
 layout(location = 0) out vec4 o;
+#if defined(SCR_HAZE_PUFF)
+layout(location = 0) in float strength;
+#endif
 
 // The depth of field. The game's table gives the blurred picture's share by distance, a step every 32 of the PS2's 16-bit
 // depth (6553 / metres); between steps it is interpolated. A step: 223 - z / 32; nearer than z 0x1C00 (0.9 m) the table's end.
@@ -93,6 +108,22 @@ void main()
 
 #elif defined(SCR_TONE) // A a copy of the picture -> over it: the table's colour for its green
 	o = texelFetch(Table, ivec2(int(texelFetch(A, at, 0).g * 255.0f + 0.5f), 0), 0) * vec4(1.0f, 1.0f, 1.0f, 255.0f / 128.0f);
+
+#elif defined(SCR_HAZE_PUFF) // the haze's strength, 256 x 224: the puffs one over the other, as the PS2 blends them
+	o = vec4(1.0f, 1.0f, 1.0f, strength);
+
+#elif defined(SCR_HAZE) // A a copy of the picture, B the haze's strength -> the picture, rippling: every pixel another one's, none mixed
+	// hot air rises: waves running up the screen, bent and broken by slower ones across it. Value.x seconds, Value.y PS2 pixels
+	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f), p = gl_FragCoord.xy / scale;
+	const float haze = texture(B, gl_FragCoord.xy / Picture.xy).r, t = Value.x;
+	if (haze < 1.0f / 255.0f)
+		discard;
+	const float a = p.y * 0.70f + t * 28.0f + 1.9f * sin(p.x * 0.071f + t * 1.7f) + 1.1f * sin(p.x * 0.19f - t * 2.3f + p.y * 0.03f);
+	const float b = p.y * 0.43f + t * 15.0f + p.x * 0.12f + 1.4f * sin(p.x * 0.047f - t * 1.1f + 1.3f);
+	const float c = p.y * 0.24f + t * 7.0f - p.x * 0.09f + 1.7f * sin(p.x * 0.031f + t * 0.6f);
+	const vec2 wave = vec2(0.45f * sin(a) + 0.35f * sin(b) + 0.3f * sin(c), 0.4f * sin(b * 1.1f + 2.0f) + 0.3f * sin(a * 0.8f - p.x * 0.15f) + 0.25f * sin(c + 1.0f));
+	const vec2 from = gl_FragCoord.xy + wave * scale * (Value.y * smoothstep(0.0f, 1.0f, haze));
+	o = vec4(texelFetch(A, clamp(ivec2(from), ivec2(0), ivec2(Picture.xy) - 1), 0).rgb, 1.0f);
 
 #elif defined(SCR_GLOW_PICK) // A the picture -> 128 x 112: where its alpha (times Value.x: 0..255) is over Value.y, times alpha / 128
 	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f);

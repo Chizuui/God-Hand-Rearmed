@@ -53,6 +53,8 @@ namespace
 		P_GLOW_PICK,
 		P_GLOW_BLUR,
 		P_GLOW_ADD,
+		P_HAZE_PUFF,
+		P_HAZE,
 		P_COUNT
 	};
 	struct PassInfo
@@ -71,6 +73,8 @@ namespace
 		{"SCR_GLOW_PICK", GSTexture::Format::Color, false, false},
 		{"SCR_GLOW_BLUR", GSTexture::Format::Color, false, false},
 		{"SCR_GLOW_ADD", GSTexture::Format::Color, false, true},
+		{"SCR_HAZE_PUFF", GSTexture::Format::Color, true, false},
+		{"SCR_HAZE", GSTexture::Format::Color, true, false},
 	};
 
 	struct PC // native_screen.glsl's
@@ -95,7 +99,9 @@ namespace
 		VkPipelineLayout layout = VK_NULL_HANDLE;
 		VkPipeline pipes[P_COUNT] = {};
 		Image small[3], glow[2], depth_table, tone_table;
-		u64 ran[8] = {}, skipped[8] = {}; // by kind; skipped: a target it needs was not there
+		Image haze;
+		std::vector<PC> puffs; // the haze's, until its last op
+		u64 ran[16] = {}, skipped[16] = {}; // by kind; skipped: a target it needs was not there
 	} s;
 
 	VkFormat FormatOf(GSTexture::Format f)
@@ -123,12 +129,13 @@ namespace
 		Vulkan::PipelineLayoutBuilder plb;
 		if ((s.dsl = dslb.Create(vd)) == VK_NULL_HANDLE)
 			return false;
-		plb.AddPushConstants(VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PC));
+		plb.AddPushConstants(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PC));
 		plb.AddDescriptorSet(s.dsl);
 		if ((s.layout = plb.Create(vd)) == VK_NULL_HANDLE)
 			return false;
 		const VkShaderModule vs = g_vulkan_shader_cache->GetVertexShader("#version 460 core\n#define VERTEX_SHADER 1\n" + *source);
-		bool good = vs != VK_NULL_HANDLE;
+		const VkShaderModule fan = g_vulkan_shader_cache->GetVertexShader("#version 460 core\n#define FAN_VERTEX_SHADER 1\n" + *source);
+		bool good = vs != VK_NULL_HANDLE && fan != VK_NULL_HANDLE;
 		for (u32 i = 0; i < P_COUNT && good; i++)
 		{
 			const PassInfo& p = kPasses[i];
@@ -143,7 +150,7 @@ namespace
 				gpb.SetRasterizationState(VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_CLOCKWISE);
 				gpb.SetDynamicViewportAndScissorState();
 				gpb.SetNoDepthTestState();
-				gpb.SetVertexShader(vs);
+				gpb.SetVertexShader(i == P_HAZE_PUFF ? fan : vs);
 				gpb.SetFragmentShader(fs);
 				constexpr VkColorComponentFlags rgb = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
 				gpb.SetBlendAttachment(0, p.over || p.add, p.over ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
@@ -154,8 +161,9 @@ namespace
 			}
 			good = s.pipes[i] != VK_NULL_HANDLE;
 		}
-		if (vs != VK_NULL_HANDLE)
-			vkDestroyShaderModule(vd, vs, nullptr);
+		for (const VkShaderModule m : {vs, fan})
+			if (m != VK_NULL_HANDLE)
+				vkDestroyShaderModule(vd, m, nullptr);
 		if (!good)
 			Console.Error("pcsx2gs: the screen effects' shaders failed: they stay the GS's");
 		s.failed = !good;
@@ -181,8 +189,9 @@ namespace
 		return image.tex;
 	}
 
-	// Fills 0, 0 - w, h of dst.
-	void Draw(Pass pass, GSTexture* dst, int w, int h, GSTexture* a, GSTexture* b, GSTexture* table, const PC& pc, GSTexture* c = nullptr)
+	// Fills 0, 0 - w, h of dst, or area of it; or draws count fans over it.
+	void Draw(Pass pass, GSTexture* dst, int w, int h, GSTexture* a, GSTexture* b, GSTexture* table, const PC& pc, GSTexture* c = nullptr,
+		const GSVector4i* part = nullptr, size_t count = 0)
 	{
 		GSDeviceVK* const dev = s.dev;
 		GSTextureVK* const to = static_cast<GSTextureVK*>(dst);
@@ -198,7 +207,7 @@ namespace
 		const bool keeps = kPasses[pass].over || kPasses[pass].add;
 		if (keeps)
 			to->CommitClear();
-		const GSVector4i area(0, 0, w, h);
+		const GSVector4i area = part ? *part : GSVector4i(0, 0, w, h);
 		dev->OMSetRenderTargets(to, nullptr, area);
 		to->SetState(GSTexture::State::Dirty);
 		dev->BeginRenderPass(dev->GetRenderPass(to->GetVkFormat(), VK_FORMAT_UNDEFINED,
@@ -206,16 +215,19 @@ namespace
 			GSVector4i::loadh(to->GetSize()));
 		const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
 		const VkViewport vp = {0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
-		const VkRect2D sc = {{0, 0}, {static_cast<u32>(w), static_cast<u32>(h)}};
+		const VkRect2D sc = {{area.x, area.y}, {static_cast<u32>(area.width()), static_cast<u32>(area.height())}};
 		vkCmdSetViewport(cmd, 0, 1, &vp);
 		vkCmdSetScissor(cmd, 0, 1, &sc);
 		Vulkan::DescriptorSetUpdateBuilder dsub;
 		for (u32 i = 0; i < 4; i++)
 			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, i, in[i]->GetView(), dev->GetLinearSampler());
 		dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0);
-		vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipes[pass]);
-		vkCmdDraw(cmd, 3, 1, 0, 0);
+		for (const PC* p = &pc; p == &pc || p < &pc + count; p++)
+		{
+			vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(*p), p);
+			vkCmdDraw(cmd, count ? 12 : 3, 1, 0, 0);
+		}
 		dev->EndRenderPass();
 		const u64 fence = dev->GetCurrentFenceCounter();
 		for (GSTextureVK* t : in)
@@ -237,7 +249,7 @@ bool pcsx2gs::screen::Ready()
 
 void pcsx2gs::screen::Run(const Pcsx2GsScreenOp& op)
 {
-	const u32 kind = op.kind & 7u;
+	const u32 kind = op.kind & 15u;
 	if (op.kind == PCSX2GS_SCREEN_DEPTH_BLUR && !pcsx2gs::g_drawDof.load(std::memory_order_relaxed))
 		return;
 	GSTextureCache::Target* const picture = Targets::At(GSTextureCache::RenderTarget, 0x70);
@@ -332,6 +344,56 @@ void pcsx2gs::screen::Run(const Pcsx2GsScreenOp& op)
 				pc.value[i] = static_cast<float>((op.value >> (8 * i)) & 0xFF) / 128.0f;
 			Draw(P_GLOW_ADD, rt, w, h, s.glow[0].tex, nullptr, nullptr, pc);
 			break;
+		case PCSX2GS_SCREEN_HAZE:
+		{
+			for (u32 i = 0; i < std::min(op.count, 42u); i++)
+			{
+				const auto at = [&](u32 word, u32 half) { return static_cast<float>(static_cast<s16>(op.table[i * 6 + word] >> (half * 16))) / 16.0f; };
+				PC& puff = s.puffs.emplace_back();
+				puff = {};
+				puff.value[0] = at(0, 0);
+				puff.value[1] = at(0, 1);
+				puff.value[2] = static_cast<float>(op.table[i * 6 + 5]) / 128.0f;
+				for (u32 v = 0; v < 8; v++)
+				{
+					const float c = at(1 + v / 2, v & 1);
+					std::memcpy(&puff.taps[v], &c, 4);
+				}
+			}
+			if (op.value)
+				return;
+			const std::vector<PC> puffs = std::move(s.puffs);
+			s.puffs.clear();
+			float left = 512.0f, top = 448.0f, right = 0.0f, bottom = 0.0f;
+			for (const PC& puff : puffs)
+				for (u32 v = 0; v < 8; v += 2)
+				{
+					float x, y;
+					std::memcpy(&x, &puff.taps[v], 4);
+					std::memcpy(&y, &puff.taps[v + 1], 4);
+					left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+				}
+			const float scale = picture->m_scale, reach = 4.0f; // how far a pixel may come from
+			const GSVector4i all(0, 0, w, h);
+			const GSVector4i area = GSVector4i(static_cast<int>(left * scale), static_cast<int>(top * scale), static_cast<int>(right * scale) + 1,
+				static_cast<int>(bottom * scale) + 1).rintersect(all);
+			const GSVector4i source = GSVector4i(area.x - static_cast<int>(reach * scale), area.y - static_cast<int>(reach * scale),
+				area.z + static_cast<int>(reach * scale), area.w + static_cast<int>(reach * scale)).rintersect(all);
+			GSTexture* const strength = Scratch(s.haze, 256, 224, GSTexture::Format::Color);
+			if (puffs.empty() || area.rempty() || !strength)
+				return;
+			GSTexture* const copy = g_gs_device->CreateRenderTarget(rt->GetWidth(), rt->GetHeight(), rt->GetFormat(), false);
+			if (!copy)
+				return;
+			g_gs_device->ClearRenderTarget(strength, 0);
+			Draw(P_HAZE_PUFF, strength, 256, 224, rt, nullptr, nullptr, puffs[0], nullptr, nullptr, puffs.size());
+			g_gs_device->CopyRect(rt, copy, source, source.x, source.y);
+			pc.value[0] = static_cast<float>(g_perfmon.GetFrame() % 60000) / 59.94f;
+			pc.value[1] = 1.2f;
+			Draw(P_HAZE, rt, w, h, copy, strength, nullptr, pc, nullptr, &area);
+			g_gs_device->Recycle(copy);
+			break;
+		}
 		default:
 			return;
 	}
@@ -342,9 +404,9 @@ void pcsx2gs::screen::Run(const Pcsx2GsScreenOp& op)
 
 std::string pcsx2gs::screen::Report()
 {
-	static constexpr const char* names[8] = {"", "depth blur", "last picture", "tone", "glow pick", "glow blur x", "glow blur y", "glow add"};
+	static constexpr const char* names[9] = {"", "depth blur", "last picture", "tone", "glow pick", "glow blur x", "glow blur y", "glow add", "haze"};
 	std::string text = "screen effects (passes of our own; skipped: no target):";
-	for (u32 i = 1; i < 8; i++)
+	for (u32 i = 1; i < 9; i++)
 		text += std::string(i > 1 ? ", " : " ") + names[i] + " " + std::to_string(s.ran[i]) + (s.skipped[i] ? " (skipped " + std::to_string(s.skipped[i]) + ")" : "");
 	return text + "\n";
 }
@@ -355,7 +417,7 @@ void pcsx2gs::screen::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 		return;
 	if (!gpu_idle)
 	{
-		for (Image* image : {&s.small[0], &s.small[1], &s.small[2], &s.glow[0], &s.glow[1], &s.depth_table, &s.tone_table})
+		for (Image* image : {&s.small[0], &s.small[1], &s.small[2], &s.haze, &s.glow[0], &s.glow[1], &s.depth_table, &s.tone_table})
 		{
 			if (image->tex)
 				dev->Recycle(image->tex);

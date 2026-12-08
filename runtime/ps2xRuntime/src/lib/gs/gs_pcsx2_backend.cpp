@@ -1094,7 +1094,7 @@ static_assert(sizeof(NativeDrawVertex) == sizeof(Pcsx2GsNativeVertex) && offseto
                   offsetof(NativeDrawVertex, fog) == offsetof(Pcsx2GsNativeVertex, fog),
               "native draw vertex layout");
 static_assert(sizeof(NativeScreenOp) == sizeof(Pcsx2GsScreenOp) && offsetof(NativeScreenOp, table) == offsetof(Pcsx2GsScreenOp, table) &&
-                  kScreenGlowAdd == PCSX2GS_SCREEN_GLOW_ADD && kNativeDrawScreen == PCSX2GS_SCREEN_PROGRAM,
+                  kScreenHaze == PCSX2GS_SCREEN_HAZE && kNativeDrawScreen == PCSX2GS_SCREEN_PROGRAM,
               "screen effect layout");
 
 void GSPcsx2Backend::NativeDrawBegin(const NativeDraw &draw)

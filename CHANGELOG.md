@@ -23,6 +23,7 @@ Newest first, one line per change; the code comments say how.
 - Graphics: Crunchy (Unfiltered 3D) leaves the HUD smooth on Vulkan (it unfiltered most of it along with the 3D).
 - The depth of field, the glow, the motion blur and the flashbacks' sepia / black and white are now drawn by the port's own renderer on Vulkan too.
 - Depth of field: thin things against a blurred sky (cables, poles) no longer lose pieces, and the blurred background lies where it belongs (the PS2's sat off to one side).
+- Heat haze (Vulkan): it ripples the picture now instead of blurring it, and costs far less.
 - Depth of field: cutscenes that blur something close to the camera blur its outline too (it was cut out sharp).
 - 60 FPS: effects start on the same moment as at 30 (hit flashes, dust and the like came a sixtieth of a second late).
 - 60 FPS: particles that slow down in the air fly as far as at 30 (they slowed twice as fast: Elvis's ring of fire, the roulette's effects).

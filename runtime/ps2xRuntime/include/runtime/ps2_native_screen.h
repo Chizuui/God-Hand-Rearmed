@@ -21,6 +21,8 @@ enum : uint32_t
     kScreenGlowBlurX,     // its blur, a pass each way: count taps, table[i] = weight (of 128) | (offset + 128) << 8
     kScreenGlowBlurY,
     kScreenGlowAdd,       // added to the picture, times value (R | G << 8 | B << 16, of 128)
+    kScreenHaze,          // the heat haze: count puffs of 6 words each (the middle, 4 corners: x | y << 16 in 1/16 PS2 pixels from the
+                          // screen's corner, signed; the middle's strength 0..128, none at the edge). value 1: more puffs follow
 };
 struct NativeScreenOp
 {
