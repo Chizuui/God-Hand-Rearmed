@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Natives at addresses a feature replaces from C++ (FunctionHooks::replace): the native takes the slot and the feature is dead.
 
-    hook_clash.py <GHR log>      a boot's log ("[native] <name> 0x<address>: native") against the hexadecimal addresses in src/kamite/*.cpp files
-                                 that call replace( or observeEntry( (natives themselves and generated lists left out)
+    hook_clash.py <GHR log>      a boot's log ("[native] <name> 0x<address>: native") (and the fuzz specs' functions) against every
+                                 hexadecimal address in src/kamite's other files: the function itself (replace: the native
+                                 goes under it, native.cpp kUnderHooks; observeEntry: fine) or one inside it (a return address:
+                                 the feature must read it through guest::siteOf)
 """
+import bisect
 import glob
 import os
 import re
@@ -22,20 +25,27 @@ def main():
         with open(sys.argv[1], errors='replace') as f:
             for m in re.finditer(r'\[native\] (\S+) 0x([0-9A-F]+): native', f.read()):
                 natives[int(m[2], 16)] = m[1]
+    ranges = []  # [start, end) of each native's original: a feature that names an address inside compares return addresses or patches it
+    with open(os.path.join(ROOT, 'recomp', 'kamite_functions.csv')) as f:
+        for line in f:
+            w = line.strip().split(',')
+            if len(w) > 2 and w[1].startswith('0x') and int(w[1], 16) in natives:
+                ranges.append((int(w[1], 16), int(w[2], 16)))
+    ranges.sort()
+    starts = [a for a, _ in ranges]
     found = 0
     for path in sorted(glob.glob(os.path.join(ROOT, 'src', 'kamite', '**', '*.cpp'), recursive=True)):
         if '/native/' in path or '/game/' in path and not path.endswith('enemy_steps.cpp'):
             continue
         with open(path, errors='replace') as f:
             text = f.read()
-        if not re.search(r'replace\(|observeEntry\(|replaceBehindObservers\(|keepUnderHooks\(', text):
-            continue
         for n, line in enumerate(text.split('\n'), 1):
             for m in re.finditer(r'0x0*([1-3][0-9A-Fa-f]{5})u?\b', line.split('//')[0]):
-                if int(m[1], 16) in natives:
+                i = bisect.bisect_right(starts, int(m[1], 16)) - 1
+                if i >= 0 and int(m[1], 16) < ranges[i][1]:
                     found += 1
-                    print(f'{natives[int(m[1], 16)]}: {os.path.relpath(path, ROOT)}:{n}: {line.strip()[:150]}')
-    print(f'{found} places name a native\'s address ({len(natives)} natives): read each one that hooks it')
+                    print(f'{natives[starts[i]]}: {os.path.relpath(path, ROOT)}:{n}: {line.strip()[:150]}')
+    print(f'{found} places name a native\'s address ({len(natives)} natives): read each one')
 
 
 if __name__ == '__main__':

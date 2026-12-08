@@ -59,6 +59,7 @@
 #include "kamite/body_detail.h"
 #include "kamite/bone_tweaks.h"
 #include "kamite/function_hooks.h"
+#include "kamite/game/guest_call.h" // guest::siteOf
 #include "kamite/game_layout.h"
 #include "kamite/log.h"
 #include "kamite/mot_edit.h"
@@ -722,7 +723,7 @@ namespace kamite::punish_fit
 
         void alignHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
-            const uint32_t ra = GPR_U32(ctx, 31);
+            const uint32_t ra = game::guest::siteOf(GPR_U32(ctx, 31)); // a native move (game/gene): its original site
             const Call *call = nullptr;
             for (const Call &c : kCalls)
                 if (c.ra == ra)
