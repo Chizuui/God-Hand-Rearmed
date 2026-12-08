@@ -5,7 +5,9 @@
 // @<address> or *<address>+<offset>, with :1 / :2 / :4 bytes (4 without), |= instead of = ors, value = hex, F<float>, gene or em<i> (an object's address). Settings among the fields: wait=<30 FPS frames
 // before the pokes, 4>, half=1 (poke before the frame's second update), ai=1 (the enemies think), pad=<DualShock buttons
 // held from the pokes on, active high, hex>, ly= / lx= (the left stick, hex, 80 = centre), mash=1 (pad down and up, two 30 FPS frames each), room=<hex>.<point> (the F2 room
-// jump first; the wait counts from the new room's first frame), task=<function>.<argument> (a free cTaskWork of the scenario runs it). KAMITE_LAB_OUT: one record an
+// jump first; the wait counts from the new room's first frame), task=<function>.<argument> (a free cTaskWork of the scenario runs it),
+// copy=<address> (the pokes and the log go to a copy of the object there, in free RAM: its own update never sees it), call=<function> (called
+// on the object once an update: a handler of a class no case holds), part=<n> (its part n is logged). KAMITE_LAB_OUT: one record an
 // update: u32 trial, u32 update, u32 address, 0x1A00 bytes of the object, 16 bytes of its position, Gene's and em0's positions.
 #include "kamite/rate_lab.h"
 
@@ -16,6 +18,9 @@
 #include "kamite/game_layout.h"
 #include "kamite/log.h"
 #include "kamite/npc_tools.h"
+#include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
 #include "runtime/ps2_memory.h"
 
 #include <cstdio>
@@ -43,14 +48,14 @@ namespace kamite::rate_lab
         {
             std::string name;
             int who = -1;
-            uint32_t at = 0, vtable = 0, frames = 60, wait = 4, pad = 0, lx = 0x80, ly = 0x80, pointer = 0, offset = 0, task = 0, argument = 0;
-            int room = -1, point = 0;
+            uint32_t at = 0, vtable = 0, frames = 60, wait = 4, pad = 0, lx = 0x80, ly = 0x80, pointer = 0, offset = 0, task = 0, argument = 0, copy = 0, call = 0;
+            int room = -1, point = 0, part = -1;
             bool half = false, ai = false, mash = false;
             std::vector<Poke> pokes;
         };
         std::vector<Trial> g_trials;
         size_t g_at = 0;
-        uint32_t g_since = 0, g_update = 0, g_object = 0;
+        uint32_t g_since = 0, g_update = 0, g_object = 0, g_logged = 0;
         bool g_poked = false, g_jumped = false;
         std::FILE *g_out = nullptr;
         std::unordered_map<uint32_t, uint32_t> g_rolls;
@@ -169,12 +174,16 @@ namespace kamite::rate_lab
                         const std::string key = field.substr(0, eq), set = field.substr(eq + 1);
                         const uint32_t hex = static_cast<uint32_t>(std::strtoul(set.c_str(), nullptr, 16));
                         if (key == "wait" || key == "half" || key == "ai" || key == "mash" || key == "pad" || key == "lx" || key == "ly" || key == "room" ||
-                            key == "task")
+                            key == "task" || key == "copy" || key == "call" || key == "part")
                         {
                             if (key == "wait")
                                 t.wait = static_cast<uint32_t>(std::atoi(set.c_str()));
                             else if (key == "half")
                                 t.half = hex != 0u;
+                            else if (key == "part")
+                                t.part = std::atoi(set.c_str());
+                            else if (key == "copy" || key == "call")
+                                (key == "copy" ? t.copy : t.call) = hex;
                             else if (key == "mash")
                                 t.mash = hex != 0u;
                             else if (key == "ai")
@@ -302,6 +311,17 @@ namespace kamite::rate_lab
                 ++g_at;
                 return Next::Reload;
             }
+            if (t.copy != 0u)
+            {
+                std::memmove(rdram + t.copy, rdram + g_object, kObject);
+                for (uint32_t at = 0; at < kObject; at += 4u) // pointers into itself
+                    if (const uint32_t v = rd32(rdram, t.copy + at); v >= g_object && v < g_object + kObject)
+                    {
+                        const uint32_t moved = v - g_object + t.copy;
+                        std::memcpy(rdram + t.copy + at, &moved, 4);
+                    }
+                g_object = t.copy;
+            }
             for (const Poke &p : t.pokes)
             {
                 uint32_t v = p.object == -2 ? p.value : objectOf(rdram, p.object), old = 0;
@@ -316,14 +336,25 @@ namespace kamite::rate_lab
             g_poked = true;
             KM_INFO(Game, "lab: trial " << g_at << " " << t.name);
         }
+        g_logged = t.part < 0 ? g_object : rd32(rdram, rd32(rdram, g_object + 0x278u) + 4u * static_cast<uint32_t>(t.part));
         if (g_out)
         {
             const uint32_t head[3] = {static_cast<uint32_t>(g_at), g_update, g_object};
             float p[12];
             position(rdram, g_object, p), position(rdram, objectOf(rdram, -1), p + 4), position(rdram, objectOf(rdram, 0), p + 8);
             std::fwrite(head, 4, 3, g_out);
-            std::fwrite(rdram + (g_object & PS2_RAM_MASK), 1, kObject, g_out);
+            std::fwrite(rdram + (g_logged & PS2_RAM_MASK), 1, kObject, g_out);
             std::fwrite(p, 4, 12, g_out);
+        }
+        if (t.call != 0u && runtime->hasFunction(t.call))
+        {
+            const R5900Context saved = *ctx;
+            SET_GPR_U32(ctx, 4, g_object);
+            ctx->pc = t.call;
+            runtime->eeScheduler().beginHostCall();
+            runtime->lookupFunction(t.call)(rdram, ctx, runtime);
+            runtime->eeScheduler().endHostCall();
+            *ctx = saved;
         }
         if (g_update++ < t.frames * k)
             return Next::Continue;
