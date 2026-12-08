@@ -1793,6 +1793,11 @@ namespace kamite
         return ps2xPatchFlag("ball_buster_women");
     }
 
+    bool ballBusterWomenFor(uint32_t emNo)
+    {
+        return ballBusterWomen() && ballBusterWoman(emNo);
+    }
+
     void setBallBusterWomen(bool on)
     {
         // Read at each Ball Buster hit, so the change lands at the next one.

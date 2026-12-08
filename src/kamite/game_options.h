@@ -54,6 +54,8 @@ namespace kamite
     bool rouletteNoOrbs();
     void setRouletteNoOrbs(bool on);
     bool ballBusterWomen();
+    // On, and this enemy number is one of the women it changes (the native hit reaction, game/enemies/hit_c.cpp).
+    bool ballBusterWomenFor(uint32_t emNo);
     void setBallBusterWomen(bool on);
     // The F2 menu (any thread): Sway Bar, live.
     bool swayBar();

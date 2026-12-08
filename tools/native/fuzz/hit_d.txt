@@ -1,0 +1,244 @@
+#native src/kamite/game/enemies/hit_d.cpp kamite::game::enemies::registerHitDNatives
+# The enemies' get-ups and held states (src/kamite/game/enemies/hit_d.cpp)
+fn func_0025B5A8 0x25B5A8 em
+f 2F6:1 0..3
+f 2F7:1 0 1 2
+f 16D0 0 1000000 FFFFFFFF 5
+f 748 0 @a
+f 74C 0 @a
+f 750 0 @a
+r 157C18 0 1
+r 26F1D8 0 1
+r 276468 0 1 FFFF 10000 12345
+r 31CFE0 0 1 2 3 FFFFFFFF
+f 304 @s
+g s+3DEC 100
+g s+3DF0 200
+g s+3DF4 300
+g s+3DF8 400
+fn func_0025B6E8 0x25B6E8 em
+f 2F6:1 0 0 1 2 3
+f 2F7:1 2 2 2 0 1 3 4 5 6 7
+f 698 0 @a @a
+g a+34 0 1 @a
+g a+10 f-1..1
+g a+18 f-1..1
+f 104 f-4..4
+f 176C f-1 f0 f1
+f 16D0 0 1000000 FFFFFFFF 5
+f 748 0 @a
+f 74C 0 @a
+f 750 0 @a
+f 304 @s
+g s+3DBC 100
+g s+3DC0 200
+g s+3DC4 300
+g s+3DC8 400
+g s+3DCC 500
+g s+3DD0 600
+g s+3DD4 700
+g s+3DD8 800
+g s+3DDC 900
+g s+3DE0 A00
+g s+3DE4 B00
+g s+3DE8 C00
+r 157C18 0 1
+r 26F1D8 0 1
+r 276468 0 1 FFFF 10000 12345
+q 1F8180 f-3.2..3.2 f0
+q 2DA1F8 f-3.2..3.2 f-0.2..0.2 f0 f0 f0.1 f-0.1 f0.01 f-0.7853982 f0.7853982 f0.7853983 f0.7853981 f2.3561945 f-2.3561945 f2.3561946 f2.3561944 f-0.0
+# the enemy's virtual hit (vtable self+0x214 -> {delta at +0xA8, function at +0xAC = NoOp_100318}); Gene is object A
+fn func_0025C010 0x25C010 em
+f 16EC 0 1 FFFFFFFF
+r 2DB6B0 @a
+f 214 @s
+g s+A8:2 0 10 FFF0
+g s+AC @s+FE4D0318
+g a+550 f-1..1
+g a+554 f-1..1
+g a+558 f-1..1
+f 2F6:1 0 0 1 1 2 3
+f 56E:2 0 1 2 F FFFF
+f 5F0 0 1 2 3 2A FFFFFFFF 80000000
+f 54A:2 0 1 FFFF 8000 7FFF
+f 3AC:2 0 400 FFFF
+r 157C18 0 1
+# Gene is object A (pos pointer +0xF0, move +0x550); the enemy's pos pointer is its own
+fn func_0025C5D8 0x25C5D8 em
+f 16EC 0 1 FFFFFFFF
+r 2DB6B0 @a
+f 214 @s
+g s+A8:2 0 10 FFF0
+g s+AC @s+FE4D0318
+g a+550 f-1..1
+g a+554 f-1..1
+g a+558 f-1..1
+g a+F0 @a+200
+g a+204 f-5..5
+f F0 @s+300
+g s+304 f-5..5
+f 114 f0 f1 f0.5 f2 f-1 f10
+f 2F6:1 0 0 1 1 2 3
+f 56E:2 0 1 2 1E FFFF
+f 5F4 0 1
+f 54A:2 0 1 FFFF 8000 7FFF
+f 1644 0 800000 FFFFFFFF 7FFFFF
+f 16D0 0 10000 FFFFFFFF
+f 3AC:2 0 1 2 8 3 9 FFFF
+r 157C18 0 1
+fn func_0025BCC0 0x25BCC0 em
+f 16EC 0 1 FFFFFFFF
+r 2DB6B0 @a
+f 214 @s
+g s+A8:2 0 10 FFF0
+g s+AC @s+FE4D0318
+g a+550 f-1..1
+g a+554 f-1..1
+g a+558 f-1..1
+g a+F0 @a+200
+g a+204 f-5..5
+f F0 @s+300
+g s+304 f-5..5
+f 114 f0 f1 f0.5 f2 f-1 f10
+f 2F6:1 0 0 1 1 2 3
+f 2F7:1 0 1 1 2
+f 56E:2 0 1 2 1E FFFF
+f 56A:2 0 1 2 F 3E7 FFFF 8000
+f 568:2 0 1 FFFF
+f 5F4 0 1
+f 54A:2 0 1 FFFF 8000 7FFF
+f 1644 0 800000 FFFFFFFF 7FFFFF
+f 16D0 0 10000 FFFFFFFF
+f 186B:1 0 4 5 6
+f 3AC:2 0 1 2 8 3 9 FFFF
+r 157C18 0 1
+r 31CFE0 0 1 2 3 FFFFFFFF
+fn cEm00_stepGetUp 0x25B9F0 em
+f 304 @s
+g s+3E34 100
+g s+3E38 200
+g s+3E3C 300
+g s+3E40 400
+r 2DB6B0 @a
+f 214 @s
+g s+A8:2 0 10 FFF0
+g s+AC @s+FE4D0318
+f 2F6:1 0..5 1 1 2
+f 16D0 0 1000000 FFFFFFFF 5
+f 748 0 @a
+f 74C 0 @a
+f 750 0 @a
+f 5B4 0 1 FFFFFFCE 7FFFFFF0
+f 568:2 0 1 FFFF
+f 17CC f0 f1 f-1 f-0.0 f1e-30
+f 54A:2 0 1 2 3 FFFF 8000 7FFF
+f 3AC:2 0 1 10 11 FFFF
+r 157C18 0 1
+r 26F1D8 0 1
+r 276468 0 1 FFFF 10000 12345
+fn func_0025C1D0 0x25C1D0 em
+f 16EC 0 1 FFFFFFFF
+r 2DB6B0 @a
+f 214 @s
+g s+A8:2 0 10 FFF0
+g s+AC @s+FE4D0318
+g a+5A8 f0.1..2.5 f1 f0 f-1
+g a+2F6:1 0..9
+g a+550 f-1..1
+g a+554 f-1..1
+g a+558 f-1..1
+g a+F0 @a+200
+g a+204 f-5..5
+f F0 @s+300
+g s+304 f-5..5
+f 114 f0 f1 f0.5 f2 f-1 f10
+f 2F6:1 0..7
+f 56E:2 0 1 2 F FFFF
+f 5F0 0 1 2
+f 54A:2 0 1 FFFF 8000 7FFF
+f 16D0 0 10000 FFFFFFFF
+f 3AC:2 0 1 8 9 FFFF
+r 157C18 0 1
+fn func_0025CCC0 0x25CCC0 em
+f 16EC 0 1 FFFFFFFF
+r 2DB6B0 @a
+f 214 @s
+g s+A8:2 0 10 FFF0
+g s+AC @s+FE4D0318
+g a+5A8 f0.1..2.5 f1 f0 f-1
+g a+2F6:1 0..9
+g a+550 f-1..1
+g a+554 f-1..1
+g a+558 f-1..1
+g a+F0 @a+200
+g a+204 f-5..5
+f F0 @s+300
+g s+304 f-5..5
+f 114 f0 f1 f0.5 f2 f-1 f10
+f 770 f0 f-1 f5 f9.9999 f10 f10.0001 f20
+f 2F6:1 0..7
+f 5F0 0 1 2
+f 5F4 0 1 2
+f 16D0 0 10000 FFFFFFFF
+f 3AC:2 0 1 2 3 FFFF
+r 157C18 0 1
+fn func_0025C830 0x25C830 em
+f 304 @s
+g s+1820 100
+g s+1824 200
+g s+1828 300
+g s+182C 400
+g s+1830 500
+g s+1834 600
+g s+1838 700
+g s+183C 800
+f 16EC 0 1 FFFFFFFF
+r 2DB6B0 @a
+f 214 @s
+g s+A8:2 0 10 FFF0
+g s+AC @s+FE4D0318
+g a+5A8 f0.1..2.5 f1 f0 f-1
+g a+2F6:1 0..9
+g a+550 f-1..1
+g a+554 f-1..1
+g a+558 f-1..1
+g a+F0 @a+200
+g a+204 f-5..5
+f F0 @s+300
+g s+304 f-5..5
+f 2F6:1 0..9
+f 56E:2 0 1 2 F FFFF
+f 5F0 0 1 2
+f 54A:2 0 1 FFFF 8000 7FFF
+f 16D0 0 10000 FFFFFFFF
+f 3AC:2 0 1 10 11 FFFF
+r 157C18 0 1
+fn func_0025B158 0x25B158 em
+f 304 @s
+g s+2374 100
+g s+2378 200
+g s+237C 300
+g s+2380 400
+g s+2384 500
+g s+2388 600
+g s+238C 700
+f 2F6:1 0..7
+f 250 0 10000 FFFFFFFF
+f 54A:2 0 1 63 64 65 C8 FFFF 8000 7FFF 7F9C
+f 17BE:1 0 1 2 FE FF 5
+f 16D4 0 FFFFFFFF 80 100 300
+f 564:4 276 275 0 FFFFFFFF
+f 600 f-5..5 f0 f1 f-1
+f 5A8 f0 f0.5 f1 f2 f-1
+f 54C f-1..1 f0 f50 f5
+f 580 f-1..1
+f 584 f-1..1
+f 588 f-1..1
+f 58C f0 f1
+f F0 @s+300
+g s+300:4 0 1
+f 618 f0..10 f6.25 f6.2499 f6.2501
+f 434:2 0 8 FFFF
+r 157C18 0 1
+r 1FA010 0..7 FFFFFFFF
+q 31D020 f-1..1 f0 f1 f-1

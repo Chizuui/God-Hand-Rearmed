@@ -1,0 +1,64 @@
+#native src/kamite/game/enemies/hit_a.cpp kamite::game::enemies::registerHitANatives
+# Mode 1 phase handlers, group A (src/kamite/game/enemies/hit_a.cpp)
+fn func_0024F050 0x24F050 em
+F 2F6:1 0 1 2 3
+f 2F7:1 0 1 2
+f 17C3:1 0 1 2
+F 304 @s
+F 564 200 201 202 205 209 20A 20E 214 220 223 224 241 250 251 260 264 265 266 27E 27F 1FF 0 FFFFFFFF 225 21F 222 218 25A
+f 6EC 0 1 @a
+f 698 0 @a @b
+g a+34:4 0 @b @a
+g b+F0:4 @self+5D0 @a+F0 @b+100 @a+100
+g a+F0:4 @self+5D0 @a+F0 @b+100
+f 5F0 0 1 2 3 A FFFFFFFF
+f 5F4 0 1 2 3 A 3E7 FFFFFFFF
+f 3AC:2 0 10 8 FFFF 18
+f 5A8 f0.5..1.5
+f 618 f0..20 f8.9 f9 f9.1
+f 17BB:1 0 1
+f 1740 f-1..1 f0
+g 5CB010:1 0 1
+r 1FA010 0..7 FFFFFFFF
+r 31CFE0 0..2F 7FFFFFFF FFFFFFFF 123456
+r 157C18 0 1
+r 26F1D8 0 1
+r 276468 0 1 5 12345 FFFFFFFF 1FFFF
+r 1595F0 0 100 7FD0 FFF0 12345678
+# the pack: every record offset the function reads holds its own number
+G s+300:4 100..10F
+G s+304:4 110..11F
+G s+2F8:4 120..12F
+G s+2FC:4 130..13F
+G s+820:4 140..14F
+G s+824:4 150..15F
+G s+818:4 160..16F
+G s+81C:4 170..17F
+G s+9E8:4 180..18F
+G s+9EC:4 190..19F
+G s+9E0:4 1A0..1AF
+G s+9E4:4 1B0..1BF
+G s+3144:4 1C0..1CF
+G s+3148:4 1D0..1DF
+G s+3310:4 1E0..1EF
+G s+3314:4 1F0..1FF
+G s+3308:4 200..20F
+G s+330C:4 210..21F
+G s+3888:4 220..22F
+G s+388C:4 230..23F
+G s+3880:4 240..24F
+G s+3884:4 250..25F
+G s+16A0:4 260..26F
+G s+16A4:4 270..27F
+G s+1698:4 280..28F
+G s+169C:4 290..29F
+G s+3AA4:4 2A0..2AF
+G s+3AA8:4 2B0..2BF
+G s+3A9C:4 2C0..2CF
+G s+3AA0:4 2D0..2DF
+G s+2E4C:4 2E0..2EF
+G s+2E50:4 2F0..2FF
+G s+1260:4 300..30F
+G s+1264:4 310..31F
+G s+1258:4 320..32F
+G s+125C:4 330..33F

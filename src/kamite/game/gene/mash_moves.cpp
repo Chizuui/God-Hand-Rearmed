@@ -1,6 +1,6 @@
 // Gene's mash moves, native (Native 60 FPS, family "gene_mash"; claude/native-60-map.md "Gene's mash moves"): he holds an
-// enemy and the player hits a face button as fast as they can. Mode 0 phases 61 (Cobra Twist), 63, 64, 65 and 66 are one
-// template in the decomp (src/cod/00118158.c, 00118b68.c, 001191a0.c, 00119750.c, 00119bf0.c), so they are one here:
+// enemy and the player hits a face button as fast as they can. Mode 0 phases 59 (Stinger), 61 (Cobra Twist), 62 (Spanking), 63, 64, 65 and 66 are one
+// template in the decomp (src/cod/001179c8.c, 00118158.c, 00118690.c, 00118b68.c, 001191a0.c, 00119750.c, 00119bf0.c), so they are one here:
 //
 //     step 0 / 1   the catch: the two are placed against each other, the catch motion plays
 //     step 2 / 3   the mash loop, at least 90 frames: the meter's level picks the motion's speed
@@ -43,6 +43,7 @@ namespace kamite::game::gene
         constexpr uint32_t kNullSpeed = 0x14F928u;      // cObjBase_addNullSpeed(self, f12)
         constexpr uint32_t kInitRotY = 0x147988u;       // MtxInitRotY(mtx, f12)
         constexpr uint32_t kApplyMatrix = 0x30A2B0u;    // sceVu0ApplyMatrix(out, mtx, in)
+        constexpr uint32_t kSetEffectPos = 0x306838u;   // SetEffectPos(0, effect, 0, pos, f12, -1)
         constexpr uint32_t kAdjustTheta = 0x1F7D48u;    // Adjust_theta(f12)
 
         constexpr uint32_t kCollision = 0x462FC0u, kEmManage = 0x5864F0u, kCoreSave = 0x569B70u;
@@ -86,6 +87,8 @@ namespace kamite::game::gene
             uint32_t label[8];    // where each step's code starts
             const uint32_t (*sites)[2]; // the original's calls in address order: {return address, callee}
             int siteCount;
+            bool finishFollows = true; // the finish adds his own move for 15 frames (with `follow`)
+            uint32_t sparkPart = 0;    // phases 59 and 62: the part a hit spark shows at while the motion's hit window lasts
         };
 
         template <class Env>
@@ -260,7 +263,7 @@ namespace kamite::game::gene
                 meter();
                 if (motionEnds() && this->template field<int16_t>(kLoopLeft) <= 0)
                 {
-                    obj().step() = m.address == 0x118158u ? static_cast<uint8_t>(obj().step() + 1u) : uint8_t{4};
+                    obj().step() = m.address == 0x118158u || m.sparkPart != 0u ? static_cast<uint8_t>(obj().step() + 1u) : uint8_t{4};
                     if (m.byHealth && enemy != 0u && this->template mem<int16_t>(enemy + 0x54Au) < 31)
                         obj().step() = uint8_t{6};
                 }
@@ -271,13 +274,14 @@ namespace kamite::game::gene
                 if (m.again[1 + which].x != 0.0f)
                     place(m.again[1 + which]);
                 pairMotion(m.finish[which]);
-                this->template field<int16_t>(kFollowLeft) = int16_t{15};
+                if (m.finishFollows)
+                    this->template field<int16_t>(kFollowLeft) = int16_t{15};
                 this->nextStepInto(); // [fr]
             }
             void finish() // steps 5 and 7
             {
                 const auto left = this->template field<int16_t>(kFollowLeft);
-                if (m.follow && left != 0 && enemy != 0u)
+                if (m.follow && m.finishFollows && left != 0 && enemy != 0u)
                 {
                     this->countDown(left); // [fr]
                     this->addXyz(obj().pos(), self + kMove); // his own move, not the enemy's (retail's)
@@ -290,7 +294,27 @@ namespace kamite::game::gene
                 nullSpeeds();
             }
 
+            // Phases 59 and 62, after the step: a spark every other frame while the motion's hit window is open.
+            void sparks()
+            {
+                const auto toggle = this->template field<int16_t>(kHitToggle);
+                if ((obj().seqFlags() & 1u) == 0u || this->toggleLoad(kHitToggle, 2u) == 0u) // [fr]
+                {
+                    toggle = int16_t{1};
+                    return;
+                }
+                if (const uint32_t part = this->part(m.sparkPart); part != 0u)
+                    to(kSetEffectPos, {word(0u), word(0x4Fu), word(0u), word(this->template mem<uint32_t>(part + 0xF0u)), word(0xFFFFFFFFu)}, {1.0f});
+                toggle = int16_t{0};
+            }
+
             void run()
+            {
+                steps();
+                if (m.sparkPart != 0u)
+                    sparks();
+            }
+            void steps()
             {
                 obj().hitFlash() = 5.0f;
                 obj().objFlags() = obj().objFlags() | 0x10000;
@@ -361,6 +385,20 @@ namespace kamite::game::gene
             {0x119FBCu, 0x14F928u}, {0x119FD8u, 0x23A300u}, {0x119FF4u, 0x124EC0u}, {0x119FFCu, 0x157C18u}, {0x11A010u, 0x124F60u}, {0x11A034u, 0x14F9F0u},
             {0x11A040u, 0x14F928u},
         };
+        constexpr uint32_t kSites118690[][2] = {
+            {0x1186E0u, 0x1351D8u}, {0x1186F0u, 0x2930F0u}, {0x1186FCu, 0x292030u}, {0x11873Cu, 0x12AC28u}, {0x118744u, 0x12B928u}, {0x118790u, 0x1299F0u},
+            {0x1187A4u, 0x23A300u}, {0x1187B4u, 0x1FA280u}, {0x1187D0u, 0x2DB7A8u}, {0x1187F4u, 0x124EC0u}, {0x1187FCu, 0x157C18u}, {0x118820u, 0x23A300u},
+            {0x118848u, 0x2DB7A8u}, {0x118A0Cu, 0x158288u}, {0x118A14u, 0x124EC0u}, {0x118A1Cu, 0x157C18u}, {0x118A50u, 0x14F9F0u}, {0x118A5Cu, 0x14F928u},
+            {0x118A78u, 0x23A300u}, {0x118A8Cu, 0x124EC0u}, {0x118A94u, 0x157C18u}, {0x118AA8u, 0x124F60u}, {0x118ACCu, 0x14F9F0u}, {0x118AD8u, 0x14F928u},
+            {0x118B38u, 0x306838u},
+        };
+        constexpr uint32_t kSites1179C8[][2] = {
+            {0x117A18u, 0x1351D8u}, {0x117A28u, 0x2930F0u}, {0x117A34u, 0x292030u}, {0x117A74u, 0x12AC28u}, {0x117A7Cu, 0x12B928u}, {0x117AC8u, 0x1299F0u},
+            {0x117ADCu, 0x23A300u}, {0x117AECu, 0x1FA280u}, {0x117B08u, 0x2DB7A8u}, {0x117B2Cu, 0x124EC0u}, {0x117B34u, 0x157C18u}, {0x117B90u, 0x1299F0u},
+            {0x117BA4u, 0x23A300u}, {0x117BCCu, 0x2DB7A8u}, {0x117D9Cu, 0x158288u}, {0x117DA4u, 0x124EC0u}, {0x117DACu, 0x157C18u}, {0x117DE0u, 0x14F9F0u},
+            {0x117DECu, 0x14F928u}, {0x117E40u, 0x1299F0u}, {0x117E54u, 0x23A300u}, {0x117EA0u, 0x124EC0u}, {0x117EA8u, 0x157C18u}, {0x117EBCu, 0x124F60u},
+            {0x117EE0u, 0x14F9F0u}, {0x117EECu, 0x14F928u}, {0x117F4Cu, 0x306838u},
+        };
         constexpr Move kMoves[] = {
             {0x118158u, 0x538u, 0x60u, 0x3Eu, {0x41u, 0x40u}, {0.699999988f, 1.0f, 1.39999998f, 1.79999995f, 2.20000005f}, Catch::Offset, {0.338200003f, -0.340299994f, 0u, kPi},
              {{0.0f, 0.0f, 0u, 0.0f}, {0.0f, 0.0f, 0u, 0.0f}, {0.0f, 0.0f, 0u, 0.0f}}, false, true, false,
@@ -377,6 +415,12 @@ namespace kamite::game::gene
             {0x119BF0u, 0x470u, 0x60u, 0x4Fu, {0x51u, 0u}, {0.7f, 1.0f, 1.5f, 2.0f, 2.5f}, Catch::AtEnemy, {0.0f, 0.0f, 0u, 0.0f},
              {{0.0f, 0.0f, 0u, 0.0f}, {0.0f, 0.0f, 0u, 0.0f}, {0.0f, 0.0f, 0u, 0.0f}}, true, false, false,
              {0x119C90u, 0x119D64u, 0x119D88u, 0x119DBCu, 0x119FC0u, 0x119FE8u}, kSites119BF0, static_cast<int>(std::size(kSites119BF0))}, // phase 66
+            {0x118690u, 0x4D8u, 0x60u, 0x42u, {0x44u, 0u}, {1.0f, 1.5f, 2.0f, 2.5f, 3.0f}, Catch::Offset, {0.303f, 0.5846f, 0u, 0.0f},
+             {{0.0f, 0.0f, 0u, 0.0f}, {0.0f, 0.0f, 0u, 0.0f}, {0.0f, 0.0f, 0u, 0.0f}}, true, true, false,
+             {0x118730u, 0x1187C4u, 0x118808u, 0x11883Cu, 0x118A60u, 0x118A80u}, kSites118690, static_cast<int>(std::size(kSites118690)), false, 10u}, // phase 62, Spanking
+            {0x1179C8u, 0x5B0u, 0x60u, 0x3Au, {0x3Cu, 0u}, {0.699999988f, 1.0f, 1.29999995f, 1.60000002f, 2.0f}, Catch::Offset, {-0.181799993f, 1.17859995f, 0u, 0.0f},
+             {{-0.233600006f, 1.21519995f, 1u, 0.0f}, {-0.254200011f, 1.16869998f, 1u, 0.0f}, {0.0f, 0.0f, 0u, 0.0f}}, true, true, false,
+             {0x117A68u, 0x117AFCu, 0x117B40u, 0x117BC0u, 0x117DF0u, 0x117E64u}, kSites1179C8, static_cast<int>(std::size(kSites1179C8)), true, 23u}, // phase 59, Stinger
         };
 
         template <class Env, int M>
@@ -406,5 +450,7 @@ namespace kamite::game::gene
         add<2>("func_001191A0");
         add<3>("func_00119750");
         add<4>("func_00119BF0");
+        add<5>("func_00118690");
+        add<6>("func_001179C8");
     }
 }

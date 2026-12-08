@@ -1,0 +1,79 @@
+#native src/kamite/game/gene/mash_more.cpp kamite::game::gene::registerMashMoreNatives
+# Gene's other mash moves (src/kamite/game/gene/mash_more.cpp)
+fn func_001162C0 0x1162C0 gene
+F 304 @s
+F 2F6:1 0..9
+f 5A8 f-1 f0 f0.5 f1 f1.5 f2 f3
+f 104 f-3..3
+f 568:2 0 1 2 A FFFF 8000
+f 434:2 0 8 FFFF
+f 54A:2 0 1 5
+f 15B0 0..B -1 3E8
+f 15B4 0..9 -1 8 9
+f 15B8 0 1 2 A -1
+f 15C0 f-1 f0 f0.1 f1 f2.5 f30
+f 598 f-1..1 f0 f0.4 f0.5 f0.6
+g 7474A8 0 0 10 20 40 80 F
+g 747A24 0 8
+q 1F7EB0 f0 f0.05 f0.0899 f0.0901 f0.1 f0.2 f0.2499 f0.2501 f0.3 f0.5 f0.9 f1 f2
+q 2DA038 f-1..1 f0
+q 1F7D48 f-3..3
+r 157C18 0 1
+G s+8E0:4 100..10F
+G s+8E4:4 110..11F
+G s+8E8:4 120..12F
+G s+8EC:4 130..13F
+G s+8F0:4 140..14F
+G s+8F4:4 150..15F
+G s+8F8:4 160..16F
+G s+8FC:4 170..17F
+fn func_0010F720 0x10F720 gene
+F 304 @s
+F 2F6:1 0..7
+f 600 f-1 f0 f0.4 f1 f2 f2.5
+f 608 f0 f1 f1.5707964 f1.57 f1.58 f2 f3
+f 61F:1 0 1 2
+f 640 0 @a @a @a
+f 648:1 0 1 FF
+f 3AC:2 0 40 FFFF
+f 1588 f-0.5 f0 f0.1 f0.5 f1
+f 338 f-1..1 f0
+f 15B0 0..9 3E5 3E6 3E7 3E8
+f 15B4 0..7 -1 6 9
+f 15B8 0 1 2 A -1
+f 15BC 0 1 2 5A FFFFFFFF
+g 7474A8 0 0 10 20 40 80 F
+a 0 @self
+g a+214:4 @s
+g s+68:2 0 8 FFF8
+g s+6C:4 @s+FE4D0318
+q 1F7E80 f0 f0.4 f0.5 f0.6 f1 f2 f2.4 f2.5 f2.6 f3
+q 1F7EB0 f0 f0.5 f0.63 f0.64 f0.65 f1
+r 157C18 0 1
+r 124FD8 0 1
+r 123938 0 0 0 1
+G s+1E0:4 100..10F
+G s+1E4:4 110..11F
+G s+1E8:4 120..12F
+G s+1EC:4 130..13F
+G s+1F0:4 140..14F
+G s+1F4:4 150..15F
+G s+1F8:4 160..16F
+G s+1FC:4 170..17F
+G s+200:4 180..18F
+G s+204:4 190..19F
+G s+208:4 1A0..1AF
+G s+238:4 200..20F
+G s+23C:4 210..21F
+G s+240:4 220..22F
+G s+244:4 230..23F
+G s+248:4 240..24F
+G s+24C:4 250..25F
+G s+250:4 260..26F
+G s+254:4 270..27F
+G s+258:4 280..28F
+G s+25C:4 290..29F
+G s+260:4 2A0..2AF
+G s+264:4 2B0..2BF
+G s+268:4 2C0..2CF
+G s+26C:4 2D0..2DF

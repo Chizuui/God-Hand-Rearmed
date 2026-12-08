@@ -170,6 +170,15 @@ namespace kamite::game
                 return v;
             return rate::countdown::load(v, (self + offset) & PS2_RAM_MASK, frameCounter(env), held(), kReal);
         }
+        // A toggle's load inside its window (km_fps60_grab_toggle_*, _spark_toggle_*): it flips once a 30 FPS frame.
+        uint32_t toggleLoad(uint32_t offset, uint32_t bytes) const
+        {
+            uint32_t v = 0;
+            std::memcpy(&v, env.at(at + offset, bytes), bytes);
+            if (rate::k() == 1u)
+                return v;
+            return rate::toggle::load(v, (self + offset) & PS2_RAM_MASK, frameCounter(env), held(), kReal);
+        }
         // A signed test of a countdown that steps elsewhere (km_fps60_cd_guard_*; threshold 1, or 0 for `< 0` tests).
         int32_t guardLoad(int32_t value, int32_t threshold, uint32_t offset) const
         {

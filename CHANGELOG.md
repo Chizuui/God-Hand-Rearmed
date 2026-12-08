@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 8, 2026
+
+- Internal: the enemies' hit reactions, grabs and throws and four more of Gene's mash moves (67 functions) run as native code that handles the frame rate itself; they play the same.
+
 ## December 7, 2026
 
 - The HUD, menus, text, shops and card games are now drawn by the port's own renderer on Vulkan too (Direct3D 11 unchanged).

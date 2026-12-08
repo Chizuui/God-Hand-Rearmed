@@ -21,6 +21,11 @@ namespace kamite::mash_assist
     // Before a mash move's read of the pressed word, when on: Circle held adds its press to the word (the native moves in
     // game/gene/mash_moves.cpp call it where the recompiled ones have the hook).
     void beforeMoveRead(uint8_t *rdram);
+    // ... and before a struggle's read (game/enemies/act_a.cpp): a held face button and the stick.
+    void beforeStruggleRead(uint8_t *rdram);
+#ifdef KAMITE_RATE_LAB
+    void forgetPresses(); // the natives' fuzzer: every run starts alike
+#endif
     // Live (the OPTIONS screen): the next read follows; keeps the variable in step for test cases.
     void setEnabled(bool on);
 }

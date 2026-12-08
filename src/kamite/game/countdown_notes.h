@@ -32,3 +32,19 @@ namespace kamite::game::rate::countdown
     };
     State &state();
 }
+
+// A toggle the game flips every frame while a window lasts (`if (n) { n = 0; act } else n = 1`: family 20, the bites and hit
+// sparks), moved unchanged from frame_patches.cpp's toggleLoad. On an update after the tick the code sees 0 (it stores 1 and
+// doesn't act) and the value n had is noted; the next tick sees the noted value, so n flips once a 30 FPS frame.
+namespace kamite::game::rate::toggle
+{
+    uint32_t load(uint32_t value, uint32_t addr, uint32_t counter, bool held, bool note); // the arguments as countdown::load's
+
+    struct State
+    {
+        uint32_t frame = 0xFFFFFFFFu, count = 0;
+        uint32_t addr[16] = {}, value[16] = {};
+        bool operator==(const State &o) const;
+    };
+    State &state();
+}

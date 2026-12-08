@@ -92,11 +92,13 @@ def plants(text, count, seed):
         yield f'{i + 1}: {what} | {lines[i].strip()[:110]}', '\n'.join(copy)
 
 
-def run(args, sos, rate, only=None, plant=False):
+def run(args, sos, rate, only=None, plant=False, options=True):
     with open(WORK + '/so.txt', 'w') as f:
         f.write('\n'.join(sos) + '\n')
     env = dict(os.environ, DISPLAY=':7', PS2X_GS_DISCARD_DRAWS='1', KAMITE_LAB_NO_DRAW='1', KAMITE_NATIVE_OFF='all', KAMITE_NATIVE_SHADOW='none',
                KAMITE_FUZZ=os.path.abspath(args.spec), KAMITE_FUZZ_SO=WORK + '/so.txt', KAMITE_FUZZ_CALLS=str(args.calls), KAMITE_FUZZ_SEED=str(args.seed), KAMITE_FUZZ_OUT=WORK + '/report.txt')
+    if options:  # Mash Assistic and the other options with hooks in converted functions
+        env['KAMITE_FUZZ_OPTIONS'] = '1'
     if only:
         env['KAMITE_FUZZ_ONLY'] = only
     if plant:
@@ -149,8 +151,9 @@ def main():
         error = build(args.source, stem + '.so', args.register, base)
         if error:
             sys.exit(error[:6000])
-        for rate in (30, 60):
-            code, out = run(args, [stem + '.so'], rate, args.only)
+        for rate, options in ((30, True), (60, True), (30, False), (60, False)):
+            code, out = run(args, [stem + '.so'], rate, args.only, options=options)
+            out = out.replace(': ok, ', ': ok, options, ') if options else out
             lines = [x for x in out.splitlines() if re.match(r'func_|fuzz:|\w+ +(30|60): |\w+ call \d|.*not loaded', x)]
             print('\n'.join(lines) if lines else f'{rate} FPS: no report (exit {code})\n' + out[-1500:])
             failed |= code != 0

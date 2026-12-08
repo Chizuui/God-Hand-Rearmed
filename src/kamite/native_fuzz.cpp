@@ -388,12 +388,13 @@ namespace kamite::native_fuzz
             uint64_t cycles = 0;
             hold::State holdState;
             cd::State cdState;
+            kamite::game::rate::toggle::State toggleState;
             bool ran = true;
         };
         struct Case
         {
             uint64_t seed = 0;
-            int regime = 0; // 30: 0; 60: 1 a first half, 2 a second half, 3 both
+            int regime = 0; // 30: 0; 60: 1 a first half, 2 a second half, 3 both, 4 a second half and the next frame's first
         };
 
         void clone(uint32_t from, uint32_t to)
@@ -419,11 +420,13 @@ namespace kamite::native_fuzz
             g_state = c.seed;
             hold::state() = hold::State{};
             cd::state() = cd::State{};
+            kamite::game::rate::toggle::state() = {};
+            mash_assist::forgetPresses();
             for (const Field &f : spec.fields)
                 if (const uint32_t v = draw(f.values); rnd() % 8u != 0u || f.values.empty() || f.values[0].kind == Value::Pointer)
                     write(f.address, v, f.bytes);
             const uint32_t even = kamite::game::rate::counterBase() + 2u * (500u + rnd() % 1000u);
-            const int first = c.regime == 2 ? 1 : 0, last = c.regime >= 2 ? 1 : 0;
+            const int first = c.regime == 2 || c.regime == 4 ? 1 : 0, last = c.regime == 4 ? 2 : c.regime >= 2 ? 1 : 0;
             std::vector<uint32_t> args;
             for (const auto &a : spec.args)
                 args.push_back(draw(a.second));
@@ -467,6 +470,7 @@ namespace kamite::native_fuzz
             o.log = g_log;
             o.holdState = hold::state();
             o.cdState = cd::state();
+            o.toggleState = kamite::game::rate::toggle::state();
             takePages(&o.pages);
             return o;
         }
@@ -550,6 +554,8 @@ namespace kamite::native_fuzz
                 }
             if (!(a.holdState == b.holdState))
                 return "the step hold's records differ";
+            if (!(a.toggleState == b.toggleState))
+                return "the toggles' notes differ";
             if (!(a.cdState == b.cdState))
                 return "the countdowns' notes differ";
             if (a.cycles != b.cycles)
@@ -586,8 +592,10 @@ namespace kamite::native_fuzz
         const int show = env("KAMITE_FUZZ_SHOW") ? std::atoi(env("KAMITE_FUZZ_SHOW")) : 3;
         const char *only = env("KAMITE_FUZZ_ONLY");
         const bool fast = kamite::fps60();
-        if (env("KAMITE_FUZZ_MASH")) // Mash Assistic on (its own hooks and the natives' calls)
-            mash_assist::setEnabled(true);
+        // The game options with hooks of their own in converted functions, all on or all off.
+        const bool options = env("KAMITE_FUZZ_OPTIONS") != nullptr;
+        mash_assist::setEnabled(options);
+        ps2xSetPatchFlag("ball_buster_women", options);
 
         // An enemy to clone (the manager's list), else Gene.
         uint32_t em = g_geneObj, slot = 0;
@@ -670,7 +678,7 @@ namespace kamite::native_fuzz
                 std::map<uint32_t, int> sites; // the original's calls seen (coverage)
                 for (int i = 0; i < calls && bad < show; ++i)
                 {
-                    const Case c{(seed << 32) + static_cast<uint64_t>(i) * 0x10001ull, fast ? 1 + i % 3 : 0};
+                    const Case c{(seed << 32) + static_cast<uint64_t>(i) * 0x10001ull, fast ? 1 + i % 4 : 0};
                     const Outcome a = play(spec, c, nullptr, runtime);
                     if (i < 64) // the original against itself: anything here is the fuzzer's own mistake
                         if (const std::string own = compare(spec, *fn, a, play(spec, c, nullptr, runtime)); !own.empty())
@@ -692,7 +700,7 @@ namespace kamite::native_fuzz
                     if (const auto p = a.pages.find(stateAt / kPage); p != a.pages.end() && stateAt % kPage <= kPage - 4u)
                         std::memcpy(&state, p->second.data() + stateAt % kPage, 4);
                     std::fprintf(g_report, "%s call %d (%s, left +0x2F4 %08X): %s\n", spec.name.c_str(), i,
-                                c.regime == 0 ? "30" : c.regime == 1 ? "60 first" : c.regime == 2 ? "60 second" : "60 both", state, what.c_str());
+                                c.regime == 0 ? "30" : c.regime == 1 ? "60 first" : c.regime == 2 ? "60 second" : c.regime == 3 ? "60 both" : "60 second, first", state, what.c_str());
                 }
                 if (plants && !bad)
                     std::fprintf(g_report, "MISSED %s %s\n", set.name.c_str(), spec.name.c_str());

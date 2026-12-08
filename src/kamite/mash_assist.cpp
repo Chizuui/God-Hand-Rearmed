@@ -166,6 +166,16 @@ namespace kamite::mash_assist
             moveRead(rdram, nullptr, nullptr);
     }
 
+#ifdef KAMITE_RATE_LAB
+    void forgetPresses() { g_face = g_stick = Given{}; }
+#endif
+
+    void beforeStruggleRead(uint8_t *rdram)
+    {
+        if (enabled())
+            struggleRead(rdram, nullptr, nullptr);
+    }
+
     void setEnabled(bool on)
     {
         g_on.store(on, std::memory_order_relaxed);

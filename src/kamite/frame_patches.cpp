@@ -2506,45 +2506,14 @@ namespace kamite
         // act) and the value n had is noted; the next tick sees the noted value, so n flips once a 30 FPS frame. A tick
         // with the window closed never reaches the load and stores 1 as the PS2 does. Gene's grabbed states 21, 24, 25
         // and 28 (claude/fps60-notes.md family 20).
-        struct ToggleNotes
-        {
-            uint32_t frame = 0xFFFFFFFFu, count = 0;
-            uint32_t addr[16], value[16];
-        };
-        ToggleNotes g_toggleNotes;
+        // The notes live in the frame-rate module (rate::toggle, kamite/game/countdown_notes.h), shared with the natives.
         template <int Base, uint32_t Offset, int Dst, int Bytes = 4> // Bytes 2: an lh of a 0 / 1 toggle
         void toggleLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             const uint32_t addr = (GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK;
             uint32_t value = 0;
             std::memcpy(&value, rdram + addr, Bytes);
-            const uint32_t now = gameFrames(rdram);
-            if (!skipFrame(rdram))
-            {
-                if (g_toggleNotes.frame + 1u == now)
-                    for (uint32_t i = 0; i < g_toggleNotes.count; ++i)
-                        if (g_toggleNotes.addr[i] == addr)
-                        {
-                            value = g_toggleNotes.value[i];
-                            break;
-                        }
-                SET_GPR_U32(ctx, Dst, value);
-                return;
-            }
-            if (g_toggleNotes.frame != now)
-            {
-                g_toggleNotes.frame = now;
-                g_toggleNotes.count = 0;
-            }
-            bool noted = false;
-            for (uint32_t i = 0; i < g_toggleNotes.count && !noted; ++i)
-                noted = g_toggleNotes.addr[i] == addr;
-            if (!noted && g_toggleNotes.count < 16u)
-            {
-                g_toggleNotes.addr[g_toggleNotes.count] = addr;
-                g_toggleNotes.value[g_toggleNotes.count++] = value;
-            }
-            SET_GPR_U32(ctx, Dst, 0u);
+            SET_GPR_U32(ctx, Dst, game::rate::toggle::load(value, addr, gameFrames(rdram), skipFrame(rdram), true));
         }
 
         // Scripted waits (task family, Nov 2): cTaskWork_sleep(task, frames) (0x2D5AA0) stores the game frames a script
