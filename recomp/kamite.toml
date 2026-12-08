@@ -9390,6 +9390,18 @@ hook = "km_fps60_cd_guard_s0_568"
 flag = "fps60"
 replace = true
 
+# The blade machine (cOmb3, r300 / r04f, func_001B4528 phase 3: it folds in; Dec 7, claude/rate-lab-b.md O11).
+[[patches.hooks]] # part 8's scale -= 0.1 a frame (its damage goes off below 0.2)
+address = "0x001B47CC"
+hook = "km_fps60_sub_parity_f0f0f1"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # its speed runs out over 15 frames
+address = "0x001B4880"
+hook = "km_fps60_sub_parity_f0f0f1"
+flag = "fps60"
+replace = true
+
 # Map textures swaying on a sine (flags 0x800 / 0x400; Dec 8).
 [[patches.hooks]] # cvt.s.w f12,f12
 address = "0x00319AF4"
