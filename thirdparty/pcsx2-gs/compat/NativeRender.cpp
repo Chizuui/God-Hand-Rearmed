@@ -1908,8 +1908,11 @@ namespace
 				automatic_lod = true;
 				gen_mips = true; // tex->m_texture->GenerateMipmapsIfNeeded(): the cache's texture (live: HW::Live calls it)
 			}
-			sampler.tau = (wms == CLAMP_REPEAT);
-			sampler.tav = (wmt == CLAMP_REPEAT);
+			// 2D that doesn't tile doesn't wrap: upscaled, the first half pixel of a picture at its sheet's edge took in the art at
+			// the opposite one (slivers beside the minimap)
+			const bool flat = BatchClass() == K_HUD;
+			sampler.tau = (wms == CLAMP_REPEAT) && !(flat && t.m_min.t.x >= 0.0f && t.m_max.t.x <= static_cast<float>(1 << cc.TEX0.TW));
+			sampler.tav = (wmt == CLAMP_REPEAT) && !(flat && t.m_min.t.y >= 0.0f && t.m_max.t.y <= static_cast<float>(1 << cc.TEX0.TH));
 			if (shader_emulated_sampler)
 			{
 				sampler.biln = 0;
