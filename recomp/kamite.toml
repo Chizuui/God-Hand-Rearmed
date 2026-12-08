@@ -9370,3 +9370,27 @@ address = "0x001C8A70"
 hook = "km_fps60_arc_f2f1_s0"
 flag = "fps60"
 replace = true
+
+# Map textures scrolling under flag 0x10000.
+[[patches.hooks]] # mul.s f0,f0,f20
+address = "0x00319C5C"
+hook = "km_fps60_map_scroll_plain"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # mul.s f0,f0,f20
+address = "0x00319C70"
+hook = "km_fps60_map_scroll_plain"
+flag = "fps60"
+replace = true
+
+# Map textures swaying on a sine (flags 0x800 / 0x400; Dec 8).
+[[patches.hooks]] # cvt.s.w f12,f12
+address = "0x00319AF4"
+hook = "km_fps60_map_sway_u"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # cvt.s.w f12,f12
+address = "0x00319BCC"
+hook = "km_fps60_map_sway_v"
+flag = "fps60"
+replace = true
