@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 8, 2026
 
+- 60 FPS: the cannon game's result screen counts up at the 30 FPS speed.
 - 60 FPS: a part of the spears shrinks at the 30 FPS speed (twice as fast before).
 - 60 FPS: the six-sided breakable shakes and can be hit again at the 30 FPS speed.
 - 60 FPS: the blade machine folds in and slows down at the 30 FPS speed (twice as fast before).

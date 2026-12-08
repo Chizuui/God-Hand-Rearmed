@@ -1040,6 +1040,14 @@ namespace kamite
             ctx->f[0] = ctx->f[0] * ctx->f[20] / static_cast<float>(game::rate::k());
         }
 
+        // sltiu a0,s0,0x14 (0x79D9E0): the cannon game's result screen picks its state; on second halves the states that only
+        // roll and wait (0..17) are skipped. Its layout moves and draws after the switch, the press is read in state 19.
+        void r501ResultTick(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t state = GPR_U32(ctx, 16);
+            SET_GPR_U32(ctx, 4, state < 0x14u && !(state < 0x12u && skipFrame(rdram)) ? 1u : 0u);
+        }
+
         // The map textures' sine sway (func_00319970, flags 0x800 / 0x400): the angle = the game's frame counter (+ 180 for V) mod the period
         // in s3. Replaces cvt.s.w f12,f12 (0x319AF4, 0x319BCC): the counter in 30 FPS frames, the updates between them too.
         template <uint32_t Add>
@@ -2801,6 +2809,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
         ps2xRegisterHostHook("km_fps60_map_sway_u", &mapSwayAngle<0u>);
         ps2xRegisterHostHook("km_fps60_map_sway_v", &mapSwayAngle<0xB4u>);
+        ps2xRegisterHostHook("km_fps60_r501_result_tick", &r501ResultTick);
         ps2xRegisterHostHook("km_fps60_map_scroll_plain", &mapScrollPlain);
         ps2xRegisterHostHook("km_fps60_arc_f3f2_s1", &arcFall<3, 2, 17>);
         ps2xRegisterHostHook("km_fps60_arc_f1f0_s0", &arcFall<1, 0, 16>);

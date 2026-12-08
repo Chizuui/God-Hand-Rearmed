@@ -367,3 +367,10 @@ address = "0x0079A8DC"
 hook = "km_fps60_countup_self"
 flag = "fps60"
 replace = true
+
+# The cannon game's result screen.
+[[patches.hooks]] # sltiu a0,s0,0x14
+address = "0x0079D9E0"
+hook = "km_fps60_r501_result_tick"
+flag = "fps60"
+replace = true
