@@ -2303,6 +2303,15 @@ namespace kamite
         {
             SET_GPR_U32(ctx, 2, skipFrame(rdram) ? 0u : (GPR_U32(ctx, 2) & 3u));
         }
+        // The same state's feedback (Dec 8): an effect on his chest, a sound and a rumble every game frame while the holder (s1) is there,
+        // twice as many at 60. Replaces mov.s f12,f20 (0x11FEE8): on second halves no holder, so beql s1 skips them. s1's only later use in
+        // this step is the blow's damage, which comes on the tick.
+        void pummelFeedback(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            ctx->f[12] = ctx->f[20];
+            if (skipFrame(rdram))
+                SET_GPR_U32(ctx, 17, 0u);
+        }
         template <int ObjReg, int FReg>
         void enemyRate30(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
@@ -2774,6 +2783,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
         ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
+        ps2xRegisterHostHook("km_fps60_pummel_feedback", &pummelFeedback);
         ps2xRegisterHostHook("km_fps60_arc_f0f2_s0", &arcFall<0, 2, 16>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s2_568", &countdownGuard<18, 0x568u, 2, 2, 1>);
         ps2xRegisterHostHook("km_fps60_spark_toggle_s1", &toggleLoad<17, 0x56Au, 2, 2>);

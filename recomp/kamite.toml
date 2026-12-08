@@ -9336,3 +9336,15 @@ flag = "fps60"
 address = "0x0011A8E4"
 hook = "km_fps60_hold_handler_end"
 flag = "fps60"
+
+# Gene pummelled (mode 1 phase 24): the effects, sounds and rumble once a 30 FPS frame (Dec 8, claude/rate-lab-b.md M2).
+[[patches.hooks]] # step 1, pummelled: mov.s f12,f20
+address = "0x0011FEE8"
+hook = "km_fps60_pummel_feedback"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # step 3, mashing back: andi v0,v0,0x3 on his own seq: a spark and a sound a frame
+address = "0x001203B0"
+hook = "km_fps60_pummel_holder_seq"
+flag = "fps60"
+replace = true
