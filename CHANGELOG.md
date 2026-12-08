@@ -4,6 +4,9 @@ Newest first, one line per change; the code comments say how.
 
 ## December 8, 2026
 
+- Movies keep their 4:3 shape on wide screens (Menu Layout: stretched still stretches them) and are a little sharper (Vulkan).
+- Fixed the casino's signs and light chains being washed out (Vulkan).
+- Movies, the memory card messages and the last odd blends (the water under the walkways, the casino's lights) are now drawn by the port's own renderer on Vulkan too.
 - Fixed faint slivers beside the minimap, a red line at the top of the shop and other dirty HUD edges above 1x resolution (Vulkan).
 - 60 FPS: motion blur, the attacks' afterimages and the zoom blur leave as long a trail as at 30 (half as long before; Vulkan).
 - The zoom blur of heavy hits, the attacks' afterimages and impacts, the fades between rooms and each frame's last step to the screen are now drawn by the port's own renderer on Vulkan too.

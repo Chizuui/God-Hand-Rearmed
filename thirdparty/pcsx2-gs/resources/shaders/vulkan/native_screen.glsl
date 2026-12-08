@@ -195,6 +195,17 @@ void main()
 #elif defined(SCR_FILL_ADD)
 	o = vec4(Value.rgb * Value.a, 0.0f);
 
+#elif defined(SCR_MOVIE) // A a movie's frame -> over the whole picture: Value.xy its pixels for one of ours, Value.zw 1 / its size
+	// Catmull-Rom, its middle two pixels each way in one sample
+	const vec2 p = gl_FragCoord.xy * Value.xy, c = floor(p - 0.5f) + 0.5f, f = p - c;
+	const vec2 w0 = f * (-0.5f + f * (1.0f - 0.5f * f)), w3 = f * f * (-0.5f + 0.5f * f);
+	const vec2 w2 = f * (0.5f + f * (2.0f - 1.5f * f)), w12 = 1.0f - w0 - w3;
+	const vec2 p0 = (c - 1.0f) * Value.zw, p12 = (c + w2 / w12) * Value.zw, p3 = (c + 2.0f) * Value.zw;
+	const vec3 sum = (texture(A, vec2(p0.x, p0.y)).rgb * w0.x + texture(A, vec2(p12.x, p0.y)).rgb * w12.x + texture(A, vec2(p3.x, p0.y)).rgb * w3.x) * w0.y +
+		(texture(A, vec2(p0.x, p12.y)).rgb * w0.x + texture(A, vec2(p12.x, p12.y)).rgb * w12.x + texture(A, vec2(p3.x, p12.y)).rgb * w3.x) * w12.y +
+		(texture(A, vec2(p0.x, p3.y)).rgb * w0.x + texture(A, vec2(p12.x, p3.y)).rgb * w12.x + texture(A, vec2(p3.x, p3.y)).rgb * w3.x) * w3.y;
+	o = vec4(sum, 1.0f);
+
 #elif defined(SCR_SHOW) // A the finished picture -> the shown one: its own rows by Value.x, those a PS2 row (Value.z pixels) up and down by Value.y
 	const int row = int(Value.z + 0.5f), end = int(Picture.y) - 1;
 	const vec4 c = texelFetch(A, at, 0);

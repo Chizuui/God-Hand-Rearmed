@@ -40,13 +40,16 @@ enum : uint32_t
     kScreenFill,          // a plain rectangle of the 2D's (a fade): colour value, its share the high byte of 128; pad 1: added instead. At
                           // table[kScreenFillAt]: left | top << 16, right | bottom << 16 (1/16 PS2 pixels), the depth it leaves. Else
                           // as kScreenClear
+    kScreenMovie,         // a movie's frame over the whole picture, part by part. value: its width | height << 16; count: the part's first column
+                          // | its columns << 16; pad: the depth it leaves | 1 << 31 on the last part, which draws. In the table's place the
+                          // columns' pixels: RGBA, 16 wide, one below the other (kScreenMovieColumns a part: what a side packet holds)
 };
 struct NativeScreenOp
 {
     uint32_t kind = 0u, value = 0u, count = 0u, pad = 0u;
     uint32_t table[256] = {};
 };
-constexpr uint32_t kScreenFillAt = 252u, kScreenFanWords = 14u;
+constexpr uint32_t kScreenFillAt = 252u, kScreenFanWords = 14u, kScreenMovieColumns = 8u;
 constexpr uint32_t kNativeDrawScreenUnits = (sizeof(NativeScreenOp) + 27u) / 28u;
 
 // A GIF DMA (PATH3) packet on its way (ps2_memory.cpp submitGifPacket, any thread): true: out goes in its place. Null: none.

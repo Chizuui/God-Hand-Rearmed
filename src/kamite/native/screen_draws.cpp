@@ -30,6 +30,15 @@ namespace kamite::native::screen_draws
         // game thread; VU thread
         uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u;
         std::atomic<uint64_t> g_sent{0u}, g_late{0u}, g_frames{0u}, g_framesOther{0u};
+        // The movie's frames, copied when the chain is walked (the decoder goes on filling its own).
+        struct MovieFrame
+        {
+            std::atomic<uint32_t> serial{0u};
+            std::vector<uint8_t> pixels;
+        };
+        MovieFrame g_movie[4];
+        uint32_t g_movieSerial = 0u;
+        std::atomic<uint64_t> g_movieSent{0u};
         uint64_t g_puffs = 0u, g_copies = 0u, g_zooms = 0u, g_fans = 0u, g_others = 0u; // haze, game thread
         std::vector<uint32_t> g_taken;              // the haze and zoom packets after the one that took them in, in the chain's order
         size_t g_takenAt = 0u;
@@ -321,6 +330,7 @@ namespace kamite::native::screen_draws
     {
         switch (ra)
         {
+            case 0x2D457Cu: // func_002D4340: a movie's frame
             case 0x2999C0u: // GifPacket_closeAndQueue: the screen filters
             case 0x2FFA28u: case 0x2FA9E0u: // the heat haze (esp18) and the hits' zoom blur (esp07), the attacks' afterimages through func_002FF8A0: a fan, the copy of the picture before it
             case 0x2E8B04u: case 0x2E8EB8u: case 0x2E97D8u: case 0x2E9ABCu: // the glow (func_002E83D8, 2E8B38, 2E8EE8, 2E9808)
@@ -721,6 +731,95 @@ namespace kamite::native::screen_draws
         return true;
     }
 
+    // A movie's frame (cMovie's track: func_002D45B0 builds the packet, func_002D4340 points it at the decoder's picture): an upload
+    // for every 16 pixels of its width, then one sprite over the whole screen.
+    static bool movie(const uint8_t *ram, uint32_t head, uint32_t tail, Packet &out)
+    {
+        constexpr uint32_t kRamSize = 0x02000000u, kColumn = 0x60u, kSprite = 0x120u;
+        if (tail > kRamSize - 16u || tail < head + 0x40u + kColumn + kSprite || (tail - head - 0x40u - kSprite) % kColumn != 0u)
+            return false;
+        uint32_t at = head;
+        uint64_t q[2];
+        const auto next = [&] { std::memcpy(q, ram + at, 16), at += 16u; };
+        const auto is = [&](uint64_t low, uint64_t high) { next(); return q[0] == low && q[1] == high; };
+        const uint32_t columns = (tail - head - 0x40u - kSprite) / kColumn, w = columns * 16u;
+        if (!is(0x10000003u, 0x5000000311000000ull) || !is(0x1000000000008002ull, 0xEu) || !is(0x2800ull << 32 | static_cast<uint64_t>(w / 64u) << 48, 0x50u))
+            return false;
+        next();
+        const uint32_t h = static_cast<uint32_t>(q[0] >> 32), quads = h * 4u;
+        if (q[1] != 0x52u || static_cast<uint32_t>(q[0]) != 16u || h == 0u || h > 512u || w > 1024u || (w & 63u) != 0u)
+            return false;
+        uint32_t pixels = 0u;
+        for (uint32_t i = 0u; i < columns; ++i)
+        {
+            if (!is(0x10000004u, 0x5000000411000000ull) || !is(0x1000000000008002ull, 0xEu) || !is(static_cast<uint64_t>(i * 16u) << 32, 0x51u) || !is(0u, 0x53u) ||
+                !is(quads | 0x8000u | 2ull << 58, 0u))
+                return false;
+            next();
+            const uint32_t from = static_cast<uint32_t>(q[0] >> 32);
+            if (i == 0u)
+                pixels = from;
+            if (static_cast<uint32_t>(q[0]) != (0x30000000u | quads) || q[1] != static_cast<uint64_t>(0x50000000u | quads) << 32 || from != pixels + i * h * 64u)
+                return false;
+        }
+        if ((pixels & 15u) != 0u || pixels > kRamSize || kRamSize - pixels < w * h * 4u || !is(0x10000002u, 0x5000000200000000ull) || !is(0x1000000000008001ull, 0xEu) ||
+            !is(0xFFu, 0x3Fu) || !is(0x1000000Eu, 0x5000000E11000000ull) || !is(0x1000000000000007ull, 0xEu) || !is(0xFFu, 0x3Fu))
+            return false;
+        out.ops.clear();
+        out.after = {0x1000000000008009ull, 0xEull, 0x156ull, 0ull};
+        constexpr uint64_t kAny = ~0ull, kState[8][2] = {{0x44u, 0x42u}, {0x3000Du, 0x47u}, {5u, 8u}, {kAny, 6u}, {0x60u, 0x14u}, {0x8000u, 0x3Bu}, {0x10AB400000008005ull, 0xEu}, {0x180808080ull, 1u}};
+        for (const auto &s : kState)
+        {
+            next();
+            if (q[1] != s[1] || (s[0] != kAny && q[0] != s[0]))
+                return false;
+            if (s[1] != 0xEu)
+                out.after.insert(out.after.end(), {q[0], q[1]});
+        }
+        if (!is(0u, 3u))
+            return false;
+        next();
+        const uint64_t z = q[0] >> 32;
+        if (q[1] != 0xDu || static_cast<uint32_t>(q[0]) != kTopLeft || z > 0xFFFFu || !is(w * 16u | static_cast<uint64_t>(h * 16u) << 16, 3u) || !is(kScreen | z << 32, 5u))
+            return false;
+        out.after.insert(out.after.end(), {0ull, 3ull});
+        g_movieSerial = g_movieSerial % 0xFFFFFFFFu + 1u;
+        MovieFrame &frame = g_movie[g_movieSerial % 4u];
+        frame.serial.store(0u, std::memory_order_release);
+        frame.pixels.assign(ram + pixels, ram + pixels + w * h * 4u);
+        frame.serial.store(g_movieSerial, std::memory_order_release);
+        out.movie = g_movieSerial, out.size = w | h << 16, out.depth = static_cast<uint32_t>(z);
+        return true;
+    }
+    static void sendMovie(PS2Memory &memory, const Packet &packet)
+    {
+        const MovieFrame &frame = g_movie[packet.movie % 4u];
+        const uint32_t columns = (packet.size & 0xFFFFu) / 16u, bytes = (packet.size >> 16) * 64u;
+        thread_local std::vector<uint8_t> side;
+        thread_local std::vector<NativeDrawVertex> units;
+        for (uint32_t first = 0u; first < columns; first += kScreenMovieColumns)
+        {
+            if (frame.serial.load(std::memory_order_acquire) != packet.movie)
+            {
+                g_late.fetch_add(1u, std::memory_order_relaxed);
+                return;
+            }
+            const uint32_t n = std::min(columns - first, kScreenMovieColumns);
+            const uint32_t head[4] = {kScreenMovie, packet.size, first | n << 16, packet.depth | (first + n == columns ? 0x80000000u : 0u)};
+            NativeDraw draw;
+            draw.program = kNativeDrawScreen, draw.packetOmitted = true;
+            draw.count = std::max(kNativeDrawScreenUnits, static_cast<uint32_t>((sizeof(head) + n * bytes + sizeof(NativeDrawVertex) - 1u) / sizeof(NativeDrawVertex)));
+            units.resize(draw.count);
+            std::memcpy(static_cast<void *>(units.data()), head, sizeof(head));
+            std::memcpy(reinterpret_cast<uint8_t *>(units.data()) + sizeof(head), frame.pixels.data() + first * bytes, n * bytes);
+            draw.vertices = units.data();
+            side.clear();
+            appendNativeDrawPacket(side, draw);
+            memory.submitGifPacket(GifPathId::Path2, side.data(), static_cast<uint32_t>(side.size()));
+        }
+        g_movieSent.fetch_add(1u, std::memory_order_relaxed);
+    }
+
     uint32_t recordAt(const uint8_t *ram, uint32_t head, uint32_t tail)
     {
         if (!g_enabled || !ram || !gsPcsx2NativeOn()) // (Direct3D 11, or Vulkan that fell back to it: the GS's own)
@@ -743,7 +842,12 @@ namespace kamite::native::screen_draws
         Reader reader;
         uint64_t codes;
         std::memcpy(&codes, ram + head + 8u, 8);
-        if (kind != Haze::No)
+        r.packet.movie = 0u;
+        if (head != tail && movie(ram, head, tail, r.packet))
+        {
+            // its pixels are copied, its registers noted
+        }
+        else if (kind != Haze::No)
         {
             const Haze layer = kind == Haze::Copy ? hazePacket(ram, nextPacket(ram, head), puff) : kind;
             if (!(layer == Haze::Zoom || layer == Haze::Fan ? layers(ram, head, r.packet) : haze(ram, head, r.packet)))
@@ -784,6 +888,8 @@ namespace kamite::native::screen_draws
             g_late.fetch_add(1u, std::memory_order_relaxed);
             return false;
         }
+        if (r.packet.movie != 0u)
+            sendMovie(memory, r.packet);
         thread_local std::vector<uint8_t> side;
         for (const NativeScreenOp &op : r.packet.ops)
         {
@@ -856,13 +962,13 @@ namespace kamite::native::screen_draws
     void report(std::FILE *file)
     {
         std::fprintf(file, "screen effects: records %s, packets queued %llu, read at the kick %llu, another shape (run as packets) %llu, sent %llu "
-                           "(overwritten before they ran %llu), haze puffs %llu, zoom layers %llu (copies left out %llu), other fans %llu (the GS's: %llu), between frames %llu (another shape %llu)\n",
+                           "(overwritten before they ran %llu), haze puffs %llu, zoom layers %llu (copies left out %llu), other fans %llu (the GS's: %llu), between frames %llu (another shape %llu), movie frames %llu\n",
                      g_enabled ? "on" : "off", static_cast<unsigned long long>(g_queued), static_cast<unsigned long long>(g_read),
                      static_cast<unsigned long long>(g_unread), static_cast<unsigned long long>(g_sent.load(std::memory_order_relaxed)),
                      static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_puffs),
                      static_cast<unsigned long long>(g_zooms), static_cast<unsigned long long>(g_copies),
                      static_cast<unsigned long long>(g_fans), static_cast<unsigned long long>(g_others),
-                     static_cast<unsigned long long>(g_frames.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_framesOther.load(std::memory_order_relaxed)));
+                     static_cast<unsigned long long>(g_frames.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_framesOther.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_movieSent.load(std::memory_order_relaxed)));
     }
 #endif
 }

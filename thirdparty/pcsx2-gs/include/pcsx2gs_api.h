@@ -248,6 +248,7 @@ enum
     PCSX2GS_SCREEN_CLEAR,
     PCSX2GS_SCREEN_FAN,
     PCSX2GS_SCREEN_FILL,
+    PCSX2GS_SCREEN_MOVIE, // longer than a Pcsx2GsScreenOp: its pixels from the table on
     PCSX2GS_SCREEN_FILL_AT = 252,
     PCSX2GS_SCREEN_FAN_WORDS = 14
 };

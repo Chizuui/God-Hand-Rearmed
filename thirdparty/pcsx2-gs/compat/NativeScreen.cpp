@@ -85,6 +85,7 @@ namespace
 		P_FAN_ADD,
 		P_FILL,
 		P_FILL_ADD,
+		P_MOVIE,
 		P_COUNT
 	};
 	struct PassInfo
@@ -113,6 +114,7 @@ namespace
 		{"SCR_FAN_ADD", GSTexture::Format::Color, false, true},
 		{"SCR_FILL", GSTexture::Format::Color, true, false}, // only written
 		{"SCR_FILL_ADD", GSTexture::Format::Color, false, true},
+		{"SCR_MOVIE", GSTexture::Format::Color, false, false},
 	};
 
 	struct PC // native_screen.glsl's
@@ -137,7 +139,7 @@ namespace
 		VkPipelineLayout layout = VK_NULL_HANDLE;
 		VkPipeline pipes[P_COUNT] = {};
 		Image small[3], glow[2], depth_table, tone_table;
-		Image haze, zoom;
+		Image haze, zoom, movie; // the movie's frame: content
 		std::vector<PC> puffs; // the haze's, until its last op
 		u64 ran[16] = {}, skipped[16] = {}; // by kind; skipped: a target it needs was not there
 	} s;
@@ -614,9 +616,55 @@ bool pcsx2gs::screen::Run(const Pcsx2GsScreenOp& op)
 	return true;
 }
 
+// A movie's frame (cMovie: 512 or 640 x 448), over the whole picture.
+void pcsx2gs::screen::Movie(const Pcsx2GsScreenOp& op, const uint8_t* pixels, size_t size)
+{
+	const u32 w = op.value & 0xFFFFu, h = op.value >> 16, first = op.count & 0xFFFFu, columns = op.count >> 16;
+	if (w == 0 || h == 0 || (w & 15) != 0 || w > 1024 || h > 1024 || (first + columns) * 16 > w || size < static_cast<size_t>(columns) * h * 64)
+		return;
+	s.movie.content.resize(static_cast<size_t>(w) * h);
+	for (u32 c = 0; c < columns; c++)
+		for (u32 y = 0; y < h; y++, pixels += 64)
+			std::memcpy(&s.movie.content[static_cast<size_t>(y) * w + (first + c) * 16], pixels, 64);
+	if (!(op.pad >> 31))
+		return;
+	g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN); // after everything the GS has pending
+	GSTextureCache::Target* const picture = Targets::At(GSTextureCache::RenderTarget, 0x70);
+	GSTextureCache::Target* const depth = Targets::At(GSTextureCache::DepthStencil, 0xF8);
+	if (!picture || !depth || depth->m_texture->GetSize() != picture->m_texture->GetSize() || !EnsureDevice(static_cast<GSDeviceVK*>(g_gs_device.get())))
+	{
+		s.skipped[op.kind]++;
+		return;
+	}
+	if (s.movie.tex && s.movie.tex->GetSize() != GSVector2i(static_cast<int>(w), static_cast<int>(h)))
+	{
+		g_gs_device->Recycle(s.movie.tex);
+		s.movie.tex = nullptr;
+	}
+	if (!s.movie.tex)
+		s.movie.tex = g_gs_device->CreateTexture(static_cast<int>(w), static_cast<int>(h), 1, GSTexture::Format::Color);
+	if (!s.movie.tex || !s.movie.tex->Update(GSVector4i(0, 0, static_cast<int>(w), static_cast<int>(h)), s.movie.content.data(), static_cast<int>(w * 4)))
+		return;
+	GSTexture* const rt = picture->m_texture;
+	PC pc = {};
+	pc.picture[0] = static_cast<float>(op.pad & 0xFFFFu) * 0x1p-32f;
+	pc.value[0] = static_cast<float>(w) / (512.0f * picture->m_scale);
+	pc.value[1] = static_cast<float>(h) / (448.0f * picture->m_scale);
+	pc.value[2] = 1.0f / static_cast<float>(w);
+	pc.value[3] = 1.0f / static_cast<float>(h);
+	Draw(P_MOVIE, rt, rt->GetWidth(), rt->GetHeight(), s.movie.tex, nullptr, nullptr, pc, nullptr, nullptr, 0, depth->m_texture);
+	picture->m_rt_alpha_scale = true; // its alpha: 0x80 all over
+	picture->m_alpha_min = picture->m_alpha_max = 0x80;
+	picture->m_alpha_range = false;
+	GSState::s_n++;
+	Targets::Drawn(picture);
+	Targets::Drawn(depth);
+	s.ran[op.kind]++;
+}
+
 std::string pcsx2gs::screen::Report()
 {
-	static constexpr const char* names[] = {"", "depth blur", "last picture", "tone", "glow pick", "glow blur x", "glow blur y", "glow add", "haze", "zoom", "shown", "clear", "fans", "rectangles"};
+	static constexpr const char* names[] = {"", "depth blur", "last picture", "tone", "glow pick", "glow blur x", "glow blur y", "glow add", "haze", "zoom", "shown", "clear", "fans", "rectangles", "movie frames"};
 	std::string text = "screen effects (passes of our own; skipped: no target, shown, clear and rectangles by the GS then):";
 	for (u32 i = 1; i < std::size(names); i++)
 		text += std::string(i > 1 ? ", " : " ") + names[i] + " " + std::to_string(s.ran[i]) + (s.skipped[i] ? " (skipped " + std::to_string(s.skipped[i]) + ")" : "");
@@ -629,7 +677,7 @@ void pcsx2gs::screen::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 		return;
 	if (!gpu_idle)
 	{
-		for (Image* image : {&s.small[0], &s.small[1], &s.small[2], &s.haze, &s.zoom, &s.glow[0], &s.glow[1], &s.depth_table, &s.tone_table})
+		for (Image* image : {&s.small[0], &s.small[1], &s.small[2], &s.haze, &s.zoom, &s.movie, &s.glow[0], &s.glow[1], &s.depth_table, &s.tone_table})
 		{
 			if (image->tex)
 				dev->Recycle(image->tex);

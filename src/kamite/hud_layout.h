@@ -7,7 +7,7 @@
 // quad goes through), each element about its own anchor, so circles stay round and HUD parts stay where they were.
 //
 // Menus and screens (a full-screen background drawn by a non-HUD layout) are shown 4:3 with side bars, nothing
-// narrowed ([Video] MenuLayout=4:3, KAMITE_MENUS), or stretched (MenuLayout=stretch). Other 2D in gameplay (text
+// narrowed ([Video] MenuLayout=4:3, KAMITE_MENUS), or stretched (MenuLayout=stretch); movies too. Other 2D in gameplay (text
 // windows) is narrowed toward the centre.
 // [Video] HudLayout (KAMITE_HUD), F7 switches it while playing (F6 logs one frame's 2D draws): where the in-game HUD
 // widgets (player bar, radar, roulette, boss bars, items) go:

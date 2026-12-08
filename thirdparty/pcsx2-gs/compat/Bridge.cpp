@@ -1549,6 +1549,13 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
     {
         Pcsx2GsScreenOp op;
         std::memcpy(&op, draw->vertices, sizeof(op));
+        g_screenDraw = true;
+        if (op.kind == PCSX2GS_SCREEN_MOVIE)
+        {
+            const size_t head = offsetof(Pcsx2GsScreenOp, table);
+            pcsx2gs::screen::Movie(op, reinterpret_cast<const uint8_t *>(draw->vertices) + head, draw->count * sizeof(Pcsx2GsNativeVertex) - head);
+            return;
+        }
         g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
         if (!pcsx2gs::screen::Run(op)) // its own packet, then
         {
@@ -1556,7 +1563,6 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
             std::memcpy(packet, op.table, sizeof(packet));
             GSgifTransfer(packet, std::min<u32>(op.count, sizeof(packet) / 16u));
         }
-        g_screenDraw = true;
         return;
     }
     if (pcsx2gs::g_nativeRecordOpen)

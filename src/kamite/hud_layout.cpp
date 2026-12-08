@@ -120,7 +120,13 @@ namespace kamite::hud
             ps2x::gs::setAspect(on ? ps2x::gs::Aspect::Force4_3 : ps2x::gs::Aspect::R4_3);
         }
 
-        bool menuNow() { return g_menuSeen || g_menuHold > 0; }
+        // A movie plays, or ended a few frames ago (its last picture is still on its way): shown as a menu is, all of them are 4:3
+        // (K, Dec 8). Not a menu for the pad and the mouse.
+        int g_movieHold = 0;
+        constexpr uint32_t kMoviePlayed = 0x5E79D0u + 0x14u; // cMovie: a track played this frame (func_002B4A50)
+
+        bool menuShown() { return g_menuSeen || g_menuHold > 0; }
+        bool menuNow() { return menuShown() || g_movieHold > 0; }
         // A screen of the port's own (the OPTIONS screen, options_screen.cpp) lays its 2D out for the aspect ratio
         // itself: claimed before it draws (this frame's draws after it are left alone), and the next frame's start
         // keeps the picture its full shape (g_ownScreen).
@@ -991,7 +997,7 @@ namespace kamite::hud
     bool narrowFont() { return false; }
     bool narrowGauge() { return false; }
 
-    bool menuActive() { return menuNow() || g_ownClaimed || g_ownScreen; }
+    bool menuActive() { return menuShown() || g_ownClaimed || g_ownScreen; }
 
     bool continueScreen() { return g_continueHold.load(std::memory_order_relaxed) > 0; }
 
@@ -1081,8 +1087,9 @@ namespace kamite::hud
         g_ownClaimed = false;
         if (g_ownScreen)
             g_menuHold = 0; // the port's own screen: drawn for the aspect ratio, never pillarboxed
+        g_movieHold = rdram && rdram[kMoviePlayed] != 0u ? 8 : std::max(0, g_movieHold - 1);
         if (g_wide)
-            setMenuAspect(g_menuHold > 0 && g_menuMode == MenuMode::Pillarbox);
+            setMenuAspect((g_menuHold > 0 || g_movieHold > 0) && g_menuMode == MenuMode::Pillarbox);
         // F6: one frame's 2D primitives to the log, at 16:9 and at the PS2's 4:3 (there they take the "menu" path, as
         // drawn). Until Dec 2 the key was read below the 4:3 return: K's Continue-screen dump at 4:3 logged nothing.
         const auto dumpFrameEnd = [&]() {

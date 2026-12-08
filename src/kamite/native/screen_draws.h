@@ -3,7 +3,8 @@
 // The screen-copies rung (the tech deck's claude/copies-map.md): the game's full-screen effects as native passes. Its
 // screen filters (classCFILTER_TAG_Filter_main: the depth of field, the motion blur, the cutscenes' sepia and black and
 // white) are one packet of up to 180 draws, the glow (esp06) seven packets, the heat haze, the hits' zoom blur and the attacks'
-// afterimages fans of the last or the current picture; the copy to the shown picture and the clear come between frames. Each is noted at its queue call and read when
+// afterimages fans of the last or the current picture; the copy to the shown picture and the clear come between frames; a movie's
+// frame (claude/movies-map.md) is 40 uploads and a sprite. Each is noted at its queue call and read when
 // the frame's chain is walked: its draws, put together again from the PS2's page-wide strips, matched against what the
 // game's code can write, and sent as what they do (NativeScreenOp), then the registers the packet leaves. Any other shape
 // runs as the packet it is.
@@ -35,6 +36,7 @@ namespace kamite::native::screen_draws
     {
         std::vector<NativeScreenOp> ops;
         std::vector<uint64_t> after;
+        uint32_t movie = 0u, size = 0u, depth = 0u; // a movie's frame: its copy's number, its width | height << 16, the depth it leaves
     };
     class Reader
     {
