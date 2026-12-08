@@ -23,6 +23,37 @@ void main()
 	gl_Position = vec4(p / vec2(256.0f, 224.0f) - 1.0f, 0.0f, 1.0f);
 }
 
+#elif defined(PICTURE_FAN_VERTEX_SHADER) // ps2_native_screen.h kScreenFan, its words in Taps
+
+layout(location = 0) out vec3 from; // PS2 pixels; its share
+layout(location = 1) flat out vec3 tint;
+
+uint Word(int i) { return Taps[i >> 2][i & 3]; }
+vec2 Point(int i) { return vec2(ivec2(int(Word(i)) << 16, int(Word(i))) >> 16) / 16.0f; }
+
+void main()
+{
+	const int corner = gl_VertexIndex % 3, i = corner == 0 ? 0 : 1 + ((gl_VertexIndex / 3 + corner - 1) & 3);
+	const vec2 p = Point(i);
+	from = vec3(p + Point(5 + i), float((Word(12) >> (i == 0 ? 0 : 8)) & 255u) / 128.0f);
+	tint = vec3(uvec3(Word(11), Word(11) >> 8, Word(11) >> 16) & 255u) / 128.0f;
+	gl_Position = vec4(p / vec2(256.0f, 224.0f) - 1.0f, float((Word(10) >> (i == 0 ? 0 : 16)) & 65535u) / 4294967296.0f, 1.0f);
+}
+
+#elif defined(ZOOM_VERTEX_SHADER) // four triangles around a point (Taps[0].xy): it stays, the corners come from Taps[0].z inside the picture
+
+layout(location = 0) out vec2 from; // PS2 pixels
+
+void main()
+{
+	const int corner = gl_VertexIndex % 3, i = (gl_VertexIndex / 3 + corner - 1) & 3;
+	const vec2 size = vec2(512.0f, 448.0f), side = vec2(i == 1 || i == 2 ? 1.0f : 0.0f, i >= 2 ? 1.0f : 0.0f);
+	const vec4 zoom = uintBitsToFloat(Taps[0]);
+	const vec2 p = corner == 0 ? zoom.xy : side * size;
+	from = corner == 0 ? zoom.xy : p + zoom.z * (1.0f - 2.0f * side);
+	gl_Position = vec4(p * 2.0f / size - 1.0f, 0.0f, 1.0f);
+}
+
 #elif defined(SQUARE_VERTEX_SHADER) // a haze lens, 40 x 50 PS2 pixels around Value.xy
 
 void main()
@@ -36,6 +67,9 @@ void main()
 void main()
 {
 	gl_Position = vec4(gl_VertexIndex == 1 ? 3.0f : -1.0f, gl_VertexIndex == 2 ? 3.0f : -1.0f, 0.0f, 1.0f);
+#if defined(FILL)
+	gl_Position.z = Picture.x;
+#endif
 }
 
 #else
@@ -47,6 +81,11 @@ layout(set = 0, binding = 3) uniform sampler2D C;
 layout(location = 0) out vec4 o;
 #if defined(SCR_HAZE_PUFF)
 layout(location = 0) in float strength;
+#elif defined(SCR_ZOOM) || defined(SCR_ZOOM_ADD)
+layout(location = 0) in vec2 from;
+#elif defined(SCR_FAN) || defined(SCR_FAN_ADD)
+layout(location = 0) in vec3 from;
+layout(location = 1) flat in vec3 tint;
 #endif
 
 // The depth of field. The game's table gives the blurred picture's share by distance, a step every 32 of the PS2's 16-bit
@@ -127,6 +166,39 @@ void main()
 	const float haze = min(texture(B, gl_FragCoord.xy / Picture.xy).r * 2.0f, 1.0f);
 	const vec2 from = gl_FragCoord.xy + vec2(d.x * Value.z - d.y * Value.w, d.x * Value.w + d.y * Value.z) * scale;
 	o = vec4(textureLod(A, clamp(from, vec2(0.5f), Picture.xy - 0.5f) * Picture.zw, 0.0f).rgb, haze * 0.314f);
+
+#elif defined(SCR_ZOOM_SMALL) // A the picture -> 256 x 224, a pixel the mean of its 2 x 2 PS2 pixels
+	const vec2 size = Picture.xy / vec2(256.0f, 224.0f), p = gl_FragCoord.xy * size, d = 0.25f * size;
+	o = vec4(0.25f * (texture(A, (p + d) * Picture.zw) + texture(A, (p - d) * Picture.zw) + texture(A, (p + vec2(d.x, -d.y)) * Picture.zw) +
+						 texture(A, (p + vec2(-d.x, d.y)) * Picture.zw)).rgb, 0.0f);
+
+#elif defined(SCR_ZOOM) || defined(SCR_ZOOM_ADD) // A the small copy or the last shown picture -> over the picture, tinted Value.rgb, its share
+	// Value.a; or added to it. Rounded down at every step, as the PS2: the last picture comes back each frame, and a layer or three add up
+	const vec3 c = floor(floor(texture(A, from / vec2(512.0f, 448.0f) * Picture.zw).rgb * 255.0f + 0.01f) * Value.rgb);
+#if defined(SCR_ZOOM)
+	o = vec4(c / 255.0f, Value.a);
+#else
+	o = vec4(floor(c * Value.a) / 255.0f, 0.0f);
+#endif
+
+#elif defined(SCR_FAN) || defined(SCR_FAN_ADD) // A the last shown picture or the small copy -> over this one, or added to it
+	const vec3 c = texture(A, from.xy / vec2(512.0f, 448.0f) * Picture.zw).rgb * tint;
+#if defined(SCR_FAN)
+	o = vec4(c, from.z);
+#else
+	o = vec4(c * from.z, 0.0f);
+#endif
+
+#elif defined(SCR_FILL) // Value over the picture
+	o = Value;
+
+#elif defined(SCR_FILL_ADD)
+	o = vec4(Value.rgb * Value.a, 0.0f);
+
+#elif defined(SCR_SHOW) // A the finished picture -> the shown one: its own rows by Value.x, those a PS2 row (Value.z pixels) up and down by Value.y
+	const int row = int(Value.z + 0.5f), end = int(Picture.y) - 1;
+	const vec4 c = texelFetch(A, at, 0);
+	o = vec4(c.rgb * Value.x + (texelFetch(A, ivec2(at.x, max(at.y - row, 0)), 0).rgb + texelFetch(A, ivec2(at.x, min(at.y + row, end)), 0).rgb) * Value.y, c.a);
 
 #elif defined(SCR_GLOW_PICK) // A the picture -> 128 x 112: where its alpha (times Value.x: 0..255) is over Value.y, times alpha / 128
 	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f);

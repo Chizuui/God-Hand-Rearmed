@@ -1550,7 +1550,12 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
         Pcsx2GsScreenOp op;
         std::memcpy(&op, draw->vertices, sizeof(op));
         g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
-        pcsx2gs::screen::Run(op);
+        if (!pcsx2gs::screen::Run(op)) // its own packet, then
+        {
+            alignas(16) u8 packet[sizeof(op.table)];
+            std::memcpy(packet, op.table, sizeof(packet));
+            GSgifTransfer(packet, std::min<u32>(op.count, sizeof(packet) / 16u));
+        }
         g_screenDraw = true;
         return;
     }

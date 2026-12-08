@@ -1,6 +1,7 @@
 #include "runtime/ps2_async_vif.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_dma_chain.h"
+#include "runtime/ps2_native_screen.h"
 #include "ipu/ps2_ipu_compat.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
@@ -3020,6 +3021,10 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
 
     if (pathId == GifPathId::Path3)
     {
+        thread_local std::vector<uint8_t> instead;
+        const Path3Filter filter = g_path3Filter.load(std::memory_order_acquire);
+        if (filter && filter(data, sizeBytes, instead))
+            data = instead.data(), sizeBytes = static_cast<uint32_t>(instead.size());
         if (m_path3Masked)
         {
             m_path3MaskedFifo.emplace_back(data, data + sizeBytes);

@@ -3,6 +3,8 @@
 #include "kamite/native/direct_walk.h"
 #include "kamite/native/draw_list.h"
 #include "kamite/native/effect_draws.h"
+#include "kamite/native/screen_draws.h"
+#include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/ps2_memory.h"
 
 #include <algorithm>
@@ -24,7 +26,9 @@ namespace kamite::native::hud_draws
             kGif = 1,   // size bytes of GIF packet, in the words that follow
             kTexels,    // size bytes of it in RAM, where the next word points
             kStrip,     // size vertices, in the words that follow
+            kFill,      // a plain rectangle: the same, 4 vertices, the screen effects' own pass (ps2_native_screen.h kScreenFill)
         };
+        constexpr uint32_t kAdded = 0x8000u; // a kFill's PRIM: added, not blended
         constexpr size_t vertexWords(size_t count) { return (count * sizeof(NativeDrawVertex) + 7u) / 8u; }
 
         // The records, two rings (the game thread writes, the VU thread reads a frame or two later), as effect_draws.cpp's.
@@ -41,7 +45,7 @@ namespace kamite::native::hud_draws
         const uint8_t *g_ram = nullptr;
 
         // game thread; VU thread
-        uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u, g_strips = 0u, g_sprites = 0u, g_kept = 0u;
+        uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u, g_strips = 0u, g_sprites = 0u, g_kept = 0u, g_fills = 0u;
         std::atomic<uint64_t> g_sent{0u}, g_late{0u};
 
         // Reads one packet's GIF stream (its DIRECT payloads, piece by piece) into ops.
@@ -55,6 +59,7 @@ namespace kamite::native::hud_draws
             uint32_t prim = 0u, image = 0u;       // image: bytes of an IMAGE tag still to come
             uint32_t gsPrim = ~0u;                // PRIM as the ops so far leave it (~0: not set by them)
             uint64_t rgbaq = 0u, st = 0u, uv = 0u, tex0 = 0u;
+            uint64_t alpha = ~0ull, test = ~0ull; // ~0: not the packet's
             bool hasPrim = false, hasColour = false, hasSt = false, hasUv = false, hasTex0 = false;
             bool asSprite = false, half = false; // a sprite kept as one, its first vertex sent
 
@@ -78,11 +83,31 @@ namespace kamite::native::hud_draws
                     ops.insert(ops.end(), imageTag, imageTag + 2);
                 waiting = 0u;
             }
+            // One colour, no texture, over everything before it, blended as a fade or added.
+            bool plainRectangle(const NativeDrawVertex *v, uint32_t as) const
+            {
+                if (!screen_draws::g_enabled || !gsPcsx2NativeOn() || (as & ~8u) != 0x44u || test != 0x30000u || v[2].adc || v[3].adc)
+                    return false;
+                for (uint32_t i = 1u; i < 4u; ++i)
+                    if (v[i].rgba != v[0].rgba || v[i].z != v[0].z)
+                        return false;
+                const bool along = v[0].y == v[1].y && v[2].y == v[3].y && v[0].x == v[2].x && v[1].x == v[3].x;
+                const bool down = v[0].x == v[1].x && v[2].x == v[3].x && v[0].y == v[2].y && v[1].y == v[3].y;
+                // (the fades lie far outside the screen, a corner a little off)
+                const auto beyond = [&](uint32_t i) { return (v[i].x <= 0x7000u ? 1u : v[i].x >= 0x9000u ? 2u : 0u) * 3u + (v[i].y <= 0x7200u ? 1u : v[i].y >= 0x8E00u ? 2u : 0u); };
+                const uint32_t a = beyond(0u), b = beyond(1u), c = beyond(2u), d = beyond(3u); // the screen's corners: 4 5 7 8
+                const bool whole = a >= 4u && a != 6u && b >= 4u && b != 6u && c >= 4u && c != 6u && d >= 4u && d != 6u && a != b && a + d == 12u && b + c == 12u;
+                const uint32_t blend = static_cast<uint32_t>(alpha) & 0xFFu;
+                // (over 0x80: more than the whole colour; black is black)
+                return alpha != ~0ull && (along || down || whole) && (blend == 0x48u || (blend == 0x44u && (v[0].rgba >> 24 <= 0x80u || (v[0].rgba & 0xFFFFFFu) == 0u)));
+            }
             void strip(const NativeDrawVertex *v, uint32_t n, uint32_t as)
             {
                 state(nullptr);
-                op(kStrip, n, as);
-                gsPrim = as;
+                const bool fills = n == 4u && plainRectangle(v, as);
+                op(fills ? kFill : kStrip, n, fills && (alpha & 0xFFu) == 0x48u ? as | kAdded : as);
+                gsPrim = fills ? ~0u : as;
+                g_fills += fills;
                 const size_t at = ops.size();
                 ops.resize(at + vertexWords(n));
                 std::memcpy(ops.data() + at, v, n * sizeof(NativeDrawVertex));
@@ -180,7 +205,13 @@ namespace kamite::native::hud_draws
                     case 8u: case 0x14u: case 0x3Fu: case 0x42u: case 0x47u: case 0x50u: case 0x51u: case 0x52u: case 0x53u: break;
                     default: return false;
                 }
-                return draw() && put(value, reg);
+                if (!draw())
+                    return false;
+                if (reg == 0x42u)
+                    alpha = value;
+                else if (reg == 0x47u)
+                    test = value;
+                return put(value, reg);
             }
             // `size` bytes at RAM offset `at`.
             bool direct(const uint8_t *ram, uint32_t at, uint32_t size)
@@ -237,6 +268,28 @@ namespace kamite::native::hud_draws
                 return true;
             }
         };
+
+        void appendFill(std::vector<uint8_t> &side, uint32_t prim, const NativeDrawVertex *v)
+        {
+            NativeScreenOp op;
+            const uint32_t share = v[0].rgba >> 24;
+            const bool added = (prim & kAdded) != 0u;
+            op.kind = kScreenFill, op.pad = added ? 1u : 0u, op.value = added || share <= 0x80u ? v[0].rgba : 0x80000000u;
+            // the packet itself, for a GS that has to draw it
+            uint64_t packet[7][2] = {{6u | 1ull << 15 | 1ull << 60, 0xEu}, {prim & 0x7FFu, 0u}, {v[0].rgba | 0x3F80000000000000ull, 1u}};
+            uint32_t left = ~0u, top = ~0u, right = 0u, bottom = 0u;
+            for (uint32_t i = 0u; i < 4u; ++i)
+            {
+                packet[3u + i][0] = v[i].x | static_cast<uint64_t>(v[i].y) << 16 | static_cast<uint64_t>(v[i].z) << 32, packet[3u + i][1] = v[i].adc ? 0xDu : 5u;
+                const auto clip = [](uint32_t at, uint32_t from, uint32_t size) { return at < from ? 0u : std::min(at - from, size); };
+                const uint32_t x = clip(v[i].x, 0x7000u, 512u * 16u), y = clip(v[i].y, 0x7200u, 448u * 16u);
+                left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+            }
+            op.count = 7u;
+            std::memcpy(op.table, packet, sizeof(packet));
+            op.table[kScreenFillAt] = left | top << 16, op.table[kScreenFillAt + 1u] = right | bottom << 16, op.table[kScreenFillAt + 2u] = std::min(v[0].z, 0xFFFFu);
+            screen_draws::appendOp(side, op);
+        }
 
         bool readPacket(const uint8_t *ram, uint32_t head, uint32_t tail, std::vector<uint64_t> &ops)
         {
@@ -317,6 +370,12 @@ namespace kamite::native::hud_draws
                 case kTexels:
                     send(g_ram + *w++, size);
                     break;
+                case kFill:
+                    side.clear();
+                    appendFill(side, static_cast<uint32_t>(op >> 48), reinterpret_cast<const NativeDrawVertex *>(w));
+                    send(side.data(), static_cast<uint32_t>(side.size()));
+                    w += vertexWords(size);
+                    break;
                 default:
                     side.clear();
                     effect_draws::appendStrip(side, kNativeDrawHud, static_cast<uint32_t>(op >> 48), reinterpret_cast<const NativeDrawVertex *>(w), size);
@@ -340,11 +399,12 @@ namespace kamite::native::hud_draws
     void report(std::FILE *file)
     {
         std::fprintf(file, "2D: records %s, packets queued %llu, read at the kick %llu, another shape (run as packets) %llu, sent %llu "
-                           "(overwritten before they ran %llu); strips %llu (sprites %llu), sprites kept (alpha over 0x80) %llu\n",
+                           "(overwritten before they ran %llu); strips %llu (sprites %llu), sprites kept (alpha over 0x80) %llu, plain rectangles %llu\n",
                      g_enabled ? "on" : "off", static_cast<unsigned long long>(g_queued), static_cast<unsigned long long>(g_read),
                      static_cast<unsigned long long>(g_unread), static_cast<unsigned long long>(g_sent.load(std::memory_order_relaxed)),
                      static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_strips),
-                     static_cast<unsigned long long>(g_sprites), static_cast<unsigned long long>(g_kept));
+                     static_cast<unsigned long long>(g_sprites), static_cast<unsigned long long>(g_kept),
+                     static_cast<unsigned long long>(g_fills));
     }
 #endif
 }

@@ -14,7 +14,7 @@ namespace pcsx2gs::screen
 {
 	void Prepare(GSDeviceVK* dev);                      // the device's start: its pipelines
 	bool Ready();                                       // they are there: without them the game's own packets go to the GS
-	void Run(const Pcsx2GsScreenOp& op);                // GS thread, Vulkan, the GS's pending draw flushed
+	bool Run(const Pcsx2GsScreenOp& op);                // GS thread, Vulkan, the GS's pending draw flushed
 	std::string Report();                               // render.txt's line
 	void ReleaseDevice(GSDeviceVK* dev, bool gpu_idle); // as native::ReleaseDevice
 }

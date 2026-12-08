@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 8, 2026
 
+- The zoom blur of heavy hits, the attacks' afterimages and impacts, the fades between rooms and each frame's last step to the screen are now drawn by the port's own renderer on Vulkan too.
 - The desert cutscene with the giant spider gets the new heat haze too; impacts that bend the picture keep the game's own look.
 - Launcher: the Post Effects option is gone; the effects are always drawn upscaled, as by default.
 - 60 FPS: the cannon game's result screen counts up at the 30 FPS speed.

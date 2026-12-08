@@ -4,7 +4,9 @@
 
 #include "runtime/ps2_native_draw.h"
 
+#include <atomic>
 #include <cstdint>
+#include <vector>
 
 constexpr uint32_t kNativeDrawScreen = 7u; // NativeDraw::program: no vertices, a NativeScreenOp in their place (src/kamite/native/screen_draws.cpp)
 
@@ -24,10 +26,29 @@ enum : uint32_t
     kScreenHaze,          // the heat haze: count puffs of 6 words each (the middle, 4 corners: x | y << 16 in 1/16 PS2 pixels from the
                           // screen's corner, signed; the middle's strength 0..128, none at the edge). value 1: more puffs follow. pad: how much
                           // the last op's puffs bend the picture, of 65536 (each a lens: 7% in the town)
+    kScreenZoom,          // a heavy hit's zoom blur, one layer: the picture (count bit 0: the last shown one) drawn larger around a point,
+                          // over this one (bit 1: added to it). value R | G << 8 | B << 16 | its share << 24, of 128; table: the
+                          // point (x | y << 16, 1/16 PS2 pixels), how far in from the screen's edges it starts (a float, PS2 pixels)
+    kScreenShow,          // the finished picture becomes the shown one. value: a row's own weight (of 128; the two next to it share the
+                          // rest: the game's flicker filter, 128 without). table: the game's packet, count quadwords
+    kScreenClear,         // the new picture starts: colour value, the farthest depth. table, count: the same
+                          // (both: the GS draws the packet itself while it lacks a target they need)
+    kScreenFan,           // an afterimage, an impact: count fans of kScreenFanWords, value bit 0: of the last shown picture, else of this
+                          // one; bit 1: added, not blended. A fan: the middle and 4 corners as the haze's; how far from each its part of
+                          // the picture lies (the same way); the depths, the middle's | the corners' << 16 (behind what is nearer); R | G
+                          // << 8 | B << 16, of 128; its share, the middle's | the corners' << 8, of 128; 0
+    kScreenFill,          // a plain rectangle of the 2D's (a fade): colour value, its share the high byte of 128; pad 1: added instead. At
+                          // table[kScreenFillAt]: left | top << 16, right | bottom << 16 (1/16 PS2 pixels), the depth it leaves. Else
+                          // as kScreenClear
 };
 struct NativeScreenOp
 {
     uint32_t kind = 0u, value = 0u, count = 0u, pad = 0u;
     uint32_t table[256] = {};
 };
+constexpr uint32_t kScreenFillAt = 252u, kScreenFanWords = 14u;
 constexpr uint32_t kNativeDrawScreenUnits = (sizeof(NativeScreenOp) + 27u) / 28u;
+
+// A GIF DMA (PATH3) packet on its way (ps2_memory.cpp submitGifPacket, any thread): true: out goes in its place. Null: none.
+using Path3Filter = bool (*)(const uint8_t *data, uint32_t size, std::vector<uint8_t> &out);
+inline std::atomic<Path3Filter> g_path3Filter{nullptr};

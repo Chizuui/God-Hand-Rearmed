@@ -1600,10 +1600,14 @@ namespace kamite::native::packet
                 // screen_draws.h)
                 uint32_t head = 0u, headHalf = 0u;
                 const uint32_t ra = e::u32(ctx, e::ra);
-                uint32_t fan = 0u;
-                const bool puff = screen_draws::g_enabled && std::is_same_v<Env, RealEnv> && ra == 0x2FF894u && plainRam(e::u32(ctx, e::a3), 0xC0u, fan) &&
-                                  screen_draws::hazePuff(e::read64(env, fan + 0x10u), e::read64(env, fan + 0xB0u));
-                const bool screen = puff || (screen_draws::g_enabled && screen_draws::writer(ra));
+                bool screen = screen_draws::g_enabled && screen_draws::writer(ra);
+                if constexpr (std::is_same_v<Env, RealEnv>)
+                {
+                    // an afterimage, ev40's haze: the effect writer's fans of a picture
+                    uint32_t off;
+                    if (screen_draws::g_enabled && ra == 0x2FF894u && plainRam(e::u32(ctx, e::a3), screen_draws::kFanBytes, off))
+                        screen = screen_draws::pictureFan(env.at(off, screen_draws::kFanBytes));
+                }
                 const bool hud = std::is_same_v<Env, RealEnv> && (screen || (hud_draws::g_enabled && hud_draws::writer(ra))) &&
                                  plainRam(e::u32(ctx, e::a3), 16u, head) && plainRam(kFrameHalf, 4u, headHalf) && q.plan.tail >= head;
                 linkPacket(env, q.plan, e::u32(ctx, e::a3), !hud);
@@ -1612,7 +1616,7 @@ namespace kamite::native::packet
                 // an effect writer's packet (0x2FF748) or an object's blob shadows (cObjBase_KageDraw), whole by now: as a native
                 // draw (effect_draws.h)
                 if constexpr (std::is_same_v<Env, RealEnv>)
-                    if (effect_draws::g_enabled && !puff && (e::u32(ctx, e::ra) == 0x2FF894u || e::u32(ctx, e::ra) == 0x14F8CCu))
+                    if (!screen && effect_draws::g_enabled && (e::u32(ctx, e::ra) == 0x2FF894u || e::u32(ctx, e::ra) == 0x14F8CCu))
                     {
                         const uint32_t packet = e::u32(ctx, e::a3);
                         uint32_t off, halfOff;

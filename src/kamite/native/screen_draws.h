@@ -2,7 +2,8 @@
 
 // The screen-copies rung (the tech deck's claude/copies-map.md): the game's full-screen effects as native passes. Its
 // screen filters (classCFILTER_TAG_Filter_main: the depth of field, the motion blur, the cutscenes' sepia and black and
-// white) are one packet of up to 180 draws, the glow (esp06) seven packets. Each is noted at its queue call and read when
+// white) are one packet of up to 180 draws, the glow (esp06) seven packets, the heat haze, the hits' zoom blur and the attacks'
+// afterimages fans of the last or the current picture; the copy to the shown picture and the clear come between frames. Each is noted at its queue call and read when
 // the frame's chain is walked: its draws, put together again from the PS2's page-wide strips, matched against what the
 // game's code can write, and sent as what they do (NativeScreenOp), then the registers the packet leaves. Any other shape
 // runs as the packet it is.
@@ -21,11 +22,13 @@ namespace kamite::native::screen_draws
 
     // As hud_draws.h's: the queue call (game thread), the chain's walk (game thread), the VU thread.
     bool writer(uint32_t ra);
-    bool hazePuff(uint64_t gifTag, uint64_t xyz); // the effect writers' packet (0x2FF748) at +0x10, +0xB0: a fan placed on the screen
+    constexpr uint32_t kFanBytes = 0x1D0u;
+    bool pictureFan(const uint8_t *packet); // an effect writer's packet (0x2FF748), kFanBytes of it: a fan of the last shown picture or its copy
     void queued(uint32_t head, uint32_t tail, uint64_t headTag, uint32_t half);
     uint32_t recordAt(const uint8_t *ram, uint32_t head, uint32_t tail);
     constexpr uint32_t kRecord = 0xC0000000u;
     bool replace(PS2Memory &memory, uint32_t record);
+    void appendOp(std::vector<uint8_t> &out, const NativeScreenOp &op, bool packetFollows = false); // as a side packet
 
     // One packet as its effects and the registers it leaves (an A+D GIF packet). Public for the offline test.
     struct Packet

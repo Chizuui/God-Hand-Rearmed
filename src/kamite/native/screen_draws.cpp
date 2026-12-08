@@ -18,8 +18,8 @@ namespace kamite::native::screen_draws
 
     namespace
     {
-        // The records, a ring (the game thread writes, the VU thread reads a frame or two later): at most 8 a frame.
-        constexpr uint32_t kRecords = 64u;
+        // The records, a ring (the game thread writes, the VU thread reads a frame or two later): about 20 a frame.
+        constexpr uint32_t kRecords = 128u;
         struct Record
         {
             std::atomic<uint32_t> serial{0u};
@@ -29,9 +29,9 @@ namespace kamite::native::screen_draws
         uint32_t g_serial = 0u;
         // game thread; VU thread
         uint64_t g_queued = 0u, g_read = 0u, g_unread = 0u;
-        std::atomic<uint64_t> g_sent{0u}, g_late{0u};
-        uint64_t g_puffs = 0u, g_copies = 0u;       // haze, game thread
-        std::vector<uint32_t> g_taken;              // the haze packets after the one that took them in, in the chain's order
+        std::atomic<uint64_t> g_sent{0u}, g_late{0u}, g_frames{0u}, g_framesOther{0u};
+        uint64_t g_puffs = 0u, g_copies = 0u, g_zooms = 0u, g_fans = 0u, g_others = 0u; // haze, game thread
+        std::vector<uint32_t> g_taken;              // the haze and zoom packets after the one that took them in, in the chain's order
         size_t g_takenAt = 0u;
         constexpr uint32_t kNothing = kRecord;      // serial 0: a packet already taken in
 
@@ -307,15 +307,13 @@ namespace kamite::native::screen_draws
         switch (ra)
         {
             case 0x2999C0u: // GifPacket_closeAndQueue: the screen filters
-            case 0x2FFA28u: case 0x2FA9E0u: // the heat haze (esp18, through func_002FF8A0): a puff, the copy of the picture before it
+            case 0x2FFA28u: case 0x2FA9E0u: // the heat haze (esp18) and the hits' zoom blur (esp07), the attacks' afterimages through func_002FF8A0: a fan, the copy of the picture before it
             case 0x2E8B04u: case 0x2E8EB8u: case 0x2E97D8u: case 0x2E9ABCu: // the glow (func_002E83D8, 2E8B38, 2E8EE8, 2E9808)
                 return true;
             default:
                 return false;
         }
     }
-
-    bool hazePuff(uint64_t gifTag, uint64_t xyz) { return gifTag == 0x102EC0000000801Bull && xyz >> 32 == kHazeDepth; }
 
     void queued(uint32_t head, uint32_t tail, uint64_t headTag, uint32_t half)
     {
@@ -404,12 +402,113 @@ namespace kamite::native::screen_draws
         return true;
     }
 
-    // A heat haze packet: a puff (a fan around its middle, which lays the half-size copy of the picture over it, most in the middle,
-    // nothing at the edge), or the copy the game makes of the whole picture before each. Only where and how strong a puff is counts
-    // here: the haze itself is our own (native_screen.glsl). The game's other puffs of this kind are no heat haze (impacts and hits,
-    // placed in the world at their own depth; whole-screen ones): the GS's.
-    enum class Haze { No, Puff, Copy, Other };
-    static Haze hazePacket(const uint8_t *ram, uint32_t at, uint32_t (&puff)[6], float *bend = nullptr)
+    // A packet of func_002FF8A0's (an afterimage, ev40's haze: func_002FF748's). The heat haze: a puff (a fan around its
+    // middle, which lays the half-size copy of the picture over it, most in the middle, nothing at the edge), or the copy the game makes of the whole picture before each. Only where and how strong a puff is counts
+    // here: the haze itself is our own (native_screen.glsl). A heavy hit's zoom blur (esp07, func_002E9D48): the same fan over the whole
+    // screen, one colour, its texture the copy or the last shown picture. Any other fan of either picture, in the world at its own depth
+    // or on the screen: an attack's afterimage (the last shown picture, at the same place), an impact that bends what is behind it, the
+    // cutscenes' whole-screen ones.
+    enum class Haze { No, Puff, Copy, Zoom, Fan, Other };
+    static bool zoomLayer(const uint8_t *ram, uint32_t at, NativeScreenOp *op)
+    {
+        uint64_t q[2];
+        const auto is = [&](uint32_t offset, uint64_t low, uint64_t high) { std::memcpy(q, ram + at + offset, 16); return q[0] == low && q[1] == high; };
+        const bool last = is(0x80u, kShownPicture, 6u), added = is(0x70u, 0x8000000048ull, 0x42u);
+        if ((!last && !is(0x80u, 0x2000000620113C00ull, 6u)) || (!added && !is(0x70u, 0x8000000044ull, 0x42u)) || !is(0x20u, 0u, 8u) ||
+            !is(0x30u, 0x5000Cu, 0x47u) || !is(0x40u, 0x13A0000F8ull, 0x4Eu) || !is(0x50u, kPictureColour, 0x4Cu) || !is(0x60u, 0x80u, 0x3Bu) ||
+            !is(0x1B0u, 0x3A0000F8u, 0x4Eu) || !is(0x1C0u, kPicture, 0x4Cu))
+            return false;
+        uint32_t xy[6], colour[6];
+        float st[6][2];
+        for (uint32_t i = 0u; i < 6u; ++i) // ST, RGBAQ, XYZ2 each: the middle, four corners, the first again
+        {
+            uint64_t v[6];
+            std::memcpy(v, ram + at + 0x90u + i * 0x30u, 48);
+            if (v[1] != 2u || v[3] != 1u || v[5] != 5u || v[2] >> 32 != 0x3F800000u || v[4] >> 32 != 0xFFF0u)
+                return false;
+            std::memcpy(st[i], &v[0], 8);
+            colour[i] = static_cast<uint32_t>(v[2]), xy[i] = static_cast<uint32_t>(v[4]);
+            if (colour[i] != colour[0])
+                return false;
+        }
+        // The game puts everything a pixel (0.002) down and right, which makes up for its half-size copy sitting a pixel up and left:
+        // the middle stays where it is, the edges come from as far inside the picture all around. Kept exactly centred here.
+        const float inset = st[1][0] - 0.002f;
+        const auto same = [](float a, float b) { return a - b < 0.0005f && b - a < 0.0005f; };
+        const uint32_t x = (xy[0] & 0xFFFFu) - (kTopLeft & 0xFFFFu), y = (xy[0] >> 16) - (kTopLeft >> 16);
+        if (xy[1] != kTopLeft || xy[2] != ((kTopLeft & 0xFFFF0000u) | (kScreen & 0xFFFFu)) || xy[3] != kScreen ||
+            xy[4] != ((kScreen & 0xFFFF0000u) | (kTopLeft & 0xFFFFu)) || xy[5] != xy[1] || x > 512u * 16u || y > 448u * 16u || !(inset > -0.001f && inset < 0.25f) ||
+            !same(st[1][1], st[1][0]) || !same(st[2][0], 1.002f - inset) || !same(st[2][1], st[1][1]) || !same(st[3][0], st[2][0]) || !same(st[3][1], 0.877f - inset) ||
+            !same(st[4][0], st[1][0]) || !same(st[4][1], st[3][1]) || colour[0] >> 24 > 0x80u || (colour[0] & 0xFFu) > 0x80u || (colour[0] >> 8 & 0xFFu) > 0x80u ||
+            (colour[0] >> 16 & 0xFFu) > 0x80u)
+            return false;
+        // (the middle's own texture place is cut to a whole pixel, or a frame old: within a few pixels of it)
+        if (!(st[0][0] * 512.0f - static_cast<float>(x) / 16.0f < 4.0f && st[0][0] * 512.0f - static_cast<float>(x) / 16.0f > -4.0f &&
+              st[0][1] * 512.0f - static_cast<float>(y) / 16.0f < 4.0f && st[0][1] * 512.0f - static_cast<float>(y) / 16.0f > -4.0f))
+            return false;
+        if (op)
+        {
+            const float pixels = std::max(inset, 0.0f) * 512.0f;
+            op->kind = kScreenZoom, op->value = colour[0], op->count = (last ? 1u : 0u) | (added ? 2u : 0u);
+            op->table[0] = x | y << 16;
+            std::memcpy(&op->table[1], &pixels, 4);
+        }
+        return true;
+    }
+    // 14 words: ps2_native_screen.h kScreenFan. last: its texture is the last shown picture; added: not blended.
+    static bool pictureFan(const uint8_t *ram, uint32_t at, uint32_t *fan, bool &last, bool &added)
+    {
+        uint64_t q[2];
+        const auto is = [&](uint32_t offset, uint64_t low, uint64_t high) { std::memcpy(q, ram + at + offset, 16); return q[0] == low && q[1] == high; };
+        last = is(0x80u, kShownPicture, 6u), added = is(0x70u, 0x8000000048ull, 0x42u);
+        if ((!last && !is(0x80u, 0x2000000620113C00ull, 6u)) || (!added && !is(0x70u, 0x8000000044ull, 0x42u)) || !is(0x20u, 0u, 8u) ||
+            !is(0x30u, 0x5000Cu, 0x47u) || !is(0x40u, 0x13A0000F8ull, 0x4Eu) || !is(0x50u, kPictureColour, 0x4Cu) || !is(0x60u, 0x80u, 0x3Bu) ||
+            !is(0x1B0u, 0x3A0000F8u, 0x4Eu) || !is(0x1C0u, kPicture, 0x4Cu))
+            return false;
+        uint32_t xy[6], z[6], colour[6], from[6], depth[6];
+        bool bent = false;
+        for (uint32_t i = 0u; i < 6u; ++i) // ST, RGBAQ, XYZ2 each: the middle, four corners, the first again
+        {
+            uint64_t v[6];
+            std::memcpy(v, ram + at + 0x90u + i * 0x30u, 48);
+            float st[2], w;
+            depth[i] = static_cast<uint32_t>(v[2] >> 32);
+            std::memcpy(st, &v[0], 8), std::memcpy(&w, &depth[i], 4);
+            const uint32_t x = (static_cast<uint32_t>(v[4]) - (kTopLeft & 0xFFFFu)) & 0xFFFFu, y = static_cast<uint32_t>(v[4] & 0xFFFF0000u) - (kTopLeft & 0xFFFF0000u);
+            colour[i] = static_cast<uint32_t>(v[2]), z[i] = static_cast<uint32_t>(v[4] >> 32), xy[i] = x | y;
+            if (v[1] != 2u || v[3] != 1u || v[5] != 5u || !(w > 0.0f) || (colour[i] & 0xFFu) > 0x80u || (colour[i] >> 8 & 0xFFu) > 0x80u || (colour[i] >> 16 & 0xFFu) > 0x80u ||
+                (colour[i] >> 24) > 0x80u)
+                return false;
+            // how far from the vertex its part of the picture lies; the game rounds that up to a pixel: half of one taken off
+            const float dx = st[0] / w * 512.0f - static_cast<float>(static_cast<int16_t>(x)) / 16.0f - 0.5f;
+            const float dy = st[1] / w * 512.0f - static_cast<float>(static_cast<int16_t>(y >> 16)) / 16.0f - 0.5f;
+            if (!(dx > -1000.0f && dx < 1000.0f && dy > -1000.0f && dy < 1000.0f))
+                return false;
+            bent |= dx < -0.75f || dx > 0.75f || dy < -0.75f || dy > 0.75f;
+            from[i] = (static_cast<uint32_t>(static_cast<int32_t>(dx * 16.0f)) & 0xFFFFu) | static_cast<uint32_t>(static_cast<int32_t>(dy * 16.0f)) << 16;
+        }
+        for (uint32_t i = 1u; i < 6u; ++i)
+            if (z[i] != z[1] || colour[i] != colour[1] || depth[i] != depth[0])
+                return false;
+        if (xy[5] != xy[1] || ((colour[0] ^ colour[1]) & 0xFFFFFFu) != 0u || z[0] > 0xFFFFu || z[1] > 0xFFFFu)
+            return false;
+        if (fan)
+        {
+            std::memcpy(fan, xy, 20);
+            for (uint32_t i = 0u; i < 5u; ++i)
+                fan[5u + i] = bent ? from[i] : 0u;
+            fan[10] = z[0] | z[1] << 16, fan[11] = colour[0] & 0xFFFFFFu, fan[12] = (colour[0] >> 24) | (colour[1] >> 24) << 8, fan[13] = 0u;
+        }
+        return true;
+    }
+    bool pictureFan(const uint8_t *packet)
+    {
+        uint64_t q[4], tex0;
+        std::memcpy(q, packet, 32), std::memcpy(&tex0, packet + 0x80u, 8);
+        return (q[0] & 0xFFFFu) == 0x1Cu && q[1] == 0x5000001C00000000ull && q[2] == 0x102EC0000000801Bull && q[3] == 0xEu &&
+               (tex0 == kShownPicture || tex0 == 0x2000000620113C00ull);
+    }
+    static Haze puffPacket(const uint8_t *ram, uint32_t at, uint32_t (&puff)[6], float *bend)
     {
         uint64_t q[2];
         const auto qword = [&](uint32_t offset) { std::memcpy(q, ram + at + offset, 16); return q[0]; };
@@ -452,10 +551,17 @@ namespace kamite::native::screen_draws
             bend[0] += std::hypot(x, y);
             bend[1] += std::hypot((st[1][0] - st[0][0]) * 512.0f - x, (st[1][1] - st[0][1]) * 512.0f - y);
         }
-        // another blend, a full-screen zoom (esp07; the widest haze puff is ~190 pixels, the others 600 and up): the GS's
+        // (the widest haze puff is ~190 pixels, the others 600 and up)
         return edge == 0u && right - left < 300 * 16 && is(0x30u, 0x5000Cu, 0x47u) && is(0x50u, kPictureColour, 0x4Cu) && is(0x70u, 0x8000000044ull, 0x42u) &&
                        (is(0x80u, 0x2000000620113C00ull, 6u) || is(0x80u, kShownPicture, 6u)) && is(0x1C0u, kPicture, 0x4Cu) ?
                    Haze::Puff : Haze::Other;
+    }
+
+    static Haze hazePacket(const uint8_t *ram, uint32_t at, uint32_t (&puff)[6], float *bend = nullptr)
+    {
+        bool last, added;
+        const Haze kind = puffPacket(ram, at, puff, bend);
+        return kind != Haze::Other ? kind : zoomLayer(ram, at, nullptr) ? Haze::Zoom : pictureFan(ram, at, nullptr, last, added) ? Haze::Fan : Haze::Other;
     }
 
     // The next haze packet behind one, past a few billboards (dust among the puffs: drawn after the haze then).
@@ -473,6 +579,28 @@ namespace kamite::native::screen_draws
         return at;
     }
 
+    // The registers a fan packet, then a copy behind it (0: none), leave set.
+    static void leaveSet(const uint8_t *ram, uint32_t last, uint32_t copy, Packet &out)
+    {
+        out.after = {0x1000000000008000ull, 0xEull};
+        const auto leaves = [&](uint32_t packet, std::initializer_list<uint32_t> offsets) {
+            for (const uint32_t offset : offsets)
+            {
+                uint64_t q[2];
+                std::memcpy(q, ram + packet + offset, 16);
+                out.after.insert(out.after.end(), {q[0], q[1]});
+            }
+        };
+        out.after.insert(out.after.end(), {0x5Dull, 0ull});
+        leaves(last, {0x20u, 0x30u, 0x60u, 0x70u, 0x80u, 0x1B0u, 0x1C0u});
+        if (copy != 0u)
+        {
+            out.after.insert(out.after.end(), {0x116ull, 0ull, 0x2000000664020E00ull, 6ull});
+            leaves(copy, {0x50u, 0x60u, 0x3A0u, 0x3B0u});
+        }
+        out.after[0] |= out.after.size() / 2u - 1u;
+    }
+
     // The packet's puffs and those of every haze packet behind it, as one effect: one copy of the picture for all.
     static bool haze(const uint8_t *ram, uint32_t head, Packet &out)
     {
@@ -487,7 +615,7 @@ namespace kamite::native::screen_draws
             const Haze kind = hazePacket(ram, at, puff, one);
             if (kind != Haze::Puff && kind != Haze::Copy)
             {
-                if (kind == Haze::Other && copied) // a draw of the GS's may want the last copy
+                if (kind != Haze::No && copied) // the next draw's
                     g_taken.pop_back(), copied = false, --g_copies;
                 break;
             }
@@ -521,24 +649,57 @@ namespace kamite::native::screen_draws
         // ev40's puffs only lay the last shown picture over the new one, unbent: they get ev5f's bend (2.17 pixels at 42)
         const float bent = bend[0] > 0.0f ? bend[1] / bend[0] : 0.0f;
         out.ops.back().pad = static_cast<uint32_t>(std::min(bent < 0.01f ? 0.051f : bent, 0.15f) * 65536.0f);
-        // what they leave set
-        out.after = {0x1000000000008000ull, 0xEull};
-        const auto leaves = [&](uint32_t packet, std::initializer_list<uint32_t> offsets) {
-            for (const uint32_t offset : offsets)
-            {
-                uint64_t q[2];
-                std::memcpy(q, ram + packet + offset, 16);
-                out.after.insert(out.after.end(), {q[0], q[1]});
-            }
-        };
-        out.after.insert(out.after.end(), {0x5Dull, 0ull});
-        leaves(last, {0x20u, 0x30u, 0x60u, 0x70u, 0x80u, 0x1B0u, 0x1C0u});
-        if (copied)
+        leaveSet(ram, last, copied ? copy : 0u, out);
+        return true;
+    }
+
+    // The zoom blur's layers and the other fans in a row, each from the picture the one before it left: the copies between them are the
+    // passes' own.
+    static bool layers(const uint8_t *ram, uint32_t head, Packet &out)
+    {
+        out.ops.clear(), out.after.clear();
+        g_taken.clear(), g_takenAt = 0u;
+        uint32_t last = 0u, taken = 0u, puff[6];
+        for (uint32_t at = head; taken < 256u; at = nextPacket(ram, at))
         {
-            out.after.insert(out.after.end(), {0x116ull, 0ull, 0x2000000664020E00ull, 6ull});
-            leaves(copy, {0x50u, 0x60u, 0x3A0u, 0x3B0u});
+            const Haze kind = hazePacket(ram, at, puff);
+            if (kind == Haze::Copy)
+            {
+                // only with the layer it is for (a puff's, or one the GS draws, stays)
+                const Haze next = hazePacket(ram, nextPacket(ram, at), puff);
+                if (next != Haze::Zoom && next != Haze::Fan)
+                    break;
+                ++g_copies;
+            }
+            else if (kind == Haze::Zoom)
+            {
+                NativeScreenOp &op = out.ops.emplace_back();
+                zoomLayer(ram, at, &op);
+                if (op.value >> 24 == 0u) // faded out
+                    out.ops.pop_back();
+                last = at, ++g_zooms;
+            }
+            else if (kind == Haze::Fan)
+            {
+                uint32_t fan[kScreenFanWords];
+                bool shown, added;
+                pictureFan(ram, at, fan, shown, added);
+                const uint32_t value = (shown ? 1u : 0u) | (added ? 2u : 0u);
+                if (out.ops.empty() || out.ops.back().kind != kScreenFan || !shown || out.ops.back().value != value || out.ops.back().count == 18u)
+                    out.ops.emplace_back().kind = kScreenFan, out.ops.back().value = value;
+                NativeScreenOp &op = out.ops.back();
+                std::memcpy(op.table + kScreenFanWords * op.count++, fan, sizeof(fan));
+                last = at, ++g_fans;
+            }
+            else
+                break;
+            if (at != head)
+                g_taken.push_back(at);
+            ++taken;
         }
-        out.after[0] |= out.after.size() / 2u - 1u;
+        if (last == 0u)
+            return false;
+        leaveSet(ram, last, 0u, out);
         return true;
     }
 
@@ -554,7 +715,10 @@ namespace kamite::native::screen_draws
         uint32_t puff[6];
         const Haze kind = head == tail ? hazePacket(ram, head, puff) : Haze::No;
         if (kind == Haze::Other)
+        {
+            ++g_others;
             return 0u;
+        }
         g_serial = g_serial % 0x3FFFFFFEu + 1u;
         Record &r = g_records[g_serial % kRecords];
         r.serial.store(0u, std::memory_order_release);
@@ -563,7 +727,8 @@ namespace kamite::native::screen_draws
         std::memcpy(&codes, ram + head + 8u, 8);
         if (kind != Haze::No)
         {
-            if (!haze(ram, head, r.packet))
+            const Haze layer = kind == Haze::Copy ? hazePacket(ram, nextPacket(ram, head), puff) : kind;
+            if (!(layer == Haze::Zoom || layer == Haze::Fan ? layers(ram, head, r.packet) : haze(ram, head, r.packet)))
                 return 0u;
         }
         else if (!(head == tail && codes == 0u ? walkInline(ram, head, reader) :
@@ -578,6 +743,15 @@ namespace kamite::native::screen_draws
         return g_serial | kRecord;
     }
 
+    void appendOp(std::vector<uint8_t> &out, const NativeScreenOp &op, bool packetFollows)
+    {
+        NativeDrawVertex units[kNativeDrawScreenUnits] = {};
+        std::memcpy(units, &op, sizeof(op));
+        NativeDraw draw;
+        draw.program = kNativeDrawScreen, draw.count = kNativeDrawScreenUnits, draw.packetOmitted = !packetFollows, draw.vertices = units;
+        appendNativeDrawPacket(out, draw);
+    }
+
     bool replace(PS2Memory &memory, uint32_t record)
     {
         const uint32_t serial = record & ~kRecord;
@@ -590,18 +764,10 @@ namespace kamite::native::screen_draws
             return false;
         }
         thread_local std::vector<uint8_t> side;
-        side.clear();
         for (const NativeScreenOp &op : r.packet.ops)
         {
-            NativeDrawVertex units[kNativeDrawScreenUnits] = {};
-            std::memcpy(units, &op, sizeof(op));
-            NativeDraw draw;
-            draw.program = kNativeDrawScreen;
-            draw.count = kNativeDrawScreenUnits;
-            draw.packetOmitted = true;
-            draw.vertices = units;
             side.clear();
-            appendNativeDrawPacket(side, draw);
+            appendOp(side, op);
             memory.submitGifPacket(GifPathId::Path2, side.data(), static_cast<uint32_t>(side.size()));
         }
         memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(r.packet.after.data()), static_cast<uint32_t>(r.packet.after.size() * 8u));
@@ -609,17 +775,73 @@ namespace kamite::native::screen_draws
         return true;
     }
 
-    void enable(bool on) { g_enabled = on && effect_draws::g_enabled; }
+    // The game's two packets between frames, always the same but for a colour: func_0030B870's, which copies the finished picture to
+    // the shown one (GIF DMA, 0x752D80), and libgs's draw environment with its clear (sceGsSwapDBuff, 0x747710 / 0x747880).
+    static bool betweenFrames(const uint8_t *data, uint32_t size, std::vector<uint8_t> &out)
+    {
+        constexpr uint64_t kAny = ~0ull;
+        static constexpr uint64_t kShow[30][2] = {
+            {0x100000000000801Dull, 0xEu}, {0x80000u, 0x4Du}, {0u, 0x3Fu}, {0u, 0x15u}, {0u, 0x49u}, {0x8000000029ull, 0x43u}, {0x30000u, 0x48u},
+            {0x664020E00ull, 7u}, {0x316u, 0u}, {kAny, 1u}, {0x720000007000ull, 0x19u}, {0x1BF000001FF0000ull, 0x41u}, {0x80008u, 3u},
+            {0x10072007000ull, 4u}, {0x1C082008u, 3u}, {0x1008E009000ull, 4u}, {0x356u, 0u}, {kAny, 1u}, {0x1BF000001FF0000ull, 0x41u},
+            {0x80008u, 3u}, {0x10071F07000ull, 4u}, {0x1C082008u, 3u}, {0x1008DF09000ull, 4u}, {0x1BF000001FF0000ull, 0x41u}, {0x80008u, 3u},
+            {0x10072107000ull, 4u}, {0x1C082008u, 3u}, {0x1008E109000ull, 4u}, {0x50000u, 0x48u}, {0u, 0u}};
+        static constexpr uint64_t kClear[23][2] = {
+            {0x1000000000008016ull, 0xEu}, {kPicture, 0x4Cu}, {0xA0000F8u, 0x4Eu}, {0x720000007000ull, 0x18u}, {0x1BF000001FF0000ull, 0x40u}, {1u, 0x1Au},
+            {1u, 0x46u}, {0u, 0x45u}, {0x50000u, 0x47u}, {kPicture, 0x4Du}, {0xA0000F8u, 0x4Fu}, {0x720000007000ull, 0x19u}, {0x1BF000001FF0000ull, 0x41u},
+            {1u, 0x1Au}, {1u, 0x46u}, {0u, 0x45u}, {0x50000u, 0x48u}, {0x30000u, 0x47u}, {6u, 0u}, {kAny, 1u}, {kTopLeft, 5u}, {kScreen, 5u}, {0x50000u, 0x47u}};
+        const bool show = size == sizeof(kShow);
+        if ((!show && size != sizeof(kClear)) || !g_enabled || !gsPcsx2NativeOn())
+            return false;
+        const uint64_t(*const like)[2] = show ? kShow : kClear;
+        uint64_t packet[30][2], after[31][2] = {{0x1000000000008000ull, 0xEu}};
+        std::memcpy(packet, data, size);
+        uint32_t colours[2] = {}, n = 0u, left = 0u;
+        for (uint32_t i = 0u; i < size / 16u; ++i)
+        {
+            if (packet[i][1] != like[i][1] || (like[i][0] != kAny && packet[i][0] != like[i][0]))
+            {
+                g_framesOther.fetch_add(1u, std::memory_order_relaxed);
+                return false;
+            }
+            if (like[i][0] == kAny)
+                colours[n++] = static_cast<uint32_t>(packet[i][0]);
+            if (i != 0u && packet[i][1] != 4u && packet[i][1] != 5u) // the registers it leaves; no vertices
+                std::memcpy(after[++left], packet[i], 16);
+        }
+        NativeScreenOp op;
+        op.kind = show ? kScreenShow : kScreenClear, op.value = show ? colours[0] & 0xFFu : colours[0], op.count = size / 16u;
+        if (show && (op.value > 0x80u || colours[0] != (0x80000000u | op.value * 0x010101u) || colours[1] != (0x80000000u | (0x80u - op.value) / 2u * 0x010101u)))
+        {
+            g_framesOther.fetch_add(1u, std::memory_order_relaxed);
+            return false;
+        }
+        std::memcpy(op.table, data, size);
+        after[0][0] |= left;
+        out.clear();
+        appendOp(out, op, true); // the registers
+        out.insert(out.end(), reinterpret_cast<const uint8_t *>(after), reinterpret_cast<const uint8_t *>(after + left + 1u));
+        g_frames.fetch_add(1u, std::memory_order_relaxed);
+        return true;
+    }
+
+    void enable(bool on)
+    {
+        g_enabled = on && effect_draws::g_enabled;
+        g_path3Filter.store(g_enabled ? betweenFrames : nullptr, std::memory_order_release);
+    }
 
 #if !defined(KAMITE_RELEASE)
     void report(std::FILE *file)
     {
         std::fprintf(file, "screen effects: records %s, packets queued %llu, read at the kick %llu, another shape (run as packets) %llu, sent %llu "
-                           "(overwritten before they ran %llu), haze puffs %llu (copies left out %llu)\n",
+                           "(overwritten before they ran %llu), haze puffs %llu, zoom layers %llu (copies left out %llu), other fans %llu (the GS's: %llu), between frames %llu (another shape %llu)\n",
                      g_enabled ? "on" : "off", static_cast<unsigned long long>(g_queued), static_cast<unsigned long long>(g_read),
                      static_cast<unsigned long long>(g_unread), static_cast<unsigned long long>(g_sent.load(std::memory_order_relaxed)),
                      static_cast<unsigned long long>(g_late.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_puffs),
-                     static_cast<unsigned long long>(g_copies));
+                     static_cast<unsigned long long>(g_zooms), static_cast<unsigned long long>(g_copies),
+                     static_cast<unsigned long long>(g_fans), static_cast<unsigned long long>(g_others),
+                     static_cast<unsigned long long>(g_frames.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_framesOther.load(std::memory_order_relaxed)));
     }
 #endif
 }
