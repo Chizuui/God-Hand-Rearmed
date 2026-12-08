@@ -13,9 +13,10 @@
 // 128 (the factor PCSX2 sends as the second colour), the stored alpha by a blend constant (As / 255 = As / 128 x 128 /
 // 255) or, with the RT alpha correction, as is; 0201 ONE / ONE; 1201 DST_COLOR / ONE with the shader's colour = As / 128;
 // 2101 (the effects' darkening particles, the stored alpha masked) ZERO / ONE_MINUS_SRC_ALPHA with the alpha = As / 128.
+// 0101 with As over 128 and 1001 have no such part: the shader blends with the GS's integers, Cd from a copy made before the draw.
 //
 // Macros (NativeRenderVK.cpp): N_IIP (0: every vertex has the same colour, passed flat as tfx.glsl's PS_IIP 0), N_PERSP_COLOR, N_ZFLOOR, N_ZCLAMP, N_ATST (0 none, 1 pass: discard what fails, 2 the
-// failing pixels: discard what passes), N_BLEND (0 none, 1 0101, 2 0201, 3 1201, 4 2101), N_RTA, N_FOG, N_AF (anisotropy, 0 /
+// failing pixels: discard what passes), N_BLEND (0 none, 1 0101, 2 0201, 3 1201, 4 2101, 5 0101 with As over 128, 6 1001, 7 2001), N_RTA, N_FOG, N_AF (anisotropy, 0 /
 // 1 = none), N_LOD (0 none, 1 automatic), N_TFX (0 MODULATE, 3 HIGHLIGHT2; TCC 1; 4 no texture: the vertex colour).
 
 layout(push_constant) uniform NativePC
@@ -76,6 +77,9 @@ layout(location = 1) flat in vec4 v_c;
 layout(location = 0) out vec4 o_col0;
 
 layout(set = 0, binding = 0) uniform sampler2D Texture;
+#if N_BLEND == 5 || N_BLEND == 6
+layout(set = 0, binding = 1) uniform sampler2D Under; // the picture before the draw
+#endif
 
 #if N_ZFLOOR || N_ZCLAMP
 layout(depth_less) out float gl_FragDepth;
@@ -257,13 +261,16 @@ void main()
 	// (Cs - Cd) As + Cd: tfx.glsl's BLEND_MIX 1 (C clamped to 1), its fixed-function rest here as ONE / 1 - As
 	C.rgb = ((C.rgb * min(As, 1.0f)) - (124.0f / 256.0f));
 	C.rgb = clamp(C.rgb, vec3(0.0f), vec3(255.0f));
-#elif N_BLEND == 2
-	// Cs As + Cd: the shader's trunc(Cs As), then ONE / ONE
+#elif N_BLEND == 2 || N_BLEND == 7
+	// Cs As + Cd, Cd - Cs As: the shader's trunc(Cs As), then ONE / ONE
 	C.rgb = trunc(C.rgb * As);
 	C.rgb = clamp(C.rgb, vec3(0.0f), vec3(255.0f));
 #elif N_BLEND == 3
 	// Cd As + Cd: DST_COLOR / ONE with the colour = As (PCSX2: 1 x Cd + As x Cd by the second colour)
 	C.rgb = vec3(As * 255.0f);
+#elif N_BLEND == 5 || N_BLEND == 6
+	const vec3 Cd = floor(texelFetch(Under, ivec2(gl_FragCoord.xy), 0).rgb * 255.0f + 0.5f);
+	C.rgb = clamp(floor((N_BLEND == 5 ? C.rgb - Cd : Cd - C.rgb) * trunc(C.a) / 128.0f) + Cd, vec3(0.0f), vec3(255.0f));
 #endif
 
 	o_col0.rgb = C.rgb / 255.0f;

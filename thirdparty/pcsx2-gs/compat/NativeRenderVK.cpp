@@ -137,6 +137,10 @@ namespace
 		B_ADD,  // 0201
 		B_MUL,  // 1201
 		B_DARK, // 2101 (the effects' darkening particles): Cd (1 - As)
+		B_OVER, // 0101 with As over 1 (text at alpha 0xFF, the casino's lamps): no fixed-function blend has it: the shader blends,
+				// reading a copy of the picture as it was before the draw
+		B_BACK, // 1001 (r602's water, cutscene particles): (Cd - Cs) As + Cd, the same way
+		B_SUB,  // 2001 (the water's other layer): Cd - Cs As
 	};
 	enum AlphaMode : u32
 	{
@@ -309,9 +313,11 @@ namespace
 			u32 npass = 0, max_depth = 0;
 			float depth_scale = 1.0f;
 			bool ready = false;
+			GSVector4i read = {}; // B_OVER, B_BACK: the part of the picture to copy first
 		} plan;
 		std::vector<u8> pd_saved; // live: Precise Depth's state before Draw's commit, put back if Draw then declines
 		u64 checks[C_COUNT] = {};
+		u64 reads = 0, read_parts = 0; // draws blended by the shader (B_OVER, B_BACK), in how many parts
 
 		// device objects
 		GSDeviceVK* dev = nullptr;
@@ -329,6 +335,7 @@ namespace
 		u32* results_map = nullptr;
 		std::vector<u32> results_copy; // kept when the device goes
 		std::string draw_src, diff_src;
+		GSTexture* under = nullptr; // B_OVER, B_BACK: the picture before the draw
 		GSTexture* scratch_rt = nullptr;
 		GSTexture* scratch_ds = nullptr;
 
@@ -674,6 +681,47 @@ namespace
 		return false;
 	}
 
+	// Whether two triangles share a pixel (an edge or a corner in common doesn't count): no edge of either parts them.
+	bool TrianglesMeet(const GSVertex* const* a, const GSVertex* const* b)
+	{
+		for (int t = 0; t < 2; t++, std::swap(a, b))
+			for (int i = 0; i < 3; i++)
+			{
+				const s64 x = a[i]->XYZ.X, y = a[i]->XYZ.Y, dx = a[(i + 1) % 3]->XYZ.X - x, dy = a[(i + 1) % 3]->XYZ.Y - y;
+				const auto side = [&](const GSVertex* v) { return dx * (v->XYZ.Y - y) - dy * (v->XYZ.X - x); };
+				const s64 own = side(a[(i + 2) % 3]);
+				if (own == 0)
+					return false; // no area
+				if (own > 0 ? side(b[0]) <= 0 && side(b[1]) <= 0 && side(b[2]) <= 0 : side(b[0]) >= 0 && side(b[1]) >= 0 && side(b[2]) >= 0)
+					return false;
+			}
+		return true;
+	}
+
+	// B_OVER, B_BACK: a triangle over another of the same draw blends with what that one left (the water's layers): how many indices
+	// from `first` on can go together.
+	size_t ApartFrom(const std::vector<GSVertex>& verts, const std::vector<u16>& idx, size_t first)
+	{
+		constexpr size_t kMost = 3 * 1024; // the cost grows with its square
+		size_t end = first;
+		for (; end + 3 <= idx.size() && end - first < kMost; end += 3)
+		{
+			const GSVertex* const t[3] = {&verts[idx[end]], &verts[idx[end + 1]], &verts[idx[end + 2]]};
+			const auto [l, r] = std::minmax({t[0]->XYZ.X, t[1]->XYZ.X, t[2]->XYZ.X});
+			const auto [u, d] = std::minmax({t[0]->XYZ.Y, t[1]->XYZ.Y, t[2]->XYZ.Y});
+			for (size_t i = first; i < end; i += 3)
+			{
+				const GSVertex* const o[3] = {&verts[idx[i]], &verts[idx[i + 1]], &verts[idx[i + 2]]};
+				if ((o[0]->XYZ.X <= l && o[1]->XYZ.X <= l && o[2]->XYZ.X <= l) || (o[0]->XYZ.X >= r && o[1]->XYZ.X >= r && o[2]->XYZ.X >= r) ||
+					(o[0]->XYZ.Y <= u && o[1]->XYZ.Y <= u && o[2]->XYZ.Y <= u) || (o[0]->XYZ.Y >= d && o[1]->XYZ.Y >= d && o[2]->XYZ.Y >= d))
+					continue;
+				if (TrianglesMeet(t, o))
+					return end;
+			}
+		}
+		return end;
+	}
+
 	// ---- device objects ----
 
 	void DestroyObjects(VkDevice vd)
@@ -733,6 +781,7 @@ namespace
 		Vulkan::PipelineLayoutBuilder plb;
 		dslb.SetPushFlag();
 		dslb.AddBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT);
+		dslb.AddBinding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT); // s.under
 		if ((s.dsl = dslb.Create(vd)) == VK_NULL_HANDLE)
 			return false;
 		plb.AddPushConstants(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(NativePC));
@@ -854,6 +903,10 @@ namespace
 					break;
 				case B_MUL:
 					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
+						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+					break;
+				case B_SUB:
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_REVERSE_SUBTRACT,
 						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
 					break;
 				case B_DARK: // the shader's alpha = As / 128, its colour unused; the stored alpha as B_MIX's
@@ -1228,9 +1281,18 @@ namespace
 	// pass already open on them goes on (OMSetRenderTargets ends it when they change and applies a clear still
 	// pending inside it), else one is begun with the targets' load ops. The pass stays open for the GS's next draw.
 	void SubmitLive(GSDeviceVK* dev, const pcsx2gs::native::GsDraw& gs, const std::vector<GSVertex>& verts,
-		const std::vector<u16>& idx, const VkPipeline* pipes, const VkPipeline* pipes_d, u32 npass, u32 max_depth, float depth_scale)
+		const std::vector<u16>& idx, const VkPipeline* pipes, const VkPipeline* pipes_d, u32 npass, u32 max_depth, float depth_scale,
+		const GSVector4i& read)
 	{
 		GSTextureVK* rt = static_cast<GSTextureVK*>(gs.rt);
+		GSTextureVK* const under = rt && !read.rempty() ? static_cast<GSTextureVK*>(s.under) : nullptr;
+		if (under)
+		{
+			dev->EndRenderPass();
+			rt->CommitClear();
+			dev->CopyRect(rt, under, read, read.left, read.top);
+			under->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+		}
 		GSTextureVK* const ds = static_cast<GSTextureVK*>(gs.ds);
 		GSTextureVK* const tex = gs.tex ? static_cast<GSTextureVK*>(gs.tex) : KamiteNativeVK::NullTexture(dev);
 		const GSDrawingContext& ctx = *gs.ctx;
@@ -1292,6 +1354,8 @@ namespace
 		vkCmdBindIndexBuffer(cmd, KamiteNativeVK::IndexBuffer(dev), 0, VK_INDEX_TYPE_UINT16);
 		Vulkan::DescriptorSetUpdateBuilder dsub;
 		dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex->GetView(), KamiteNativeVK::Sampler(dev, gs.sampler));
+		if (under)
+			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 1, under->GetView(), dev->GetPointSampler());
 		dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0);
 		NativePC pc = {};
 		pc.vertex_scale[0] = gs.vertex_scale.x;
@@ -1318,6 +1382,8 @@ namespace
 		}
 		const u64 fence = dev->GetCurrentFenceCounter();
 		tex->SetUseFenceCounter(fence);
+		if (under)
+			under->SetUseFenceCounter(fence);
 		ds->SetUseFenceCounter(fence);
 		ds->SetState(GSTexture::State::Dirty);
 		if (rt && gs.rt)
@@ -1376,9 +1442,10 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	// specular: the vertex alpha added to the colour), the texture's alpha (TCC 1)
 	if (!no_tex && ((ctx.TEX0.TFX != TFX_MODULATE && ctx.TEX0.TFX != TFX_HIGHLIGHT2) || !ctx.TEX0.TCC))
 		return Declined(D_TFX);
-	// As above 1.0: only the additive blend with the alpha kept (the shader's trunc(Cs As), then ONE / ONE: the GS's own
-	// accumulation path whatever As)
-	if (gs.alpha_max > 128 && !(keep_alpha && prim.ABE && ctx.ALPHA.A == 0 && ctx.ALPHA.B == 2 && ctx.ALPHA.C == 0 && ctx.ALPHA.D == 1))
+	// As above 1.0: the additive blend (the shader's trunc(Cs As), then ONE / ONE: the GS's own accumulation path whatever As; the
+	// shadow: with the alpha kept) and the blends by `under` or subtracting
+	const bool over = gs.alpha_max > 128 && gs.live && !no_rt && prim.ABE && ctx.ALPHA.A == 0 && ctx.ALPHA.B == 1 && ctx.ALPHA.C == 0 && ctx.ALPHA.D == 1; // B_OVER
+	if (gs.alpha_max > 128 && !over && !(gs.live && ctx.ALPHA.A != 0 && ctx.ALPHA.B == 0) && !((keep_alpha || gs.live) && prim.ABE && ctx.ALPHA.A == 0 && ctx.ALPHA.B == 2 && ctx.ALPHA.C == 0 && ctx.ALPHA.D == 1))
 		return Declined(D_ALPHA_OVER);
 
 	Blend blend = B_NONE;
@@ -1387,9 +1454,9 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		const GIFRegALPHA& a = ctx.ALPHA;
 		if (a.A == 0 && a.B == 1 && a.C == 0 && a.D == 1)
 		{
-			if (gs.alpha_max == 0)
-				return Declined(D_ALPHA_ONLY); // Cd unchanged: the GS writes alpha only
-			blend = (gs.alpha_min == 128 && gs.alpha_max == 128) ? B_NONE : B_MIX;
+			if (gs.alpha_max == 0 && !gs.live)
+				return Declined(D_ALPHA_ONLY); // Cd unchanged: the GS writes alpha only (live: B_MIX leaves Cd as it is too)
+			blend = over ? B_OVER : (gs.alpha_min == 128 && gs.alpha_max == 128) ? B_NONE : B_MIX;
 		}
 		else if (a.A == 0 && a.B == 2 && a.C == 0 && a.D == 1)
 			blend = B_ADD;
@@ -1398,7 +1465,13 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		else if (a.A == 2 && a.B == 1 && a.C == 0 && a.D == 1)
 			blend = B_DARK;
 		else if (a.A == 1 && a.B == 0 && a.C == 0 && a.D == 1)
-			return Declined(D_BLEND_1001);
+		{
+			if (!gs.live)
+				return Declined(D_BLEND_1001);
+			blend = B_BACK;
+		}
+		else if (gs.live && a.A == 2 && a.B == 0 && a.C == 0 && a.D == 1)
+			blend = B_SUB;
 		else
 			return Declined(D_BLEND_OTHER);
 	}
@@ -1781,6 +1854,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		p.npass = npass;
 		p.max_depth = max_depth;
 		p.depth_scale = depth_scale;
+		p.read = blend == B_OVER || blend == B_BACK ? rect : GSVector4i::zero();
 		p.ready = true;
 		return DrawResult::Planned;
 	}
@@ -1929,7 +2003,39 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Submit(const GsDraw& gs)
 		return DrawResult::Declined;
 	s.plan.ready = false;
 	const State::LivePlan& p = s.plan;
-	SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, p.idx, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale);
+	if (!p.read.rempty())
+	{
+		// the picture's size is the target's after the resize
+		if (s.under && s.under->GetSize() != gs.rt->GetSize())
+		{
+			g_gs_device->Recycle(s.under);
+			s.under = nullptr;
+		}
+		if (!s.under && !(s.under = g_gs_device->CreateRenderTarget(gs.rt->GetWidth(), gs.rt->GetHeight(), gs.rt->GetFormat(), false)))
+			return DrawResult::Declined;
+		++s.reads;
+		std::vector<u16>& part = s.work_idx;
+		for (size_t first = 0, end; first < p.idx.size(); first = end)
+		{
+			end = std::min(std::max(ApartFrom(p.verts, p.idx, first), first + 3), p.idx.size());
+			part.assign(p.idx.begin() + first, p.idx.begin() + end);
+			// the part's own pixels (as Draw's rectangle)
+			float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+			for (const u16 i : part)
+			{
+				const float x = ((static_cast<float>(p.verts[i].XYZ.X) - 0.05f) * gs.vertex_scale.x - gs.vertex_offset.x + 1.0f) * 0.5f * static_cast<float>(gs.rt->GetWidth());
+				const float y = ((static_cast<float>(p.verts[i].XYZ.Y) - 0.05f) * gs.vertex_scale.y - gs.vertex_offset.y + 1.0f) * 0.5f * static_cast<float>(gs.rt->GetHeight());
+				x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+			}
+			const GSVector4i read = p.read.rintersect(GSVector4i(static_cast<int>(std::floor(x0)) - 1, static_cast<int>(std::floor(y0)) - 1, static_cast<int>(std::ceil(x1)) + 1, static_cast<int>(std::ceil(y1)) + 1));
+			if (read.rempty())
+				continue;
+			SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, part, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, read);
+			++s.read_parts;
+		}
+	}
+	else
+		SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, p.idx, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, p.read);
 	++s.live_drawn;
 	++s.live_drawn_by[ClassOf(s.batch_programs)];
 	return DrawResult::Drawn;
@@ -2462,7 +2568,7 @@ static std::string ReportVK()
 		for (const std::string& e : s.nodraw_evidence)
 			text += e;
 	}
-	text += "  left to the GS:";
+	text += "  blended by the shader (As over 1, 1001): " + std::to_string(s.reads) + " in " + std::to_string(s.read_parts) + " parts\n  left to the GS:";
 	bool any = false;
 	for (u32 i = 0; i < D_COUNT; i++)
 	{
@@ -2610,6 +2716,9 @@ void pcsx2gs::native::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 	if (!gpu_idle)
 	{
 		// before the texture pool goes: the scratch copies back to it
+		if (s.under)
+			dev->Recycle(s.under);
+		s.under = nullptr;
 		if (s.scratch_rt)
 			dev->Recycle(s.scratch_rt);
 		if (s.scratch_ds)

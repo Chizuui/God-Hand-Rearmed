@@ -572,6 +572,7 @@ namespace
 		std::vector<GSVertex>& buf;
 		std::vector<u16>& idx;
 		Cached cc;
+		bool live = false, unscale = false; // the live draw; it unscales the target's alpha itself (X_UNSCALE else)
 
 		bool CoverageAlphaFixedOne() const
 		{
@@ -1812,8 +1813,10 @@ namespace
 					can_scale_rt_alpha = false;
 					// Target::UnscaleRTAlpha: a decorrection pass and a new texture only when the alpha is stored scaled;
 					// otherwise nothing (a2e50cc's 2x run declined 26,065 draws here without asking)
-					if (rt.rt_alpha_scale)
+					if (rt.rt_alpha_scale && !d.live)
 						return X_UNSCALE;
+					d.unscale = rt.rt_alpha_scale;
+					rt.rt_alpha_scale = false;
 				}
 			}
 			new_scale_rt_alpha = rt.rt_alpha_scale;
@@ -2982,14 +2985,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	d.cc.TEST = d.ctx.TEST;
 	d.cc.FRAME = d.ctx.FRAME;
 	d.cc.ZBUF = d.ctx.ZBUF;
-	// the blend the native shader has no way to draw ((Cd - Cs) As + Cd), by its registers before any cache call (Q3)
-	if (prim.ABE && d.ctx.ALPHA.A == 1 && d.ctx.ALPHA.B == 0 && d.ctx.ALPHA.C == 0 && d.ctx.ALPHA.D == 1)
-	{
-		++g_live.blend_1001;
-		++g_live.hb_clean;
-		++L.other;
-		return false;
-	}
+	d.live = true;
 	Capture n;
 	LiveOracle o(c, r.m_mem.m_clut); // its Read32 repeated in a hand-back does nothing (GSClut.cpp 364)
 	const Decline why = Derive(d, n, o);
@@ -3075,6 +3071,8 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	ds->ResizeTexture(n.new_w, n.new_h);
 	if (n.gen_mips && o.src && o.src->m_texture)
 		o.src->m_texture->GenerateMipmapsIfNeeded();
+	if (d.unscale && rt)
+		rt->UnscaleRTAlpha();
 	ApplyView(rt, n.rt_post);
 	ApplyView(ds, n.ds_post);
 	if (plan == DrawResult::Planned)

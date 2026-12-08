@@ -139,9 +139,9 @@ namespace kamite::native::hud_draws
                 if (!hasPrim || !hasColour || (kind != 4u && kind != 5u && kind != 6u) || (prim & ~0x15Fu) != 0u || count == 64u ||
                     (textured && (texels ? !hasUv || !hasTex0 || kind != 6u : !hasSt)) || (xyz >> 56) != 0u) // (a record's Z: 24 bits)
                     return false;
-                // Alpha over 0x80 goes to the GS's own draw whatever we send. It blends several sprites (text) exactly only
-                // while they are sprites: kept as they are
-                if (kind == 6u && count == 0u && ((rgbaq >> 24) & 0xFFu) > 0x80u)
+                // Alpha over 0x80 (the memory card's text) on a GS that draws everything itself: it blends several sprites exactly
+                // only while they are sprites: kept as they are
+                if (kind == 6u && count == 0u && ((rgbaq >> 24) & 0xFFu) > 0x80u && !gsPcsx2NativeOn())
                     asSprite = true;
                 if (asSprite)
                 {
