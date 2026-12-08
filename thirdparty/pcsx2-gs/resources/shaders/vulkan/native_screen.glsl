@@ -50,8 +50,9 @@ void main()
 {
 	const ivec2 at = ivec2(gl_FragCoord.xy);
 
-#if defined(SCR_DEPTH_SMALL) // A the picture, B its depth -> 256 x 256: the colour times its share, the share
-	// only what is to be blurred goes into the blur: nothing in focus bleeds into the background behind it. Value.y: all of it
+#if defined(SCR_DEPTH_SMALL) // A the picture, B its depth -> 256 x 256: the colour, its share
+	// the PS2's blur takes in the whole picture: what stands sharp before a blurred background leaves a soft edge on it (its look,
+	// kept: K). Value.y: only what is to be blurred
 	const vec2 size = Picture.xy / 256.0f, first = vec2(at) * size;
 	const int n = clamp(int(ceil(size.x * 0.5f)), 4, 8);
 	vec4 sum = vec4(0.0f);
@@ -59,8 +60,8 @@ void main()
 		for (int x = 0; x < n; x++)
 		{
 			const ivec2 p = Pixel(first + size * (vec2(x, y) + 0.5f) / float(n), ivec2(x, y), n);
-			const float share = max(Share(Step(B, p)), Value.y);
-			sum += vec4(texelFetch(A, p, 0).rgb * share, share);
+			const float share = Share(Step(B, p));
+			sum += vec4(texelFetch(A, p, 0).rgb * (Value.y > 0.0f ? share : 1.0f), share);
 		}
 	o = sum / float(n * n);
 
@@ -68,19 +69,20 @@ void main()
 	const vec2 p = gl_FragCoord.xy / 256.0f, d = vec2(0.42f, 0.57f) / 256.0f;
 	o = 0.25f * (texture(A, p + d) + texture(A, p - d) + texture(A, p + vec2(d.x, -d.y)) + texture(A, p + vec2(-d.x, d.y)));
 
-#elif defined(SCR_DEPTH_OVER) // A the blurred copy, B the depth, C the blurred copy of everything (Value.y) -> over the picture
+#elif defined(SCR_DEPTH_OVER) // A the blurred copy -> over the picture by its share
+	o = texture(A, gl_FragCoord.xy / Picture.xy);
+
+#elif defined(SCR_FOCUS_OVER) // A the blurred copy of the foreground alone (Value.y), B the depth, C the blurred copy -> over the picture
+	// the PS2 cuts the blurred foreground out sharply; here its edge is soft: over what is behind it, and that through its own rim
 	const vec2 p = gl_FragCoord.xy / Picture.xy;
 	const vec4 blurred = texture(A, p);
 	const float s = Step(B, at);
 	float share = Share(s);
 	vec3 colour = blurred.rgb / max(blurred.a, 1.0e-4f);
-	if (Value.y > 0.0f) // the blurred foreground's soft edge: over what is behind it, and what is behind it through its own rim
-	{
-		if (s > Value.x + 0.5f)
-			share = blurred.a;
-		else if (blurred.a < share)
-			colour = (blurred.rgb + (texture(C, p).rgb - blurred.rgb) * ((share - blurred.a) / max(1.0f - blurred.a, 1.0e-4f))) / share;
-	}
+	if (s > Value.x + 0.5f)
+		share = blurred.a;
+	else if (blurred.a < share)
+		colour = (blurred.rgb + (texture(C, p).rgb - blurred.rgb) * ((share - blurred.a) / max(1.0f - blurred.a, 1.0e-4f))) / share;
 	o = vec4(colour, share);
 
 #elif defined(SCR_LAST) // A the last shown picture -> over this one, its share Value.x; soft over 2 PS2 pixels, as the PS2's copy

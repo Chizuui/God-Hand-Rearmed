@@ -47,6 +47,7 @@ namespace
 		P_DEPTH_SMALL,
 		P_DEPTH_BLUR,
 		P_DEPTH_OVER,
+		P_FOCUS_OVER,
 		P_LAST,
 		P_TONE,
 		P_GLOW_PICK,
@@ -64,6 +65,7 @@ namespace
 		{"SCR_DEPTH_SMALL", GSTexture::Format::ColorHDR, false, false},
 		{"SCR_DEPTH_BLUR", GSTexture::Format::ColorHDR, false, false},
 		{"SCR_DEPTH_OVER", GSTexture::Format::Color, true, false},
+		{"SCR_FOCUS_OVER", GSTexture::Format::Color, true, false},
 		{"SCR_LAST", GSTexture::Format::Color, true, false},
 		{"SCR_TONE", GSTexture::Format::Color, true, false},
 		{"SCR_GLOW_PICK", GSTexture::Format::Color, false, false},
@@ -266,21 +268,21 @@ void pcsx2gs::screen::Run(const Pcsx2GsScreenOp& op)
 			int last = 223;
 			while (last >= 0 && op.table[last] == 0)
 				last--;
-			GSTexture* const all = last < 223 ? Scratch(s.small[2], 256, 256, GSTexture::Format::ColorHDR) : b;
-			if (last < 0 || !a || !b || !table || !all)
+			GSTexture* const front = last < 223 ? Scratch(s.small[2], 256, 256, GSTexture::Format::ColorHDR) : b;
+			if (last < 0 || !a || !b || !table || !front)
 				return;
 			pc.value[0] = static_cast<float>(last);
-			if (last < 223)
-			{
-				pc.value[1] = 1.0f;
-				Draw(P_DEPTH_SMALL, a, 256, 256, rt, other->m_texture, table, pc);
-				Draw(P_DEPTH_BLUR, all, 256, 256, a, nullptr, nullptr, pc);
-				pc.value[1] = 0.0f;
-			}
 			Draw(P_DEPTH_SMALL, a, 256, 256, rt, other->m_texture, table, pc);
 			Draw(P_DEPTH_BLUR, b, 256, 256, a, nullptr, nullptr, pc);
-			pc.value[1] = last < 223 ? 1.0f : 0.0f;
-			Draw(P_DEPTH_OVER, rt, w, h, b, other->m_texture, table, pc, all);
+			if (last == 223)
+			{
+				Draw(P_DEPTH_OVER, rt, w, h, b, nullptr, nullptr, pc);
+				break;
+			}
+			pc.value[1] = 1.0f;
+			Draw(P_DEPTH_SMALL, a, 256, 256, rt, other->m_texture, table, pc);
+			Draw(P_DEPTH_BLUR, front, 256, 256, a, nullptr, nullptr, pc);
+			Draw(P_FOCUS_OVER, rt, w, h, front, other->m_texture, table, pc, b);
 			break;
 		}
 		case PCSX2GS_SCREEN_LAST_PICTURE:
