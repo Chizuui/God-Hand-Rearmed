@@ -9348,3 +9348,25 @@ address = "0x001203B0"
 hook = "km_fps60_pummel_holder_seq"
 flag = "fps60"
 replace = true
+
+# Thrown things keep the PS2's arc (arcFall).
+[[patches.hooks]] # bombs (cOm60): sub.s f3,f3,f2
+address = "0x001B11A4"
+hook = "km_fps60_arc_f3f2_s1"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # cOmThrow thrown: sub.s f1,f1,f0
+address = "0x001C8438"
+hook = "km_fps60_arc_f1f0_s0"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # cOmThrow dropped: sub.s f1,f1,f0
+address = "0x001C8838"
+hook = "km_fps60_arc_f1f0_s0"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # cOmThrow: sub.s f2,f2,f1
+address = "0x001C8A70"
+hook = "km_fps60_arc_f2f1_s0"
+flag = "fps60"
+replace = true

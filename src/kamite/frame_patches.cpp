@@ -2783,6 +2783,9 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_mul_root_f1f1f2", &mulRoot<1, 1, 2>);
         ps2xRegisterHostHook("km_fps60_half_f21", &halfF21); // room 700's pit: Gene's pull / escape speed
         ps2xRegisterHostHook("km_fps60_countup_a0", &countupReg<4>);
+        ps2xRegisterHostHook("km_fps60_arc_f3f2_s1", &arcFall<3, 2, 17>);
+        ps2xRegisterHostHook("km_fps60_arc_f1f0_s0", &arcFall<1, 0, 16>);
+        ps2xRegisterHostHook("km_fps60_arc_f2f1_s0", &arcFall<2, 1, 16>);
         ps2xRegisterHostHook("km_fps60_pummel_feedback", &pummelFeedback);
         ps2xRegisterHostHook("km_fps60_arc_f0f2_s0", &arcFall<0, 2, 16>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s2_568", &countdownGuard<18, 0x568u, 2, 2, 1>);
