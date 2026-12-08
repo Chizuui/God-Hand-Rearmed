@@ -227,14 +227,15 @@ namespace kamite::game::objects
 
             const uint32_t setter = h.obj().vtable() + c.setEntry; // chosen before the calls, its function read after
             const uint32_t object = h.adjusted(setter);
+            // (kShakes[I] in the lambdas: MSVC finds no constexpr local reference there, C2326)
             const auto get = [&](uint32_t site) {
-                const uint32_t getter = h.obj().vtable() + c.getEntry;
+                const uint32_t getter = h.obj().vtable() + kShakes[I].getEntry;
                 return h.callPointer(h.method(getter), site, h.adjusted(getter));
             };
             const auto shaken = [&] {
-                h.call(kRand, c.raRand, {});
-                const float jitter = fmul(h.f0(), c.amount);
-                return fadd(h.template field<float>(c.rest), jitter);
+                h.call(kRand, kShakes[I].raRand, {});
+                const float jitter = fmul(h.f0(), kShakes[I].amount);
+                return fadd(h.template field<float>(kShakes[I].rest), jitter);
             };
             float value = 0.0f;
             const uint32_t a = get(ra[0]);

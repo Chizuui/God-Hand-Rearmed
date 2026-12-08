@@ -698,7 +698,8 @@ def build(target="kamite"):
     vsroot = find_vsroot()
     if vsroot:
         env["VSROOT"] = vsroot
-    cmake_build = ["cmake", "--build", BUILD, "--target", target, "--", "-j", JOBS]
+    keep_going = ["-k", "0"] if os.environ.get("CI") else []  # GitHub Actions: every error of a run, not the first
+    cmake_build = ["cmake", "--build", BUILD, "--target", target, "--", "-j", JOBS, *keep_going]
     cmd = vs_command(*cmake_build) if WINDOWS else [str(c) for c in cmake_build]
     print("+", cmd, f"(log {log_path})", flush=True)
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
