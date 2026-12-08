@@ -17,6 +17,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: bombs and thrown or dropped weapons fly the same arc as at 30.
 - 60 FPS: the sparks, sounds and rumble while Gene is pummelled (Azel) come at the 30 FPS rate (twice as many before).
 - 60 FPS: Gene hit, knocked down or grabbed moves in step with the enemy holding him, as at 30 (his side ran a sixtieth of a second early, up to 0.19 m off); the struggle counts every press once and lasts its full time.
+- Internal: 38 more functions (props, weapons, the HUD's and menus' own steps, Gene pummelled) run as native code that handles the frame rate itself; they play the same.
 - Internal: 66 more of Gene's functions (running, dodging, attacks, the roulette's moves) and the enemies' biggest handlers run as native code that handles the frame rate itself; they play the same.
 - Internal: 99 more of the enemies' and Gene's functions (idling, walking, his throws, finishers and being held) run as native code that handles the frame rate itself; they play the same.
 - Internal: 147 more of the enemies' functions (attacks, grab prompts, the smaller enemy classes) run as native code that handles the frame rate itself; they play the same.

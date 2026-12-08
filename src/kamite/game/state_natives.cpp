@@ -18,6 +18,7 @@ namespace kamite::game
         void registerOmBreakNatives();    // objects/om_breaks.cpp: props breaking
         void registerOmBigBreakNatives(); // objects/om_big_breaks.cpp: ... the big ones
         void registerOmStateNatives();    // objects/om_states.cpp: the props' other states
+        void registerOmMoreNatives(); // objects/om_more.cpp: the props and weapons left after the first batches
     }
     namespace enemies // the hit reactions (modes 1 and 2)
     {
@@ -40,6 +41,7 @@ namespace kamite::game
     namespace events
     {
         void registerArenaNatives(); // events/arena.cpp: the coliseum, the arena's waves, the dog race
+        void registerCockpitNatives(); // events/cockpit.cpp: the HUD's and menus' own steps, Gene pummelled
     }
 
     void registerStateNatives()
@@ -69,5 +71,7 @@ namespace kamite::game
         enemies::registerBigANatives();
         gene::registerStatesBNatives();
         gene::registerStatesCNatives();
+        events::registerCockpitNatives();
+        objects::registerOmMoreNatives();
     }
 }
