@@ -81,6 +81,7 @@ namespace kamite::game::rate::hold
         float turn = 0.0f, heading = 0.0f; // heading: as the last turn (and the motion's rotation since) left it
         bool turnOpen = false;
         float turnFrom = 0.0f, turnStep = 0.0f, turnTo = 0.0f; // the heading asked with, the answer, `turn` with it
+        float follow = 0.0f; // Gene: the camera's keep +0x15F0 his handler left (his update sets 0.88 again before the dispatch)
         bool operator==(const HandlerMoves &o) const
         {
             bool same = ownSpeed == o.ownSpeed && ownY == o.ownY && byNull == o.byNull && ended == o.ended && late == o.late && std::memcmp(root, o.root, sizeof(root)) == 0 && turn == o.turn && turnOpen == o.turnOpen &&
@@ -109,8 +110,8 @@ namespace kamite::game::rate::hold
     constexpr uint32_t kNullSpeed = 0x14F928u;   // cObjBase_addNullSpeed(obj, f12)
     constexpr uint32_t kMoveByNull = 0x14FA60u;  // cObjBase_MoveByNullSpeed(obj, f12)
     constexpr uint32_t kSetSpeedRate = 0x292F38u; // cEmManage_SetSpeedRate(manager, f12)
-    constexpr uint32_t kMotionStep = 0x444u, kSpeedRate = 0x5A8u, kMotion = 0x428u, kState = 0x2F4u, kNullSpeedAt = 0x330u;
     constexpr uint32_t kHeading = 0x104u, kRootTurn = 0x364u; // what addNullSpeed_Rotation adds to the heading (x f12)
+    constexpr uint32_t kMotionStep = 0x444u, kSpeedRate = 0x5A8u, kMotion = 0x428u, kState = 0x2F4u, kNullSpeedAt = 0x330u, kGeneFollow = 0x15F0u;
     constexpr uint32_t kEnemyFrameFlags[2] = {0x16D0u, 0x16D4u};
     constexpr uint32_t kEnemyFrameMask[2] = {~0x77288B82u, ~0xFFB1DBBBu}; // the bits the update clears every frame
     constexpr uint32_t kGeneFrameFlags = 0x15F4u; // Gene's per-frame flags (the action chooser's "an action is available")
@@ -175,6 +176,7 @@ namespace kamite::game::rate::hold
         // at 30 the pose this update goes on to never comes. Moved by it, every motion took the enemy half a frame further than at 30: up to 0.2 m
         // in a charge, 15 - 19 degrees in a spin (Dec 7, the rate lab: mode 0 phases 13 and 99, mode 1 phase 7).
         bool rootDone = false;
+        bool follow = false;      // Gene: his handler's camera keep again
         bool enemyFlags = false;  // the per-frame bits the tick's handler set
         uint32_t flagsAdd[2] = {};
         bool geneFlags = false;
@@ -217,6 +219,8 @@ namespace kamite::game::rate::hold
         if (p.fromTick)
         {
             const HandlerMoves &m = p.moves;
+            if (p.follow)
+                act.setF32(kGeneFollow, m.follow);
             if (p.setStep)
             {
                 act.setF32(kMotionStep, m.step);

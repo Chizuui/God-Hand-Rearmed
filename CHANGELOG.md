@@ -69,6 +69,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: the Stinger and the Spanking throw as many hit sparks as at 30 (about twice as many before).
 - 60 FPS: a picked-up item rises the whole metre, as at 30 (0.9 m before).
 - 60 FPS: a dropped weapon falls along the same arc as at 30 (up to 7 cm lower before).
+- 60 FPS: the camera follows Gene, frames fights, zooms and shakes at the 30 FPS pace (twice as fast before; shakes were half as long). The Modern free camera follows as quickly as before.
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.
 - Internal: five of Gene's mash moves (Cobra Twist and the throws like it) run as native code that handles the frame rate itself; they play the same.
 - Internal: 79 functions of the breakable props, gimmicks, the arena and the dog race run as native code that handles the frame rate itself; they play the same.

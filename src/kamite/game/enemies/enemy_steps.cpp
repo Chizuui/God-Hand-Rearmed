@@ -68,6 +68,12 @@ namespace kamite::game::enemies
         {
             ctx->f[Dst] = ctx->f[Gap] * rate::pull(ctx->f[A]);
         }
+        // a squared distance a frame, compared with an update's: before the compare
+        template <int F>
+        void partSquared(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            ctx->f[F] = ctx->f[F] * part() * part();
+        }
         // v -= g; y += v a frame, no rate: the velocity takes subPart; y (add.s f0,f0,f1) += v / k - g (k - 1) / (2 k k), g
         // at s1 + Gravity, so k updates move v0 - g
         template <uint32_t Gravity>
@@ -180,6 +186,7 @@ namespace kamite::game::enemies
         ps2xRegisterHostHook("km_rate_em_keep_f2f3", &keepShare<2, 3>);
         ps2xRegisterHostHook("km_rate_em_pull_f0", &pullShare<0>);
         ps2xRegisterHostHook("km_rate_em_pull_f0f21f0", &pullProduct<0, 21, 0>);
+        ps2xRegisterHostHook("km_rate_em_part_squared_f1", &partSquared<1>);
         ps2xRegisterHostHook("km_rate_em_fall_1564", &fallMove<0x1564u>);
         ps2xRegisterHostHook("km_rate_em_fall_15B4", &fallMove<0x15B4u>);
         ps2xRegisterHostHook("km_rate_em_fall_15A4", &fallMove<0x15A4u>);

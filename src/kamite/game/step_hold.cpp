@@ -191,6 +191,7 @@ namespace kamite::game::rate::hold
             p.ownSpeed = !d.gene && p.moves.ownSpeed;
             p.rootDone = !d.gene && (p.moves.ended || startsMotion(d.state));
             p.turn = d.gene ? 0.0f : p.moves.turn / static_cast<float>(k() - 1u);
+            p.follow = d.gene && p.moves.stepped;
         }
         if (!d.gene)
         {
@@ -324,6 +325,8 @@ namespace kamite::game::rate::hold
                 m.heading = real(rdram, obj + kHeading);
                 if (playerState(rdram) != s.geneState)
                     m.turn = 0.0f; // it caught Gene: his catch places both
+                if (obj == s.geneFlagsObj)
+                    m.follow = real(rdram, obj + kGeneFollow);
                 // The handler set its height itself after its move (a landing's snap to the floor): not moved again. It caught
                 // Gene (his state changed under it): his catch places both, so no further move of its own.
                 if (m.ownSpeed)

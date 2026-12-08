@@ -2050,6 +2050,91 @@ address = "0x0028CCE4"
 hook = "km_rate_em_add_f0f0f1"
 flag = "fps60"
 replace = true
+# The player camera at 60 (Dec 7, claude/camera-60.md; src/kamite/camera.cpp): its eases, shakes and framing ran twice as fast.
+[[patches.hooks]]
+address = "0x0013A058"
+hook = "km_cam60_follow_keep"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0013A6F0"
+hook = "km_cam60_framing_keep"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0013A294"
+hook = "km_cam60_slope_height"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0013AAE0"
+hook = "km_cam60_framing_hold"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x0013A040"
+hook = "km_cam60_roll_before"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0013A8F0"
+hook = "km_cam60_roll"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00137FC0"
+hook = "km_cam60_area_pull_f1"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0013802C"
+hook = "km_cam60_area_pull_f1"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00138064"
+hook = "km_cam60_area_pull_f2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x00138584"
+hook = "km_cam60_shake_decay_x"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x001385C8"
+hook = "km_cam60_shake_decay_y"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00138588"
+hook = "km_cam60_shake_phase"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x001385CC"
+hook = "km_cam60_shake_phase"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x001388A8"
+hook = "km_cam60_shake_shown_x"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x001388D0"
+hook = "km_cam60_shake_shown_y"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x002F4074"
+hook = "km_cam60_shake_length_x"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x002F4098"
+hook = "km_cam60_shake_length_y"
+flag = "fps60"
+replace = true
+# An enemy far behind the view isn't posed while he stands still (cEm00_ckInView: 0.03 m a frame).
+[[patches.hooks]]
+address = "0x0026F0AC"
+hook = "km_rate_em_part_squared_f1"
+flag = "fps60"
 # An enemy knocked out of the arena flies back in over 30 frames (func_00252070, mode 1 phase 5 step 2: the timer 30.0, his way / timer a
 # frame; found by the rate lab, Dec 7): 60 updates at 60.
 [[patches.conditional]]
