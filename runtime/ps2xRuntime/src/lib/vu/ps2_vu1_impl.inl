@@ -990,6 +990,17 @@ inline void VU1Interpreter::finishXgkick()
     const ps2x::vu1hooks::Path1Filter filter = m_activeVuData ? ps2x::vu1hooks::path1Filter() : nullptr;
     if (native && filter) // with no filter the packet stays as the program made it: nothing to compare
         original.assign(m_xgkick.packet.data(), m_xgkick.packet.data() + m_xgkick.totalBytes);
+    // The clip program's first kick is its tag alone, no vertices (about 100 a frame): nothing to a GS that takes the records.
+    if (!native && !filter && m_xgkick.totalBytes == 16u && g_nativeDrawOmit.load(std::memory_order_relaxed))
+    {
+        uint16_t loops;
+        std::memcpy(&loops, m_xgkick.packet.data(), 2);
+        if ((loops & 0x7FFFu) == 0u)
+        {
+            m_xgkick.active = false;
+            return;
+        }
+    }
     thread_local std::vector<uint8_t> before, extra;
     before.clear();
     extra.clear();
