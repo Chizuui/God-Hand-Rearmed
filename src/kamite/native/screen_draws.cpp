@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <initializer_list>
 
@@ -403,7 +404,7 @@ namespace kamite::native::screen_draws
     // nothing at the edge), or the copy the game makes of the whole picture before each. Only where and how strong a puff is counts
     // here: the haze itself is our own (native_screen.glsl).
     enum class Haze { No, Puff, Copy, Other };
-    static Haze hazePacket(const uint8_t *ram, uint32_t at, uint32_t (&puff)[6])
+    static Haze hazePacket(const uint8_t *ram, uint32_t at, uint32_t (&puff)[6], float *bend = nullptr)
     {
         uint64_t q[2];
         const auto qword = [&](uint32_t offset) { std::memcpy(q, ram + at + offset, 16); return q[0]; };
@@ -434,6 +435,15 @@ namespace kamite::native::screen_draws
             if (i < 5u)
                 puff[i] = x | y;
         }
+        if (bend) // its first corner's distance from the middle, and how far the copy is shifted there against the middle, in PS2 pixels
+        {
+            float st[2][2];
+            std::memcpy(st[0], ram + at + 0x90u, 8), std::memcpy(st[1], ram + at + 0xC0u, 8);
+            const auto half = [](uint32_t v, uint32_t i) { return static_cast<float>(static_cast<int16_t>(v >> (i * 16u))) / 16.0f; };
+            const float x = half(puff[1], 0u) - half(puff[0], 0u), y = half(puff[1], 1u) - half(puff[0], 1u);
+            bend[0] += std::hypot(x, y);
+            bend[1] += std::hypot((st[1][0] - st[0][0]) * 512.0f - x, (st[1][1] - st[0][1]) * 512.0f - y);
+        }
         // another blend, the last shown picture, a full-screen zoom (esp07: its corners are the screen's): the GS's
         return edge == 0u && (puff[1] != 0u || puff[3] != kScreen - kTopLeft) && is(0x30u, 0x5000Cu, 0x47u) && is(0x50u, kPictureColour, 0x4Cu) && is(0x70u, 0x8000000044ull, 0x42u) &&
                        is(0x80u, 0x2000000620113C00ull, 6u) && is(0x1C0u, kPicture, 0x4Cu) ?
@@ -462,9 +472,11 @@ namespace kamite::native::screen_draws
         g_taken.clear(), g_takenAt = 0u;
         uint32_t last = 0u, copy = 0u, puffs = 0u, puff[6] = {};
         bool copied = false; // the last one taken is a copy
+        float bend[2] = {}, one[2];
         for (uint32_t at = head; puffs < 1024u;)
         {
-            const Haze kind = hazePacket(ram, at, puff);
+            one[0] = one[1] = 0.0f;
+            const Haze kind = hazePacket(ram, at, puff, one);
             if (kind != Haze::Puff && kind != Haze::Copy)
             {
                 if (kind == Haze::Other && copied) // a draw of the GS's may want the last copy
@@ -481,6 +493,7 @@ namespace kamite::native::screen_draws
                 }
                 std::memcpy(out.ops.back().table + 6u * out.ops.back().count++, puff, 24);
                 ++puffs, last = at;
+                bend[0] += one[0], bend[1] += one[1];
             }
             else
                 ++g_copies, copy = at;
@@ -497,6 +510,7 @@ namespace kamite::native::screen_draws
         if (puffs == 0u)
             return false;
         g_puffs += puffs;
+        out.ops.back().pad = static_cast<uint32_t>(std::clamp(bend[0] > 0.0f ? bend[1] / bend[0] : 0.0f, 0.0f, 0.15f) * 65536.0f); // (far puffs are tiny)
         // what they leave set
         out.after = {0x1000000000008000ull, 0xEull};
         const auto leaves = [&](uint32_t packet, std::initializer_list<uint32_t> offsets) {

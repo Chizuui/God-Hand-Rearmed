@@ -100,7 +100,7 @@ namespace
 		VkPipelineLayout layout = VK_NULL_HANDLE;
 		VkPipeline pipes[P_COUNT] = {};
 		Image small[3], glow[2], depth_table, tone_table;
-		Image haze, noise;
+		Image haze;
 		std::vector<PC> puffs; // the haze's, until its last op
 		u64 ran[16] = {}, skipped[16] = {}; // by kind; skipped: a target it needs was not there
 	} s;
@@ -136,7 +136,8 @@ namespace
 			return false;
 		const VkShaderModule vs = g_vulkan_shader_cache->GetVertexShader("#version 460 core\n#define VERTEX_SHADER 1\n" + *source);
 		const VkShaderModule fan = g_vulkan_shader_cache->GetVertexShader("#version 460 core\n#define FAN_VERTEX_SHADER 1\n" + *source);
-		bool good = vs != VK_NULL_HANDLE && fan != VK_NULL_HANDLE;
+		const VkShaderModule square = g_vulkan_shader_cache->GetVertexShader("#version 460 core\n#define SQUARE_VERTEX_SHADER 1\n" + *source);
+		bool good = vs != VK_NULL_HANDLE && fan != VK_NULL_HANDLE && square != VK_NULL_HANDLE;
 		for (u32 i = 0; i < P_COUNT && good; i++)
 		{
 			const PassInfo& p = kPasses[i];
@@ -151,7 +152,7 @@ namespace
 				gpb.SetRasterizationState(VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_CLOCKWISE);
 				gpb.SetDynamicViewportAndScissorState();
 				gpb.SetNoDepthTestState();
-				gpb.SetVertexShader(i == P_HAZE_PUFF ? fan : vs);
+				gpb.SetVertexShader(i == P_HAZE_PUFF ? fan : i == P_HAZE ? square : vs);
 				gpb.SetFragmentShader(fs);
 				constexpr VkColorComponentFlags rgb = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
 				gpb.SetBlendAttachment(0, p.over || p.add, p.over ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE,
@@ -162,7 +163,7 @@ namespace
 			}
 			good = s.pipes[i] != VK_NULL_HANDLE;
 		}
-		for (const VkShaderModule m : {vs, fan})
+		for (const VkShaderModule m : {vs, fan, square})
 			if (m != VK_NULL_HANDLE)
 				vkDestroyShaderModule(vd, m, nullptr);
 		if (!good)
@@ -190,41 +191,7 @@ namespace
 		return image.tex;
 	}
 
-	// The haze's noise: a 64 x 64 tile of soft blobs (about 4 across), two directions, made of random whole waves so it repeats;
-	// its first row and column again behind the last.
-	GSTexture* Noise()
-	{
-		if (!s.noise.tex && (s.noise.tex = g_gs_device->CreateTexture(65, 65, 1, GSTexture::Format::Color)))
-		{
-			u32 seed = 12345;
-			const auto random = [&] { return static_cast<float>((seed = seed * 1103515245u + 12345u) >> 16 & 0x7FFF) / 32768.0f; };
-			std::vector<float> sum[2] = {std::vector<float>(64 * 64), std::vector<float>(64 * 64)};
-			float most = 0.0f;
-			for (std::vector<float>& field : sum)
-				for (int fy = -5; fy <= 5; fy++)
-					for (int fx = 0; fx <= 5; fx++)
-					{
-						const float length = std::sqrt(static_cast<float>(fx * fx + fy * fy));
-						const float weight = (0.5f + random()) * std::exp(-(length - 2.4f) * (length - 2.4f)), phase = random() * 6.2831853f;
-						if (length > 0.5f)
-							for (int i = 0; i < 64 * 64; i++)
-								field[i] += weight * std::cos(static_cast<float>(fx * (i & 63) + fy * (i >> 6)) * (6.2831853f / 64.0f) + phase);
-					}
-			for (const std::vector<float>& field : sum)
-				for (const float f : field)
-					most = std::max(most, std::abs(f));
-			std::vector<u32> texels(65 * 65);
-			for (int i = 0; i < 65 * 65; i++)
-			{
-				const int from = (i / 65 & 63) * 64 + (i % 65 & 63);
-				texels[i] = static_cast<u32>(127.5f + 127.0f * sum[0][from] / most) | static_cast<u32>(127.5f + 127.0f * sum[1][from] / most) << 8;
-			}
-			s.noise.tex->Update(GSVector4i(0, 0, 65, 65), texels.data(), 65 * 4);
-		}
-		return s.noise.tex;
-	}
-
-	// Fills 0, 0 - w, h of dst, or area of it; or draws count fans over it.
+	// Fills 0, 0 - w, h of dst, or area of it; or draws count shapes over it.
 	void Draw(Pass pass, GSTexture* dst, int w, int h, GSTexture* a, GSTexture* b, GSTexture* table, const PC& pc, GSTexture* c = nullptr,
 		const GSVector4i* part = nullptr, size_t count = 0)
 	{
@@ -261,7 +228,7 @@ namespace
 		for (const PC* p = &pc; p == &pc || p < &pc + count; p++)
 		{
 			vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(*p), p);
-			vkCmdDraw(cmd, count ? 12 : 3, 1, 0, 0);
+			vkCmdDraw(cmd, !count ? 3 : pass == P_HAZE ? 6 : 12, 1, 0, 0);
 		}
 		dev->EndRenderPass();
 		const u64 fence = dev->GetCurrentFenceCounter();
@@ -423,14 +390,33 @@ void pcsx2gs::screen::Run(const Pcsx2GsScreenOp& op)
 			g_gs_device->ClearRenderTarget(strength, 0);
 			Draw(P_HAZE_PUFF, strength, 256, 224, rt, nullptr, nullptr, puffs[0], nullptr, nullptr, puffs.size());
 			g_gs_device->CopyRect(rt, copy, source, source.x, source.y);
-			pc.value[0] = static_cast<float>(g_perfmon.GetFrame() % 60000) / 59.94f;
 			pc.picture[2] = 1.0f / static_cast<float>(copy->GetWidth());
 			pc.picture[3] = 1.0f / static_cast<float>(copy->GetHeight());
-			// a blob's size, its rise and drift a second, how far it shifts at most; after Wind Waker (San Andreas', a faster shimmer:
-			// 46 190 12 2.6, 70 110 -20 2.4, 26 240 0 1)
-			constexpr float layers[12] = {60.0f, 85.0f, 9.0f, 5.5f, 34.0f, 60.0f, -14.0f, 2.2f, 34.0f, 0.0f, 0.0f, 0.0f};
-			std::memcpy(pc.taps, layers, sizeof(layers));
-			Draw(P_HAZE, rt, w, h, copy, strength, Noise(), pc, nullptr, &area);
+			// San Andreas' 180 squares (gta-reversed, CPostEffects::HeatHazeFX): each rises 300 to 450 pixels a second, then starts again
+			// below at another place; here each with a turn of its own, as God Hand's puffs have
+			const float time = static_cast<float>(g_perfmon.GetFrame() % 60000) / 59.94f, bend = static_cast<float>(op.pad) / 65536.0f;
+			std::vector<PC> squares;
+			for (u32 i = 0; i < 180; i++)
+			{
+				const auto random = [i](u32 round, u32 what) {
+					u32 v = (i * 4u + what) * 0x9E3779B1u ^ round * 0x85EBCA77u;
+					v = (v ^ v >> 15) * 0x2C1B3C6Du;
+					v = (v ^ v >> 12) * 0x297A2D39u;
+					return static_cast<float>((v ^ v >> 15) >> 8) / 16777216.0f;
+				};
+				const float way = time * (300.0f + 150.0f * random(0, 0)) / 498.0f + random(0, 1), round = std::floor(way);
+				const float x = 512.0f * random(static_cast<u32>(round), 2), y = 473.0f - 498.0f * (way - round);
+				const float turn = 6.2831853f * random(static_cast<u32>(round), 3);
+				if (x < left - 20.0f || x > right + 20.0f || y < top - 25.0f || y > bottom + 25.0f)
+					continue;
+				PC& square = squares.emplace_back(pc);
+				square.value[0] = x;
+				square.value[1] = y;
+				square.value[2] = bend * std::cos(turn);
+				square.value[3] = bend * std::sin(turn);
+			}
+			if (!squares.empty())
+				Draw(P_HAZE, rt, w, h, copy, strength, nullptr, squares[0], nullptr, &area, squares.size());
 			g_gs_device->Recycle(copy);
 			break;
 		}
@@ -457,7 +443,7 @@ void pcsx2gs::screen::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 		return;
 	if (!gpu_idle)
 	{
-		for (Image* image : {&s.small[0], &s.small[1], &s.small[2], &s.haze, &s.noise, &s.glow[0], &s.glow[1], &s.depth_table, &s.tone_table})
+		for (Image* image : {&s.small[0], &s.small[1], &s.small[2], &s.haze, &s.glow[0], &s.glow[1], &s.depth_table, &s.tone_table})
 		{
 			if (image->tex)
 				dev->Recycle(image->tex);

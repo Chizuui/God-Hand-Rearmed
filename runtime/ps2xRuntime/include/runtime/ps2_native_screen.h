@@ -22,7 +22,8 @@ enum : uint32_t
     kScreenGlowBlurY,
     kScreenGlowAdd,       // added to the picture, times value (R | G << 8 | B << 16, of 128)
     kScreenHaze,          // the heat haze: count puffs of 6 words each (the middle, 4 corners: x | y << 16 in 1/16 PS2 pixels from the
-                          // screen's corner, signed; the middle's strength 0..128, none at the edge). value 1: more puffs follow
+                          // screen's corner, signed; the middle's strength 0..128, none at the edge). value 1: more puffs follow. pad: how much
+                          // the last op's puffs bend the picture, of 65536 (each a lens: 7% in the town)
 };
 struct NativeScreenOp
 {

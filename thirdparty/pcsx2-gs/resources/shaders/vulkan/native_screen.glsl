@@ -23,6 +23,14 @@ void main()
 	gl_Position = vec4(p / vec2(256.0f, 224.0f) - 1.0f, 0.0f, 1.0f);
 }
 
+#elif defined(SQUARE_VERTEX_SHADER) // a haze lens, 40 x 50 PS2 pixels around Value.xy
+
+void main()
+{
+	const vec2 corner = vec2(gl_VertexIndex == 1 || gl_VertexIndex > 3 ? 20.0f : -20.0f, gl_VertexIndex == 2 || gl_VertexIndex == 3 || gl_VertexIndex == 5 ? 25.0f : -25.0f);
+	gl_Position = vec4((Value.xy + corner) / vec2(256.0f, 224.0f) - 1.0f, 0.0f, 1.0f);
+}
+
 #elif defined(VERTEX_SHADER)
 
 void main()
@@ -112,22 +120,13 @@ void main()
 #elif defined(SCR_HAZE_PUFF) // the haze's strength, 256 x 224: the puffs one over the other, as the PS2 blends them
 	o = vec4(1.0f, 1.0f, 1.0f, strength);
 
-#elif defined(SCR_HAZE) // A a copy of the picture, B the haze's strength, Table a tiling noise -> the picture, wobbling
-	// Hot air as Wind Waker and San Andreas show it: soft blobs, many pixels wide, each shifting what is behind it a little, rising at
-	// their own speeds. Nothing is blended, so nothing blurs. Value.x seconds; a layer in Taps: a blob's size, its rise and drift a
-	// second, how far it shifts (PS2 pixels)
-	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f), p = gl_FragCoord.xy / scale;
-	const float haze = texture(B, gl_FragCoord.xy / Picture.xy).r;
-	if (haze < 1.0f / 255.0f)
-		discard;
-	vec2 shift = vec2(0.0f);
-	for (int i = 0; i < 3; i++)
-	{
-		const vec4 layer = uintBitsToFloat(Taps[i]);
-		shift += (texture(Table, (fract((p + layer.zy * Value.x) / (layer.x * 4.0f) + float(i) * 0.37f) * 64.0f + 0.5f) / 65.0f).rg * 2.0f - 1.0f) * layer.w;
-	}
-	const vec2 from = gl_FragCoord.xy + shift * scale * smoothstep(0.0f, 1.0f, haze) - 0.5f, whole = floor(from);
-	o = vec4(textureLod(A, (clamp(whole + smoothstep(0.0f, 1.0f, from - whole), vec2(0.0f), Picture.xy - 1.0f) + 0.5f) * Picture.zw, 0.0f).rgb, 1.0f);
+#elif defined(SCR_HAZE) // A a copy of the picture, B the haze's strength -> over the picture: a small see-through lens of hot air
+	// God Hand's lens (the copy enlarged, shrunk or turned around its middle: times the complex number Value.zw), drawn and moved as
+	// San Andreas' heat haze
+	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f), d = gl_FragCoord.xy / scale - Value.xy;
+	const float haze = min(texture(B, gl_FragCoord.xy / Picture.xy).r * 2.0f, 1.0f);
+	const vec2 from = gl_FragCoord.xy + vec2(d.x * Value.z - d.y * Value.w, d.x * Value.w + d.y * Value.z) * scale;
+	o = vec4(textureLod(A, clamp(from, vec2(0.5f), Picture.xy - 0.5f) * Picture.zw, 0.0f).rgb, haze * 0.314f);
 
 #elif defined(SCR_GLOW_PICK) // A the picture -> 128 x 112: where its alpha (times Value.x: 0..255) is over Value.y, times alpha / 128
 	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f);
