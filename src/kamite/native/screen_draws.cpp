@@ -36,6 +36,8 @@ namespace kamite::native::screen_draws
         constexpr uint32_t kNothing = kRecord;      // serial 0: a packet already taken in
 
         constexpr uint32_t kTopLeft = 0x72007000u, kScreen = 0x8E009000u; // 512 x 448 at 1792, 1824
+        constexpr uint32_t kHazeDepth = 0xFFF0u;                          // an effect placed on the screen, not in the world (0x2FE8A0)
+        constexpr uint64_t kShownPicture = 0x2000000664120000ull; // TEX0: the last shown picture
         constexpr uint64_t kPicture = 0x80070u, kPictureColour = 0xFF00000000080070u; // FRAME; its alpha kept
 
         // A palette entry's place in a CSM1 upload.
@@ -313,6 +315,8 @@ namespace kamite::native::screen_draws
         }
     }
 
+    bool hazePuff(uint64_t gifTag, uint64_t xyz) { return gifTag == 0x102EC0000000801Bull && xyz >> 32 == kHazeDepth; }
+
     void queued(uint32_t head, uint32_t tail, uint64_t headTag, uint32_t half)
     {
         const uint32_t record = draw_list::kScreenAtKick;
@@ -402,7 +406,8 @@ namespace kamite::native::screen_draws
 
     // A heat haze packet: a puff (a fan around its middle, which lays the half-size copy of the picture over it, most in the middle,
     // nothing at the edge), or the copy the game makes of the whole picture before each. Only where and how strong a puff is counts
-    // here: the haze itself is our own (native_screen.glsl).
+    // here: the haze itself is our own (native_screen.glsl). The game's other puffs of this kind are no heat haze (impacts and hits,
+    // placed in the world at their own depth; whole-screen ones): the GS's.
     enum class Haze { No, Puff, Copy, Other };
     static Haze hazePacket(const uint8_t *ram, uint32_t at, uint32_t (&puff)[6], float *bend = nullptr)
     {
@@ -425,7 +430,7 @@ namespace kamite::native::screen_draws
             const uint64_t colour = qword(0xA0u + i * 0x30u), rgb = colour & 0xFFFFFFu;
             const bool plain = q[1] == 1u && (rgb == 0x808080u || rgb == 0x7F7F7Fu);
             const uint64_t xyz = qword(0xB0u + i * 0x30u);
-            if (!plain || q[1] != 5u)
+            if (!plain || q[1] != 5u || xyz >> 32 != kHazeDepth)
                 return Haze::Other;
             if (i == 0u)
                 puff[5] = static_cast<uint32_t>(colour >> 24) & 0xFFu;
@@ -435,6 +440,9 @@ namespace kamite::native::screen_draws
             if (i < 5u)
                 puff[i] = x | y;
         }
+        int32_t left = INT16_MAX, right = INT16_MIN;
+        for (uint32_t i = 1u; i < 5u; ++i)
+            left = std::min<int32_t>(left, static_cast<int16_t>(puff[i])), right = std::max<int32_t>(right, static_cast<int16_t>(puff[i]));
         if (bend) // its first corner's distance from the middle, and how far the copy is shifted there against the middle, in PS2 pixels
         {
             float st[2][2];
@@ -444,9 +452,9 @@ namespace kamite::native::screen_draws
             bend[0] += std::hypot(x, y);
             bend[1] += std::hypot((st[1][0] - st[0][0]) * 512.0f - x, (st[1][1] - st[0][1]) * 512.0f - y);
         }
-        // another blend, the last shown picture, a full-screen zoom (esp07: its corners are the screen's): the GS's
-        return edge == 0u && (puff[1] != 0u || puff[3] != kScreen - kTopLeft) && is(0x30u, 0x5000Cu, 0x47u) && is(0x50u, kPictureColour, 0x4Cu) && is(0x70u, 0x8000000044ull, 0x42u) &&
-                       is(0x80u, 0x2000000620113C00ull, 6u) && is(0x1C0u, kPicture, 0x4Cu) ?
+        // another blend, a full-screen zoom (esp07; the widest haze puff is ~190 pixels, the others 600 and up): the GS's
+        return edge == 0u && right - left < 300 * 16 && is(0x30u, 0x5000Cu, 0x47u) && is(0x50u, kPictureColour, 0x4Cu) && is(0x70u, 0x8000000044ull, 0x42u) &&
+                       (is(0x80u, 0x2000000620113C00ull, 6u) || is(0x80u, kShownPicture, 6u)) && is(0x1C0u, kPicture, 0x4Cu) ?
                    Haze::Puff : Haze::Other;
     }
 
@@ -510,7 +518,9 @@ namespace kamite::native::screen_draws
         if (puffs == 0u)
             return false;
         g_puffs += puffs;
-        out.ops.back().pad = static_cast<uint32_t>(std::clamp(bend[0] > 0.0f ? bend[1] / bend[0] : 0.0f, 0.0f, 0.15f) * 65536.0f); // (far puffs are tiny)
+        // ev40's puffs only lay the last shown picture over the new one, unbent: they get ev5f's bend (2.17 pixels at 42)
+        const float bent = bend[0] > 0.0f ? bend[1] / bend[0] : 0.0f;
+        out.ops.back().pad = static_cast<uint32_t>(std::min(bent < 0.01f ? 0.051f : bent, 0.15f) * 65536.0f);
         // what they leave set
         out.after = {0x1000000000008000ull, 0xEull};
         const auto leaves = [&](uint32_t packet, std::initializer_list<uint32_t> offsets) {

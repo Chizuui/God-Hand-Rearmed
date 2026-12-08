@@ -21,6 +21,7 @@ namespace kamite::native::screen_draws
 
     // As hud_draws.h's: the queue call (game thread), the chain's walk (game thread), the VU thread.
     bool writer(uint32_t ra);
+    bool hazePuff(uint64_t gifTag, uint64_t xyz); // the effect writers' packet (0x2FF748) at +0x10, +0xB0: a fan placed on the screen
     void queued(uint32_t head, uint32_t tail, uint64_t headTag, uint32_t half);
     uint32_t recordAt(const uint8_t *ram, uint32_t head, uint32_t tail);
     constexpr uint32_t kRecord = 0xC0000000u;
