@@ -112,18 +112,22 @@ void main()
 #elif defined(SCR_HAZE_PUFF) // the haze's strength, 256 x 224: the puffs one over the other, as the PS2 blends them
 	o = vec4(1.0f, 1.0f, 1.0f, strength);
 
-#elif defined(SCR_HAZE) // A a copy of the picture, B the haze's strength -> the picture, rippling: every pixel another one's, none mixed
-	// hot air rises: waves running up the screen, bent and broken by slower ones across it. Value.x seconds, Value.y PS2 pixels
+#elif defined(SCR_HAZE) // A a copy of the picture, B the haze's strength, Table a tiling noise -> the picture, wobbling
+	// Hot air as Wind Waker and San Andreas show it: soft blobs, many pixels wide, each shifting what is behind it a little, rising at
+	// their own speeds. Nothing is blended, so nothing blurs. Value.x seconds; a layer in Taps: a blob's size, its rise and drift a
+	// second, how far it shifts (PS2 pixels)
 	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f), p = gl_FragCoord.xy / scale;
-	const float haze = texture(B, gl_FragCoord.xy / Picture.xy).r, t = Value.x;
+	const float haze = texture(B, gl_FragCoord.xy / Picture.xy).r;
 	if (haze < 1.0f / 255.0f)
 		discard;
-	const float a = p.y * 0.70f + t * 28.0f + 1.9f * sin(p.x * 0.071f + t * 1.7f) + 1.1f * sin(p.x * 0.19f - t * 2.3f + p.y * 0.03f);
-	const float b = p.y * 0.43f + t * 15.0f + p.x * 0.12f + 1.4f * sin(p.x * 0.047f - t * 1.1f + 1.3f);
-	const float c = p.y * 0.24f + t * 7.0f - p.x * 0.09f + 1.7f * sin(p.x * 0.031f + t * 0.6f);
-	const vec2 wave = vec2(0.45f * sin(a) + 0.35f * sin(b) + 0.3f * sin(c), 0.4f * sin(b * 1.1f + 2.0f) + 0.3f * sin(a * 0.8f - p.x * 0.15f) + 0.25f * sin(c + 1.0f));
-	const vec2 from = gl_FragCoord.xy + wave * scale * (Value.y * smoothstep(0.0f, 1.0f, haze));
-	o = vec4(texelFetch(A, clamp(ivec2(from), ivec2(0), ivec2(Picture.xy) - 1), 0).rgb, 1.0f);
+	vec2 shift = vec2(0.0f);
+	for (int i = 0; i < 3; i++)
+	{
+		const vec4 layer = uintBitsToFloat(Taps[i]);
+		shift += (texture(Table, (fract((p + layer.zy * Value.x) / (layer.x * 4.0f) + float(i) * 0.37f) * 64.0f + 0.5f) / 65.0f).rg * 2.0f - 1.0f) * layer.w;
+	}
+	const vec2 from = gl_FragCoord.xy + shift * scale * smoothstep(0.0f, 1.0f, haze) - 0.5f, whole = floor(from);
+	o = vec4(textureLod(A, (clamp(whole + smoothstep(0.0f, 1.0f, from - whole), vec2(0.0f), Picture.xy - 1.0f) + 0.5f) * Picture.zw, 0.0f).rgb, 1.0f);
 
 #elif defined(SCR_GLOW_PICK) // A the picture -> 128 x 112: where its alpha (times Value.x: 0..255) is over Value.y, times alpha / 128
 	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f);

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <vector>
@@ -99,7 +100,7 @@ namespace
 		VkPipelineLayout layout = VK_NULL_HANDLE;
 		VkPipeline pipes[P_COUNT] = {};
 		Image small[3], glow[2], depth_table, tone_table;
-		Image haze;
+		Image haze, noise;
 		std::vector<PC> puffs; // the haze's, until its last op
 		u64 ran[16] = {}, skipped[16] = {}; // by kind; skipped: a target it needs was not there
 	} s;
@@ -187,6 +188,40 @@ namespace
 		if (image.tex && image.tex->Update(GSVector4i(0, 0, 256, 1), table, 1024))
 			image.content.assign(table, table + 256);
 		return image.tex;
+	}
+
+	// The haze's noise: a 64 x 64 tile of soft blobs (about 4 across), two directions, made of random whole waves so it repeats;
+	// its first row and column again behind the last.
+	GSTexture* Noise()
+	{
+		if (!s.noise.tex && (s.noise.tex = g_gs_device->CreateTexture(65, 65, 1, GSTexture::Format::Color)))
+		{
+			u32 seed = 12345;
+			const auto random = [&] { return static_cast<float>((seed = seed * 1103515245u + 12345u) >> 16 & 0x7FFF) / 32768.0f; };
+			std::vector<float> sum[2] = {std::vector<float>(64 * 64), std::vector<float>(64 * 64)};
+			float most = 0.0f;
+			for (std::vector<float>& field : sum)
+				for (int fy = -5; fy <= 5; fy++)
+					for (int fx = 0; fx <= 5; fx++)
+					{
+						const float length = std::sqrt(static_cast<float>(fx * fx + fy * fy));
+						const float weight = (0.5f + random()) * std::exp(-(length - 2.4f) * (length - 2.4f)), phase = random() * 6.2831853f;
+						if (length > 0.5f)
+							for (int i = 0; i < 64 * 64; i++)
+								field[i] += weight * std::cos(static_cast<float>(fx * (i & 63) + fy * (i >> 6)) * (6.2831853f / 64.0f) + phase);
+					}
+			for (const std::vector<float>& field : sum)
+				for (const float f : field)
+					most = std::max(most, std::abs(f));
+			std::vector<u32> texels(65 * 65);
+			for (int i = 0; i < 65 * 65; i++)
+			{
+				const int from = (i / 65 & 63) * 64 + (i % 65 & 63);
+				texels[i] = static_cast<u32>(127.5f + 127.0f * sum[0][from] / most) | static_cast<u32>(127.5f + 127.0f * sum[1][from] / most) << 8;
+			}
+			s.noise.tex->Update(GSVector4i(0, 0, 65, 65), texels.data(), 65 * 4);
+		}
+		return s.noise.tex;
 	}
 
 	// Fills 0, 0 - w, h of dst, or area of it; or draws count fans over it.
@@ -373,7 +408,7 @@ void pcsx2gs::screen::Run(const Pcsx2GsScreenOp& op)
 					std::memcpy(&y, &puff.taps[v + 1], 4);
 					left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
 				}
-			const float scale = picture->m_scale, reach = 4.0f; // how far a pixel may come from
+			const float scale = picture->m_scale, reach = 9.0f; // how far a pixel may come from
 			const GSVector4i all(0, 0, w, h);
 			const GSVector4i area = GSVector4i(static_cast<int>(left * scale), static_cast<int>(top * scale), static_cast<int>(right * scale) + 1,
 				static_cast<int>(bottom * scale) + 1).rintersect(all);
@@ -389,8 +424,13 @@ void pcsx2gs::screen::Run(const Pcsx2GsScreenOp& op)
 			Draw(P_HAZE_PUFF, strength, 256, 224, rt, nullptr, nullptr, puffs[0], nullptr, nullptr, puffs.size());
 			g_gs_device->CopyRect(rt, copy, source, source.x, source.y);
 			pc.value[0] = static_cast<float>(g_perfmon.GetFrame() % 60000) / 59.94f;
-			pc.value[1] = 1.2f;
-			Draw(P_HAZE, rt, w, h, copy, strength, nullptr, pc, nullptr, &area);
+			pc.picture[2] = 1.0f / static_cast<float>(copy->GetWidth());
+			pc.picture[3] = 1.0f / static_cast<float>(copy->GetHeight());
+			// a blob's size, its rise and drift a second, how far it shifts at most; after Wind Waker (San Andreas', a faster shimmer:
+			// 46 190 12 2.6, 70 110 -20 2.4, 26 240 0 1)
+			constexpr float layers[12] = {60.0f, 85.0f, 9.0f, 5.5f, 34.0f, 60.0f, -14.0f, 2.2f, 34.0f, 0.0f, 0.0f, 0.0f};
+			std::memcpy(pc.taps, layers, sizeof(layers));
+			Draw(P_HAZE, rt, w, h, copy, strength, Noise(), pc, nullptr, &area);
 			g_gs_device->Recycle(copy);
 			break;
 		}
@@ -417,7 +457,7 @@ void pcsx2gs::screen::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 		return;
 	if (!gpu_idle)
 	{
-		for (Image* image : {&s.small[0], &s.small[1], &s.small[2], &s.haze, &s.glow[0], &s.glow[1], &s.depth_table, &s.tone_table})
+		for (Image* image : {&s.small[0], &s.small[1], &s.small[2], &s.haze, &s.noise, &s.glow[0], &s.glow[1], &s.depth_table, &s.tone_table})
 		{
 			if (image->tex)
 				dev->Recycle(image->tex);
