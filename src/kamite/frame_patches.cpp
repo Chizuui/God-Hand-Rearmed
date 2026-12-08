@@ -1705,6 +1705,35 @@ namespace kamite
             g_bustHold.clear();
         }
 
+        // The casino's games run at 60 on the PS2 (K, Dec 7): blackjack, poker and both slot machines write the divider 1 when they
+        // start and 2 when they end (0x1DFED8 / 0x1E0154, 0x1E4A68 / 0x1E4C8C, r007 0x79960C / 799790, 799918 / 799A98: sb v0). While one
+        // runs the divider is 1 at every setting and the 60 FPS mode stands down, as for a cutscene: the game's own 60, its
+        // 30 FPS rules unpatched. Over when its room is left; in save states ("kamite.own60").
+        uint32_t g_ownDivider1Room = 0xFFFFFFFFu; // the room of the game that set it, none: 0xFFFFFFFF
+        uint32_t roomNow(const uint8_t *rdram)
+        {
+            uint16_t room = 0;
+            std::memcpy(&room, rdram + game::GameWork::address(game::GameWork::kRoom), sizeof(room));
+            return room;
+        }
+        void ownDivider(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // before sb v0,(the divider)
+        {
+            g_ownDivider1Room = (GPR_U32(ctx, 2) & 0xFFu) == 1u ? roomNow(rdram) : 0xFFFFFFFFu;
+        }
+        void installOwnDividerState()
+        {
+            ps2x::savestate::registerExtension(
+                "kamite.own60",
+                [](ps2x::state::Writer &out) {
+                    uint32_t version = 1u;
+                    ps2x::state::fields(out, version, g_ownDivider1Room);
+                },
+                [](ps2x::state::Reader &in) {
+                    uint32_t version = 0u;
+                    ps2x::state::fields(in, version, g_ownDivider1Room);
+                });
+        }
+
         void frameStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             pcsampler::noteMainContext(ctx);
@@ -1732,9 +1761,12 @@ namespace kamite
                 uint32_t sta = 0;
                 std::memcpy(&sta, &ram8(rdram, game::GameWork::address(game::GameWork::kFlags5E4)), sizeof(sta));
                 const bool cutscene = (sta & game::Sta::kEvent) != 0u;
-                const bool want = g_fps60User && !cutscene;
+                if (g_ownDivider1Room != roomNow(rdram))
+                    g_ownDivider1Room = 0xFFFFFFFFu;
+                const bool own = g_ownDivider1Room != 0xFFFFFFFFu;
+                const bool want = g_fps60User && !cutscene && !own;
                 if (want != g_fps60)
-                    setFps60(want, cutscene ? " (cutscene: the game's own 30 FPS wait)" : (g_fps60User ? " (cutscene over)" : ""));
+                    setFps60(want, cutscene ? " (cutscene: the game's own 30 FPS wait)" : own ? " (a casino game: the game's own 60)" : (g_fps60User ? " (cutscene over)" : ""));
             }
             if (g_rouletteRequest.exchange(0) != 0)
                 applyRoulettePeriod();
@@ -1753,8 +1785,9 @@ namespace kamite
             // The game's frame divider: 2 (the PS2's, written once at boot by func_0030B298) or 1 for 60 frames a
             // second. Written in both modes: a save state made at 60 carries a 1, and loaded at 30 nothing put the 2
             // back, so the game ran at 60 with none of the mode's fixes ("the old broken 60 FPS", Thinso, Oct 27).
-            rateChange(rdram, ram8(rdram, kFrameDivider), g_fps60 ? 1u : 2u);
-            ram8(rdram, kFrameDivider) = g_fps60 ? 1u : 2u;
+            if (g_ownDivider1Room == 0xFFFFFFFFu)
+                rateChange(rdram, ram8(rdram, kFrameDivider), g_fps60 ? 1u : 2u);
+            ram8(rdram, kFrameDivider) = g_fps60 || g_ownDivider1Room != 0xFFFFFFFFu ? 1u : 2u;
             if (!g_fps60)
             {
                 restoreInjected(rdram);
@@ -2817,6 +2850,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_pummel_feedback", &pummelFeedback);
         ps2xRegisterHostHook("km_fps60_arc_f0f2_s0", &arcFall<0, 2, 16>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s2_568", &countdownGuard<18, 0x568u, 2, 2, 1>);
+        ps2xRegisterHostHook("km_own_divider", &ownDivider);
         ps2xRegisterHostHook("km_fps60_spark_toggle_s1", &toggleLoad<17, 0x56Au, 2, 2>);
         ps2xRegisterHostHook("km_fps60_sleep_undo_s0_up", &regStepUndo<16, 1>);
         ps2xRegisterHostHook("km_fps60_cloth_solver_dt", &floatDivPerVblank<20, 12, 0>);
@@ -3030,6 +3064,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_rand_object_end", &randObjectEnd);
         installRandState();
         installClothState();
+        installOwnDividerState();
         installGeneTrailState();
         // The body push on the 30 FPS grid (bodyPush): a replacement, so it follows the F2 60 FPS switch.
         if (!runtime.hasFunction(0x1348E8u) || !(g_origChkHit = runtime.lookupFunction(0x1348E8u)) ||

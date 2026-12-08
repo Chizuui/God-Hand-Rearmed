@@ -73,6 +73,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: the Stinger and the Spanking throw as many hit sparks as at 30 (about twice as many before).
 - 60 FPS: a picked-up item rises the whole metre, as at 30 (0.9 m before).
 - 60 FPS: a dropped weapon falls along the same arc as at 30 (up to 7 cm lower before).
+- Blackjack, poker and the slot machines run at 60 FPS at every setting, as on the PS2 (at 30 FPS they ran at half speed).
 - 60 FPS: one two-part enemy attack goes on to its second blow as often as at 30; enemies still in their starting pose heal at the 30 FPS pace (twice as fast before).
 - 60 FPS: the camera follows Gene, frames fights, zooms and shakes at the 30 FPS pace (twice as fast before; shakes were half as long). So does the Modern free camera; the stick and the mouse turn it as before.
 - Performance: the effects' lights, scrolling textures and trails are stepped by native code that handles the frame rate itself.

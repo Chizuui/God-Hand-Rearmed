@@ -22,3 +22,25 @@ skip = []
 stubs = []
 # No runtime relocations: every import resolves to a boot .sndata export at static-link time
 # (r007_runtime_relocations.csv has 0 rows).
+
+# Blackjack and poker set the frame divider themselves (60 on the PS2; frame_patches.cpp ownDivider). test_cases is always on.
+[[patches.hooks]] # a card game starts
+address = "0x0079960C"
+hook = "km_own_divider"
+flag = "test_cases"
+replace = false
+[[patches.hooks]] # ends
+address = "0x00799790"
+hook = "km_own_divider"
+flag = "test_cases"
+replace = false
+[[patches.hooks]] # a card game starts
+address = "0x00799918"
+hook = "km_own_divider"
+flag = "test_cases"
+replace = false
+[[patches.hooks]] # ends
+address = "0x00799A98"
+hook = "km_own_divider"
+flag = "test_cases"
+replace = false

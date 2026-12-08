@@ -9539,3 +9539,25 @@ address = "0x00319BCC"
 hook = "km_fps60_map_sway_v"
 flag = "fps60"
 replace = true
+
+# The casino's games set the frame divider themselves (60 on the PS2; frame_patches.cpp ownDivider). test_cases is always on.
+[[patches.hooks]] # slot machine 1 starts
+address = "0x001DFED8"
+hook = "km_own_divider"
+flag = "test_cases"
+replace = false
+[[patches.hooks]] # ends
+address = "0x001E0154"
+hook = "km_own_divider"
+flag = "test_cases"
+replace = false
+[[patches.hooks]] # slot machine 2 starts
+address = "0x001E4A68"
+hook = "km_own_divider"
+flag = "test_cases"
+replace = false
+[[patches.hooks]] # ends
+address = "0x001E4C8C"
+hook = "km_own_divider"
+flag = "test_cases"
+replace = false
