@@ -9402,6 +9402,25 @@ hook = "km_fps60_sub_parity_f0f0f1"
 flag = "fps60"
 replace = true
 
+# cOl40, the six-sided breakable (func_001846D8, func_00186398; Dec 7, claude/rate-lab-b.md O5).
+[[patches.hooks]] # the sides' guard +0x63C -= +0x5A8 (1.0 for this object) x GameWork +0x574
+address = "0x00184730"
+hook = "km_fps60_gene_rate_half"
+flag = "fps60"
+replace = false
+[[patches.conditional]] # the hit shake: phase 45 deg
+address = "0x001864A0"
+value = "0x3C013EC9"
+flag = "fps60"
+[[patches.conditional]] # the shake x 0.9 -> sqrt 0.9
+address = "0x001864C0"
+value = "0x3C013F72"
+flag = "fps60"
+[[patches.conditional]] # the shake x 0.9 -> sqrt 0.9
+address = "0x001864C4"
+value = "0x3421DCE9"
+flag = "fps60"
+
 # Map textures swaying on a sine (flags 0x800 / 0x400; Dec 8).
 [[patches.hooks]] # cvt.s.w f12,f12
 address = "0x00319AF4"
