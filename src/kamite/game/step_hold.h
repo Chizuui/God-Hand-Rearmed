@@ -130,6 +130,7 @@ namespace kamite::game::rate::hold
         uint32_t genePressCarry = 0, genePressAt = 0;
         uint32_t slowRateAt = 0, slowRateManager = 0;
         float slowRateValue = 1.0f;
+        std::unordered_map<uint32_t, EnemyStep> contact; // what an attack hit, seen between ticks (frameContact): state, counter
         uint32_t geneState = 0; // Gene's state as an enemy's handler found it (a catch changes it)
         uint32_t geneFlagsObj = 0, geneFlagsAt = 0, geneFlagsBefore = 0, geneFlagsAdded = 0;
         bool operator==(const State &o) const
@@ -268,6 +269,9 @@ namespace kamite::game::rate::hold
     void askLater(uint8_t *rdram, uint32_t obj, uint32_t fn);
     // The tick's record of such a test, for the frame's later updates (null: it was not asked on the tick).
     const HandlerMoves *askedOnTick(const uint8_t *rdram, uint32_t obj, uint32_t fn);
+    // What an enemy's attack has hit (record: its volume's, hit: the object or 0), as the 30 FPS game's handlers see it: once a
+    // frame, on the tick. A hit made out between ticks is kept for the next one.
+    uint32_t frameContact(const uint8_t *rdram, uint32_t record, uint32_t hit);
     void requestMade(uint8_t *rdram, uint32_t fn, const uint32_t args[7]);
     void fallThroughStored(uint8_t *rdram, uint32_t obj, uint8_t step);
     // Gene's cEmManage_SetSpeedRate on this update (his slow-motion states call it every frame).

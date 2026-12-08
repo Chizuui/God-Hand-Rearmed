@@ -111,6 +111,18 @@ namespace kamite::game::enemies
             std::memcpy(rdram + at, p, sizeof(p));
         }
 
+        // lw Dst,0x34(Base): what the enemy's attack has hit. A charge (mode 0 phases 25, 26, 46, 67) ends on it: at 30 the frame
+        // after the touch, a whole frame's way (up to 0.9 m) further on. Seen on a frame's second update it ended the charge
+        // up to 1.2 m short (Dec 8, the rate lab). func_00262A10 notes a hit on Gene for the combos (+0x1864) from the same word.
+        template <int Dst, int Base>
+        void attackHit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t record = GPR_U32(ctx, Base);
+            uint32_t hit = 0;
+            std::memcpy(&hit, rdram + ((record + 0x34u) & PS2_RAM_MASK), sizeof(hit));
+            SET_GPR_U32(ctx, Dst, rate::hold::frameContact(rdram, record, hit));
+        }
+
         // func_00271EB0 (a0 = the enemy; v0: did he fly into a wall): the knock-backs' test (mode 1 phases 3, 4 and 35), two traces
         // from his last position to 0.7 m ahead of where the flight has taken him, 0.3 m to each side. He covers up to 1.6 m a
         // frame, so at 30 he has mostly reached the wall when it first answers yes; asked after every 60 FPS update it answered
@@ -173,6 +185,8 @@ namespace kamite::game::enemies
         ps2xRegisterHostHook("km_rate_em_fall_15A4", &fallMove<0x15A4u>);
         ps2xRegisterHostHook("km_rate_em_slide_rate", &slideRate);
         ps2xRegisterHostHook("km_rate_em_hit_twist", &hitTwist);
+        ps2xRegisterHostHook("km_rate_em_attack_hit_v1", &attackHit<3, 2>);
+        ps2xRegisterHostHook("km_rate_em_attack_hit_v0", &attackHit<2, 2>);
         ps2xRegisterHostHook("km_rate_em_wall_flag", &hitWallFlag);
         ps2xRegisterHostHook("km_rate_em_wall_from", &hitWallFrom);
         ps2xRegisterHostHook("km_rate_em_swing_point", &swingPoint<0u>);

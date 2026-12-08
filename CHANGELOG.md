@@ -24,6 +24,7 @@ Newest first, one line per change; the code comments say how.
 - 60 FPS: enemies that charge, slide or brake no longer stop for a sixtieth of a second when the move changes.
 - 60 FPS: enemies turn toward Gene as far as at 30 when a turn ends in an attack or a new move (up to 15 degrees short before), and all the way when they snap round.
 - 60 FPS: enemies' moves end in the same place and facing the same way as at 30 (a spin went up to 19 degrees too far, a charge up to 0.2 m; most on the higher levels).
+- 60 FPS: enemies that run into Gene (tackles, the demons' charge) stop where they do at 30 (up to 1.2 m short before).
 - 60 FPS: the demons' charge no longer stops twice as easily when it scrapes something.
 - 60 FPS: the roulette move that pulls an enemy in front of Gene pulls at the 30 FPS speed (twice as fast before); so do launched enemies' spins and enemies crushed flat.
 - 60 FPS: the health bars over enemies follow, flash and fade at the 30 FPS speed.

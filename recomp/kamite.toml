@@ -1918,6 +1918,52 @@ replace = true
 address = "0x00272078"
 hook = "km_rate_em_wall_from"
 flag = "fps60"
+# What an enemy's attack has hit, seen once a 30 FPS frame: the charges' end and func_00262A10 (enemy_steps.cpp attackHit).
+[[patches.hooks]]
+address = "0x00223C4C"
+hook = "km_rate_em_attack_hit_v1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00223DAC"
+hook = "km_rate_em_attack_hit_v1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00224700"
+hook = "km_rate_em_attack_hit_v1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x002297F8"
+hook = "km_rate_em_attack_hit_v1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x002317D8"
+hook = "km_rate_em_attack_hit_v1"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00262A14"
+hook = "km_rate_em_attack_hit_v0"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00262A40"
+hook = "km_rate_em_attack_hit_v0"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00262A60"
+hook = "km_rate_em_attack_hit_v0"
+flag = "fps60"
+replace = true
+[[patches.hooks]]
+address = "0x00262A80"
+hook = "km_rate_em_attack_hit_v0"
+flag = "fps60"
+replace = true
 # The twist of the upper body on a hit that causes no reaction (func_0026A3D8).
 [[patches.hooks]]
 address = "0x0026A508"

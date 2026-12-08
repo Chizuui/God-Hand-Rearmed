@@ -403,6 +403,19 @@ namespace kamite::game::rate::hold
         }
     }
 
+    uint32_t frameContact(const uint8_t *rdram, uint32_t record, uint32_t hit)
+    {
+        const uint32_t counter = counterOf(rdram);
+        if (subStepAt(counter) != 0u)
+        {
+            if (hit != 0u)
+                g_state.contact[record] = EnemyStep{hit, counter};
+            return 0u;
+        }
+        const auto it = g_state.contact.find(record);
+        return hit != 0u || it == g_state.contact.end() || counter - it->second.counter >= k() ? hit : it->second.state;
+    }
+
     const HandlerMoves *askedOnTick(const uint8_t *rdram, uint32_t obj, uint32_t fn)
     {
         const uint32_t counter = counterOf(rdram), sub = subStepAt(counter);
