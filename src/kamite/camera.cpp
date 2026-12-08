@@ -230,11 +230,37 @@ namespace kamite
 
         // ---- the player camera's eases an update (60 FPS; claude/camera-60.md): the 30 FPS frame's factor, shared out ----
         // 0x13A058 lwc1 $f21,0x15F0($v0): how much of the last look point and eye stays (Gene +0x15F0: 0.88, 0.7 walking, 0.5
-        // in his quick turn and dodge). The Modern free camera keeps its own feel: K's right stick / mouse as it was.
+        // in his quick turn and dodge)
+        uint32_t updateCount(const uint8_t *rdram) { return game::rate::frame30(rdram) * game::rate::k() + game::rate::subStep(rdram); }
+        float g_followKeep = 0.0f, g_lookWas[3] = {}; // the look point (+0x200) before this update
         void followKeep(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            const float keep = loadFloat(rdram, GPR_U32(ctx, 2) + 0x15F0u);
-            ctx->f[21] = g_freeNow ? keep : game::rate::root(keep);
+            g_followKeep = loadFloat(rdram, GPR_U32(ctx, 2) + 0x15F0u);
+            ctx->f[21] = game::rate::root(g_followKeep);
+            for (uint32_t i = 0; i < 3u; ++i)
+                g_lookWas[i] = loadFloat(rdram, cameraAt(ctx, 0x200u + 4u * i));
+        }
+        // before 0x13A39C, the eye's stores ($f6, $f4, $f2 = the last eye x keep + its new place x (1 - keep)). With the Modern
+        // free camera only the part that follows Gene eases so; the part the stick or the mouse turns (the eye's place, sp+0xB0,
+        // from the look point's, sp+0x80) keeps the pace it had at 60 before Dec 8 (K): the whole factor every 1/60 s.
+        float g_turned[3] = {}; // that part, eased
+        uint32_t g_turnedAt = 0u;
+        void freeEye(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            if (!g_freeNow)
+                return;
+            const float quick = game::rate::root(g_followKeep * g_followKeep);
+            const bool starts = updateCount(rdram) - g_turnedAt != 1u;
+            g_turnedAt = updateCount(rdram);
+            float *const eye[3] = {&ctx->f[6], &ctx->f[4], &ctx->f[2]};
+            for (uint32_t i = 0; i < 3u; ++i)
+            {
+                const float place = loadFloat(rdram, GPR_U32(ctx, 29) + 0xB0u + 4u * i) - loadFloat(rdram, GPR_U32(ctx, 29) + 0x80u + 4u * i);
+                if (starts) // from the view as it is (the height: its slope part follows Gene)
+                    g_turned[i] = i == 1u ? place : loadFloat(rdram, cameraAt(ctx, 0x210u + 4u * i)) - g_lookWas[i];
+                *eye[i] += (g_turned[i] - place) * (quick - ctx->f[21]);
+                g_turned[i] = g_turned[i] * quick + place * (1.0f - quick);
+            }
         }
         // before 0x13A6F0: $f20 = 0.9, the fight framing's keep (offset, pitch, yaw, distance +0x400..+0x420)
         void framingKeep(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[20] = game::rate::root(ctx->f[20]); }
@@ -289,7 +315,6 @@ namespace kamite
             uint32_t shownAt = 0u; // the update (updateCount)
         };
         Shake g_shakes[2];
-        uint32_t updateCount(const uint8_t *rdram) { return game::rate::frame30(rdram) * game::rate::k() + game::rate::subStep(rdram); }
         uint32_t wordAt(const uint8_t *rdram, uint32_t at)
         {
             uint32_t v = 0;
@@ -1463,6 +1488,7 @@ namespace kamite
         ps2xRegisterHostHook("km_cam60_follow_keep", &followKeep);
         ps2xRegisterHostHook("km_cam60_framing_keep", &framingKeep);
         ps2xRegisterHostHook("km_cam60_slope_height", &slopeHeight);
+        ps2xRegisterHostHook("km_cam60_free_eye", &freeEye);
         ps2xRegisterHostHook("km_cam60_framing_hold", &framingHold);
         ps2xRegisterHostHook("km_cam60_roll_before", &framingRollBefore);
         ps2xRegisterHostHook("km_cam60_roll", &framingRoll);

@@ -2077,6 +2077,10 @@ hook = "km_cam60_slope_height"
 flag = "fps60"
 replace = true
 [[patches.hooks]]
+address = "0x0013A39C"
+hook = "km_cam60_free_eye"
+flag = "fps60"
+[[patches.hooks]]
 address = "0x0013AAE0"
 hook = "km_cam60_framing_hold"
 flag = "fps60"
