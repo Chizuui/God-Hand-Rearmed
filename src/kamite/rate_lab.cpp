@@ -4,7 +4,7 @@
 // +0x214) or *<address>+<offset> (through the pointer there); frames in 30 FPS frames; field = a hex offset into the object,
 // @<address> or *<address>+<offset>, with :1 / :2 / :4 bytes (4 without), |= instead of = ors, value = hex, F<float>, gene or em<i> (an object's address). Settings among the fields: wait=<30 FPS frames
 // before the pokes, 4>, half=1 (poke before the frame's second update), ai=1 (the enemies think), pad=<DualShock buttons
-// held from the pokes on, active high, hex>, ly= / lx= (the left stick, hex, 80 = centre), room=<hex>.<point> (the F2 room
+// held from the pokes on, active high, hex>, ly= / lx= (the left stick, hex, 80 = centre), mash=1 (pad down and up, two 30 FPS frames each), room=<hex>.<point> (the F2 room
 // jump first; the wait counts from the new room's first frame), task=<function>.<argument> (a free cTaskWork of the scenario runs it). KAMITE_LAB_OUT: one record an
 // update: u32 trial, u32 update, u32 address, 0x1A00 bytes of the object, 16 bytes of its position, Gene's and em0's positions.
 #include "kamite/rate_lab.h"
@@ -45,7 +45,7 @@ namespace kamite::rate_lab
             int who = -1;
             uint32_t at = 0, vtable = 0, frames = 60, wait = 4, pad = 0, lx = 0x80, ly = 0x80, pointer = 0, offset = 0, task = 0, argument = 0;
             int room = -1, point = 0;
-            bool half = false, ai = false;
+            bool half = false, ai = false, mash = false;
             std::vector<Poke> pokes;
         };
         std::vector<Trial> g_trials;
@@ -168,13 +168,15 @@ namespace kamite::rate_lab
                             continue;
                         const std::string key = field.substr(0, eq), set = field.substr(eq + 1);
                         const uint32_t hex = static_cast<uint32_t>(std::strtoul(set.c_str(), nullptr, 16));
-                        if (key == "wait" || key == "half" || key == "ai" || key == "pad" || key == "lx" || key == "ly" || key == "room" ||
+                        if (key == "wait" || key == "half" || key == "ai" || key == "mash" || key == "pad" || key == "lx" || key == "ly" || key == "room" ||
                             key == "task")
                         {
                             if (key == "wait")
                                 t.wait = static_cast<uint32_t>(std::atoi(set.c_str()));
                             else if (key == "half")
                                 t.half = hex != 0u;
+                            else if (key == "mash")
+                                t.mash = hex != 0u;
                             else if (key == "ai")
                                 t.ai = hex != 0u;
                             else if (key == "task")
@@ -234,7 +236,9 @@ namespace kamite::rate_lab
         if (!g_poked || g_at >= g_trials.size())
             return;
         const Trial &t = g_trials[g_at];
-        status[2] = static_cast<uint8_t>(~t.pad), status[3] = static_cast<uint8_t>(~(t.pad >> 8));
+        const uint32_t frame = g_update / (fps60() ? 2u : 1u);
+        const uint32_t held = !t.mash || (frame / 2u & 1u) != 0u ? t.pad : 0u;
+        status[2] = static_cast<uint8_t>(~held), status[3] = static_cast<uint8_t>(~(held >> 8));
         status[6] = static_cast<uint8_t>(t.lx), status[7] = static_cast<uint8_t>(t.ly);
     }
 
