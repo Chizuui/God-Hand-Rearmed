@@ -51,6 +51,21 @@ namespace kamite::native::screen_draws
         uint32_t code(uint32_t step) { return step + step / 7u + 1u; }
     }
 
+    // The last shown picture's share (of 128) over this one, for a game that runs more than 30 frames a second: each frame's picture
+    // holds what is left of all before it, so the same share fades twice as fast at 60. This one leaves as much of them on the
+    // screen over time: g / (1 - g) = f / (1 - f) / step.
+    static float frameStep(const uint8_t *ram)
+    {
+        float step; // GameWork +0x55C: 1 at 30, 0.5 at 60
+        std::memcpy(&step, ram + 0x7479FCu, 4);
+        return step > 0.0f && step < 1.0f ? step : 1.0f;
+    }
+    static uint32_t lastShare(uint32_t share, float step)
+    {
+        const float f = static_cast<float>(share) / 128.0f;
+        return share >= 128u || step == 1.0f ? share : static_cast<uint32_t>(128.0f * f / (f + step * (1.0f - f)) + 0.5f);
+    }
+
     bool Reader::vertex(uint64_t xyz, bool draws)
     {
         const uint32_t kind = reg[0] & 7u, all = kind == 6u ? 2u : 4u, c = (reg[0] >> 9) & 1u;
@@ -448,8 +463,9 @@ namespace kamite::native::screen_draws
             return false;
         if (op)
         {
-            const float pixels = std::max(inset, 0.0f) * 512.0f;
-            op->kind = kScreenZoom, op->value = colour[0], op->count = (last ? 1u : 0u) | (added ? 2u : 0u);
+            // (the last picture is zoomed again every frame: by less, the streak as long)
+            const float step = last && !added ? frameStep(ram) : 1.0f, pixels = std::max(inset, 0.0f) * 512.0f * step;
+            op->kind = kScreenZoom, op->value = (colour[0] & 0xFFFFFFu) | lastShare(colour[0] >> 24, step) << 24, op->count = (last ? 1u : 0u) | (added ? 2u : 0u);
             op->table[0] = x | y << 16;
             std::memcpy(&op->table[1], &pixels, 4);
         }
@@ -497,7 +513,9 @@ namespace kamite::native::screen_draws
             std::memcpy(fan, xy, 20);
             for (uint32_t i = 0u; i < 5u; ++i)
                 fan[5u + i] = bent ? from[i] : 0u;
-            fan[10] = z[0] | z[1] << 16, fan[11] = colour[0] & 0xFFFFFFu, fan[12] = (colour[0] >> 24) | (colour[1] >> 24) << 8, fan[13] = 0u;
+            fan[10] = z[0] | z[1] << 16, fan[11] = colour[0] & 0xFFFFFFu, fan[13] = 0u;
+            const float step = last && !added ? frameStep(ram) : 1.0f;
+            fan[12] = lastShare(colour[0] >> 24, step) | lastShare(colour[1] >> 24, step) << 8;
         }
         return true;
     }
@@ -738,6 +756,9 @@ namespace kamite::native::screen_draws
             ++g_unread;
             return 0u;
         }
+        for (NativeScreenOp &op : r.packet.ops)
+            if (op.kind == kScreenLastPicture)
+                op.value = lastShare(op.value, frameStep(ram));
         r.serial.store(g_serial, std::memory_order_release);
         ++g_read;
         return g_serial | kRecord;
