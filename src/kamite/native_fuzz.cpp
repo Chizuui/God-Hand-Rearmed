@@ -219,7 +219,7 @@ namespace kamite::native_fuzz
 
         // ---- the RAM: write-protected, each page opened (and kept) at its first write, put back after the run ----
         uint8_t *g_ram = nullptr;
-        uint32_t g_first = 0; // the first host page's RAM offset (the RAM isn't page-aligned: the bytes before it aren't watched)
+        uint32_t g_first = 0; // the first host page's RAM offset (the RAM isn't page-aligned: the bytes before it are copied every time)
         uint32_t pageAt(uint32_t page) { return g_first + page * kPage; }
         void protect(uint32_t at, uint32_t bytes, int how)
         {
@@ -259,8 +259,15 @@ namespace kamite::native_fuzz
         }
         // The pages written since the last call, as they are now; the RAM as before them.
         using Pages = std::map<uint32_t, std::vector<uint8_t>>;
+        constexpr uint32_t kLow = 0xFFFFFFFFu; // the key of the bytes before the first page (writes through a null pointer)
         void takePages(Pages *out)
         {
+            if (g_first != 0u && std::memcmp(g_ram, g_pristine.data(), g_first) != 0)
+            {
+                if (out)
+                    (*out)[kLow].assign(g_ram, g_ram + g_first);
+                std::memcpy(g_ram, g_pristine.data(), g_first);
+            }
             const uint32_t n = g_openCount.exchange(0);
             for (uint32_t i = 0; i < n; ++i)
             {
@@ -524,6 +531,12 @@ namespace kamite::native_fuzz
                 pages.insert(p.first);
             R5900Context before{};
             ee::setS32(&before, ee::sp, kStackTop);
+            if (pages.erase(kLow) != 0u)
+            {
+                const auto x = a.pages.find(kLow), y = b.pages.find(kLow);
+                if (x == a.pages.end() || y == b.pages.end() || x->second != y->second)
+                    return "RAM below the first page (a write through a null pointer) differs";
+            }
             for (const uint32_t page : pages)
             {
                 const auto x = a.pages.find(page), y = b.pages.find(page);
