@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 8, 2026
 
+- 60 FPS: the falling basin waits as long as at 30 (half a frame less before).
 - 60 FPS: the last scrolling and swaying room textures move at the 30 FPS speed (twice as fast before).
 - 60 FPS: bombs and thrown or dropped weapons fly the same arc as at 30.
 - 60 FPS: the sparks, sounds and rumble while Gene is pummelled (Azel) come at the 30 FPS rate (twice as many before).
