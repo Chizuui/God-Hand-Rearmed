@@ -24,6 +24,12 @@ namespace kamite::game
         void registerHitDNatives();
         void registerHitENatives();
         void registerActANatives(); // enemies/act_a.cpp: grabs and throws of mode 0
+        void registerClsANatives(); // enemies/cls_a.cpp: enemy classes' own states (0x277568..)
+        void registerClsBNatives(); // enemies/cls_b.cpp: ... (0x27E3F8..)
+        void registerActBNatives(); // enemies/act_b.cpp: attacks of mode 0
+        void registerClsCNatives(); // enemies/cls_c.cpp: ... (0x285F78..)
+        void registerActCNatives(); // enemies/act_c.cpp: more attacks of mode 0
+        void registerActDNatives(); // enemies/act_d.cpp: bosses' and prompts' states of mode 0
     }
     namespace events
     {
@@ -45,5 +51,11 @@ namespace kamite::game
         enemies::registerHitDNatives();
         enemies::registerHitENatives();
         enemies::registerActANatives();
+        enemies::registerClsANatives();
+        enemies::registerClsBNatives();
+        enemies::registerActBNatives();
+        enemies::registerClsCNatives();
+        enemies::registerActCNatives();
+        enemies::registerActDNatives();
     }
 }

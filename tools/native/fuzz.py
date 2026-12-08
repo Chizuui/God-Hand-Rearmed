@@ -7,6 +7,8 @@
     fuzz.py all [--calls n]                                                every spec in tools/native/fuzz (its first line names the source and the
                                                                            register function): after every rebase and every toml change
 
+    FUZZ_GCC=1 fuzz.py ...                                                 the plugin built by GCC: for a new family, and before a push
+
 register function: with its namespace, e.g. kamite::game::gene::registerMashNatives. The source becomes a plugin (its compile line from
 build/port), so GHR itself needs no rebuild. Planted bugs: one random change of a line of code (a number, an operator, a comparison, a
 statement left out); one that can't be seen by the game (the report's MISSED) has to be read: an equivalent change, or a hole in the spec.
@@ -52,6 +54,9 @@ def build(path, out, register, base):
     shim = out + '.cpp'
     with open(shim, 'w') as f:
         f.write(f'#include "{os.path.abspath(path)}"\n' + SHIM % register)
+    if os.environ.get('FUZZ_GCC'):  # arguments evaluated the other way round, as MSVC may: a call and a field read in one expression show
+        keep = [w for i, w in enumerate(base[1:], 1) if w not in ('-Xclang', '-fno-pch-timestamp', '-Winvalid-pch', '-fcolor-diagnostics', '-include-pch') and not w.endswith('.pch')]
+        base = ['g++', '-msse4.1', '-fno-gnu-unique', *keep]
     r = subprocess.run(base + ['-fPIC', '-shared', '-Wl,-Bsymbolic', '-fuse-ld=lld', '-w', '-I', os.path.dirname(os.path.abspath(path)), shim, '-o', out],
                        capture_output=True, text=True, cwd=BUILD)
     return '' if r.returncode == 0 else r.stderr

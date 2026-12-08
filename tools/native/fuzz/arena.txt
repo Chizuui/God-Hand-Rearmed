@@ -147,7 +147,7 @@ g 747644 0 1 FFFFFFFF
 g 747A80 0 FFFFFFFF
 i 1EB718 1 16
 i 1EB718 2 16
-fn DogRace_startDogs 0x1EBB78 em
+fn func_001EBB78 0x1EBB78 em
 f 5C @a @b 0
 f 9C @a @b 0
 f DC @a @b 0

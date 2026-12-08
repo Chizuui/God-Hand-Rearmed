@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 8, 2026
 
+- Internal: 147 more of the enemies' functions (attacks, grab prompts, the smaller enemy classes) run as native code that handles the frame rate itself; they play the same.
 - Internal: the enemies' hit reactions, grabs and throws and four more of Gene's mash moves (67 functions) run as native code that handles the frame rate itself; they play the same.
 
 ## December 7, 2026

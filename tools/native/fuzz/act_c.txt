@@ -1,0 +1,585 @@
+#native src/kamite/game/enemies/act_c.cpp kamite::game::enemies::registerActCNatives
+# Mode 0 phase handlers, group C (src/kamite/game/enemies/act_c.cpp). Gene is object A; the pack is the buffer s, each record offset holding its own number range.
+fn func_0022A258 0x22A258 em
+f 2F6:1 0 1 2
+f 2F7:1 0 1
+f 16D0 0 800000 FFFFFFFF
+f 3AC:2 0 1 2 3 10 11 12 FFFF
+f 5F0 0 1 2
+f 5F4 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+r 26AA30 0 1 @s
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+F 304 @s
+G s+3914:4 100..10F
+G s+3918:4 110..11F
+fn func_002282B8 0x2282B8 em
+f 2F6:1 0 1 2 3
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 16D4 0 400 FFFFFFFF
+f 3AC:2 0 1 2 3 10 11 12 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+r 1FA010 0..7 FFFFFFFF
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 5F0 0 1 2 F FFFFFFFF
+r 262A10 0 1
+F 304 @s
+G s+15F0:4 100..10F
+G s+15F4:4 110..11F
+fn func_002284C8 0x2284C8 em
+f 2F6:1 0 1 2 3 4 5 6
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 16D4 0 400 FFFFFFFF
+f 3AC:2 0 1 2 3 10 11 12 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+r 1FA010 0..7 FFFFFFFF
+r 262A10 0 1
+r 293120 0 1
+r 293100 0 1
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 5F0 0 1 2 3 F FFFFFFFF
+f 568:2 0 1 2 3 FFFF 7FFF 8000
+f 600 f-3..3
+f 104 f-3..3
+q 2DA038 f-1..1 f0
+q 1F7D48 f-3..3 f0
+F 304 @s
+G s+1E84:4 100..10F
+G s+1E88:4 110..11F
+G s+1E8C:4 120..12F
+G s+1E90:4 130..13F
+G s+1E94:4 140..14F
+G s+1E98:4 150..15F
+G s+1E9C:4 160..16F
+fn func_002289B8 0x2289B8 em
+f 2F6:1 0 1 2 3 4
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 16D4 0 400 FFFFFFFF
+f 3AC:2 0 1 2 3 10 11 12 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+r 1FA010 0..7 FFFFFFFF
+r 262A10 0 1
+r 31CFE0 0..F FFFFFFFF 7FFFFFFF
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 5F0 0 1 2 3 F FFFFFFFF
+F 304 @s
+G s+15F8:4 100..10F
+G s+15FC:4 110..11F
+G s+1600:4 120..12F
+G s+1604:4 130..13F
+G s+1608:4 140..14F
+G s+160C:4 150..15F
+fn func_00228E18 0x228E18 em
+f 2F6:1 0 1 2 3 4
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 16D4 0 400 FFFFFFFF
+f 3AC:2 0 1 2 3 10 11 12 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+r 1FA010 0..7 FFFFFFFF
+r 262A10 0 1
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 5F0 0 1 2 3 F FFFFFFFF
+f 618 f0 f5.28 f5.29 f5.3 f100
+F 304 @s
+G s+254C:4 100..10F
+G s+2550:4 110..11F
+G s+2554:4 120..12F
+G s+2558:4 130..13F
+G s+255C:4 140..14F
+G s+2560:4 150..15F
+fn func_00229268 0x229268 em
+f 2F6:1 0 1 2
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 16D4 0 400 FFFFFFFF
+f 3AC:2 0 1 2 3 10 11 12 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+r 1FA010 0..7 FFFFFFFF
+r 262AA8 0 1
+r 273960 0 1
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 5F0 0 1 2 3 F FFFFFFFF
+F 304 @s
+G s+1E7C:4 100..10F
+G s+1E80:4 110..11F
+fn func_0022B790 0x22B790 em
+f 2F6:1 0 1 2
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 16D4 0 400 FFFFFFFF
+f 3AC:2 0 1 2 3 10 11 12 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+r 1FA010 0..7 FFFFFFFF
+r 262A10 0 1
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 5F0 0 1 2 3 F FFFFFFFF
+F 304 @s
+G s+21F4:4 100..10F
+G s+21F8:4 110..11F
+G s+21FC:4 120..12F
+fn func_00229D08 0x229D08 em
+f 2F6:1 0 1 2 3 4 5 6 7 8 9 A B C
+f 2F7:1 0 1
+f 3AC:2 0 1 2 3 10 11 12 20 FFFF
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D0 0 800000 FFFFFFFF
+r 1FA010 0..7 FFFFFFFF
+r 275888 0 1
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 744 0 @s+200
+f 568:2 0 1 FFFF
+f 56A:2 0 1 2 4 FFFF 8000
+f 618 f0 f24.9 f25 f25.1 f100
+f 16E4 f0 f1
+F 304 @s
+G s+3758:4 100..10F
+G s+375C:4 110..11F
+G s+3760:4 120..12F
+G s+3764:4 130..13F
+G s+37AC:4 140..14F
+G s+37B0:4 150..15F
+G s+37B4:4 160..16F
+G s+37B8:4 170..17F
+G s+37BC:4 180..18F
+G s+37C0:4 190..19F
+G s+37C4:4 1A0..1AF
+G s+37C8:4 1B0..1BF
+G s+37CC:4 1C0..1CF
+fn func_0022A3F8 0x22A3F8 em
+f 2F6:1 0 1 2 3 4 5 6
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 3AC:2 0 1 2 3 10 11 12 20 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D0 0 800000 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+r 1FA010 0..7 FFFFFFFF
+r 262A10 0 1
+r 293120 0 1
+r 293100 0 1
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 568:2 0 1 2 3 FFFF 7FFF 8000
+f 600 f-3..3
+f 104 f-3..3
+f 618 f0 f8.9 f9 f9.1 f100
+q 2DA038 f-1..1 f0
+q 1F7D48 f-3..3 f0
+F 304 @s
+G s+E0C:4 100..10F
+G s+E10:4 110..11F
+G s+E14:4 120..12F
+G s+E18:4 130..13F
+G s+E1C:4 140..14F
+G s+E20:4 150..15F
+fn func_0022A8D0 0x22A8D0 em
+f 2F6:1 0 1 2 3 4 5 6
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 3AC:2 0 1 2 3 10 11 12 20 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D0 0 800000 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+r 1FA010 0..7 FFFFFFFF
+r 262A10 0 1
+r 293120 0 1
+r 293100 0 1
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 568:2 0 1 2 3 FFFF 7FFF 8000
+f 600 f-3..3
+f 104 f-3..3
+q 2DA038 f-1..1 f0
+q 1F7D48 f-3..3 f0
+F 304 @s
+G s+251C:4 100..10F
+G s+2520:4 110..11F
+G s+2524:4 120..12F
+G s+2528:4 130..13F
+G s+252C:4 140..14F
+G s+2530:4 150..15F
+fn func_0022ACE0 0x22ACE0 em
+f 2F6:1 0 1 2
+f 2F7:1 0 1
+f 17C3:1 0 1
+f 3AC:2 0 1 2 3 10 11 12 20 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D0 0 800000 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+r 1FA010 0..7 FFFFFFFF
+r 31CFE0 0..F FFFFFFFF 7FFFFFFF
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 5F0 0 1 2 3 64 FFFFFFFF
+f 618 f0 f15.9 f16 f16.1 f63.9 f64 f64.1 f100
+F 304 @s
+G s+DC4:4 100..10F
+G s+DC8:4 110..11F
+G s+DCC:4 120..12F
+G s+DD0:4 130..13F
+G s+DD4:4 140..14F
+fn func_0022AF90 0x22AF90 em
+f 2F6:1 0 1 2 3 4
+f 2F7:1 0 1
+f 17C3:1 0 1
+f 3AC:2 0 1 2 3 10 11 12 20 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D0 0 2 8000 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+r 293100 0 1
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5 f0 f0.2
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5 f0 f0.4 f-0.7
+g a+108 f-5..5
+g a+10C f-5..5
+g a+54A:2 0 1 FFFF 7FFF
+f 5A8 f0 f0.5 f1 f2 f-1
+f 104 f-3..3
+f 1670 f-3..3
+f 1714 f-1 f0 f1
+f 618 f0 f8.9 f9 f9.1 f24.9 f25 f25.1 f399 f400 f401 f100
+q 2DA038 f-1..1 f0 f0.1 f-0.1 f0.26 f0.27 f-0.27
+q 2DA1F8 f-1..1 f0
+q 1F7D48 f-3..3 f0
+F 304 @s
+G s+CF8:4 100..10F
+G s+CFC:4 110..11F
+G s+DBC:4 120..12F
+G s+DC0:4 130..13F
+fn func_0022B358 0x22B358 em
+f 2F6:1 0 1 2 3 4 5 6
+f 2F7:1 0 1
+f 17C3:1 0 1
+f 3AC:2 0 1 2 3 10 11 12 20 FFFF
+f 5FC 0 1 2
+f 564:4 219 21A 21B 21F 225 226 25A 25B 0 FFFFFFFF 250 240
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D0 0 400 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+f 5A8 f0 f0.5 f1 f2 f-1
+f 618 f0 f2.24 f2.25 f2.26 f6.24 f6.25 f6.26 f100
+f 6E4 0 @a
+f 6E8 0 @a
+r 1B1A80 0 1
+F 304 @s
+G s+DDC:4 100..10F
+G s+DE0:4 110..11F
+G s+DE4:4 120..12F
+G s+DE8:4 130..13F
+G s+DEC:4 140..14F
+G s+DF0:4 150..15F
+G s+152C:4 160..16F
+G s+1530:4 170..17F
+G s+1534:4 180..18F
+G s+1538:4 190..19F
+fn func_0022B9E0 0x22B9E0 em
+f 2F6:1 0 1 2 3 4 5 6
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 3AC:2 0 1 2 3 10 11 12 20 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D0 0 800000 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 5F0 0 1 2 3 FFFFFFFF
+f 568:2 0 1 2 FFFF 8000
+f 56A:2 0 1
+f 600 f-1 f0 f0.5 f1 f3
+F 304 @s
+G s+2200:4 100..10F
+G s+2204:4 110..11F
+G s+2208:4 120..12F
+G s+220C:4 130..13F
+G s+2210:4 140..14F
+G s+2214:4 150..15F
+fn func_0022BD10 0x22BD10 em
+f 2F6:1 0 1 2 3 4 5 6
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 1869:1 0 1 2 3 4 5 80 FF
+f 3AC:2 0 1 2 3 10 11 12 20 FFFF
+f 5FC 0 1 2
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D0 0 800000 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+r 1FA010 0..7 FFFFFFFF
+r 31CFE0 0..F FFFFFFFF 7FFFFFFF
+r 26AA30 0 5 @s
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 568:2 0 1 2 3 4 FFFF 8000
+F 304 @s
+G s+2330:4 100..10F
+G s+2334:4 110..11F
+G s+2338:4 120..12F
+G s+233C:4 130..13F
+G s+2340:4 140..14F
+G s+2344:4 150..15F
+G s+2348:4 160..16F
+G s+234C:4 170..17F
+G s+2350:4 180..18F
+fn func_0022C1A8 0x22C1A8 em
+f 2F6:1 0 1 2
+f 2F7:1 0 1
+f 1864:1 0 1 5
+f 3AC:2 0 1 2 3 10 11 12 20 FFFF
+f 5FC 0 1 2
+f 564:4 276 275 0
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D0 0 800000 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+r 1FA010 0..7 FFFFFFFF
+r 31CFE0 0..F FFFFFFFF 7FFFFFFF
+r 26AA30 0 5 @s
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 5F0 0 1 2
+f 604 f-1 f0 f0.5 f1 f35
+F 304 @s
+G s+22E0:4 100..10F
+G s+22E4:4 110..11F
+G s+22E8:4 120..12F
+fn func_0022C3F8 0x22C3F8 em
+f 2F6:1 0 1 2 3 4 5 6 7 8 9 A B C D E
+f 2F7:1 0 1
+f 3AC:2 0 1 2 3 10 11 12 20 21 FFFF
+f 564:4 214 215 0 276
+r 157C18 0 1
+r 276468 0 1 12345 FFFF1
+f 16D4 0 4 400 FFFFFFFF
+r 1FA010 0..7 FFFFFFFF
+r 31CFE0 0..F FFFFFFFF 7FFFFFFF
+r 1595F0 0 1 7FF9 7FFF FFFFFFF0
+f F0 @s+100
+g s+100 f-5..5
+g s+104 f-5..5
+g s+108 f-5..5
+g s+10C f-5..5
+f 580 f-5..5
+f 584 f-5..5
+f 588 f-5..5
+r 2DB6B0 @a
+g a+F0 @a+100
+g a+100 f-5..5
+g a+104 f-5..5
+g a+108 f-5..5
+g a+10C f-5..5
+f 5A8 f0 f0.5 f1 f2 f-1
+f 600 f-1 f0 f0.5 f1 f3 f150
+f 604 f-1 f0 f0.5 f1 f1.9 f2
+f 104 f-3..3
+q 1F7EB0 f0 f0.5 f1 f2
+q 2DA038 f-1..1 f0 f-0.8 f-0.5 f-0.2 f-0.7854
+q 1F7D48 f-3..3 f0
+g 586A50:4 0 @b
+g 586A54:4 0 @b
+g 586A90:1 0 1
+g 586A91:1 0 1
+g 586A92:1 0 1
+g b+F0 @b+100
+g b+100 f-5..5
+g b+104 f-5..5
+g b+108 f-5..5
+g b+10C f-5..5
+g b+2F4:1 3C 3C 0 1
+g b+2F5:1 0 0 1
+g b+5A8 f0 f0.5 f1 f2
+F 304 @s
+G s+10C0:4 100..10F
+G s+10C8:4 110..11F
+G s+1A98:4 120..12F
+G s+1A9C:4 130..13F
+G s+1AA0:4 140..14F
+G s+1AA4:4 150..15F
+G s+1AB0:4 160..16F
+G s+1AB4:4 170..17F
+G s+1AC0:4 180..18F
+G s+1AC4:4 190..19F
+G s+1AD0:4 1A0..1AF
+G s+1AD4:4 1B0..1BF

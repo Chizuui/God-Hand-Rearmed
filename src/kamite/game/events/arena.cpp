@@ -967,7 +967,7 @@ namespace kamite::game::events
         add<&groupDirector<RealEnv>, &groupDirector<ShadowEnv>>("func_001F20F8", 0x1F20F8u, 0x328u);
         add<&bossSplit<RealEnv>, &bossSplit<ShadowEnv>>("ArenaEm_stepBossIntro", 0x1F2540u, 0x108u);
         add<&raceResult<RealEnv>, &raceResult<ShadowEnv>>("func_001EB030", 0x1EB030u, 0x618u);
-        add<&startDogs<RealEnv>, &startDogs<ShadowEnv>>("DogRace_startDogs", 0x1EBB78u, 0xE0u);
+        add<&startDogs<RealEnv>, &startDogs<ShadowEnv>>("func_001EBB78", 0x1EBB78u, 0xE0u);
         add<&raceCountdown<RealEnv>, &raceCountdown<ShadowEnv>>("func_001ED848", 0x1ED848u, 0x3E0u);
         add<&countedPause<RealEnv>, &countedPause<ShadowEnv>>("cEm00_stepCountedPause", 0x1BE068u, 0x130u);
         add<&hitStun<RealEnv>, &hitStun<ShadowEnv>>("cEm00_stepHitStun", 0x1C2C40u, 0xA0u);
