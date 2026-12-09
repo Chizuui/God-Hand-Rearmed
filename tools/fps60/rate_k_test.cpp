@@ -1,0 +1,309 @@
+// The frame-rate module's rules at k = 3, 4 and 8 (the k-generic pass, claude/k-generic-map.md "Proof"): the game runs
+// only at k = 1 and 2, where the replays prove every rule; this checks what each rule does over the k updates of a 30
+// FPS frame, on a fake RAM, against the 30 FPS frame it stands for. Not part of any game build.
+//
+// Build and run (from the repo root; tools/fps60/rate_k_test.sh does both):
+//   g++ -std=c++20 -O1 -msse4.1 <the game's include flags> tools/fps60/rate_k_test.cpp -Wl,--unresolved-symbols=ignore-all
+// The module's .cpp files are included whole; what they reference and the tests never reach (the scheduler, save
+// states, the logger) is left unresolved.
+
+#include "../../src/kamite/game/frame_rate.cpp"
+#include "../../src/kamite/game/countdown_notes.cpp"
+#include "../../src/kamite/game/step_hold.cpp"
+#include "kamite/cloth_pace.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+namespace
+{
+    namespace rate = kamite::game::rate;
+    namespace GameWork = kamite::game::GameWork;
+
+    int g_failures = 0, g_checks = 0;
+#define CHECK(cond, ...)                                                                                                    \
+    do                                                                                                                      \
+    {                                                                                                                       \
+        ++g_checks;                                                                                                         \
+        if (!(cond))                                                                                                        \
+        {                                                                                                                   \
+            ++g_failures;                                                                                                   \
+            std::printf("FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond);                                                     \
+            std::printf(__VA_ARGS__);                                                                                       \
+            std::printf("\n");                                                                                              \
+        }                                                                                                                   \
+    } while (0)
+
+    std::vector<uint8_t> g_ram(PS2_RAM_SIZE + 0x100u);
+    uint8_t *ram() { return g_ram.data(); }
+    uint32_t rd(uint32_t at)
+    {
+        uint32_t v;
+        std::memcpy(&v, ram() + (at & PS2_RAM_MASK), 4);
+        return v;
+    }
+    void wr(uint32_t at, uint32_t v) { std::memcpy(ram() + (at & PS2_RAM_MASK), &v, 4); }
+    constexpr uint32_t kCounter = GameWork::address(GameWork::kFrameCount);
+
+    // The grid restarted so the coming update (counter c0 + 1) is a tick; returns that counter.
+    uint32_t startGrid(uint32_t k, uint32_t c0 = 5000u)
+    {
+        rate::setK(k);
+        wr(kCounter, c0);
+        rate::restartGrid(ram());
+        return c0 + 1u;
+    }
+
+    // ---- the grid ----
+    void testGrid()
+    {
+        for (uint32_t k : {1u, 2u, 3u, 4u, 8u})
+        {
+            const uint32_t first = startGrid(k);
+            const uint32_t g = k > 1u ? k : 2u; // the grid's own readers count as at 60 at k = 1
+            for (uint32_t u = 0; u < 5u * g + 3u; ++u)
+            {
+                const uint32_t c = first + u;
+                wr(kCounter, c);
+                const uint32_t sub = k > 1u ? u % k : 0u;
+                CHECK(rate::subStep(ram()) == sub, "k %u u %u sub %u", k, u, rate::subStep(ram()));
+                CHECK(rate::tick(ram()) == (sub == 0u), "k %u u %u", k, u);
+                CHECK(rate::oddHalf(ram()) == (u % g != 0u), "k %u u %u", k, u);
+                for (uint32_t back = 0; back <= 2u * g; ++back)
+                {
+                    const bool want = back != 0u && back <= sub;
+                    CHECK(rate::earlierThisFrame(c - back, c) == want, "k %u u %u back %u", k, u, back);
+                }
+            }
+            // frame30 steps once every k updates (g at k = 1)
+            wr(kCounter, first);
+            const uint32_t at0 = rate::frame30(ram());
+            for (uint32_t u = 0; u < 4u * g; ++u)
+            {
+                wr(kCounter, first + u);
+                CHECK(rate::frame30(ram()) == at0 + u / g, "k %u u %u frame30 %u", k, u, rate::frame30(ram()));
+            }
+        }
+        CHECK(rate::perUpdate() > 0.0f, "x");
+        for (uint32_t k : {1u, 2u, 3u, 4u, 8u})
+        {
+            rate::setK(k);
+            CHECK(rate::perUpdate() == 1.0f / static_cast<float>(k), "k %u perUpdate %a", k, static_cast<double>(rate::perUpdate()));
+            CHECK(std::bit_cast<uint32_t>(rate::perUpdate()) != 0x3EAAAAAAu, "k %u: 1/3 rounded toward zero", k);
+        }
+    }
+
+    // ---- an exact countdown (countdownLoadExact / Handler::exactLoad): `if (n > 0) n--; else act` on every update, the act a
+    // state change (the hold keeps the handler from running again in that frame). At 30: frame n0 acts. At k: the same 30 FPS
+    // frame acts, on its tick, and n reads the 30 FPS value at every frame's end until then.
+    void testExactCountdown()
+    {
+        constexpr uint32_t kAt = 0x500000u;
+        for (uint32_t k : {2u, 3u, 4u, 8u})
+            for (uint32_t n0 : {0u, 1u, 2u, 5u})
+            {
+                rate::countdown::state() = {};
+                const uint32_t first = startGrid(k);
+                wr(kAt, n0);
+                int acted = -1;
+                for (uint32_t u = 0; u < 10u * k && acted < 0; ++u)
+                {
+                    const uint32_t c = first + u;
+                    wr(kCounter, c);
+                    const bool held = rate::subStep(ram()) != 0u;
+                    const uint32_t v = rate::countdown::load(rd(kAt), kAt, c, held, true);
+                    if (v > 0u)
+                        wr(kAt, v - 1u);
+                    else
+                    {
+                        CHECK(!held, "k %u n0 %u: acted on update %u of frame %u", k, n0, u % k, u / k);
+                        acted = static_cast<int>(u / k);
+                    }
+                    if (u % k == k - 1u && acted < 0) // the frame's end: n as at 30
+                        CHECK(rd(kAt) == n0 - (u / k + 1u), "k %u n0 %u: n %u after frame %u", k, n0, rd(kAt), u / k);
+                }
+                CHECK(acted == static_cast<int>(n0), "k %u n0 %u: acted in frame %d", k, n0, acted);
+            }
+    }
+
+    // ---- a guard (countdownGuard / Handler::guardLoad): a test `n > 0` of a countdown that steps on the tick after it ----
+    void testGuard()
+    {
+        constexpr uint32_t kAt = 0x500100u;
+        for (uint32_t k : {2u, 3u, 4u, 8u})
+            for (int n0 : {0, 1, 3})
+            {
+                rate::countdown::state() = {};
+                std::vector<bool> seen30;
+                {
+                    int n = n0;
+                    for (int f = 0; f < 6; ++f)
+                    {
+                        seen30.push_back(n > 0);
+                        if (n > 0)
+                            --n;
+                    }
+                }
+                const uint32_t first = startGrid(k);
+                wr(kAt, static_cast<uint32_t>(n0));
+                for (uint32_t u = 0; u < 6u * k; ++u)
+                {
+                    const uint32_t c = first + u;
+                    wr(kCounter, c);
+                    const bool held = rate::subStep(ram()) != 0u;
+                    const int32_t v = rate::countdown::guard(static_cast<int32_t>(rd(kAt)), 1, kAt, c, held, true);
+                    CHECK((v > 0) == seen30[u / k], "k %u n0 %d update %u of frame %u", k, n0, u % k, u / k);
+                    if (!held && static_cast<int32_t>(rd(kAt)) > 0) // the decrement, on the tick, after the test
+                        wr(kAt, rd(kAt) - 1u);
+                }
+            }
+    }
+
+    // ---- a toggle (toggleLoad): `if (window) { if (n) { n = 0; act } else n = 1; } else n = 1` ----
+    void testToggle()
+    {
+        constexpr uint32_t kAt = 0x500200u;
+        for (uint32_t k : {2u, 3u, 4u, 8u})
+        {
+            rate::toggle::state() = {};
+            std::vector<int> acts30;
+            {
+                uint32_t n = 1;
+                for (int f = 0; f < 12; ++f)
+                {
+                    const bool window = f >= 2 && f < 9;
+                    if (window && n)
+                        n = 0, acts30.push_back(f);
+                    else
+                        n = 1;
+                }
+            }
+            const uint32_t first = startGrid(k);
+            wr(kAt, 1u);
+            std::vector<int> actsK;
+            for (uint32_t u = 0; u < 12u * k; ++u)
+            {
+                const uint32_t c = first + u;
+                wr(kCounter, c);
+                const bool held = rate::subStep(ram()) != 0u;
+                const int f = static_cast<int>(u / k);
+                const bool window = f >= 2 && f < 9;
+                if (window)
+                {
+                    const uint32_t v = rate::toggle::load(rd(kAt), kAt, c, held, true);
+                    if (v)
+                        wr(kAt, 0u), actsK.push_back(f);
+                    else
+                        wr(kAt, 1u);
+                }
+                else
+                    wr(kAt, 1u);
+            }
+            CHECK(actsK == acts30, "k %u: %zu acts for %zu", k, actsK.size(), acts30.size());
+        }
+    }
+
+    // ---- the step hold: a change the handler makes holds it to the 30 FPS frame's end ----
+    struct Obj
+    {
+        uint32_t at = 0x600000u;
+        uint32_t state() const { return rd(at + kamite::game::rate::hold::kState); }
+        void setState(uint32_t s) const { wr(at + kamite::game::rate::hold::kState, s); }
+    };
+    // One dispatch the way the dispatchers make it (decide, begin, the handler or its hold, handlerEnd). `handler` runs
+    // when not held and may change the state. Returns whether it was held.
+    template <class Handler>
+    rate::hold::Plan dispatch(const Obj &o, uint32_t c, Handler handler)
+    {
+        namespace hold = rate::hold;
+        hold::Dispatch d;
+        d.obj = o.at, d.state = o.state(), d.motion = 0u, d.counter = c, d.gene = false;
+        const hold::Plan p = hold::decide(d);
+        hold::begin(d, ram());
+        if (!p.held)
+            handler();
+        hold::handlerEnd(ram());
+        return p;
+    }
+    void testHold()
+    {
+        for (uint32_t k : {2u, 3u, 4u, 8u})
+            for (uint32_t changeSub : {0u, 1u, 2u})
+            {
+                if (changeSub >= k)
+                    continue;
+                rate::hold::state() = {};
+                const Obj o;
+                o.setState(0x00010100u);
+                const uint32_t first = startGrid(k);
+                // the handler changes the state once, on update `changeSub` of frame 2
+                const uint32_t changeAt = 2u * k + changeSub;
+                for (uint32_t u = 0; u < 6u * k; ++u)
+                {
+                    const uint32_t c = first + u;
+                    wr(kCounter, c);
+                    rate::hold::frameStart(ram());
+                    const rate::hold::Plan p = dispatch(o, c, [&] {
+                        if (u == changeAt)
+                            o.setState(0x00020100u);
+                    });
+                    const bool held = p.held;
+                    // a held update repeats what the handler did on its frame's last update that ran (its record)
+                    CHECK(!held || p.fromTick, "k %u change on update %u: update %u held without the record", k, changeSub, u % k);
+                    // held: from the update after the change to the frame's end, never on a tick
+                    const bool want = u > changeAt && u / k == changeAt / k;
+                    CHECK(held == want, "k %u change on update %u: update %u of frame %u held %d", k, changeSub, u % k, u / k, held);
+                }
+            }
+    }
+
+    // ---- the cloth's picture steps (cloth_pace.h): at f = 1 and 0.5 the forms 30 / 60 FPS have always used, bit for bit ----
+    void testClothPace()
+    {
+        namespace cp = kamite::cloth_pace;
+        uint32_t seed = 12345u;
+        const auto rnd = [&seed] { seed = seed * 1664525u + 1013904223u; return static_cast<float>(seed >> 8) / 16777216.0f * 4.0f - 2.0f; };
+        const auto same = [](float a, float b) { return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b); };
+        for (int i = 0; i < 20000; ++i)
+        {
+            const float a = rnd(), b = rnd(), d = rnd() * 0.12f + 0.75f, kk = rnd() * 0.12f + 0.75f; // d, kk in (0.51, 0.99)
+            for (bool display : {false, true})
+            {
+                // 60 FPS's forms before the k-generic pass
+                const float g0 = a - b * (display ? 0.25f : 1.0f), s0 = (a + b) * (display ? 0.25f : 1.0f), p0 = a + b * (display ? 0.5f : 1.0f);
+                const float d0 = display ? std::sqrt(std::max(d, 0.0f)) : d;
+                const float k0 = (!display || kk >= 1.0f) ? kk : 1.0f - std::sqrt(std::max(1.0f - kk, 0.0f));
+                const cp::Pace pace{true, display, 0.5f};
+                CHECK(same(cp::gravity(a, b, display), g0) && same(cp::gravity(a, b, pace), g0), "gravity %d", display);
+                CHECK(same(cp::swing(a, b, display), s0) && same(cp::swing(a, b, pace), s0), "swing %d", display);
+                CHECK(same(cp::phase(a, b, display), p0) && same(cp::phase(a, b, pace), p0), "phase %d", display);
+                CHECK(same(cp::damp(d, display), d0) && same(cp::damp(d, pace), d0), "damp %d", display);
+                CHECK(same(cp::spring(kk, display), k0) && same(cp::spring(kk, pace), k0), "spring %d", display);
+            }
+            // j / k: gravity and swing x f^2, phase x f, damp d^f (k steps of 1 / k multiply to d), spring 1 - (1 - k)^f
+            for (uint32_t k : {3u, 4u, 8u})
+            {
+                const float f = 1.0f / static_cast<float>(k);
+                float dk = 1.0f, sk = 0.0f;
+                for (uint32_t j = 0; j < k; ++j)
+                    dk *= cp::damp(d, f), sk = 1.0f - (1.0f - sk) * (1.0f - cp::spring(kk, f));
+                CHECK(std::fabs(dk - d) < 1e-5f, "damp^k %f %f", static_cast<double>(dk), static_cast<double>(d));
+                CHECK(kk >= 1.0f || std::fabs(sk - kk) < 1e-5f, "spring k %f %f", static_cast<double>(sk), static_cast<double>(kk));
+                CHECK(cp::gravity(0.0f, b, f) == 0.0f - b * (f * f) && cp::phase(a, b, f) == a + b * f, "forms k %u", k);
+            }
+        }
+    }
+}
+
+int main()
+{
+    testClothPace();
+    testGrid();
+    testExactCountdown();
+    testGuard();
+    testToggle();
+    testHold();
+    std::printf("%d checks, %d failed\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

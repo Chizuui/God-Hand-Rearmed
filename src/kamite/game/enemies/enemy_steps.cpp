@@ -18,7 +18,7 @@ namespace kamite::game::enemies
 {
     namespace
     {
-        float part() { return 1.0f / static_cast<float>(rate::k()); }
+        float part() { return rate::perUpdate(); } // 1 / k rounded to nearest (k = 3: 0x3EAAAAAB, not the RZ quotient)
         float field(const uint8_t *rdram, uint32_t address)
         {
             float v = 0.0f;

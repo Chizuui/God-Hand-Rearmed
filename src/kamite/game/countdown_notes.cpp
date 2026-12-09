@@ -2,6 +2,8 @@
 
 #include "kamite/game/countdown_notes.h"
 
+#include "kamite/game/frame_rate.h"
+
 namespace kamite::game::rate::countdown
 {
     namespace
@@ -23,7 +25,7 @@ namespace kamite::game::rate::countdown
         }
         bool noted(uint32_t addr, uint32_t counter)
         {
-            if (g_notes.frame + 1u != counter)
+            if (!earlierThisFrame(g_notes.frame, counter)) // the tick's notes are for the updates after it
                 return false;
             for (uint32_t i = 0; i < g_notes.count; ++i)
                 if (g_notes.addr[i] == addr)
@@ -87,9 +89,11 @@ namespace kamite::game::rate::toggle
 
     uint32_t load(uint32_t value, uint32_t addr, uint32_t counter, bool held, bool note)
     {
+        // `frame`: the tick of the 30 FPS frame whose later updates made the notes (at k = 2: the update before the second
+        // half that noted). The next tick sees them; every later update of that frame keeps the first update's value.
         if (!held)
         {
-            if (g_notes.frame + 1u == counter)
+            if (g_notes.frame + k() == counter)
                 for (uint32_t i = 0; i < g_notes.count; ++i)
                     if (g_notes.addr[i] == addr)
                         return g_notes.value[i];
@@ -97,9 +101,9 @@ namespace kamite::game::rate::toggle
         }
         if (!note)
             return 0u;
-        if (g_notes.frame != counter)
+        if (const uint32_t tick = counter - subStepAt(counter); g_notes.frame != tick)
         {
-            g_notes.frame = counter;
+            g_notes.frame = tick;
             g_notes.count = 0;
         }
         bool noted = false;

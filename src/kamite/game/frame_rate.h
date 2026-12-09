@@ -7,12 +7,15 @@
 // countdown's step, a staggered think) happens on its first update, the tick. Natives read tick() and k() from here;
 // frame_patches.cpp keeps the grid up to date (rate switches, loads) and its hooks read oddHalf().
 //
-// k = 1 at 30 FPS (the PS2's rate: tick() is true at every update, the decomp's logic), 2 at 60 FPS. Higher rates are
-// a later milestone (plan decision 12): only 30 / 60 until every site reads k.
+// k = 1 at 30 FPS (the PS2's rate: tick() is true at every update, the decomp's logic), 2 at 60 FPS. The grid and the
+// rules that remember an earlier update of the frame are written for any k (claude/arbitrary-rates.md); only 30 / 60 can
+// be picked until every site reads k (plan decision 12).
 namespace kamite::game::rate
 {
-    // Updates per 30 FPS frame: 1 or 2. Game thread.
+    // Updates per 30 FPS frame. Game thread.
     uint32_t k();
+    // A 30 FPS frame's share of one update: 1 / k, rounded to nearest (the game thread rounds toward zero).
+    float perUpdate();
 
     // A factor applied every 30 FPS frame (x *= f), as one update's share: f^(1/k), so k updates multiply by f.
     float root(float f);
@@ -28,14 +31,18 @@ namespace kamite::game::rate
     // The update that does the 30 FPS frame's discrete work: subStep 0, so always at k = 1.
     bool tick(const uint8_t *rdram);
 
-    // The grid's second half at any rate, as frame_patches' hooks have always read it (its parity also alternates at
-    // 30, where those hooks are off): skipFrame / thinkSkipped.
+    // An update after its 30 FPS frame's first, as frame_patches' hooks have always read it (at 30, where those hooks are
+    // off, it counts as at 60): skipFrame / thinkSkipped.
     bool oddHalf(const uint8_t *rdram);
+
+    // `at` is an earlier update of `counter`'s own 30 FPS frame (at k = 2: the tick just before a second half; never on a
+    // tick or at k = 1). What the tick noted for the updates after it is good for exactly those.
+    bool earlierThisFrame(uint32_t at, uint32_t counter);
 
     // The 30 FPS frame count: kept across rate switches and in save states, so a state thinks on the same frames.
     uint32_t frame30(const uint8_t *rdram);
 
-    // The counter value the grid counts from (frame_patches' seqFrameStart tests the coming update's half).
+    // The counter value the grid counts from (the fuzzer puts its calls on the grid's updates).
     uint32_t counterBase();
 
     // cEmManage_Main's speed rate (manager +0x548, handed to every listed enemy, then reset): the tick hands out the
@@ -55,8 +62,9 @@ namespace kamite::game::rate
     // ---- upkeep: frame_patches.cpp only ----
     // MoveEffect's start: 0x741DC0 as the game left it (over 1 / k: the 30 FPS reset's 1.0 after a rate switch or a load).
     void setEffectSlowRate(float rate);
-    // The 60 FPS mode in effect this frame (frame_patches' g_fps60, mirrored at each change).
-    void setFps60(bool on);
+    // The rate in effect this frame (frame_patches' g_fps60, mirrored at each change): 1 = 30 FPS, 2 = 60 FPS.
+    void setK(uint32_t updates);
+    inline void setFps60(bool on) { setK(on ? 2u : 1u); }
     // A switch to 60 FPS: the grid starts at the coming update (its first half).
     void restartGrid(const uint8_t *rdram);
     // The "kamite.frame30" save-state chunk (version 2: the frame and its half).

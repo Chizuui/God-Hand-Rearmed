@@ -120,6 +120,10 @@ namespace kamite
         // skipped the frame its countdowns were due to step.)
         bool thinkSkipped(uint8_t *rdram);
         bool skipFrame(uint8_t *rdram) { return thinkSkipped(rdram); }
+        // The 30 FPS frame's last update (at 60: the second half).
+        bool lastUpdate(uint8_t *rdram) { return game::rate::subStep(rdram) + 1u == std::max(2u, game::rate::k()); }
+        // Records older than this many updates are from an earlier 30 FPS frame and can go.
+        uint32_t recordAge() { return std::max(2u, game::rate::k()); }
 
         // KAMITE_CALL_PROFILE=1 with KAMITE_CALL_PROFILE_EVERY=<game frames>: a call count report of every function
         // called in each window of that many frames (finding the code behind something seen on screen: compare the
@@ -365,8 +369,8 @@ namespace kamite
         // 60 they fired twice as often per second. The rule, exact for both kinds of roll and blind to how the caller
         // reads the number: a roll at the same call site for the same object on two game frames in a row takes the first
         // frame's number again (its outcome repeats), then the next frame draws a fresh one. A roll made every frame thus
-        // gets 30 fresh numbers a second as at 30; a one-off roll (a random wait, a choice on entering a state) never has
-        // a roll on the frame before and stays fresh. Scope: rolls from Gene's states, the objects and the common enemy
+        // gets 30 fresh numbers a second as at 30 (for k: a number stands for k game frames in a row); a one-off roll (a random
+        // wait, a choice on entering a state) never has a roll on the frame before and stays fresh. Scope: rolls from Gene's states, the objects and the common enemy
         // code (randSite); the object is the one MoveObj is updating (0 elsewhere: the k-th roll of the site that frame).
         // The table goes into save states ("kamite.rand60"), so test cases replay it exactly; 60 FPS only (flag fps60).
         struct RandSlot
@@ -375,6 +379,12 @@ namespace kamite
             uint32_t value[4] = {}, prevValue[4] = {};
         };
         constexpr size_t kRandSlotWords = 14;
+        // How many game frames the index-th number has stood (0 = drawn this frame): the fresh bit, and from 2 on (k > 2) a
+        // nibble above it, so a 60 FPS state keeps its old words.
+        uint32_t randAge(uint32_t fresh, uint32_t index)
+        {
+            return ((fresh >> index) & 1u) != 0u ? 0u : std::max(1u, (fresh >> (8u + 4u * index)) & 0xFu);
+        }
         std::unordered_map<uint64_t, RandSlot> g_rand;
         uint32_t g_randObject = 0;
         bool g_randRestored = false;
@@ -405,8 +415,13 @@ namespace kamite
             if (index >= 4u)
                 return drawn;
             uint32_t value = drawn;
-            if (slot.prevFrame + 1u == frame && index < slot.prevCount && ((slot.prevFresh >> index) & 1u) != 0u)
+            const uint32_t age = randAge(slot.prevFresh, index);
+            if (slot.prevFrame + 1u == frame && index < slot.prevCount && age + 1u < std::max(2u, game::rate::k()))
+            {
                 value = slot.prevValue[index];
+                if (age != 0u)
+                    slot.fresh |= (age + 1u) << (8u + 4u * index);
+            }
             else
                 slot.fresh |= 1u << index;
             slot.value[index] = value;
@@ -458,7 +473,7 @@ namespace kamite
             const uint32_t frame = gameFrames(rdram);
             if ((frame & 0x3FFu) == 0u)
                 for (auto it = g_rand.begin(); it != g_rand.end();)
-                    it = (frame - it->second.frame > 2u) ? g_rand.erase(it) : std::next(it);
+                    it = (frame - it->second.frame > recordAge()) ? g_rand.erase(it) : std::next(it);
         }
 
         void installRandState()
@@ -624,7 +639,7 @@ namespace kamite
         //    60 the step is 0.5 and the fraction lived on: motions ran up to a frame ahead after every speed span or
         //    slow motion (Gene and enemies). Now the second half of a 30 FPS frame stepping 0.5 snaps, the first half
         //    never does, and a 1.0 step (speed 2 at 60) doesn't. Replaces add.s f2,f0,f21 at 0x157F48 (f1 is 1.0 there).
-        //    For k: snap on the k-th sub-step when the step is 1/k; hold the speed over the k-1 sub-steps after the tick.
+        //    For k: the snap on the frame's last update when the step is 1/k; the speed held over the k-1 updates after the tick.
         struct MotionSpeed
         {
             uint32_t counter;
@@ -647,8 +662,8 @@ namespace kamite
         // 0x114788). Now the second half sees the words as the tick's handler saw them (the tick's moveMotion changes
         // undone at its start, frameStart), and the next tick sees what the tick's step left (the second half's
         // moveMotion changes undone: a span ending on the tick's frame still shows, as at 30). Code after moveMotion
-        // in the same frame sees the fresh words, as at 30. For k: undo on the k-1 frames after the tick, restore at the
-        // next tick.
+        // in the same frame sees the fresh words, as at 30. For k: hidden on all k - 1 updates after the tick, and the next
+        // tick also sees an event a later update raised.
         struct SeqWords
         {
             uint16_t w[4] = {}; // +0x3AC, +0x3A0, +0x3A2, +0x3A4
@@ -670,8 +685,9 @@ namespace kamite
         struct SeqTick
         {
             uint32_t counter = 0, motion = 0;
-            SeqWords pre, post, post2; // before / after the tick's moveMotion; after the second half's
+            SeqWords pre, post, post2; // before / after the tick's moveMotion; after the second half's (the last update's)
             bool hidden = false, stepped2 = false;
+            uint16_t event[4] = {}; // k > 2: the events (1..3) the updates before the last raised
         };
         std::unordered_map<uint32_t, SeqTick> g_seqTick;
         uint32_t g_seqPreObj = 0;
@@ -699,15 +715,15 @@ namespace kamite
             {
                 SeqTick &t = g_seqTick[obj];
                 if (t.counter != counter || t.motion != motion) // the tick's first step of this motion
-                    t = SeqTick{counter, motion, g_seqPre, now, now, false, false};
+                    t = SeqTick{counter, motion, g_seqPre, now, now};
                 else
                     t.post = now;
-                if (t.pre == t.post)
+                if (t.pre == t.post && game::rate::k() <= 2u) // k > 2: a later update's change is hidden too
                     g_seqTick.erase(obj);
                 return;
             }
             auto it = g_seqTick.find(obj);
-            if (it != g_seqTick.end() && it->second.counter + 1u == counter && it->second.motion == motion)
+            if (it != g_seqTick.end() && game::rate::earlierThisFrame(it->second.counter, counter) && it->second.motion == motion)
             {
                 it->second.post2 = now;
                 it->second.stepped2 = true;
@@ -719,7 +735,7 @@ namespace kamite
             if (g_seqTick.empty())
                 return;
             const uint32_t next = gameFrames(rdram) + 1u;
-            const bool second = ((next - game::rate::counterBase()) & 1u) != 0u;
+            const uint32_t k = game::rate::k(), sub = game::rate::subStepAt(next);
             for (auto it = g_seqTick.begin(); it != g_seqTick.end();)
             {
                 const uint32_t obj = it->first;
@@ -738,19 +754,35 @@ namespace kamite
                             cur.w[i] = to.w[i];
                     writeSeq(rdram, obj, cur);
                 };
-                if (second && t.counter + 1u == next && !t.hidden && motion == t.motion)
+                if (sub == 1u && t.counter + 1u == next && !t.hidden && motion == t.motion)
                 {
                     undo(t.post, t.pre, false); // the second half sees what the tick's handler saw
                     t.hidden = true;
                     ++it;
                     continue;
                 }
-                if (!second && t.counter + 2u == next && t.hidden && motion == t.motion)
+                if (sub > 1u && t.counter + sub == next && t.hidden && motion == t.motion) // k > 2
+                {
+                    if (t.stepped2)
+                    {
+                        for (int i = 1; i < 4; ++i)
+                            if (t.post2.w[i] != 0u)
+                                t.event[i] = t.post2.w[i];
+                        undo(t.post2, t.pre, false);
+                        t.stepped2 = false;
+                    }
+                    ++it;
+                    continue;
+                }
+                if (sub == 0u && t.counter + k == next && t.hidden && motion == t.motion)
                 {
                     if (t.stepped2)
                         undo(t.post2, t.post, true); // the tick's step's words; an event of the second half's own stands
                     else
                         undo(t.pre, t.post, false);
+                    for (int i = 1; i < 4; ++i)
+                        if (t.event[i] != 0u && (!t.stepped2 || t.post2.w[i] == 0u)) // k > 2
+                            cur.w[i] = t.event[i], writeSeq(rdram, obj, cur);
                 }
                 it = g_seqTick.erase(it);
             }
@@ -768,10 +800,9 @@ namespace kamite
             const uint32_t counter = gameFrames(rdram);
             auto it = g_motionSpeed.find(obj);
             const float frame = ramF32(rdram, obj + 0x430u);
-            const bool runsOn = it != g_motionSpeed.end() && counter - it->second.counter <= 2u && it->second.motion == motion && frame >= it->second.frame;
+            const bool runsOn = it != g_motionSpeed.end() && counter - it->second.counter <= recordAge() && it->second.motion == motion && frame >= it->second.frame;
             const bool onTick = runsOn ? it->second.onTick : !thinkSkipped(rdram);
-            if (thinkSkipped(rdram) && it != g_motionSpeed.end() && it->second.counter + 1u == counter &&
-                it->second.motion == motion)
+            if (it != g_motionSpeed.end() && game::rate::earlierThisFrame(it->second.counter, counter) && it->second.motion == motion)
             {
                 setRamF32(rdram, obj + 0x440u, it->second.speed);
                 it->second.frame = frame, it->second.onTick = onTick;
@@ -782,7 +813,7 @@ namespace kamite
             g_motionSpeed[obj] = MotionSpeed{counter, motion, speed, frame, onTick};
             if ((counter & 0x3FFu) == 0u)
                 for (auto e = g_motionSpeed.begin(); e != g_motionSpeed.end();)
-                    e = counter - e->second.counter > 2u ? g_motionSpeed.erase(e) : std::next(e);
+                    e = counter - e->second.counter > recordAge() ? g_motionSpeed.erase(e) : std::next(e);
         }
         void motionSnap(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
@@ -790,7 +821,7 @@ namespace kamite
             ctx->f[2] = ctx->f[0] + step;
             if (!motion60(rdram))
                 return;
-            if (step == 0.5f && thinkSkipped(rdram))
+            if (step == game::rate::perUpdate() && lastUpdate(rdram))
                 ctx->f[1] = step; // c.eq.s f21, f1: snap
             else if (step == 1.0f)
                 ctx->f[1] = -1.0f; // a 2.0 step at 30: no snap
@@ -807,7 +838,7 @@ namespace kamite
             const float last = static_cast<float>(std::bit_cast<int32_t>(ctx->f[0])), step = ctx->f[21];
             const float next = ctx->f[1] + step * static_cast<float>(game::rate::k() - 1u);
             ctx->f[0] = last;
-            if (!motion60(rdram) || thinkSkipped(rdram) || ctx->f[1] > last || next <= last || step == 0.5f)
+            if (!motion60(rdram) || thinkSkipped(rdram) || ctx->f[1] > last || next <= last || step == game::rate::perUpdate())
                 return;
             if (motionLoops(rdram, obj) || !game::rate::hold::inTickHandler(rdram, obj))
                 return;
@@ -1322,7 +1353,7 @@ namespace kamite
         // 0.3-0.5 m steps carry him past the enemy's centre and through (case Square lunge: Azel ends each frame 0.84 m
         // from Gene's start position, frame 27 -> 28 Gene's start is past him). At 60 the same push every vblank on
         // half steps holds him at 0.84 m minus half a step: never through. Here the characters' pushes run on the
-        // second half only, Gene's with the matrix he had at the tick (the 30 FPS frame's start): one push per 30 FPS
+        // second half only (for k: the last update), Gene's with the matrix he had at the tick (the 30 FPS frame's start): one push per 30 FPS
         // frame from the same positions as the PS2. The tick's overlap of up to half a step is visible for a vblank.
         // Objects (MoveObj's own ChkHit callers) push before they move: left as they are.
         GuestFunction g_origChkHit = nullptr;
@@ -1360,9 +1391,9 @@ namespace kamite
                 !bodyPushSite(game::guest::siteOf(ra), stale))
                 return g_origChkHit(rdram, ctx, runtime);
             const uint32_t counter = gameFrames(rdram);
-            if (!thinkSkipped(rdram))
+            if (!lastUpdate(rdram))
             {
-                if (stale)
+                if (stale && !thinkSkipped(rdram))
                 {
                     BodyMatrix &b = g_bodyMatrix[owner];
                     b.counter = counter;
@@ -1370,13 +1401,13 @@ namespace kamite
                 }
                 if ((counter & 0x3FFu) == 0u)
                     for (auto it = g_bodyMatrix.begin(); it != g_bodyMatrix.end();)
-                        it = counter - it->second.counter > 2u ? g_bodyMatrix.erase(it) : std::next(it);
+                        it = counter - it->second.counter > recordAge() ? g_bodyMatrix.erase(it) : std::next(it);
                 SET_GPR_U32(ctx, 2, 0u); // the callers ignore it
                 ctx->pc = ra;
                 return;
             }
             const auto it = stale ? g_bodyMatrix.find(owner) : g_bodyMatrix.end();
-            if (it == g_bodyMatrix.end() || it->second.counter + 1u != counter) // no tick seen (a load): as it is
+            if (it == g_bodyMatrix.end() || !game::rate::earlierThisFrame(it->second.counter, counter)) // no tick seen (a load): as it is
                 return g_origChkHit(rdram, ctx, runtime);
             // The position (+0xF0) points at the matrix's translation row (Gene: +0xF0 -> +0xB0): the swap moves him to
             // the tick's position too, and the push lands there. Restore the matrix, then add what the push moved
@@ -2005,25 +2036,27 @@ namespace kamite
         // cloth runs at the 30 FPS pace (K, Oct 31: look correct, interpolated if it has to be): on even game frames
         // the game's own step (these hooks pass the original values) from the state the last even step left, on odd
         // frames a half step for the picture only (these hooks scale), which the next even step undoes (clothBegin).
-        bool g_clothDisplay = false; // this call of the cloth step is an odd frame's half step
+        bool g_clothDisplay = false; // this call of the cloth step is a picture-only step (an odd frame's half step at 60)
+        float g_clothFraction = 0.5f; // its share of the 30 FPS frame: update j of k shows the cloth at j / k
+        cloth_pace::Pace clothPace() { return {true, g_clothDisplay, g_clothFraction}; }
         template <int Dst, int A, int B>
         void clothSubQuarter(uint8_t *, R5900Context *ctx, PS2Runtime *) // sub.s Dst,A,B: the gravity step
         {
-            ctx->f[Dst] = cloth_pace::gravity(ctx->f[A], ctx->f[B], g_clothDisplay);
+            ctx->f[Dst] = cloth_pace::gravity(ctx->f[A], ctx->f[B], clothPace());
         }
         template <int Dst, int A, int B>
         void clothAddQuarter(uint8_t *, R5900Context *ctx, PS2Runtime *) // add.s Dst,A,B: a push's swing factor
         {
-            ctx->f[Dst] = cloth_pace::swing(ctx->f[A], ctx->f[B], g_clothDisplay);
+            ctx->f[Dst] = cloth_pace::swing(ctx->f[A], ctx->f[B], clothPace());
         }
         template <int Dst, int A, int B>
         void clothAddHalf(uint8_t *, R5900Context *ctx, PS2Runtime *) // add.s Dst,A,B: the swing phase steps
         {
-            ctx->f[Dst] = cloth_pace::phase(ctx->f[A], ctx->f[B], g_clothDisplay);
+            ctx->f[Dst] = cloth_pace::phase(ctx->f[A], ctx->f[B], clothPace());
         }
         void clothDamp(uint8_t *, R5900Context *ctx, PS2Runtime *) // mfc1 t0,f20 at 0x105F24: the velocity's damping
         {
-            const float damp = cloth_pace::damp(ctx->f[20], g_clothDisplay);
+            const float damp = cloth_pace::damp(ctx->f[20], clothPace());
             uint32_t bits = 0;
             std::memcpy(&bits, &damp, sizeof(bits));
             SET_GPR_U32(ctx, 8, bits);
@@ -2033,7 +2066,7 @@ namespace kamite
         {
             float k = 0.0f;
             std::memcpy(&k, &ram8(rdram, GPR_U32(ctx, 20) + 0x4Cu), sizeof(k));
-            ctx->f[Dst] = cloth_pace::spring(k, g_clothDisplay);
+            ctx->f[Dst] = cloth_pace::spring(k, clothPace());
         }
 
         // The state an even step left, kept over the odd frame's half step (per cloth, by its work block): each node's
@@ -2091,15 +2124,45 @@ namespace kamite
             if ((g_ps2xPatchFlags.load(std::memory_order_relaxed) & fps60) == 0u)
                 return;
             const uint32_t cloth = GPR_U32(ctx, 4), work = GPR_U32(ctx, 5), nodes = GPR_U32(ctx, 6);
-            const uint32_t frame = gameFrames(rdram);
+            const uint32_t frame = gameFrames(rdram), k = std::max(2u, game::rate::k()), sub = game::rate::subStep(rdram);
             g_clothDisplay = skipFrame(rdram);
+            g_clothFraction = sub == 1u || k == 2u ? 1.0f / static_cast<float>(k) : static_cast<float>(sub) / static_cast<float>(k);
+            if (k > 2u && g_clothDisplay && sub > 1u)
+            {
+                // k > 2: the frame's later pictures start again from the state the tick's step left, moved by the owner's
+                // moves since, the kept velocity at this update's share (j / k of the frame).
+                const auto it = g_cloth.find(work);
+                if (it != g_cloth.end() && it->second.frame + sub - 1u == frame && it->second.nodes == nodes &&
+                    clothNodes(rdram, work) == it->second.count)
+                {
+                    ClothSnap &snap = it->second;
+                    for (uint32_t i = 0; i < snap.count; ++i)
+                    {
+                        const uint32_t node = nodes + i * kClothNode;
+                        std::memcpy(&ram8(rdram, node + kClothKept), &snap.words[i * kClothKeptWords], kClothKeptWords * 4u);
+                        for (int axis = 0; axis < 3; ++axis)
+                        {
+                            setRamF32(rdram, node + 0x40u + axis * 4u, ramF32(rdram, node + 0x40u + axis * 4u) + snap.shift[axis]);
+                            setRamF32(rdram, node + 0x30u + axis * 4u, ramF32(rdram, node + 0x30u + axis * 4u) * g_clothFraction);
+                        }
+                    }
+                    std::memcpy(&ram8(rdram, work + 0x48u), &snap.phase, sizeof(snap.phase));
+                    uint32_t owner = 0;
+                    std::memcpy(&owner, &ram8(rdram, work + 0x58u), sizeof(owner));
+                    if (owner == 0u)
+                        owner = cloth;
+                    for (int axis = 0; axis < 3; ++axis) // this update's move: the next picture (or the tick) carries it too
+                        snap.shift[axis] += isGene(rdram, owner) ? ramF32(rdram, owner + 0x650u + axis * 4u) : 0.0f;
+                }
+                return;
+            }
             if (!g_clothDisplay)
             {
                 const auto it = g_cloth.find(work);
                 if (it == g_cloth.end())
                     return;
                 const ClothSnap &snap = it->second;
-                if (snap.frame + 1u == frame && snap.nodes == nodes && clothNodes(rdram, work) == snap.count)
+                if (snap.frame + (k - 1u) == frame && snap.nodes == nodes && clothNodes(rdram, work) == snap.count)
                 {
                     for (uint32_t i = 0; i < snap.count; ++i)
                     {
@@ -2133,7 +2196,7 @@ namespace kamite
                 // gravity / 4). With the whole velocity the odd frame showed a full step ahead and the even frame
                 // pulled the coat back: the jitter K filmed (b971051).
                 for (int axis = 0; axis < 3; ++axis)
-                    setRamF32(rdram, node + 0x30u + axis * 4u, ramF32(rdram, node + 0x30u + axis * 4u) * 0.5f);
+                    setRamF32(rdram, node + 0x30u + axis * 4u, ramF32(rdram, node + 0x30u + axis * 4u) * g_clothFraction);
             }
         }
 
@@ -2150,7 +2213,7 @@ namespace kamite
             }
             const uint32_t frame = gameFrames(rdram);
             for (auto it = g_cloth.begin(); it != g_cloth.end();)
-                it = (frame - it->second.frame > 2u) ? g_cloth.erase(it) : std::next(it);
+                it = (frame - it->second.frame > recordAge()) ? g_cloth.erase(it) : std::next(it);
         }
 
         void installClothState() // "kamite.cloth60": the kept states go into save states, so test cases replay them
@@ -3133,7 +3196,7 @@ namespace kamite
     cloth_pace::Pace cloth_pace::current()
     {
         static const uint32_t fps60 = ps2xPatchFlagMask("fps60");
-        return {(g_ps2xPatchFlags.load(std::memory_order_relaxed) & fps60) != 0u, g_clothDisplay};
+        return {(g_ps2xPatchFlags.load(std::memory_order_relaxed) & fps60) != 0u, g_clothDisplay, g_clothFraction};
     }
 
     void requestFps60(bool on)

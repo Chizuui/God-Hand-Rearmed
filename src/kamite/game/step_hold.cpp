@@ -171,6 +171,10 @@ namespace kamite::game::rate::hold
             changed = false;
         if (changed && d.state == last.after && fellThrough(d.obj, counter, last.state, d.state))
             changed = false; // the new step already began on the tick (fall-through): its second half runs now
+        // k > 2: held since an earlier update of this 30 FPS frame, so held to its end, unless something outside the handler
+        // changed the state since (as above).
+        if (last.held && last.counter + 1u == counter && (d.gene || d.state == last.after))
+            changed = true;
         p.held = changed && heldUpdate(counter);
         if (!p.held)
             return p;
@@ -178,7 +182,7 @@ namespace kamite::game::rate::hold
         // (set before moveMotion), so the held update steps it too; skipping it started every such motion half a frame
         // behind (Gene and enemies, all cases). Only the calls the tick's handler made (HandlerMoves, Nov 2); none on
         // record (the first update after a load): moveMotion + both null speeds at 1.0.
-        if (const auto rec = s.moves.find(d.obj); rec != s.moves.end() && rec->second.counter + 1u == counter)
+        if (const auto rec = s.moves.find(d.obj); rec != s.moves.end() && earlierThisFrame(rec->second.counter, counter))
         {
             p.fromTick = true;
             p.moves = rec->second;
@@ -195,7 +199,7 @@ namespace kamite::game::rate::hold
         }
         if (!d.gene)
         {
-            if (const auto f = s.flags.find(d.obj); f != s.flags.end() && f->second.counter + 1u == counter)
+            if (const auto f = s.flags.find(d.obj); f != s.flags.end() && earlierThisFrame(f->second.counter, counter))
             {
                 p.enemyFlags = true;
                 p.flagsAdd[0] = f->second.added[0];
@@ -207,10 +211,10 @@ namespace kamite::game::rate::hold
             // Gene's per-frame flags +0x15F4 (cleared every frame before his handler; the action chooser sets 0x400 and
             // 0x100 at 0x124108 / 0x1242BC): the "B :Carry" prompt vanished on every held update next to a pickup (Nov
             // 2, K's video; case 2026-11-02_11-38-52 frames 145 and 147: 0x520 -> 0x20). The bits the tick's handler added.
-            p.geneFlags = d.obj == s.geneFlagsObj && s.geneFlagsAt + 1u == counter && s.geneFlagsAdded != 0u;
+            p.geneFlags = d.obj == s.geneFlagsObj && earlierThisFrame(s.geneFlagsAt, counter) && s.geneFlagsAdded != 0u;
             p.geneFlagsAdd = s.geneFlagsAdded;
             // His update clears the "never clipped" bit (0x1092E0) and func_0011A820 the camera's target, each handler sets them again.
-            const bool tick = d.obj == s.geneFlagsObj && s.geneFlagsAt + 1u == counter;
+            const bool tick = d.obj == s.geneFlagsObj && earlierThisFrame(s.geneFlagsAt, counter);
             p.geneShown = tick && s.geneShown;
             p.geneAim = tick && (d.state & 0xFFu) == 1u;
             for (int i = 0; i < 2; ++i)
@@ -218,7 +222,7 @@ namespace kamite::game::rate::hold
             // Gene's slow-motion states call cEmManage_SetSpeedRate every frame (the roulette moves 0.1 / 0.05, the
             // dodge's slow-mo); held, the world ran one update at full speed after each such state change (Nov 1, case
             // shockwave30). The tick's call again.
-            p.slowRate = s.slowRateAt + 1u == counter && s.slowRateManager != 0u;
+            p.slowRate = earlierThisFrame(s.slowRateAt, counter) && s.slowRateManager != 0u;
             p.slowManager = s.slowRateManager;
             p.slowValue = s.slowRateValue;
         }
@@ -229,7 +233,8 @@ namespace kamite::game::rate::hold
     {
         State &s = g_state;
         const bool held = heldUpdate(d.counter);
-        s.step[d.obj] = EnemyStep{d.state, d.counter, d.motion, d.state};
+        const bool holdGoesOn = held && k() > 2u && decide(d).held; // before the record below replaces the last one
+        s.step[d.obj] = EnemyStep{d.state, d.counter, d.motion, d.state, holdGoesOn};
         // The handler about to run (handlerEnd pops it); on a tick its motion calls are recorded for the hold.
         if (s.handlerDepth >= 8)
             s.handlerDepth = 0;
@@ -282,16 +287,17 @@ namespace kamite::game::rate::hold
         if ((counter & 0x3FFu) != 0u)
             return;
         State &s = g_state;
+        const uint32_t old = k() > 2u ? k() : 2u; // updates
         for (auto it = s.step.begin(); it != s.step.end();)
-            it = counter - it->second.counter > 2u ? s.step.erase(it) : std::next(it);
+            it = counter - it->second.counter > old ? s.step.erase(it) : std::next(it);
         for (auto it = s.moves.begin(); it != s.moves.end();)
-            it = counter - it->second.counter > 2u ? s.moves.erase(it) : std::next(it);
+            it = counter - it->second.counter > old ? s.moves.erase(it) : std::next(it);
         for (auto it = s.fallThrough.begin(); it != s.fallThrough.end();)
-            it = counter - it->second.counter > 2u ? s.fallThrough.erase(it) : std::next(it);
+            it = counter - it->second.counter > old ? s.fallThrough.erase(it) : std::next(it);
         for (auto it = s.press.begin(); it != s.press.end();)
-            it = counter - it->second.counter > 2u ? s.press.erase(it) : std::next(it);
+            it = counter - it->second.counter > old ? s.press.erase(it) : std::next(it);
         for (auto it = s.flags.begin(); it != s.flags.end();)
-            it = counter - it->second.counter > 2u ? s.flags.erase(it) : std::next(it);
+            it = counter - it->second.counter > old ? s.flags.erase(it) : std::next(it);
     }
 
     void handlerEnd(uint8_t *rdram)

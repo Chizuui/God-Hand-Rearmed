@@ -17,16 +17,17 @@ class PS2Runtime;
 // ran the new step an update early (66sec case, Oct 31: +1 vblank per change, up to 6 ahead between hits). On an
 // update after the frame's first (`held`: not the tick), after such a change, the dispatcher holds the handler for
 // that update as the 30 FPS game would: its jalr goes to NoOp_100318, and what the handler did every frame is done
-// again from the tick's record (frame_patches.cpp's comments, kept with each piece below). Four dispatchers read it:
+// again from the tick's record (frame_patches.cpp's comments, kept with each piece below). At k > 2 the hold lasts to the frame's last update. Four dispatchers read it:
 // Gene's func_0010B6B0 and mode 0's func_0020F3C0 through hooks (not matched in the decomp yet); the hit reactions'
 // mode 1 func_0024C0F0 and mode 2 func_0025E600 as natives (game/enemies/cEm00_dispatch.cpp). The hold runs at k > 1
-// only (the fps60 hooks; built and proven for k = 2).
+// only (the fps60 hooks; proven for k = 2).
 namespace kamite::game::rate::hold
 {
     // The object's state as its last dispatch saw it (`after`: as the handler left it, handlerEnd; the entry's until then).
     struct EnemyStep
     {
         uint32_t state = 0, counter = 0, motion = 0, after = 0;
+        bool held = false; // k > 2: this update was held, so the rest of its 30 FPS frame is too
         bool operator==(const EnemyStep &) const = default;
     };
     // A step store that runs straight on into the new step's code (Nov 29; tools/fps60/fallthrough_census.py, the

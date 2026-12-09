@@ -8,8 +8,8 @@
 // A hooked countdown steps on the tick, so on the update after it already reads 0 where the 30 FPS frame still had 1:
 // `if (n > 0) n--; else { act }` then acted an update early, and in a chain of states (an enemy's wait -> attack ->
 // wait) every wait after the first came out a whole 30 FPS frame short (r505's sparks: 5 steps ahead in 17 s). The tick
-// notes each such counter it reads at the threshold (1, or 0 for `if (n < 0)` guards); on the next update the counter
-// one below it reads as the threshold again, so the second half runs the counting path as the 30 FPS frame did. Only
+// notes each such counter it reads at the threshold (1, or 0 for `if (n < 0)` guards); on the frame's other updates the
+// counter one below it reads as the threshold again, so the second half runs the counting path as the 30 FPS frame did. Only
 // for sites with no one-shot test of the new value after the decrement (those would fire twice): the census sorted
 // them. The hooks and the natives read it here; a shadowed native only reads (the original's hooks note).
 namespace kamite::game::rate::countdown

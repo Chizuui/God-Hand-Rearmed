@@ -382,7 +382,7 @@ label_1041fc:
     ctx->f[0] = fmul(ctx->f[0], ctx->f[2]);
     // 0x104224: 0x46000840  add.s       $f1, $f1, $f0
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_sway
-        ctx->f[1] = cloth_pace::phase(opaque(ctx->f[1]), opaque(ctx->f[0]), s.pace.display);
+        ctx->f[1] = cloth_pace::phase(opaque(ctx->f[1]), opaque(ctx->f[0]), s.pace);
     } else {
 ctx->f[1] = fadd(ctx->f[1], ctx->f[0]);
     }
@@ -420,7 +420,7 @@ label_10423c:
     ctx->f[0] = fmul(ctx->f[0], ctx->f[1]);
     // 0x10425c: 0x46001080  add.s       $f2, $f2, $f0
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_wind
-        ctx->f[2] = cloth_pace::phase(opaque(ctx->f[2]), opaque(ctx->f[0]), s.pace.display);
+        ctx->f[2] = cloth_pace::phase(opaque(ctx->f[2]), opaque(ctx->f[0]), s.pace);
     } else {
 ctx->f[2] = fadd(ctx->f[2], ctx->f[0]);
     }
@@ -869,7 +869,7 @@ label_1044cc:
     { uint32_t bits = s.r32(ADD32(GPR_U32(ctx, 2), 0)); float f; std::memcpy(&f, &bits, sizeof(f)); ctx->f[0] = f; }
     // 0x1044e4: 0x46000841  sub.s       $f1, $f1, $f0
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_gravity_table
-        ctx->f[1] = cloth_pace::gravity(opaque(ctx->f[1]), opaque(ctx->f[0]), s.pace.display);
+        ctx->f[1] = cloth_pace::gravity(opaque(ctx->f[1]), opaque(ctx->f[0]), s.pace);
     } else {
 ctx->f[1] = fsub(ctx->f[1], ctx->f[0]);
     }
@@ -889,7 +889,7 @@ label_1044f0:
     { uint32_t bits = s.r32(ADD32(GPR_U32(ctx, 20), 60)); float f; std::memcpy(&f, &bits, sizeof(f)); ctx->f[1] = f; }
     // 0x1044f8: 0x46010001  sub.s       $f0, $f0, $f1
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_gravity
-        ctx->f[0] = cloth_pace::gravity(opaque(ctx->f[0]), opaque(ctx->f[1]), s.pace.display);
+        ctx->f[0] = cloth_pace::gravity(opaque(ctx->f[0]), opaque(ctx->f[1]), s.pace);
     } else {
 ctx->f[0] = fsub(ctx->f[0], ctx->f[1]);
     }
@@ -963,7 +963,7 @@ label_104500:
     s.call(); if (!capVu0SinNative<Env>(s.env, ctx)) s.fault(); // jal 0x1F7EF0 from 0x104558
     // 0x104560: 0x46150580  add.s       $f22, $f0, $f21
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_global_wind
-        ctx->f[22] = cloth_pace::swing(opaque(ctx->f[0]), opaque(ctx->f[21]), s.pace.display);
+        ctx->f[22] = cloth_pace::swing(opaque(ctx->f[0]), opaque(ctx->f[21]), s.pace);
     } else {
 ctx->f[22] = fadd(ctx->f[0], ctx->f[21]);
     }
@@ -1109,7 +1109,7 @@ label_104620:
     s.call(); if (!capVu0SinNative<Env>(s.env, ctx)) s.fault(); // jal 0x1F7EF0 from 0x104654
     // 0x10465c: 0x46150580  add.s       $f22, $f0, $f21
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_push
-        ctx->f[22] = cloth_pace::swing(opaque(ctx->f[0]), opaque(ctx->f[21]), s.pace.display);
+        ctx->f[22] = cloth_pace::swing(opaque(ctx->f[0]), opaque(ctx->f[21]), s.pace);
     } else {
 ctx->f[22] = fadd(ctx->f[0], ctx->f[21]);
     }
@@ -1370,7 +1370,7 @@ label_1047bc:
     // NOP
     // 0x10482c: 0x46010580  add.s       $f22, $f0, $f1
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_flare
-        ctx->f[22] = cloth_pace::swing(opaque(ctx->f[0]), opaque(ctx->f[1]), s.pace.display);
+        ctx->f[22] = cloth_pace::swing(opaque(ctx->f[0]), opaque(ctx->f[1]), s.pace);
     } else {
 ctx->f[22] = fadd(ctx->f[0], ctx->f[1]);
     }
@@ -3298,7 +3298,7 @@ label_1052f8:
     ctx->f[0] = fmul(ctx->f[21], ctx->f[20]);
     // 0x105374: 0xc682004c  lwc1        $f2, 0x4C($s4)
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_spring_f2
-        { const uint32_t kb = s.r32(GPR_U32(ctx, 20) + 0x4Cu); float k; std::memcpy(&k, &kb, 4); ctx->f[2] = cloth_pace::spring(opaque(k), s.pace.display); }
+        { const uint32_t kb = s.r32(GPR_U32(ctx, 20) + 0x4Cu); float k; std::memcpy(&k, &kb, 4); ctx->f[2] = cloth_pace::spring(opaque(k), s.pace); }
     } else {
 { uint32_t bits = s.r32(ADD32(GPR_U32(ctx, 20), 76)); float f; std::memcpy(&f, &bits, sizeof(f)); ctx->f[2] = f; }
     }
@@ -3652,7 +3652,7 @@ label_105518:
     ctx->f[0] = fmul(ctx->f[21], ctx->f[20]);
     // 0x105590: 0xc682004c  lwc1        $f2, 0x4C($s4)
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_spring_f2
-        { const uint32_t kb = s.r32(GPR_U32(ctx, 20) + 0x4Cu); float k; std::memcpy(&k, &kb, 4); ctx->f[2] = cloth_pace::spring(opaque(k), s.pace.display); }
+        { const uint32_t kb = s.r32(GPR_U32(ctx, 20) + 0x4Cu); float k; std::memcpy(&k, &kb, 4); ctx->f[2] = cloth_pace::spring(opaque(k), s.pace); }
     } else {
 { uint32_t bits = s.r32(ADD32(GPR_U32(ctx, 20), 76)); float f; std::memcpy(&f, &bits, sizeof(f)); ctx->f[2] = f; }
     }
@@ -4000,7 +4000,7 @@ label_105730:
     { uint32_t bits = s.r32(ADD32(GPR_U32(ctx, 19), 96)); float f; std::memcpy(&f, &bits, sizeof(f)); ctx->f[0] = f; }
     // 0x1057a8: 0xc681004c  lwc1        $f1, 0x4C($s4)
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_spring_f1
-        { const uint32_t kb = s.r32(GPR_U32(ctx, 20) + 0x4Cu); float k; std::memcpy(&k, &kb, 4); ctx->f[1] = cloth_pace::spring(opaque(k), s.pace.display); }
+        { const uint32_t kb = s.r32(GPR_U32(ctx, 20) + 0x4Cu); float k; std::memcpy(&k, &kb, 4); ctx->f[1] = cloth_pace::spring(opaque(k), s.pace); }
     } else {
 { uint32_t bits = s.r32(ADD32(GPR_U32(ctx, 20), 76)); float f; std::memcpy(&f, &bits, sizeof(f)); ctx->f[1] = f; }
     }
@@ -4348,7 +4348,7 @@ label_10595c:
     { uint32_t bits = s.r32(ADD32(GPR_U32(ctx, 19), 96)); float f; std::memcpy(&f, &bits, sizeof(f)); ctx->f[0] = f; }
     // 0x1059b8: 0xc681004c  lwc1        $f1, 0x4C($s4)
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_spring_f1
-        { const uint32_t kb = s.r32(GPR_U32(ctx, 20) + 0x4Cu); float k; std::memcpy(&k, &kb, 4); ctx->f[1] = cloth_pace::spring(opaque(k), s.pace.display); }
+        { const uint32_t kb = s.r32(GPR_U32(ctx, 20) + 0x4Cu); float k; std::memcpy(&k, &kb, 4); ctx->f[1] = cloth_pace::spring(opaque(k), s.pace); }
     } else {
 { uint32_t bits = s.r32(ADD32(GPR_U32(ctx, 20), 76)); float f; std::memcpy(&f, &bits, sizeof(f)); ctx->f[1] = f; }
     }
@@ -5290,7 +5290,7 @@ label_105f20:
     ctx->vu0_vf[4] = _mm_castsi128_ps(s.r128(ADD32(GPR_U32(ctx, 19), 48)));
     // 0x105f24: 0x4408a000  mfc1        $t0, $f20
     if (s.pace.paced) { // fps60 hook km_fps60_cloth_damp
-        { const float damp = cloth_pace::damp(opaque(ctx->f[20]), s.pace.display); uint32_t bits = 0; std::memcpy(&bits, &damp, sizeof(bits)); SET_GPR_U32(ctx, 8, bits); }
+        { const float damp = cloth_pace::damp(opaque(ctx->f[20]), s.pace); uint32_t bits = 0; std::memcpy(&bits, &damp, sizeof(bits)); SET_GPR_U32(ctx, 8, bits); }
     } else {
 { uint32_t bits; std::memcpy(&bits, &ctx->f[20], sizeof(bits)); SET_GPR_U32(ctx, 8, bits); }
     }
