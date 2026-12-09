@@ -76,7 +76,12 @@ namespace
     {
         uint32_t pc;
         Vu1NativeProgram program;
+        uint32_t entry; // its Vu1NativeRegistry::entries index (the hand-backs' counts)
     };
+    // The swap's step 2 (the tech deck's swap-plan.md): hand-backs by entry and Vu1Decline (render.txt "hand-backs")
+    constexpr uint32_t kVu1DeclineEntries = 16u;
+    std::atomic<uint64_t> g_vu1Declines[kVu1DeclineEntries][kVu1DeclineCount];
+    thread_local uint32_t t_vu1LastDecline = kVu1DeclineNone;
     struct Vu1NativeRegistry
     {
         std::vector<Vu1NativeEntry> entries;
@@ -104,10 +109,13 @@ namespace
         if (found != natives.byImage.end())
             return found->second.empty() ? nullptr : &found->second;
         std::vector<Vu1NativeSlot> slots;
-        for (const Vu1NativeEntry &entry : natives.entries)
+        for (uint32_t e = 0; e < natives.entries.size(); ++e)
+        {
+            const Vu1NativeEntry &entry = natives.entries[e];
             if ((entry.checked || natives.mode == 1) && entry.codeEnd <= codeSize && vu1NativeCodeHash(vuCode, entry) == entry.codeHash)
                 for (uint32_t i = 0; i < entry.entryCount; ++i)
-                    slots.push_back({entry.entryPcs[i], entry.program});
+                    slots.push_back({entry.entryPcs[i], entry.program, e});
+        }
         for (const Vu1NativeEntry &entry : natives.entries) // once per image, so a log tells what ran natively
             for (const Vu1NativeSlot &slot : slots)
                 if (slot.program == entry.program)
@@ -1655,6 +1663,8 @@ bool VU1InterpreterAccess::runLoop(VU1Interpreter &vu, uint8_t *vuCode, uint32_t
             {
                 if (runNative(vu, slot.program, vuCode, vuData, dataSize, gs, memory, maxCycles))
                     return true;
+                if (slot.entry < kVu1DeclineEntries && t_vu1LastDecline < kVu1DeclineCount)
+                    g_vu1Declines[slot.entry][t_vu1LastDecline].fetch_add(1u, std::memory_order_relaxed);
                 break;
             }
     return runLoopWith(vu, vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles, compiled);
@@ -1688,6 +1698,7 @@ bool VU1InterpreterAccess::runNative(VU1Interpreter &vu, Vu1NativeProgram progra
                                      uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t maxCycles)
 {
     // Only at a program's start: nothing in flight (every execute starts so; a resume continues mid-program).
+    t_vu1LastDecline = kVu1DeclineMidProgram;
     if (vu.pipelinesPending() || vu.m_state.branchPending || vu.m_state.ebit)
         return false;
     vu.m_activeVuData = vuData;
@@ -1721,7 +1732,10 @@ bool VU1InterpreterAccess::runNative(VU1Interpreter &vu, Vu1NativeProgram progra
         run.drawUser = ps2x::vu1hooks::g_nativeDrawUser.load(std::memory_order_relaxed);
     }
     if (!program(run))
+    {
+        t_vu1LastDecline = run.decline;
         return false;
+    }
     vu.m_cycle += run.cycles;
     vu.m_state.cycles = vu.m_cycle;
     vu.m_workingClip = vu.m_state.clip;
@@ -2199,11 +2213,45 @@ namespace ps2x::vu1hooks
 
     void setNativeDrawTransport(bool on) { g_nativeDrawTransport.store(on, std::memory_order_relaxed); }
     void setNativeDrawOmit(bool on) { g_nativeDrawOmit.store(on, std::memory_order_relaxed); }
+    void setNativeDrawRead(bool on) { g_nativeDrawRead.store(on, std::memory_order_relaxed); }
     uint64_t nativeDrawsOmitted() { return g_nativeDrawsOmitted.load(std::memory_order_relaxed); }
     uint64_t nativeDrawsSent() { return g_nativeDrawsSent.load(std::memory_order_relaxed); }
     uint64_t nativeDrawsCut() { return g_nativeDrawsCut.load(std::memory_order_relaxed); }
     uint64_t nativeDrawsSentBy(uint32_t program) { return g_nativeDrawsSentBy[program & 7u].load(std::memory_order_relaxed); }
     uint64_t nativeDrawsCutBy(uint32_t program) { return g_nativeDrawsCutBy[program & 7u].load(std::memory_order_relaxed); }
+
+    // The swap's step 2 (the tech deck's swap-plan.md "Step 2"): the reader's and the hand-backs' counts as render.txt lines
+    std::string nativeDrawsReport()
+    {
+        std::string text;
+        char line[256];
+        std::snprintf(line, sizeof(line), "read at XGKICK (step 2: the AOT's packets as records) %llu, another shape (left as packets) %llu, by kick:",
+                      static_cast<unsigned long long>(g_nativeReads.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(g_nativeReadOther.load(std::memory_order_relaxed)));
+        text += line;
+        for (uint32_t i = 0; i < kNativeReadPcs; ++i)
+            if (const uint64_t n = g_nativeReadsByPc[i].load(std::memory_order_relaxed))
+            {
+                std::snprintf(line, sizeof(line), " 0x%04X %llu", i * 8u, static_cast<unsigned long long>(n));
+                text += line;
+            }
+        text += "\n";
+        const Vu1NativeRegistry &natives = vu1NativeRegistry();
+        for (uint32_t e = 0; e < natives.entries.size() && e < kVu1DeclineEntries; ++e)
+        {
+            std::string counts;
+            for (uint32_t why = 1; why < kVu1DeclineCount; ++why)
+                if (const uint64_t n = g_vu1Declines[e][why].load(std::memory_order_relaxed))
+                {
+                    std::snprintf(line, sizeof(line), "%s%s %llu", counts.empty() ? "" : ", ", kVu1DeclineNames[why],
+                                  static_cast<unsigned long long>(n));
+                    counts += line;
+                }
+            if (!counts.empty())
+                text += std::string("hand-backs, ") + (natives.entries[e].name ? natives.entries[e].name : "?") + ": " + counts + "\n";
+        }
+        return text;
+    }
 
     void setUploadHook(UploadHook hook) { g_uploadHook.store(hook, std::memory_order_release); }
 

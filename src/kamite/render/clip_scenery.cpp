@@ -585,7 +585,7 @@ namespace kamite::render
             VU1State &st = *r.state;
             const Memory mem{r.data};
             if (r.dataSize != 0x4000u)
-                return false;
+                return vu1Decline(r, kVu1DeclineDataSize);
 
             // decode: the batch at TOP
             const int32_t top = static_cast<int32_t>(st.top & 0x3FFu);
@@ -597,7 +597,7 @@ namespace kamite::render
             // own qwords (fixed data, polygon buffers, register stack), a strip packet with no EOP.
             if (count <= 0 || count > kMaxVertices || top < kLowEnd || out + 1 + 3 * count > kStackTop - 16 ||
                 (mem.word(top, 0) & 0x8000u) == 0u || ((mem.word(top, 1) >> 26) & 3u) == 3u)
-                return false;
+                return vu1Decline(r, kVu1DeclineBatchRange);
             const VuFloatEnv env;
             Constants k;
             for (int i = 0; i < 4; ++i)
@@ -689,16 +689,16 @@ namespace kamite::render
             const uint32_t stripQwords = packetQwords(mem, top);
             bound += 2u * stripQwords + 64u;
             if (bound > r.budget)
-                return false;
+                return vu1Decline(r, kVu1DeclineBudget);
             // The clipper's pieces use the header's tag; it puts vf01-vf04 back from data qwords 0..3 (declined if
             // they differ: the strip's transform would change mid-batch).
             if (clipped != 0u)
             {
                 if (((mem.word(top + 1, 1) >> 26) & 3u) == 3u)
-                    return false;
+                    return vu1Decline(r, kVu1DeclineHeaderTag);
                 for (int j = 0; j < 4; ++j)
                     if (std::memcmp(st.vf[1 + j], mem.qw(j), 16) != 0)
-                        return false;
+                        return vu1Decline(r, kVu1DeclineTransform);
             }
 
             // ---- pass 2: the writes in the program's order, the clipper where it runs ----

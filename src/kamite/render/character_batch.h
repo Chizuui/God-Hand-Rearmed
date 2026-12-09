@@ -418,7 +418,7 @@ namespace kamite::render::chr
         VU1State &st = *r.state;
         const Memory mem{r.data};
         if (r.dataSize != 0x4000u)
-            return false;
+            return vu1Decline(r, kVu1DeclineDataSize);
 
         // decode: the batch at TOP
         const int32_t top = static_cast<int32_t>(st.top & 0x3FFu);
@@ -433,7 +433,7 @@ namespace kamite::render::chr
         // and writes would matter).
         if (count <= 0 || outEnd > 0x400 || batchEnd > 0x400 || overlaps(top, batchEnd, out, outEnd) ||
             overlaps(top, batchEnd, kPrev1Qword, kPrev2Qword + 1) || overlaps(out, outEnd, kLightQword, kPrev2Qword + 1))
-            return false;
+            return vu1Decline(r, kVu1DeclineBatchRange);
 
         Constants k;
         for (int i = 0; i < 4; ++i)
@@ -458,12 +458,12 @@ namespace kamite::render::chr
         k.power = mem.word16(kPowerQword, 0);
         // Declined (specular): a power of 0 or less (the VU's loop would run 65536+ times; never seen).
         if (Specular && k.power <= 0)
-            return false;
+            return vu1Decline(r, kVu1DeclinePower);
         k.adcBit = st.vi[3];
         k.countMask = st.vi[8];
         std::memcpy(&k.clipMask, r.code + pcs.fcandPc, 4);
         if ((k.clipMask & 0xFF000000u) != 0x24000000u) // FCAND vi01 (the code hash leaves this word out)
-            return false;
+            return vu1Decline(r, kVu1DeclineClipMask);
         k.clipMask &= 0xFFFFFFu;
 
         // Declined: a bone matrix the program would read after this run wrote it (the packet, the carried
@@ -495,15 +495,15 @@ namespace kamite::render::chr
             {
                 for (int32_t i = 0; i <= count; ++i)
                     if (boneClash(boneRefs(mem, base + kVertexQwords * i), 4))
-                        return false;
+                        return vu1Decline(r, kVu1DeclineBones);
                 if (boneClash(afterNextBones, 1))
-                    return false;
+                    return vu1Decline(r, kVu1DeclineBones);
             }
         }
 
         const uint32_t entryPc = st.pc;
         if (cyclesFor<Specular>(entryPc, count, k.power, count, true) > r.budget)
-            return false;
+            return vu1Decline(r, kVu1DeclineBudget);
         const VuFloatEnv env;
 
         uint32_t clipFlags = st.clip & 0xFFFFFFu;
