@@ -45,7 +45,15 @@ def bits32(x):
 
 
 def apply(rule, c, k):
-    """The constant at k (rounded to nearest float, as a compile-time constant would be)."""
+    """The constant at k (rounded to nearest float, as a compile-time constant would be). 'expr:<in k>' is a value of its
+    own (a threshold: 24 - 3/k); a 'k>2 ' prefix: k = 2 keeps today's word (the rule is checked from k = 3 on)."""
+    if rule.startswith('k>2 '):
+        rule = rule[4:]
+    if rule.startswith('expr:'):
+        expr = rule[5:]
+        if not re.fullmatch(r'[0-9k+\-*/(). ]+', expr):
+            raise ValueError(f'{rule}: only numbers, k and + - * / ( )')
+        return bits32(float(eval(expr, {'__builtins__': {}}, {'k': k})))
     if rule in ('c/k', 'c/k + moved threshold', 'c/k + countdown guard', 'c/k + g(k-1)/(2k^2) in the move',
                 'c/k + a(k-1)/(2k^2)'):  # the constant's own part; the rest is a hook's (or a live mistake: notes)
         v = c / k
@@ -239,7 +247,7 @@ def main(argv):
             # k = 2 stays today's word: a lui-only patch could only round the constant to its high half (0x140320, 0x143810), and
             # some were worked out in float (0x2D76C4: 6 ulps); those are kept, only a wrong rule stops the write.
             lui_only = finish == lui and (patched & 0xFFFF) == 0 and abs(want2 - patched) <= 0x10000
-            if abs(want2 - patched) > 16 and not lui_only:
+            if abs(want2 - patched) > 16 and not lui_only and not rule.startswith('k>2 '):
                 print(f'{name} {at:#x} ({rule}): k = 2 is {patched:08X} ({f32(patched):.7g}), the rule says {want2:08X} '
                       f'({f32(want2):.7g}) from {orig:08X} ({f32(orig):.7g})')
                 problems += 1
@@ -303,6 +311,8 @@ def seed_rules():
 
 # The conditionals added after chat C's census (Dec 7 - 9): from their comments.
 ADDED = {
+    ('kamite.toml', 0x13C110): 'expr:24-3/k',  # the scrolling arrow type 6's wrap (-20 at 30): 4k updates (Dec 9)
+    ('kamite.toml', 0x13C0AC): 'k>2 expr:12-2/k',  # type 5's wrap (10 at 30 and 60): 3k updates
     ('kamite.toml', 0x15765C): 'nop for any k > 1',  # setMotionInfo: the blend frames' doubling dropped (chat C's census)
     ('kamite.toml', 0x10976C): 'c^(1/k)', ('kamite.toml', 0x109770): 'c^(1/k)',  # the hip dip on slopes x 0.85
     ('kamite.toml', 0x10977C): '1-(1-c)^(1/k)', ('kamite.toml', 0x109780): '1-(1-c)^(1/k)',  # the hip dip + 0.15

@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 9, 2026
 
+- 60 FPS: the sideways scrolling arrow of a button prompt cycles in 4 frames, as at 30 (3.5 before).
 - 60 FPS: the falling basin flies the same arc as at 30 (it fell 0.15 short over its 30 frames before).
 - 60 FPS: the opening door's arms swing out on the same arc as at 30 (they reached the stop a sixtieth of a second late) and the door swings and holds its full time (a sixtieth of a second short before).
 - 60 FPS: Door-kun waits as long as at 30 before it swings its arms (another wait from the same roll before, up to a quarter second off) and its arms tremble at the 30 FPS pace (twice as fast before).
