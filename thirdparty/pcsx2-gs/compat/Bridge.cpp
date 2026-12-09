@@ -19,6 +19,7 @@
 #include "NativeRender.h"                 // rung 5: the native rasterizer (NativeRenderVK.cpp)
 #include "NativeScreen.h"                 // the screen effects
 #include "NativeTextures.h"               // the swap's step 1: the port's own textures
+#include "NativeFrame.h"                  // the swap's step 2: the frame list's check
 
 #include <algorithm>
 #include <array>
@@ -637,10 +638,23 @@ namespace
         g_open = false;
     }
 
+    // the swap's step 2: frame_check as set_option asked (it runs on the caller's thread), applied on the GS thread
+    std::atomic<int> g_frameCheckWanted{-1};
+    void FrameCheckApply()
+    {
+        const int want = g_frameCheckWanted.exchange(-1, std::memory_order_relaxed);
+        if (want >= 0)
+        {
+            pcsx2gs::frame::SetOn(want != 0);
+            pcsx2gs::g_frameCheck = want != 0;
+        }
+    }
+
     void Gif(const uint8_t *data, uint32_t qwc)
     {
         const HostFpuMode fpu;
-        if (g_open && data && qwc && !pcsx2gs::NativeDropPacket(data, qwc))
+        FrameCheckApply();
+        if (g_open && data && qwc && !pcsx2gs::frame::Chunk(data, qwc) && !pcsx2gs::NativeDropPacket(data, qwc))
             GSgifTransfer(data, qwc);
     }
 
@@ -745,6 +759,7 @@ namespace
             }
         }
         ApplyLiveOptions();
+        pcsx2gs::frame::GsVSync();
         GSvsync((regs->csr & 0x2000u) ? 0u : 1u, true);
         WritePresentStats();
     }
@@ -1086,6 +1101,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::native::PictureDump(value);
     else if (std::strcmp(key, "native_checks") == 0)
         pcsx2gs::g_nativeChecks.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "frame_check") == 0) // the swap's step 2 (compat/NativeFrame.h): the frame list's check
+        g_frameCheckWanted.store(*value != '0' ? 1 : 0, std::memory_order_relaxed);
     else if (std::strcmp(key, "native_textures") == 0) // the swap's step 1 (compat/NativeTextures.h): 0 off, 1 check, 2 live
         pcsx2gs::tex::g_mode.store(std::clamp(std::atoi(value), 0, 2), std::memory_order_relaxed);
     else if (std::strcmp(key, "native_textures_timed") == 0) // their render.txt timers (dev replays; play pays no clock reads)
@@ -1560,6 +1577,7 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
         {
             const size_t head = offsetof(Pcsx2GsScreenOp, table);
             pcsx2gs::screen::Movie(op, reinterpret_cast<const uint8_t *>(draw->vertices) + head, draw->count * sizeof(Pcsx2GsNativeVertex) - head);
+            pcsx2gs::frame::GsScreen(op.kind);
             return;
         }
         g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
@@ -1567,8 +1585,14 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
         {
             alignas(16) u8 packet[sizeof(op.table)];
             std::memcpy(packet, op.table, sizeof(packet));
+            // the frame list's check: the GS's draws of the op's own packet are not in the list (it has the op)
+            pcsx2gs::frame::GsFallback(true);
             GSgifTransfer(packet, std::min<u32>(op.count, sizeof(packet) / 16u));
+            if (pcsx2gs::frame::On())
+                g_gs_renderer->Flush(GSState::GSFlushReason::UNKNOWN);
+            pcsx2gs::frame::GsFallback(false);
         }
+        pcsx2gs::frame::GsScreen(op.kind);
         return;
     }
     if (pcsx2gs::g_nativeRecordOpen)
@@ -1665,6 +1689,7 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
                   static_cast<unsigned long long>(g_nativeStats.unpaired));
     text += line;
     text += pcsx2gs::screen::Report();
+    text += pcsx2gs::frame::Report();
     // batching's check (K, Dec 4): the GS's draws (FlushPrim with triangles) since the start, any mode; live draws as
     // many as =0 but where a native run meets a GS-drawn packet
     std::snprintf(line, sizeof(line), "GS draws %llu; batches the GS drew with other packets' triangles %llu\n",

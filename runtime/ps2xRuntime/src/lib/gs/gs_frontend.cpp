@@ -1,3 +1,4 @@
+#include "runtime/gs/gs_frame_list.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_native_draw.h"
 #include "runtime/ps2_native_screen.h"
@@ -384,6 +385,7 @@ void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
 void GS::reset()
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    ps2x::gs::frame::reset(); // the swap's step 2
     std::memset(m_ctx, 0, sizeof(m_ctx));
     m_prim = {};
     m_primRegister = {};
@@ -888,6 +890,13 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     if (!data || sizeBytes < 16 || !m_backend)
         return;
+    // The swap's step 2 (runtime/gs/gs_frame_list.h): the frame list's finished chunks reach the back end in the stream
+    if (m_rawGif && ps2x::gs::frame::on())
+    {
+        thread_local std::vector<uint8_t> chunk;
+        while (ps2x::gs::frame::take(chunk, false))
+            m_backend->RawGif(chunk.data(), static_cast<uint32_t>(chunk.size()));
+    }
 
     if (gsSignalStallEnabled())
     {
@@ -909,6 +918,11 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
         {
             // the vertices where they lie (step 6's speed round 2: the side packet goes on as its bytes)
             draw.vertices = reinterpret_cast<const NativeDrawVertex *>(data + 16u + 8u * kNativeDrawHeadWords);
+            // the swap's step 2: the frame list takes the record (or screen op) for its packet
+            if (draw.program == kNativeDrawScreen)
+                ps2x::gs::frame::screen(draw);
+            else
+                ps2x::gs::frame::record(draw);
             if (draw.packetOmitted)
             {
                 // Step 6b: no packet behind the record. The skim's whole work for its tag (a PACKED tag of vertex data
@@ -923,7 +937,9 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
                     appendNativeDrawRebuiltPacket(rebuilt, draw);
                     draw.packetOmitted = false;
                     m_backend->NativeDrawBegin(draw);
+                    ps2x::gs::frame::recordPacket(true);
                     processGIFPacket(rebuilt.data(), static_cast<uint32_t>(rebuilt.size()));
+                    ps2x::gs::frame::recordPacket(false);
                     m_backend->NativeDrawEnd();
                     return;
                 }
@@ -938,8 +954,10 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
                 return;
             }
             m_backend->NativeDrawRaw(data, side, draw);
+            ps2x::gs::frame::recordPacket(draw.program != kNativeDrawScreen);
             if (sizeBytes > side)
                 processGIFPacket(data + side, sizeBytes - side);
+            ps2x::gs::frame::recordPacket(false);
             m_backend->NativeDrawEnd();
             return;
         }
@@ -974,7 +992,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
         }
     });
 
-    const bool skim = m_rawGif && !gsFullParse();
+    const bool skim = m_rawGif && !gsFullParse() && !ps2x::gs::frame::on();
     uint32_t offset = 0;
     while (offset + 16 <= sizeBytes)
     {
@@ -999,6 +1017,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
             tagHi = loadLE64(data + offset + 8);
             offset += 16;
             m_curQ = 1.0f;
+            ps2x::gs::frame::tag(tagLo);
             nloop = static_cast<uint32_t>(tagLo & 0x7FFF);
         }
 
@@ -1348,6 +1367,9 @@ bool GS::tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeByt
 
 void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
 {
+    // the swap's step 2: the vertex descriptors (the others reach writeRegisterUnlocked)
+    if (((0x343Eu >> regDesc) & 1u) != 0u)
+        ps2x::gs::frame::packed(regDesc, lo, hi);
     switch (regDesc)
     {
     case 0x00:
@@ -1559,11 +1581,21 @@ void GS::vblank()
     regs.imr = p.imr;
     regs.busdir = p.busdir;
     regs.siglblid = p.siglblid;
+    // the swap's step 2: the frame list's frame ends; all of it reaches the back end before the vsync
+    if (ps2x::gs::frame::on())
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+        ps2x::gs::frame::vsync(regs.regset1, regs.csr);
+        thread_local std::vector<uint8_t> chunk;
+        while (ps2x::gs::frame::take(chunk, true))
+            m_backend->RawGif(chunk.data(), static_cast<uint32_t>(chunk.size()));
+    }
     m_backend->VSync(regs);
 }
 
 void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
 {
+    ps2x::gs::frame::reg(regAddr, value); // the swap's step 2
     const bool interestingReg =
         regAddr == GS_REG_PRIM ||
         regAddr == GS_REG_RGBAQ ||

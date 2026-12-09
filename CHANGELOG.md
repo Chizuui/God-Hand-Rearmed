@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 9, 2026
 
+- Internal: the port builds its own list of each frame's draws (dev replays only), checked against the GS's: the next step toward the new renderer.
 - Strafing Tiger: a carried object stays in Gene's hands and in time with them while he strafes (it rocked out of step).
 - Strafing Tiger: carrying a crate, barrel or chair, Gene keeps his arms and upper body on it; only his legs strafe.
 - The port's own renderer now keeps its own copy of the PS2's graphics memory and makes the game's textures itself (Vulkan); textures look the same, texture packs keep working, and it costs no measurable time.

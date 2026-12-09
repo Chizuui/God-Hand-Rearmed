@@ -40,6 +40,13 @@ namespace pcsx2gs
 	bool NativeTraceSkip();                   // FlushPrim: skip the GS's own vertex trace (a live native draw)?
 	void NativeTraceDone(GSState& gs);        // ... its draw skipped (ZTST NEVER): the native trace's flag carried over
 	bool TrianglesAreQuads(const GSVertex* v, const u16* index, size_t count); // the quad test, for NativeRender.cpp
+	// the swap's step 2 (compat/NativeFrame.h): every GS draw, held against the frame list (dev replays)
+	extern bool g_frameCheck;
+	namespace frame
+	{
+		void GsDraw(const GSVertex* v, const u16* idx, u32 count, bool virt, u32 virt_v, u32 virt_i, u32 prim,
+			const GSDrawingEnvironment& env, const GSDrawingContext& ctx, bool nativeres, bool aa1, u32 reason);
+	}
 }
 
 u64 GSState::s_n = 0;
@@ -2669,6 +2676,10 @@ bool GSState::KamiteRecordPacket(const u64* tag, u32 count)
 void GSState::FlushPrim()
 {
 	m_km_flush_indices = m_index->tail; // pcsx2gs (Kamite): rung 5's diff, whether a native draw's packet reached Draw
+	// pcsx2gs (Kamite): the swap's step 2: the pending draw, as it stands, for the frame list's check (dev replays)
+	if (pcsx2gs::g_frameCheck && m_index->tail > 0) [[unlikely]]
+		pcsx2gs::frame::GsDraw(m_vertex->buff, m_index->buff, m_index->tail, m_km_virtual, m_km_virtual_v, m_km_virtual_i,
+			PRIM->U32[0], *m_draw_env, *m_context, m_nativeres, IsCoverageAlphaSupported(), static_cast<u32>(m_state_flush_reason));
 	// pcsx2gs (Kamite): rung 5's batching: a draw that holds other packets' triangles too is the GS's (no flush of ours
 	// may change how the GS groups its draws: K's live Twice of 106a3f8, Dec 4)
 	if (pcsx2gs::g_nativeBatchOpen && m_index->tail > 0)
