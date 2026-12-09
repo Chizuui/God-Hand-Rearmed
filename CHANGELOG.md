@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 9, 2026
 
+- 60 FPS: Door-kun waits as long as at 30 before it swings its arms (another wait from the same roll before, up to a quarter second off) and its arms tremble at the 30 FPS pace (twice as fast before).
 - Music, cutscene and movie audio and the spoken lines are now mixed by the port's own code: the same sound with about a third less work for the IOP.
 - Internal: every 60 FPS rule (the game's patched rules and constants, the native code) now works from the number of updates per 30 FPS frame, ready for 90, 120 and 240 FPS later; 30 and 60 FPS play the same.
 

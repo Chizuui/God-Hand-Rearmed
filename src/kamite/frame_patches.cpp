@@ -910,6 +910,21 @@ namespace kamite
         void itemDropPull(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces sub.s f0,f0,f1 (f1 = g)
         {
             ctx->f[0] = ctx->f[0] - ctx->f[1] * (motion60(rdram) ? perUpdate() : 1.0f);
+        // Door-kun's swing wait (func_001ACB78 step 0, falling through into step 1's count in the same update; Dec 9, chat C's
+        // census): N = 15 + (irand & 15) frames is (N - 1) k + 1 updates (at 60 the patches took & 31 + 30: another number from
+        // the same roll, up to 8 frames off). Replaces addiu v0,v0,0xF at 0x1ACBC0 (v0 = irand & 15). The 60 FPS reference
+        // (fps60_reference.toml) of om_more.cpp's native, as the wobble below.
+        void doorKunSwingWait(uint8_t *, R5900Context *ctx, PS2Runtime *)
+        {
+            SET_GPR_S32(ctx, 2, (GPR_S32(ctx, 2) + 14) * static_cast<int32_t>(game::rate::k()) + 1);
+        }
+        // Its wobble (steps 2 / 3: +5 degrees, back, 8 times) steps once a 30 FPS frame: on the frame's later updates the arms
+        // keep their angle (at 60 they trembled twice as fast). Replaces the step load lbu v1,0x2F6(s0) at 0x1ACB88: those
+        // updates read step 7, which the switch leaves at once.
+        void doorKunWobbleHold(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t step = ram8(rdram, GPR_U32(ctx, 16) + 0x2F6u);
+            SET_GPR_U32(ctx, 3, (step == 2u || step == 3u) && skipFrame(rdram) ? 7u : step);
         }
         void r501BoatStep(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
@@ -3059,6 +3074,8 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_604", &countdownGuard<17, 0x604u, 2, 2, 0>);
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_602", &countdownGuard<17, 0x602u, 2, 2, 0>);
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_79c", &countdownGuard<17, 0x79Cu, 2, 2, 0>);
+        ps2xRegisterHostHook("km_fps60_doorkun_swing_wait", &doorKunSwingWait);
+        ps2xRegisterHostHook("km_fps60_doorkun_wobble_hold", &doorKunWobbleHold);
         ps2xRegisterHostHook("km_fps60_gene_rate_half", &geneRateHalfF0);
         ps2xRegisterHostHook("km_fps60_stick_turn_half", &stickTurnHalfF1);
         ps2xRegisterHostHook("km_fps60_em_rate_f1_s0", &enemyRate30<16, 1>);

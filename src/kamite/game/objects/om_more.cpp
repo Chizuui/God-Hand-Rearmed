@@ -1251,12 +1251,16 @@ namespace kamite::game::objects
             uint8_t step = obj.step();
             if (step > 6u)
                 return;
+            if ((step == 2u || step == 3u) && h.held()) // [fr] the wobble once a 30 FPS frame (Dec 9; frame_patches.cpp doorKunWobbleHold)
+                return;
             if (step == 0u)
             {
                 angle = 0.0f;
                 const uint32_t r = h.call(kIrand, 0x1ACBB8u, {});
                 obj.step() = uint8_t{1};
-                wait = static_cast<uint16_t>(r % (16u * rate::k()) + 15u * rate::k()); // [fr] consts 0x1ACBB8 / 0x1ACBC0 (k = 2: & 0x1F, + 0x1E)
+                // [fr] consts 0x1ACBB8 / 0x1ACBC0: (r & 15) + 15 frames, counted once in this update: ((r & 15) + 14) k + 1 updates
+                // (Dec 9; the patches took & 31 + 30 at 60: another number from the same roll; frame_patches.cpp doorKunSwingWait)
+                wait = static_cast<uint16_t>(((r & 15u) + 14u) * rate::k() + 1u);
                 swings = uint8_t{0};
                 obj.stepArg() = uint8_t{0};
                 step = 1u;
@@ -1269,7 +1273,7 @@ namespace kamite::game::objects
                 wait = n;
                 if (static_cast<int16_t>(n) > 0)
                     return;
-                wait = static_cast<uint16_t>(8u * rate::k()); // [fr] const 0x1ACBEC (n k)
+                wait = uint16_t{8}; // the wobble's 8 passes (once a 30 FPS frame: 0x1ACBEC unpatched since Dec 9)
                 obj.step() = uint8_t{2};
                 swings = static_cast<uint8_t>(swings + 1u);
                 obj.stepArg() = uint8_t{0};
@@ -1290,7 +1294,9 @@ namespace kamite::game::objects
             case 4:
                 angle = fadd(angle, rate::perFrame(0x3EB2B8C2u, 0x3E32B8C2u, rate::Per::Div)); // [fr] const 0x1ACDC4
                 arms();
-                if (fle(bitsToFloat(0x3FC90FDBu), angle))
+                // 90 degrees; [fr] k > 2: 100 - 10 / k (half a step under the fifth frame's 100: the steps' sum lands under 90 at 60
+                // by rounding, not above it at 3 / 4 / 8; chat C's census)
+                if (fle(rate::k() <= 2u ? bitsToFloat(0x3FC90FDBu) : (100.0f - 10.0f * rate::perUpdate()) * bitsToFloat(0x3C8EFA35u), angle))
                 {
                     if (const uint32_t unit = h.u32(0x628u); unit != 0u)
                     {

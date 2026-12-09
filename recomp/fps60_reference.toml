@@ -1104,18 +1104,16 @@ flag = "fps60"
 address = "0x001ACADC"
 value = "0x24020010"
 flag = "fps60"
-[[patches.conditional]] # swing wait: irand & 15 -> & 31
-address = "0x001ACBB8"
-value = "0x3042001F"
-flag = "fps60"
-[[patches.conditional]] # swing wait: + 15 -> + 30
+[[patches.hooks]] # swing wait: (irand & 15) + 15 frames -> ((irand & 15) + 14) k + 1 updates (Dec 9: & 31 + 30 was another number)
 address = "0x001ACBC0"
-value = "0x2442001E"
+hook = "km_fps60_doorkun_swing_wait"
 flag = "fps60"
-[[patches.conditional]] # wobble 8 -> 16 times
-address = "0x001ACBEC"
-value = "0x24030010"
+replace = true
+[[patches.hooks]] # the wobble (steps 2 / 3) once a 30 FPS frame: lbu v1,0x2F6(s0)
+address = "0x001ACB88"
+hook = "km_fps60_doorkun_wobble_hold"
 flag = "fps60"
+replace = true
 [[patches.conditional]] # swing out 20 -> 10 deg a frame
 address = "0x001ACDC4"
 value = "0x3C013E32"
