@@ -938,10 +938,11 @@ namespace kamite
             return cone >= kMax ? cone : std::fmin(scaled, kMax);
         }
 
-        float enemyDistance(const uint8_t *rdram, R5900Context *ctx)
+        // A cone of the enemy at `enemy` widened with the view (+0x618 = its squared distance to Gene).
+        float enemyCone(const uint8_t *rdram, uint32_t enemy, float cone)
         {
-            const float squared = loadFloat(rdram, GPR_U32(ctx, 18) + 0x618u); // s2 = the enemy
-            return std::sqrt(std::fmax(squared, 0.0f));
+            const float squared = loadFloat(rdram, enemy + 0x618u);
+            return scaledCone(cone, std::sqrt(std::fmax(squared, 0.0f)));
         }
 
         // With the Modern free camera turned away from Gene, "in front" means in front of the camera. The enemies'
@@ -998,17 +999,23 @@ namespace kamite
 
         bool facingSwap() { return g_freeNow && g_enemyView.load(std::memory_order_relaxed); }
 
+        // Gene's yaw as the enemy at `enemy` judges it (km_em_facing*, and the natives of the functions they hook): the
+        // free camera's (or, at point-blank range, the closer of his and its) while it has the view, else `geneYaw`.
+        float enemyFacingYaw(const uint8_t *rdram, uint32_t enemy, float geneYaw)
+        {
+            if (!facingSwap())
+                return geneYaw;
+            uint32_t pos = 0;
+            std::memcpy(&pos, rdram + ((enemy + 0xF0u) & PS2_RAM_MASK), 4);
+            pos &= 0x1FFFFFFFu;
+            return pos >= 0x100000u && pos + 12u <= PS2_RDRAM_SIZE ? facingYawFor(rdram, loadFloat(rdram, pos), loadFloat(rdram, pos + 8u)) : g_freeYaw;
+        }
+
         // The enemy's position from its object (GPR `reg` = the enemy; +0xF0 -> its position).
         template <int reg>
         void enemyFacing(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            if (!facingSwap())
-                return;
-            uint32_t pos = 0;
-            std::memcpy(&pos, rdram + ((GPR_U32(ctx, reg) + 0xF0u) & PS2_RAM_MASK), 4);
-            pos &= 0x1FFFFFFFu;
-            ctx->f[12] = pos >= 0x100000u && pos + 12u <= PS2_RDRAM_SIZE ? facingYawFor(rdram, loadFloat(rdram, pos), loadFloat(rdram, pos + 8u))
-                                                                        : g_freeYaw;
+            ctx->f[12] = enemyFacingYaw(rdram, GPR_U32(ctx, reg), ctx->f[12]);
         }
         // The twin at 0x2096D8 passes a position on the stack (a1 = sp).
         void enemyFacingSp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
@@ -1046,7 +1053,7 @@ namespace kamite
         // Before c.le.s $f0,$f1 in func_00211C08 ($f0 = the 60-degree wedge, $f1 = the angle)
         void enemyWedge(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[0] = scaledCone(ctx->f[0], enemyDistance(rdram, ctx));
+            ctx->f[0] = enemyCone(rdram, GPR_U32(ctx, 18), ctx->f[0]); // s2 = the enemy
         }
         // The attack decision's own facing cones (func_00262AA8, f21 = |angle from the facing| worked out at 0x263524):
         // the default rule's hold by level (c.lt.s $f1,$f21 at 0x263608, $f1 = 60/90/135/180 deg: outside it the
@@ -1054,16 +1061,16 @@ namespace kamite
         // with the view like the wedge and the lunges (K, Oct 30: an enemy visible at the side at FOV 153% was held).
         void enemyHoldF1(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[1] = scaledCone(ctx->f[1], enemyDistance(rdram, ctx));
+            ctx->f[1] = enemyCone(rdram, GPR_U32(ctx, 18), ctx->f[1]); // s2 = the enemy
         }
         void enemyHoldF0(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[0] = scaledCone(ctx->f[0], enemyDistance(rdram, ctx));
+            ctx->f[0] = enemyCone(rdram, GPR_U32(ctx, 18), ctx->f[0]); // s2 = the enemy
         }
         // Before c.lt.s $f0,$f1 in func_00262AA8 ($f0 = the angle, $f1 = the level's lunge cone)
         void enemyLunge(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[1] = scaledCone(ctx->f[1], enemyDistance(rdram, ctx));
+            ctx->f[1] = enemyCone(rdram, GPR_U32(ctx, 18), ctx->f[1]); // s2 = the enemy
         }
 
         // ---- Camera shake -----------------------------------------------------------------------------------------
@@ -1535,4 +1542,35 @@ namespace kamite
         }
 #endif
     }
+}
+
+namespace kamite::enemy_view
+{
+    namespace
+    {
+        bool flagOn()
+        {
+            static const uint32_t mask = ps2xPatchFlagMask("enemy_view");
+            return (g_ps2xPatchFlags.load(std::memory_order_relaxed) & mask) != 0u;
+        }
+    }
+
+    float cone(const uint8_t *rdram, uint32_t enemy, float cone) { return flagOn() ? enemyCone(rdram, enemy, cone) : cone; }
+
+    float facingYaw(const uint8_t *rdram, uint32_t enemy, float geneYaw) { return flagOn() ? enemyFacingYaw(rdram, enemy, geneYaw) : geneYaw; }
+
+#ifdef KAMITE_RATE_LAB
+    void setForTests(bool on, bool freeCamera, float freeYaw)
+    {
+        g_enemyView.store(on, std::memory_order_relaxed);
+        g_freeNow = freeCamera;
+        g_freeYaw = freeYaw;
+        // a wider view than the PS2's, so the cones change (coneScale 1.33 at 2 m)
+        g_camFov.store(40.0f, std::memory_order_relaxed);
+        g_mul = 1.3f;
+        g_eyeDistance.store(4.0f, std::memory_order_relaxed);
+        g_dolly.store(0.9f, std::memory_order_relaxed);
+        g_aspect = 16.0f / 9.0f;
+    }
+#endif
 }

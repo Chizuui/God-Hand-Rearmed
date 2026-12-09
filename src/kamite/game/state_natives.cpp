@@ -37,6 +37,7 @@ namespace kamite::game
         void registerActENatives(); // enemies/act_e.cpp: idling, circling and other states of mode 0
         void registerActFNatives(); // enemies/act_f.cpp: waiting, walking and turning in mode 0
         void registerBigANatives(); // enemies/big_a.cpp: the big handlers (standing and walking, two knock-backs)
+        void registerDecisionNatives(); // enemies/attack_decision.cpp: the attack decision and its small callees
     }
     namespace events
     {
@@ -73,5 +74,6 @@ namespace kamite::game
         gene::registerStatesCNatives();
         events::registerCockpitNatives();
         objects::registerOmMoreNatives();
+        enemies::registerDecisionNatives();
     }
 }
