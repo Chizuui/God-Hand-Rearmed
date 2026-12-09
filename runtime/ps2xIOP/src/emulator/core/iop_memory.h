@@ -112,6 +112,7 @@ namespace ps2x::iop::detail
             m_clock = clock;
         }
         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
+        [[nodiscard]] uint8_t *ramData() noexcept { return m_ram.data(); } // IOP natives (iop_native.h)
 
         [[nodiscard]] static constexpr uint32_t physicalAddress(uint32_t address) noexcept { return address & 0x1FFFFFFFu; }
 

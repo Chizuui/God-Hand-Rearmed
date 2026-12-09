@@ -1,0 +1,54 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+// IOP natives: host code in place of a function of a loaded IRX (native-next.md item 6, step 1a: CRI's mixer first).
+// A module is recognised by words of its image at module-relative offsets (its run base comes from the loader, so a
+// different load order still finds it). While the module is resident, each native's entry word is replaced by
+// kNativeMarker; save states never hold the marker (the original words are written back while the IOP RAM is saved,
+// and a load puts the markers in again), so a state loads in a build with or without natives.
+namespace ps2x::iop
+{
+    inline constexpr uint32_t kNativeMarker = 0x7C4E4154u; // opcode 0x1F: reserved on the R3000, never executed
+
+    struct NativeCall
+    {
+        std::array<uint32_t, 32> &gpr; // the calling thread's registers: $a0-$a3 the arguments, $v0 the result
+        uint8_t *ram;                  // IOP RAM, little-endian
+        uint32_t ramSize;
+        uint32_t moduleBase;
+        uint64_t cycle; // IOP cycle (logs)
+    };
+
+    enum class NativeResult
+    {
+        Done,        // the native did the whole function: return to $ra (charges one IOP cycle: K, Dec 9)
+        RunOriginal, // the interpreted function runs (a decline, or a shadow comparing at its return)
+    };
+
+    using NativeFn = NativeResult (*)(NativeCall &call);
+    using NativeReturnFn = void (*)(NativeCall &call); // after RunOriginal: the guest function returned (same thread, $sp)
+
+    struct NativeEntry
+    {
+        uint32_t offset; // module-relative function entry
+        NativeFn fn;
+        NativeReturnFn onReturn; // nullptr: nothing to do at the return
+        const char *name;
+    };
+
+    struct NativeModule
+    {
+        std::string name;
+        std::vector<std::pair<uint32_t, uint32_t>> signature; // (module offset, word) identifying the module's image
+        std::vector<NativeEntry> entries;
+    };
+
+    // Before the module loads (at startup). A module matching more than one registration takes the first.
+    void registerNativeModule(NativeModule module);
+    [[nodiscard]] const std::vector<NativeModule> &nativeModules();
+}

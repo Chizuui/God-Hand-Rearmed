@@ -1,5 +1,6 @@
 #include <functional>
 #include "iop_emulator.h"
+#include "ps2x/iop/iop_native.h"
 #include <cstdlib>
 #include <cstdio>
 #include <algorithm>
@@ -425,6 +426,93 @@ namespace ps2x::iop::detail
             return ImportDisposition::Missing;
         }
 
+        // IOP natives (iop_native.h; native-next.md item 6 step 1a).
+        struct NativeSite
+        {
+            const NativeEntry *entry = nullptr;
+            uint32_t original = 0u; // the entry word the marker replaced
+            uint32_t base = 0u;
+        };
+        struct ReturnWatch
+        {
+            const CpuState *cpu = nullptr;
+            uint32_t ra = 0u, sp = 0u, pc = 0u;
+        };
+        std::unordered_map<uint32_t, NativeSite> nativeSites; // entry pc -> site
+        std::vector<ReturnWatch> returnWatches;
+
+        void applyNatives(const Module &module)
+        {
+            for (const NativeModule &native : nativeModules())
+            {
+                bool match = !native.signature.empty();
+                for (const auto &[offset, expected] : native.signature)
+                    match = match && offset < module.size && memory.read32(module.base + offset) == expected;
+                if (!match)
+                    continue;
+                for (const NativeEntry &entry : native.entries)
+                {
+                    const uint32_t pc = module.base + entry.offset;
+                    const uint32_t original = memory.read32(pc);
+                    if (original == kNativeMarker)
+                        continue;
+                    nativeSites[pc] = NativeSite{&entry, original, module.base};
+                    memory.write32(pc, kNativeMarker);
+                }
+                std::ostringstream out;
+                out << "[IOP] natives: " << native.name << " at base=0x" << std::hex << module.base << std::dec << ", "
+                    << native.entries.size() << " function(s)";
+                log(LogLevel::Info, out.str());
+                return;
+            }
+        }
+
+        void setNativeMarkers(bool on)
+        {
+            for (const auto &[pc, site] : nativeSites)
+                memory.write32(pc, on ? kNativeMarker : site.original);
+        }
+
+        bool runNative(CpuState &cpu, const NativeSite &site)
+        {
+            NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site.base, totalCycles};
+            const NativeResult result = site.entry->fn(call);
+            ++totalInstructions;
+            ++totalCycles;
+            if (result == NativeResult::Done)
+            {
+                cpu.gpr[0] = 0u;
+                cpu.pc = cpu.gpr[31];
+                cpu.branchPending = false;
+                return !cpu.stopped;
+            }
+            if (site.entry->onReturn)
+                returnWatches.push_back(ReturnWatch{&cpu, cpu.gpr[31], cpu.gpr[29], cpu.pc});
+            const uint32_t pc = cpu.pc;
+            memory.write32(pc, site.original);
+            const bool running = cpuCore.executeInstruction(cpu);
+            memory.write32(pc, kNativeMarker);
+            schedulePendingDma();
+            return running;
+        }
+
+        void checkReturnWatches(CpuState &cpu)
+        {
+            for (size_t i = 0; i < returnWatches.size(); ++i)
+            {
+                const ReturnWatch watch = returnWatches[i];
+                if (watch.cpu != &cpu || cpu.pc != watch.ra || cpu.gpr[29] != watch.sp)
+                    continue;
+                returnWatches.erase(returnWatches.begin() + static_cast<std::ptrdiff_t>(i));
+                if (const auto site = nativeSites.find(watch.pc); site != nativeSites.end() && site->second.entry->onReturn)
+                {
+                    NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site->second.base, totalCycles};
+                    site->second.entry->onReturn(call);
+                }
+                return;
+            }
+        }
+
         bool step(CpuState &cpu)
         {
             if (cpu.stopped)
@@ -574,8 +662,15 @@ namespace ps2x::iop::detail
                 }
             }
 
+            if (!returnWatches.empty())
+                checkReturnWatches(cpu);
+            const uint32_t word = memory.read32(cpu.pc);
+            if (word == kNativeMarker)
+                if (const auto site = nativeSites.find(cpu.pc); site != nativeSites.end())
+                    return runNative(cpu, site->second);
+
             // Import stubs start with "jr ra"; decode (a search back for the import table) only runs on those.
-            const auto import = memory.read32(cpu.pc) == 0x03E00008u ? imports.decode(cpu.pc) : std::nullopt;
+            const auto import = word == 0x03E00008u ? imports.decode(cpu.pc) : std::nullopt;
             if (import)
             {
                 const ImportDisposition disposition = dispatchImport(*import, cpu);
@@ -1298,6 +1393,7 @@ namespace ps2x::iop::detail
             result.moduleId = module.id;
             result.startResult = static_cast<int32_t>(startResult);
             modules[module.id] = std::move(module);
+            applyNatives(modules[result.moduleId]);
 
             std::ostringstream out;
             out << "[IOP] loaded IRX id=" << result.moduleId
@@ -1338,6 +1434,8 @@ namespace ps2x::iop::detail
             if (it == modules.end())
                 return false;
             // A removable IRX normally exposes a stop entry through module metadata. We do not guess it; terminate owned execution and release the image cleanly.
+            for (auto site = nativeSites.begin(); site != nativeSites.end();)
+                site = site->first - it->second.base < it->second.size ? nativeSites.erase(site) : std::next(site);
             kernel.terminateThreadsInRange(it->second.base, it->second.size);
             rpc.removeServersInRange(it->second.base, it->second.size);
             imports.eraseRange(it->second.base, it->second.size);
@@ -1365,7 +1463,18 @@ namespace ps2x::iop::detail
                    eeCycleCarry, secrMcCommandHandler, secrMcDevIdHandler, checkKelfPathCallback);
             nextDmaDue = 0u;
             ar.section(fourcc("IMEM"));
+            if constexpr (!Ar::kLoading)
+                setNativeMarkers(false); // a state never holds a native marker (iop_native.h)
             memory.serialize(ar);
+            if constexpr (!Ar::kLoading)
+                setNativeMarkers(true);
+            else
+            {
+                nativeSites.clear();
+                returnWatches.clear();
+                for (const auto &[id, module] : modules)
+                    applyNatives(module);
+            }
             ar.section(fourcc("IKRN"));
             kernel.serialize(ar);
             ar.section(fourcc("ICDV"));
