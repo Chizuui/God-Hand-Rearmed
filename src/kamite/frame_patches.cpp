@@ -910,6 +910,26 @@ namespace kamite
         void itemDropPull(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces sub.s f0,f0,f1 (f1 = g)
         {
             ctx->f[0] = ctx->f[0] - ctx->f[1] * (motion60(rdram) ? perUpdate() : 1.0f);
+        }
+        // The falling basin (func_001BBC08 step 3; Dec 9, chat C's census) moves by its speed, then slows it by g: split in
+        // k plain parts the position fell g (k - 1) / (2k) a frame behind (0.15 after the 30 frames at 60, on x, y and z). The move takes
+        // the speed + g (k - 1) / (2k) for its update, then the speed is put back: every tick on the 30 FPS arc. Before
+        // mtc1 at,f13 at 0x1BBD28 (step 3 jumps in at 0x1BBD24, its lwc1 f12 in the beql's delay slot) and before lwc1
+        // f0,0x100(s0) at 0x1BBD34 (after the jal); s0 = the basin. The 60 FPS reference (fps60_reference.toml: the lab and
+        // fuzz.py) of om_more.cpp's native, which does the same.
+        uint32_t g_basinSpeed[3] = {};
+        void basinArc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t at = (GPR_U32(ctx, 16) + 0x330u) & PS2_RAM_MASK;
+            std::memcpy(g_basinSpeed, rdram + at, sizeof(g_basinSpeed));
+            const float lift = 0.02f * arcTerm() * updatesF(); // g (k - 1) / (2k), g = 0.02f (0x3CA3D70A, the step 0x1BBD44)
+            for (uint32_t i = 0; i < 3u; ++i)
+                setRamF32(rdram, at + 4u * i, ramF32(rdram, at + 4u * i) + lift);
+        }
+        void basinArcEnd(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            std::memcpy(rdram + ((GPR_U32(ctx, 16) + 0x330u) & PS2_RAM_MASK), g_basinSpeed, sizeof(g_basinSpeed));
+        }
         // Door-kun's swing wait (func_001ACB78 step 0, falling through into step 1's count in the same update; Dec 9, chat C's
         // census): N = 15 + (irand & 15) frames is (N - 1) k + 1 updates (at 60 the patches took & 31 + 30: another number from
         // the same roll, up to 8 frames off). Replaces addiu v0,v0,0xF at 0x1ACBC0 (v0 = irand & 15). The 60 FPS reference
@@ -3074,6 +3094,8 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_604", &countdownGuard<17, 0x604u, 2, 2, 0>);
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_602", &countdownGuard<17, 0x602u, 2, 2, 0>);
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_79c", &countdownGuard<17, 0x79Cu, 2, 2, 0>);
+        ps2xRegisterHostHook("km_fps60_basin_arc", &basinArc);
+        ps2xRegisterHostHook("km_fps60_basin_arc_end", &basinArcEnd);
         ps2xRegisterHostHook("km_fps60_doorkun_swing_wait", &doorKunSwingWait);
         ps2xRegisterHostHook("km_fps60_doorkun_wobble_hold", &doorKunWobbleHold);
         ps2xRegisterHostHook("km_fps60_gene_rate_half", &geneRateHalfF0);

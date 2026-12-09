@@ -506,6 +506,14 @@ flag = "fps60"
 address = "0x001BBD24"
 value = "0x3C013F00"
 flag = "fps60"
+[[patches.hooks]] # the arc: the move takes speed + g (k - 1) / (2k) (Dec 9): before mtc1 at,f13 (step 3 enters at the lui)
+address = "0x001BBD28"
+hook = "km_fps60_basin_arc"
+flag = "fps60"
+[[patches.hooks]] # the speed put back after the move: before lwc1 f0,0x100(s0)
+address = "0x001BBD34"
+hook = "km_fps60_basin_arc_end"
+flag = "fps60"
 [[patches.conditional]] # spin -0.1745 -> -0.0873 rad
 address = "0x001BBD38"
 value = "0x3C01BDB2"

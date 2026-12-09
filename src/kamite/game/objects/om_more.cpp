@@ -979,7 +979,7 @@ namespace kamite::game::objects
         // Step 0 / 1 sink it 0.1 an update for 14 updates; 2 starts the throw (sound, a sideways speed, up and back); 3 moves it by that speed
         // (cObjBase_MoveByNullSpeed), turns it, slows the speed 0.02, fades it out in the last 14 updates (a sound at the end of +0x56A's
         // 15) and, when the 30 counts (+0x568) are done, ends the mode (mode 1). [fr] consts 0x1BBC6C, 0x1BBD24, 0x1BBD38, 0x1BBD44,
-        // 0x1BBD80; the counts step once a 30 FPS frame.
+        // 0x1BBD80; the counts step once a 30 FPS frame; the move on the 30 FPS arc.
         template <class Env>
         void fallAway(Om<Env> &h)
         {
@@ -1020,7 +1020,20 @@ namespace kamite::game::objects
                 obj.step() = static_cast<uint8_t>(next);
             }
             const float yaw = h.flt32(0x104u);
+            // [fr] the arc (Dec 9; frame_patches.cpp basinArc): k plain parts of "move by the speed, then slow it by g" fall
+            // g (k - 1) / (2k) a frame behind the 30 FPS frame's one move; the move takes the speed + that for its update, then
+            // the speed is put back as it was
+            uint32_t speed[3] = {};
+            if (rate::k() > 1u)
+                for (uint32_t i = 0; i < 3u; ++i)
+                {
+                    speed[i] = h.u32(kNullSpeed + 4u * i);
+                    h.flt32(kNullSpeed + 4u * i) = h.flt32(kNullSpeed + 4u * i) + bitsToFloat(0x3CA3D70Au) * rate::arcTerm() * rate::updates();
+                }
             h.call(0x14FA60u, 0x1BBD34u, {h.s()}, {yaw, rate::perFrame(0x3F800000u, 0x3F000000u, rate::Per::Div)}); // [fr] const 0x1BBD24
+            if (rate::k() > 1u)
+                for (uint32_t i = 0; i < 3u; ++i)
+                    h.u32(kNullSpeed + 4u * i) = speed[i];
             h.flt32(0x100u) = fadd(h.flt32(0x100u), rate::perFrame(0xBE32B8C2u, 0xBDB2B8C2u, rate::Per::Div));       // [fr] const 0x1BBD38
             {
                 const __m128 v = h.loadVec(h.self + kNullSpeed);
