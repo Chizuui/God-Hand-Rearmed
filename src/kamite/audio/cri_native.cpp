@@ -35,6 +35,9 @@ namespace kamite::audio::cri_native
         constexpr uint32_t kSjNest = 0xD8B0u, kSjResult = 0xD8B4u, kSjSaved = 0xDC2Cu;    // the SJ lock (f_69A8 / f_69F4)
         constexpr uint32_t kAccumulator = 0xD840u; // -> the 256 x s32 mix accumulator (module +0x113D0)
         constexpr uint32_t kIsrFlags = 0xD85Cu;    // D85C[core]: the ADMA interrupt sets it while the callback runs
+        // the module's SIF RPC server buffer (sceSifRegisterRpc at +0x820; the server data follows at +0xEB00): the EE's sync
+        // RPCs write their arguments there between IOP batches, so also while the interpreted callback runs (K's run, Dec 9)
+        constexpr uint32_t kRpcBuffer = 0xE590u, kRpcBufferSize = 0xEB00u - 0xE590u;
         // ring functions as the vtables hold them (wrappers: SJ lock, body, unlock)
         constexpr uint32_t kRbfNum = 0x6FA8u, kRbfGet = 0x709Cu, kRbfPut = 0x7330u, kRbfUnget = 0x7524u; // SJRBF
         constexpr uint32_t kUniNum = 0x82A8u, kUniGet = 0x83A8u, kUniPut = 0x8560u, kUniUnget = 0x870Cu; // SJUNI
@@ -973,9 +976,10 @@ namespace kamite::audio::cri_native
                              static_cast<unsigned long long>(s.mismatches));
             }
             std::fprintf(f, "# IOP natives (cri_adxi.irx, native audio step 1a): addresses are module offsets; compared over what "
-                            "the native wrote and the module image, less the %u bytes below the entry sp and the ADMA "
-                            "interrupt's flags (+0x%X, 8 bytes); skipped = a state load between the entry and the return\n",
-                         kStackWindow, kIsrFlags);
+                            "the native wrote and the module image, less the %u bytes below the entry sp, the ADMA "
+                            "interrupt's flags (+0x%X, 8 bytes) and the RPC server's buffer (+0x%X, 0x%X bytes: the EE's "
+                            "sync RPCs); skipped = a state load between the entry and the return\n",
+                         kStackWindow, kIsrFlags, kRpcBuffer, kRpcBufferSize);
             for (const Site &site : g_sites)
                 for (const auto &[reason, count] : site.reasons)
                     std::fprintf(f, "# %s declined %llu x: %s\n", site.name, static_cast<unsigned long long>(count), reason.c_str());
@@ -1065,7 +1069,8 @@ namespace kamite::audio::cri_native
             const auto ignored = [&](uint32_t address)
             {
                 return (address < sp && sp - address <= kStackWindow) ||
-                       (address >= base + kIsrFlags && address < base + kIsrFlags + 8u);
+                       (address >= base + kIsrFlags && address < base + kIsrFlags + 8u) ||
+                       (address >= base + kRpcBuffer && address < base + kRpcBuffer + kRpcBufferSize);
             };
             // the differing bytes, as runs of addresses
             struct Run
@@ -1159,8 +1164,8 @@ namespace kamite::audio::cri_native
         std::string mode = value ? value : "";
         for (char &c : mode)
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (mode.empty())
-            g_mode = devReplay ? Mode::Shadow : Mode::Off;
+        if (mode.empty()) // live in dev replays since K's shadow run of aa3bcad (232,698 calls, 0 declined; its 7 flags: the RPC buffer)
+            g_mode = devReplay ? Mode::Live : Mode::Off;
         else if (mode == "live" || mode == "1")
             g_mode = Mode::Live;
         else if (mode == "shadow")

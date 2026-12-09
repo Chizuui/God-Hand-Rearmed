@@ -12,10 +12,11 @@
 namespace kamite::audio::cri_native
 {
     // native.cpp installFromEnvironment, before the guest boots. KAMITE_NATIVE_AUDIO (hidden, GHR.ini [Runtime]):
-    //   unset      = shadow during a dev build's case replay, else off (play, releases);
+    //   unset      = live during a dev build's case replay, else off (play, releases);
     //   shadow     = the native runs, its writes are kept aside and put back, the interpreted function runs, and at its
     //                return both are compared over what the native wrote and the module's image (dev builds; all IOP
-    //                RAM is no use: other IOP threads, interrupts and DMA write it while the module's code runs);
+    //                RAM is no use: other IOP threads, interrupts, DMA and the EE's RPCs write it while the module's code
+    //                runs; in the image they write the ADMA interrupt's flags and the RPC server's buffer, left out);
     //   live (1)   = the native instead of the interpreted function;
     //   0          = off.
     // output: <output>.iopnative.txt takes the shadow's summary (the .native.txt format); header: its first line.
