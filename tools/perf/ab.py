@@ -33,7 +33,7 @@ def main():
     args = sys.argv[1:]
     top = int(args[args.index("--top") + 1]) if "--top" in args else 12
     textures = "--textures" in args
-    names = ("the GS cache's textures", "own textures") if textures else ("GS-only", "live")
+    labels = ("the GS cache's textures", "own textures") if textures else ("GS-only", "live")
     last = int(args[args.index("--last") + 1]) if "--last" in args else 100
     lines = open(args[0], encoding="utf-8", errors="replace").read().splitlines()
     starts = [i for i, l in enumerate(lines) if RENDER.match(l)]
@@ -100,10 +100,10 @@ def main():
                 return "n/a"
             mean = sum(d) / len(d)
             sd = math.sqrt(sum((x - mean) ** 2 for x in d) / (len(d) - 1))
-            return f"mean {mean:+.2f}, sd {sd:.2f}, standard error {sd / math.sqrt(len(d)):.2f}, {names[1]} lower in {sum(1 for x in d if x < 0)} of {len(d)}"
+            return f"mean {mean:+.2f}, sd {sd:.2f}, standard error {sd / math.sqrt(len(d)):.2f}, {labels[1]} lower in {sum(1 for x in d if x < 0)} of {len(d)}"
 
         o, l = tot["off"], tot["live"]
-        print(f"== {rate} FPS: {len(cases)} cases, {names[0]} / {names[1]} / difference")
+        print(f"== {rate} FPS: {len(cases)} cases, {labels[0]} / {labels[1]} / difference")
         if o["frames"] and l["frames"]:
             co, cl = o["cpu"] / o["frames"] / 1e3, l["cpu"] / l["frames"] / 1e3
             print(f"  GS thread CPU, k cycles a frame  {co:9.1f} {cl:9.1f} {cl - co:+9.1f} ({100 * (cl - co) / co:+.1f}%)")
@@ -111,7 +111,7 @@ def main():
         else:
             print("  GS thread CPU: no '[native] GS thread CPU' lines (a build before the counter)")
         if o["frames"] and l["frames"] and (o["t"] or l["t"]):
-            print(f"  every thread's CPU, k cycles a frame (pc sampler; {names[0]} / {names[1]} / difference):")
+            print(f"  every thread's CPU, k cycles a frame (pc sampler; {labels[0]} / {labels[1]} / difference):")
             names = sorted(set(o["t"]) | set(l["t"]), key=lambda n: -(o["t"][n] + l["t"][n]))
             so = sum(o["t"].values()) / o["frames"] / 1e3
             sl = sum(l["t"].values()) / l["frames"] / 1e3
