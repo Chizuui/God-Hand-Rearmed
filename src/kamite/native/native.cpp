@@ -299,9 +299,9 @@ namespace kamite::native
 #endif
         // Native audio step 1a (kamite/audio/cri_native.h): KAMITE_NATIVE_AUDIO; IOP natives, registered before the IOP boots.
 #if !defined(KAMITE_RELEASE)
-        audio::cri_native::install(replayCase() != nullptr, shadowOutput().c_str(), shadowHeader().c_str());
+        audio::cri_native::install(shadowOutput().c_str(), shadowHeader().c_str());
 #else
-        audio::cri_native::install(false, nullptr, nullptr);
+        audio::cri_native::install(nullptr, nullptr);
 #endif
 
 #if !defined(KAMITE_RELEASE)

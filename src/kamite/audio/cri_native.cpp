@@ -1158,14 +1158,14 @@ namespace kamite::audio::cri_native
         void mixerReturn(NativeCall &call) { compare(call, kSiteMixer); }
     }
 
-    void install(bool devReplay, const char *output, const char *header)
+    void install(const char *output, const char *header)
     {
         const char *value = std::getenv("KAMITE_NATIVE_AUDIO");
         std::string mode = value ? value : "";
         for (char &c : mode)
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (mode.empty()) // live in dev replays since K's shadow run of aa3bcad (232,698 calls, 0 declined; its 7 flags: the RPC buffer)
-            g_mode = devReplay ? Mode::Live : Mode::Off;
+        if (mode.empty()) // live: K's shadow run of aa3bcad (232,698 calls, 0 declined) and his Twice of 0cdf245 (0 declined, ram =)
+            g_mode = Mode::Live;
         else if (mode == "live" || mode == "1")
             g_mode = Mode::Live;
         else if (mode == "shadow")
