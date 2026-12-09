@@ -18,6 +18,7 @@
 #include "GS/Renderers/HW/GSRendererHW.h" // rung 5: KamiteNativeNoDraw
 #include "NativeRender.h"                 // rung 5: the native rasterizer (NativeRenderVK.cpp)
 #include "NativeScreen.h"                 // the screen effects
+#include "NativeTextures.h"               // the swap's step 1: the port's own textures
 
 #include <algorithm>
 #include <array>
@@ -792,6 +793,7 @@ namespace
             return;
         g_gs_renderer->Reset(true);
         std::memcpy(g_gs_renderer->m_mem.m_vm8, data, std::min<size_t>(size, g_gs_renderer->m_mem.m_vmsize));
+        pcsx2gs::tex::Load(data, std::min<size_t>(size, g_gs_renderer->m_mem.m_vmsize)); // the swap's step 1: the port's own GS memory
     }
 
     uint32_t SaveVram(uint8_t *dst, uint32_t size)
@@ -1084,6 +1086,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::native::PictureDump(value);
     else if (std::strcmp(key, "native_checks") == 0)
         pcsx2gs::g_nativeChecks.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "native_textures") == 0) // the swap's step 1 (compat/NativeTextures.h): 0 off, 1 check, 2 live
+        pcsx2gs::tex::g_mode.store(std::clamp(std::atoi(value), 0, 2), std::memory_order_relaxed);
     else if (std::strcmp(key, "native_no_rt") == 0)
         pcsx2gs::g_nativeNoRt.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "native_quads") == 0)
@@ -1757,6 +1761,7 @@ PCSX2GS_EXPORT uint32_t pcsx2gs_native_report(char *dst, uint32_t size)
         text += '\n';
     }
     text += pcsx2gs::native::Report(); // builds 1c / 1d
+    text += pcsx2gs::tex::Report();    // the swap's step 1
     const uint32_t len = static_cast<uint32_t>(text.size());
     if (dst && size)
     {

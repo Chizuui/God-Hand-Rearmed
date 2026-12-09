@@ -8,6 +8,7 @@
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
 #include "NativeRender.h" // pcsx2gs (Kamite): rung 5's native rasterizer (compat/)
 #include "NativeScreen.h" // pcsx2gs (Kamite): the screen effects (compat/)
+#include "NativeTextures.h" // pcsx2gs (Kamite): the swap's step 1 (compat/)
 #include "GS/Renderers/Vulkan/VKBuilders.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
 #include "GS/Renderers/Vulkan/VKSwapChain.h"
@@ -2334,6 +2335,7 @@ void GSDeviceVK::Destroy()
 
 	pcsx2gs::native::ReleaseDevice(this, false); // pcsx2gs (Kamite): rung 5's scratch copies back to the pool
 	pcsx2gs::screen::ReleaseDevice(this, false); // pcsx2gs (Kamite): the screen effects'
+	pcsx2gs::tex::ReleaseDevice(); // pcsx2gs (Kamite): the swap's step 1, the port's own textures
 	GSDevice::Destroy();
 
 	EndRenderPass();

@@ -9,6 +9,7 @@
 
 #include "NativeRender.h"
 #include "NativeCapture.h"
+#include "NativeTextures.h"
 #include "pcsx2gs_api.h"
 
 #include "GS/GSState.h"
@@ -2787,12 +2788,25 @@ namespace
 		}
 		GSClut& clut;
 		void Clut(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA) override { clut.Read32(TEX0, TEXA); }
+		bool own = false;     // the swap's step 1, live: the texture came from the port's own cache (no GS cache source)
+		SourceView own_view;
+		GSTexture* Tex() const { return own ? own_view.texture : (src ? src->m_texture : nullptr); }
 		bool Source(Capture& n, SourceView& v) override
 		{
+			if (pcsx2gs::tex::Live() && pcsx2gs::tex::OwnSource(n.src_TEX0, n.src_TEXA, n.src_CLAMP, n.hash_lod, v))
+			{
+				src = nullptr;
+				own = true;
+				own_view = v;
+				last = S_SRC_OUT;
+				return true;
+			}
 			GSVector2i range = n.hash_lod_range;
 			src = g_texture_cache->LookupSource(true, n.src_TEX0, n.src_TEXA, n.src_CLAMP, n.coverage, n.hash_lod ? &range : nullptr,
 				n.possible_shuffle, n.linear, n.src_FRAME, n.req_color, n.req_alpha);
 			last = S_SRC_OUT;
+			if (pcsx2gs::tex::Fed()) // the swap's step 1, check: the port's own texture for this lookup against the cache's
+				pcsx2gs::tex::CheckSource(n.src_TEX0, n.src_TEXA, n.src_CLAMP, n.hash_lod, src);
 			SnapSource(src, v);
 			return true;
 		}
@@ -2842,7 +2856,13 @@ namespace
 			return true;
 		}
 		GSTexture* Resized(bool, const TargetView& v) override { return v.texture; } // the real resize comes after
-		void SourceDraw(SourceView& v) override { SnapSource(src, v); }
+		void SourceDraw(SourceView& v) override
+		{
+			if (own)
+				v = own_view; // the target lookups change only sources made from targets
+			else
+				SnapSource(src, v);
+		}
 		bool Live() const override { return true; }
 	};
 
@@ -2851,6 +2871,16 @@ namespace
 	{
 		out.append(reinterpret_cast<const char*>(&v), sizeof(T));
 	}
+}
+
+bool pcsx2gs::native::HW::TargetOverlaps(u32 bp, u32 bw, u32 psm, const GSVector4i& rect)
+{
+	const GSTextureCache& tc = *g_texture_cache;
+	for (int type = 0; type < 2; type++)
+		for (const GSTextureCache::Target* t : tc.m_dst[type])
+			if (t->Overlaps(bp, bw, psm, rect))
+				return true;
+	return false;
 }
 
 std::string pcsx2gs::native::HW::CacheState()
@@ -2999,6 +3029,13 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 		++g_live.hb_by[reason];
 		if (!pcsx2gs::g_nativeChecks.load(std::memory_order_relaxed))
 			return false; // play: no snapshot (K, Dec 4: the per-draw dev checks run in dev replays only)
+		if (o.own)
+		{
+			// the texture was the port's own: the GS's Draw looks its source up for the first time, so its cache calls are
+			// no repeat to check (counted in render.txt "own textures")
+			pcsx2gs::tex::HandBackAfterOwn();
+			return false;
+		}
 		// dev check: armed at the GS's capture site after the same call (rung5-map.md "Live grilled" Q8)
 		g_hb.armed = true;
 		g_hb.site = o.last;
@@ -3023,7 +3060,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	GsDraw g;
 	g.rt = o.rt ? o.rt->m_texture : nullptr; // none: the depth-only draw (Draw's no_rt path)
 	g.ds = o.ds->m_texture;
-	g.tex = o.src ? o.src->m_texture : nullptr; // none: no texture (TFX 4)
+	g.tex = o.Tex(); // none: no texture (TFX 4)
 	g.no_texture = n.no_texture != 0;
 	g.no_rt = n.no_rt_draw;
 	g.sampler.key = n.sampler;
@@ -3069,8 +3106,8 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	if (rt)
 		rt->ResizeTexture(n.new_w, n.new_h);
 	ds->ResizeTexture(n.new_w, n.new_h);
-	if (n.gen_mips && o.src && o.src->m_texture)
-		o.src->m_texture->GenerateMipmapsIfNeeded();
+	if (n.gen_mips && o.Tex())
+		o.Tex()->GenerateMipmapsIfNeeded();
 	if (d.unscale && rt)
 		rt->UnscaleRTAlpha();
 	ApplyView(rt, n.rt_post);
@@ -3080,7 +3117,7 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 		// the plan into the targets as the bookkeeping left them (Nothing: Precise Depth learned at the plan)
 		g.rt = rt ? rt->m_texture : nullptr;
 		g.ds = ds->m_texture;
-		g.tex = o.src ? o.src->m_texture : nullptr;
+		g.tex = o.Tex();
 		if (pcsx2gs::native::Submit(g) != DrawResult::Drawn)
 			LiveNote("the native draw's plan was not there to submit (pair " + std::to_string(g_pair) + ")");
 		++g_live.drawn;

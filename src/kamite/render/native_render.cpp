@@ -86,6 +86,12 @@ namespace kamite::render::native_render
                 const char *checks = std::getenv("KAMITE_NATIVE_CHECKS");
                 const bool checks_off = checks && *checks == '0';
                 GSPcsx2Backend::SetOption("native_checks", g_live && !checks_off ? "1" : "0");
+                // The swap's step 1 (the tech deck's claude/swap-plan.md "Step 1 built"): the live native draws' textures
+                // from the port's own cache in dev replays (render.txt "own textures"; play: the GS cache's until K's run);
+                // KAMITE_NATIVE_TEXTURES=0 off, 1 the check against the GS cache's answers, 2 live (the default wherever
+                // live's checks run)
+                const char *textures = std::getenv("KAMITE_NATIVE_TEXTURES");
+                GSPcsx2Backend::SetOption("native_textures", textures && *textures ? textures : (g_live && !checks_off ? "2" : "0"));
                 // The picture dump (rung5-map.md "The picture dump"; Replay-Picture-Dump.cmd): KAMITE_PIC_DUMP names a
                 // list file of "<case file>.<rate>: frames" lines; this replay's frames are saved as
                 // <case>.<rate>.pic.<frame>.png

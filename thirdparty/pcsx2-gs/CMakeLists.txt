@@ -163,7 +163,11 @@ if(NOT WIN32)
     # Bridge.cpp holds the globals the port's GS changes read (draw dump, crunchy, see-through...). The GS is linked in
     # statically here, so the executable's own search path ($ORIGIN) finds libshaderc_shared.so.1 next to it.
     find_package(X11 REQUIRED)
-    target_sources(pcsx2_gs_test PRIVATE compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp compat/NativeScreen.cpp)
+    target_sources(pcsx2_gs_test PRIVATE compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp compat/NativeScreen.cpp
+        compat/NativeTextures.cpp "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/gs_memory.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/gs_clut.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/texture.cpp")
+    target_include_directories(pcsx2_gs_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
     target_link_libraries(pcsx2_gs_test PRIVATE X11::X11)
     set_target_properties(pcsx2_gs_test PROPERTIES BUILD_RPATH "$ORIGIN")
 endif()
@@ -172,7 +176,14 @@ endif()
 # PCSX2's ImGui, fmt etc. stay inside the DLL. Next to it: resources/shaders (read at run time by the devices).
 # NativeRenderVK.cpp: rung 5's native rasterizer and its diff (the tech deck's claude/rung5-map.md), beside Bridge.cpp;
 # NativeRender.cpp: build 1e's own derivation (API-neutral).
-add_library(pcsx2gs SHARED compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp compat/NativeScreen.cpp)
+# The swap's step 1 (the tech deck's claude/swap-plan.md): the port's own GS memory, palette and textures
+# (src/kamite/render/textures, API-neutral: it outlives pcsx2gs) and their glue (compat/NativeTextures.cpp).
+set(KAMITE_TEXTURE_SOURCES compat/NativeTextures.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/gs_memory.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/gs_clut.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/texture.cpp")
+add_library(pcsx2gs SHARED compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp compat/NativeScreen.cpp ${KAMITE_TEXTURE_SOURCES})
+target_include_directories(pcsx2gs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 target_link_libraries(pcsx2gs PRIVATE pcsx2_flags pcsx2gs_api pcsx2_gs pcsx2_gs_host)
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set_target_properties(pcsx2gs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

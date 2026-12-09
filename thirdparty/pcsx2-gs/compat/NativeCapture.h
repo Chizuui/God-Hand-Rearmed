@@ -212,6 +212,9 @@ namespace pcsx2gs::native
 		static void InvalZb(GSRendererHW& r, u32 zm);
 
 		static void Own(GSRendererHW& r); // the pair's end: the native derivation and its comparison (shadow)
+		// The swap's step 1 (compat/NativeTextures.cpp): whether any of the GS cache's colour or depth targets overlaps a
+		// texture's memory (the cache may then take the texture from the target: the port's own texture is not used)
+		static bool TargetOverlaps(u32 bp, u32 bw, u32 psm, const GSVector4i& rect);
 		// Batching (GSState::FlushPrim): the pending draw holds exactly the batch's records' triangles
 		static bool Gate(GSState& s);
 		// Live (GSRendererHW::Draw's entry, a live pair): the native derivation with the real cache calls, the draw's

@@ -6,6 +6,7 @@
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
 #include "GS/GSUtil.h"
+#include "NativeTextures.h" // pcsx2gs (Kamite): the swap's step 1 (thirdparty/pcsx2-gs/compat)
 
 #include "common/Console.h"
 #include "common/BitUtils.h"
@@ -181,6 +182,7 @@ void GSState::Reset(bool hardware_reset)
 
 	m_env.Reset();
 	m_mem.m_clut.Reset();
+	pcsx2gs::tex::Reset(); // pcsx2gs (Kamite): the swap's step 1, the port's own CLUT
 
 	PRIM = &m_env.PRIM;
 
@@ -1739,6 +1741,11 @@ void GSState::ApplyTEX0(GIFRegTEX0& TEX0)
 			m_channel_shuffle_finish = true;
 	}
 
+	// pcsx2gs (Kamite): the swap's step 1 (compat/NativeTextures.h): the port's own CLUT loads as the GS's would, after
+	// the draws still pending on the old palette went out (the flush above)
+	if (pcsx2gs::tex::Fed())
+		pcsx2gs::tex::Tex0(TEX0, m_env.TEXCLUT);
+
 	TEX0.CPSM &= 0xa; // 1010b
 
 	m_env.CTXT[i].TEX0 = TEX0;
@@ -2482,7 +2489,11 @@ void GSState::FlushWrite()
 
 	const GSLocalMemory::writeImage wi = GSLocalMemory::m_psm[m_env.BITBLTBUF.DPSM].wi;
 
+	const int km_x = m_tr.x, km_y = m_tr.y; // pcsx2gs (Kamite): the swap's step 1, below
+	const u64 km_t = pcsx2gs::tex::Fed() ? pcsx2gs::tex::Ticks() : 0;
 	wi(m_mem, m_tr.x, m_tr.y, &m_tr.buff[m_tr.start], len, m_tr.m_blit, m_tr.m_pos, m_tr.m_reg);
+	if (km_t) // pcsx2gs (Kamite): the port's own GS memory gets the same bytes (compat/NativeTextures.h)
+		pcsx2gs::tex::Write(m_env.BITBLTBUF.DPSM, km_x, km_y, &m_tr.buff[m_tr.start], len, m_tr.m_blit, m_tr.m_pos, m_tr.m_reg, m_tr.x, m_tr.y, km_t);
 
 	m_tr.start += len;
 
@@ -3079,7 +3090,11 @@ void GSState::Write(const u8* mem, int len)
 			// received all data in one piece, no need to buffer it
 			InvalidateVideoMem(blit, r);
 
+			const int km_x = m_tr.x, km_y = m_tr.y; // pcsx2gs (Kamite): the swap's step 1, below
+			const u64 km_t = pcsx2gs::tex::Fed() ? pcsx2gs::tex::Ticks() : 0;
 			psm.wi(m_mem, m_tr.x, m_tr.y, mem, m_tr.total, blit, m_tr.m_pos, m_tr.m_reg);
+			if (km_t) // pcsx2gs (Kamite): the port's own GS memory gets the same bytes (compat/NativeTextures.h)
+				pcsx2gs::tex::Write(blit.DPSM, km_x, km_y, mem, m_tr.total, blit, m_tr.m_pos, m_tr.m_reg, m_tr.x, m_tr.y, km_t);
 
 			m_tr.start = m_tr.end = m_tr.total;
 
@@ -3189,6 +3204,9 @@ void GSState::Move()
 
 	if (m_env.TRXDIR.XDIR == 3)
 		return;
+
+	if (pcsx2gs::tex::Fed()) // pcsx2gs (Kamite): the swap's step 1 (the port's own GS memory: not copied, marked unknown)
+		pcsx2gs::tex::Move(m_env.BITBLTBUF, m_env.TRXPOS, m_env.TRXREG);
 
 	int sx = m_env.TRXPOS.SSAX;
 	int sy = m_env.TRXPOS.SSAY;
@@ -3914,6 +3932,11 @@ int GSState::Defrost(const freezeData* fd)
 
 	// Force CLUT to be reloaded.
 	m_mem.m_clut.Reset();
+	if (pcsx2gs::tex::Fed()) // pcsx2gs (Kamite): the swap's step 1: a PCSX2 state's memory (GHR loads through LoadVram)
+	{
+		pcsx2gs::tex::Load(m_mem.m_vm8, GSLocalMemory::m_vmsize);
+		pcsx2gs::tex::Reset();
+	}
 	(PRIM->CTXT == 0) ? ApplyTEX0<0>(m_context->TEX0) : ApplyTEX0<1>(m_context->TEX0);
 
 	g_perfmon.SetFrame(0);
