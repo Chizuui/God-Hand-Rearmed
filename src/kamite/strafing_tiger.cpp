@@ -974,14 +974,17 @@ namespace kamite::strafing_tiger
         // Carrying (K, Dec 9: the strafe had taken his arms off the crate): his upper body (spine, chest, neck, head, arms,
         // jaw) as the game's carry pose has it. Everything above the hips hangs off the spine (part 1), so the spine is
         // turned to sit in model space where the game's pose has it (hips x spine = the game's) and every part above keeps
-        // the game's own turn: arms and head are the game's, moved only by the hips' translation. (The turn shared between
-        // spine and chest looked the same in the harness renders, Dec 9, and took the hands a few cm further off.)
+        // the game's own turn: arms and head are the game's, moved only by the hips' translation, which the object he
+        // carries follows (g_carryShift, carriedMove). (The turn shared between spine and chest looked the same in the
+        // harness renders, Dec 9, and took the hands a few cm further off the object.)
         bool carryUpper(int i) { return (i >= 1 && i <= 16) || i == 26; }
         struct CarryPose
         {
             bool valid = false;
             mot_sample::Quat hips, spine, chest;
+            float at[3] = {0.0f, 0.0f, 0.0f}; // the hips' translation
         };
+        float g_carryShift[3] = {0.0f, 0.0f, 0.0f}; // his hips (so his hands) less the game's carry pose's, model space
         void keepCarry(uint8_t *rdram, const uint32_t part[], const CarryPose &game)
         {
             float e0[3], e1[3], e2[3];
@@ -1019,6 +1022,7 @@ namespace kamite::strafing_tiger
 
         void poseGene(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t obj)
         {
+            g_carryShift[0] = g_carryShift[1] = g_carryShift[2] = 0.0f;
             Blend b;
             if (!blendFor(rdram, obj, b))
             {
@@ -1059,8 +1063,10 @@ namespace kamite::strafing_tiger
                 float e[3][3];
                 for (int i = 0; i < 3; ++i)
                     std::memcpy(e[i], rdram + part[i] + kPartRotation, 12);
+                std::memcpy(carry.at, rdram + anchor[0], 12);
                 carry.valid = true;
-                for (const float *v : {static_cast<const float *>(e[0]), static_cast<const float *>(e[1]), static_cast<const float *>(e[2])})
+                for (const float *v : {static_cast<const float *>(e[0]), static_cast<const float *>(e[1]), static_cast<const float *>(e[2]),
+                                       static_cast<const float *>(carry.at)})
                     carry.valid = carry.valid && std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
                 carry.hips = mot_sample::eulerQuat(e[0]), carry.spine = mot_sample::eulerQuat(e[1]), carry.chest = mot_sample::eulerQuat(e[2]);
             }
@@ -1376,6 +1382,9 @@ namespace kamite::strafing_tiger
                     std::memcpy(g_held.tr[j], v, 12);
                 }
             }
+            if (carry.valid)
+                for (int c = 0; c < 3; ++c)
+                    g_carryShift[c] = rdF(rdram, anchor[0] + 4u * static_cast<uint32_t>(c)) - carry.at[c];
             g_held.valid = true;
             g_held.ms = now;
         }
@@ -1438,6 +1447,66 @@ namespace kamite::strafing_tiger
             g_lastMove = LastMove{g_ready ? playing(rdram, obj, motion) : nullptr, g_drawnSide, rdF(rdram, obj + kClock), nowMs(), ps2x::savestate::loadCount()};
         }
 
+        // The object he carries (+0x6A0, its carrier at +0x644) plays its own motion on the frames of his (219 / 300 / 220
+        // beside 210 / 298 / 212) on its own clock: its update (func_001C8020, after his) puts his speed rate +0x5A8 into
+        // its step and runs moveMotion. Ours steps his clock at the strafe's pace and moves it at a walk <-> back-pedal
+        // flip, so the object rocked out of time with his hands (K, Dec 9): under Tiger its moveMotion takes his clock
+        // before his step and his step (moveMotion's: +0x444 x +0x440).
+        constexpr uint32_t kCarried = 0x6A0u, kCarrier = 0x644u, kRate = 0x440u;
+        struct CarryClock
+        {
+            uint32_t object = 0u, frames = 0u, loads = 0u;
+            float clock = 0.0f, step = 0.0f;
+        };
+        CarryClock g_carryClock;
+        void noteCarry(const uint8_t *rdram, uint32_t obj)
+        {
+            g_carryClock.object = 0u;
+            uint32_t motion = 0u;
+            const Loop *loop = g_ready && moving(rdram, obj) ? playing(rdram, obj, motion) : nullptr;
+            const uint32_t held = rd32(rdram, obj + kCarried);
+            if (loop && loop->carry && inRam(held, 0x700u))
+                g_carryClock = CarryClock{held, mot_sample::frames(rdram + motion), ps2x::savestate::loadCount(), rdF(rdram, obj + kClock),
+                                          rdF(rdram, obj + kMotionStep) * g_pace * rdF(rdram, obj + kRate)};
+        }
+        // false: not the object he carries under Tiger now (its own moveMotion runs as it is)
+        bool carriedMove(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t obj)
+        {
+            const CarryClock &c = g_carryClock;
+            const uint32_t gene = rd32(rdram, kPlayerPointer), motion = rd32(rdram, obj + kMotion);
+            const float rate = rdF(rdram, obj + kRate);
+            if (!g_setting.load(std::memory_order_relaxed) || c.object != obj || c.loads != ps2x::savestate::loadCount() || !inRam(gene, 0x700u) ||
+                rd32(rdram, gene + kCarried) != obj || rd32(rdram, obj + kCarrier) != gene || !inRam(motion, 8u) ||
+                !mot_sample::valid(rdram + motion, PS2_RDRAM_SIZE - motion) || mot_sample::frames(rdram + motion) != c.frames || !(std::fabs(rate) > 1e-6f))
+                return false;
+            wrF(rdram, obj + kClock, c.clock);
+            const float v = rdF(rdram, obj + kMotionStep), step = c.step / rate;
+            wrF(rdram, obj + kMotionStep, step);
+            g_moveInner(rdram, ctx, runtime);
+            if (rdF(rdram, obj + kMotionStep) == step)
+                wrF(rdram, obj + kMotionStep, v);
+            // ... and follows his hands: part 0 (func_001C8020's: its list +0x278, count +0x2B4; the pose has just written
+            // its translation from the motion, which keys it, before the game adds its per-kind offset) moved by his hips'
+            // shift, his model space into its own (its turn is his, copied; the root scales +0x110 apart).
+            float probe = 0.0f;
+            const uint32_t parts = rd32(rdram, obj + kParts);
+            if (rdram[obj + kPartCount] == 0u || !inRam(parts) || !mot_sample::sample(rdram + motion, PS2_RDRAM_SIZE - motion, 0u, 0u, 0.0f, probe) ||
+                !mot_sample::sample(rdram + motion, PS2_RDRAM_SIZE - motion, 0u, 1u, 0.0f, probe) ||
+                !mot_sample::sample(rdram + motion, PS2_RDRAM_SIZE - motion, 0u, 2u, 0.0f, probe))
+                return true;
+            const uint32_t part0 = rd32(rdram, parts);
+            const uint32_t at = inRam(part0, 0x100u) ? rd32(rdram, part0 + kPartAnchor) & PS2_RAM_MASK : 0u;
+            if (!inRam(at, 12u))
+                return true;
+            for (uint32_t k = 0; k < 3u; ++k)
+            {
+                const float mine = rdF(rdram, gene + 0x110u + 4u * k), its = rdF(rdram, obj + 0x110u + 4u * k);
+                if (std::fabs(its) > 1e-6f && std::isfinite(mine) && std::isfinite(g_carryShift[k]))
+                    wrF(rdram, at + 4u * k, rdF(rdram, at + 4u * k) + g_carryShift[k] * mine / its);
+            }
+            return true;
+        }
+
         // His clock's step x the run's pace while the blend asks for one (K, Nov 27: the side-steps at their own pace
         // toward 3 / 9; everything stays locked to his clock). The step is put back after, unless moveMotion set a new
         // one (a motion change), so nothing outside moveMotion (a save state, the 60 FPS hold's record) sees it scaled.
@@ -1445,8 +1514,13 @@ namespace kamite::strafing_tiger
         {
             const uint32_t obj = GPR_U32(ctx, 4);
             if (!isPlayer(rdram, obj))
+            {
+                if (g_carryClock.object == obj && obj != 0u && carriedMove(rdram, ctx, runtime, obj))
+                    return;
                 return g_moveInner(rdram, ctx, runtime);
+            }
             handOver(rdram, obj);
+            noteCarry(rdram, obj);
             const float k = g_pace;
             if (std::fabs(k - 1.0f) < 1e-4f)
             {

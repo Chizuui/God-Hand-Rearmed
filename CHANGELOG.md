@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 9, 2026
 
+- Strafing Tiger: a carried object stays in Gene's hands and in time with them while he strafes (it rocked out of step).
 - Strafing Tiger: carrying a crate, barrel or chair, Gene keeps his arms and upper body on it; only his legs strafe.
 - The port's own renderer now keeps its own copy of the PS2's graphics memory and makes the game's textures itself (Vulkan); textures look the same, texture packs keep working, and it costs no measurable time.
 - 60 FPS: the item shown when Gene picks one up rises its full time (it stopped a sixtieth of a second early and a little low before).
