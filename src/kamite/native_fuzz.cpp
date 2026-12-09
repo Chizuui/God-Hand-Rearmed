@@ -12,6 +12,8 @@
 //                                                    caller's frame: 12 bytes unless said)
 //     ra <values>                                    the entry's return address (default 0x100008): for code that tells
 //                                                    its callers apart
+//     inner                                          the original is the function a C++ replace() wraps at the address
+//                                                    (its native goes under the wrapper: native.cpp kUnderHooks)
 // The options run (KAMITE_FUZZ_OPTIONS) also puts the Modern camera's enemy view on, with the free camera's yaw drawn
 // for every call (kamite::enemy_view).
 // values: hex numbers and ranges (0 1 5..9), floats (f0.5, f-1..1), @self @a @b @s @gene, @a+10 ..., one drawn evenly.
@@ -20,6 +22,7 @@
 #ifdef KAMITE_RATE_LAB
 #include "kamite/enemy_view.h"
 #include "kamite/frame_patches.h"
+#include "kamite/function_hooks.h"
 #include "kamite/game/countdown_notes.h"
 #include "kamite/game/frame_rate.h"
 #include "kamite/game/guest_call.h"
@@ -96,6 +99,7 @@ namespace kamite::native_fuzz
             std::vector<Field> fields;
             std::vector<std::pair<int, std::vector<Value>>> args;
             std::vector<Value> ra;
+            bool inner = false;
             std::unordered_map<uint32_t, Callee> callees;
         };
 
@@ -180,6 +184,11 @@ namespace kamite::native_fuzz
                     f.address = static_cast<uint32_t>(std::strtoul(address.c_str(), nullptr, 16));
                     f.gene = who != "em";
                     out.push_back(f);
+                    continue;
+                }
+                if (k == "inner" && !out.empty())
+                {
+                    out.back().inner = true;
                     continue;
                 }
                 if (k == "ra" && !out.empty())
@@ -483,6 +492,8 @@ namespace kamite::native_fuzz
                     kamite::native::RealEnv env{g_ram, &runtime};
                     o.ran = kamite::native::runNative(*native, native->runReal, env, &ctx) && o.ran;
                 }
+                else if (const auto wrapped = spec.inner ? FunctionHooks::instance().original(spec.address) : nullptr)
+                    wrapped(g_ram, &ctx, &runtime);
                 else
                     g_table[(spec.address - g_ps2RecompiledFunctionTableBase) >> 2](g_ram, &ctx, &runtime);
                 o.cycles += g_ps2xEeDeferred - before;

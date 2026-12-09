@@ -39,6 +39,8 @@ namespace kamite::game
         void registerBigANatives(); // enemies/big_a.cpp: the big handlers (standing and walking, two knock-backs)
         void registerDecisionNatives(); // enemies/attack_decision.cpp: the attack decision's small callees
         void registerDecideNatives();   // enemies/cEm00_decide.cpp: the attack decision func_00262AA8
+        void registerChecksNatives();   // enemies/cEm00_checks.cpp: the jump chances, the knock-backs' wall test
+        void registerDispatch0Natives(); // enemies/cEm00_dispatch0.cpp: mode 0's dispatcher (family em_core)
     }
     namespace events
     {
@@ -77,5 +79,7 @@ namespace kamite::game
         objects::registerOmMoreNatives();
         enemies::registerDecisionNatives();
         enemies::registerDecideNatives();
+        enemies::registerChecksNatives();
+        enemies::registerDispatch0Natives();
     }
 }

@@ -79,6 +79,34 @@ namespace kamite::enemy_view
         return facingYawFrom(v, read32, ex, ez);
     }
 
+    // A queue walk-to spot (+0x16A0, func_0020F3C0: an offset in Gene's frame put into the world by his matrix) turned by
+    // the free camera's yaw less his, round the matrix's translation (km_em_spot): false = left as it is; else out = the
+    // spot's new x and z. x' = x cos d + z sin d, z' = z cos d - x sin d (the game's yaw turns (0, 1) to (sin, cos)).
+    template <class Read32>
+    bool spotTurned(const View &v, Read32 read32, uint32_t spot, float out[2])
+    {
+        if (!v.on || !v.swap)
+            return false;
+        constexpr uint32_t kRamSize = 128u * 1024u * 1024u;
+        const auto f = [&](uint32_t address) {
+            const uint32_t bits = read32(address);
+            float x;
+            std::memcpy(&x, &bits, 4);
+            return x;
+        };
+        const uint32_t gene = read32(0x747A94u) & 0x1FFFFFFFu;
+        spot &= 0x1FFFFFFFu;
+        if (gene < 0x100000u || gene + 0x100u > kRamSize || spot < 0x100000u || spot + 12u > kRamSize)
+            return false;
+        const float delta = v.freeYaw - f(gene + 0x104u);
+        const float tx = f(gene + 0xB0u), tz = f(gene + 0xB8u);
+        const float x = f(spot) - tx, z = f(spot + 8u) - tz;
+        const float c = std::cos(delta), s = std::sin(delta);
+        out[0] = tx + x * c + z * s;
+        out[1] = tz + z * c - x * s;
+        return true;
+    }
+
 #ifdef KAMITE_RATE_LAB
     void setForTests(bool on, bool freeCamera, float freeYaw); // the fuzzer: the view's state, a wide field of view
 #endif

@@ -1000,21 +1000,12 @@ namespace kamite
         // less his (x' = x cos d + z sin d, z' = z cos d - x sin d: the game's yaw turns (0, 1) to (sin, cos)).
         void enemySpot(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            if (!g_freeNow || !g_enemyView.load(std::memory_order_relaxed))
+            const uint32_t spot = GPR_U32(ctx, 20);
+            float out[2];
+            if (!enemy_view::spotTurned(enemy_view::view(), [rdram](uint32_t a) { return ramWord(rdram, a); }, spot, out))
                 return;
-            uint32_t gene = 0;
-            std::memcpy(&gene, rdram + 0x747A94u, 4);
-            gene &= 0x1FFFFFFFu;
-            const uint32_t spot = GPR_U32(ctx, 20) & 0x1FFFFFFFu;
-            if (gene < 0x100000u || gene + 0x100u > PS2_RDRAM_SIZE || spot < 0x100000u || spot + 12u > PS2_RDRAM_SIZE)
-                return;
-            const float delta = g_freeYaw - loadFloat(rdram, gene + 0x104u);
-            const float tx = loadFloat(rdram, gene + 0xB0u), tz = loadFloat(rdram, gene + 0xB8u);
-            const float x = loadFloat(rdram, spot) - tx, z = loadFloat(rdram, spot + 8u) - tz;
-            const float c = std::cos(delta), s = std::sin(delta);
-            const float out[2] = {tx + x * c + z * s, tz + z * c - x * s};
-            std::memcpy(rdram + spot, &out[0], 4);
-            std::memcpy(rdram + spot + 8u, &out[1], 4);
+            std::memcpy(rdram + (spot & 0x1FFFFFFFu), &out[0], 4);
+            std::memcpy(rdram + (spot & 0x1FFFFFFFu) + 8u, &out[1], 4);
         }
 
         // Before c.le.s $f0,$f1 in func_00211C08 ($f0 = the 60-degree wedge, $f1 = the angle)
