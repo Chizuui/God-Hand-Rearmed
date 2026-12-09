@@ -247,8 +247,9 @@ namespace kamite::native
     {
         // Natives that run under the features' hooks at their address (rung 4 M4, K's round 1: the pose under
         // frame_patches', game_options' and style_pose's wrappers): the slot keeps FunctionHooks' trampoline from boot.
-        // 0x23D7D0: the enemies' idle under npc_tools' AI off (tools/native/hook_clash.py lists such addresses).
-        constexpr uint32_t kUnderHooks[] = {0x158328u, 0x23D7D0u};
+        // 0x23D7D0: the enemies' idle and 0x262AA8 their attack decision under npc_tools' AI off (tools/native/hook_clash.py
+        // lists such addresses).
+        constexpr uint32_t kUnderHooks[] = {0x158328u, 0x23D7D0u, 0x262AA8u};
         template <size_t I>
         void underHooksEntry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
@@ -263,6 +264,8 @@ namespace kamite::native
             std::fprintf(stderr, "[native] func_00158328: its natives can't go under its hooks\n");
         if (!FunctionHooks::instance().keepUnderHooks(kUnderHooks[1], "cEm00_idleChooseNext", &underHooksEntry<1>))
             std::fprintf(stderr, "[native] func_0023D7D0: its native can't go under its hooks\n");
+        if (!FunctionHooks::instance().keepUnderHooks(kUnderHooks[2], "func_00262AA8 (attack decision)", &underHooksEntry<2>))
+            std::fprintf(stderr, "[native] func_00262AA8: its native can't go under its hooks\n");
     }
 
     void registerFunction(const NativeFunction &function)
