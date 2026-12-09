@@ -1359,8 +1359,12 @@ namespace kamite::game::objects
                 h.call(kSetVibration, flipped ? 0x1AD22Cu : 0x1AD1B4u, {word(sub), word(0u), word(5u)}, {0.0f, 1.0f, 2.0f});
                 h.u32(0x5B8u) = h.u32(0x5B8u) & 0xFFFFFEFFu;
                 h.zeroArms();
-                timer = static_cast<int16_t>(20u * rate::k());                       // [fr] const 0x1AD2E8 (n k)
-                angle = rate::perFrame(0x3D20D97Cu, 0x3CA0D97Cu, rate::Per::Div);                 // [fr] const 0x1AD2DC
+                timer = static_cast<int16_t>(21u * rate::k() - 1u); // [fr] const 0x1AD2E8: 20 frames, ends on n < 0: (20 + 1) k - 1 (Dec 9)
+                // [fr] const 0x1AD2DC: the start speed v0 / k + a (k - 1) / (2 k^2) (the speed grows a first): every tick on the arc up to
+                // the first bounce (Dec 9; at 60 0x3CD67750 = v0 / 2 + a / 8, v0 / 2 before)
+                const uint32_t k = rate::k();
+                angle = k == 1u ? bitsToFloat(0x3D20D97Cu) : k == 2u ? bitsToFloat(0x3CD67750u) // the patch's word at 60
+                                : bitsToFloat(0x3D20D97Cu) * rate::perUpdate() + bitsToFloat(0x3D567750u) * rate::arcTerm();
                 const bool both = h.part(1u) != 0u && h.part(2u) != 0u;
                 obj.step() = uint8_t{0};
                 obj.phase() = static_cast<uint8_t>(both ? 1u : 2u);
@@ -1382,7 +1386,7 @@ namespace kamite::game::objects
                 {
                     armAngle(1u) = -limit;
                     armAngle(2u) = limit;
-                    timer = static_cast<int16_t>(10u * rate::k());                   // [fr] const 0x1AD508 (n k)
+                    timer = static_cast<int16_t>(11u * rate::k() - 1u); // [fr] const 0x1AD508: 10 frames, (10 + 1) k - 1 (Dec 9)
                     obj.phase() = uint8_t{2};
                     obj.step() = uint8_t{0};
                     obj.stepArg() = uint8_t{0};

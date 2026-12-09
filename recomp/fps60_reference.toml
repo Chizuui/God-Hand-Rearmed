@@ -1138,21 +1138,25 @@ flag = "fps60"
 # The door opening once he breaks (+0x2F4 = 1, func_001AD0D0): the leaves swing open with +0x798 (angle a frame,
 # 0.0393 at the start) growing 3 deg a frame, bounce at 55 deg (x -0.5), for 20 frames (+0x61C), then hold 10.
 # At 60: speed a frame halved, its growth a frame quartered (a per-frame-squared step), both timers doubled.
-[[patches.conditional]] # door: start speed 0.0393 -> 0.0196 a frame
+[[patches.conditional]] # door: start speed 0.0393 a frame -> 0.0393 / 2 + 0.0524 / 8 (the arc up to the first bounce; Dec 9)
 address = "0x001AD2DC"
-value = "0x3C013CA0"
+value = "0x3C013CD6"
+flag = "fps60"
+[[patches.conditional]] # its low half (0x3CD67750)
+address = "0x001AD2E0"
+value = "0x34217750"
 flag = "fps60"
 [[patches.conditional]] # door: speed growth 0.0524 -> 0.0131 a frame
 address = "0x001AD360"
 value = "0x3C013C56"
 flag = "fps60"
-[[patches.conditional]] # door: swing 20 -> 40 frames
+[[patches.conditional]] # door: swing 20 frames, ends on n < 0: (20 + 1) k - 1 = 41 updates (40 ended an update early; Dec 9)
 address = "0x001AD2E8"
-value = "0x24030028"
+value = "0x24030029"
 flag = "fps60"
-[[patches.conditional]] # door: hold 10 -> 20 frames
+[[patches.conditional]] # door: hold 10 frames: (10 + 1) k - 1 = 21 updates (Dec 9)
 address = "0x001AD508"
-value = "0x24020014"
+value = "0x24020015"
 flag = "fps60"
 
 # 60 FPS: the common enemy code's frame countdowns (cEm00 states and the common update, 0x208000..0x290000; census
