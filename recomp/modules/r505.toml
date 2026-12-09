@@ -47,4 +47,5 @@ replace = true
 address = "0x00799E60"
 value = "0x3C013F00"
 flag = "fps60"
+k = ["0x3EAAAAAB", "0x3E800000", "0x3E4CCCCD", "0x3E2AAAAB", "0x3E124925", "0x3E000000"]  # k = 3..8: c/k (constant from 0x799E60)
 

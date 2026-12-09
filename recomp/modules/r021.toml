@@ -31,36 +31,43 @@ stubs = []
 address = "0x00799A38"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x799A38)
 
 [[patches.conditional]]
 address = "0x00799C38"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x799C38)
 
 [[patches.conditional]]
 address = "0x0079A068"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x79A068)
 
 [[patches.conditional]]
 address = "0x0079A4D4"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x79A4D4)
 
 [[patches.conditional]]
 address = "0x0079A5DC"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x79A5DC)
 
 [[patches.conditional]]
 address = "0x0079A904"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x79A904)
 
 [[patches.conditional]]
 address = "0x0079AB88"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x79AB88)
 
 # The rolls (+5 a frame per count, the gold roll CuntGold with its tick each call) run once per 30 FPS frame: the
 # sections' sub-step loads (lh v1,2(sN) before the five-case switch) skip those sub-steps on second halves, unless a

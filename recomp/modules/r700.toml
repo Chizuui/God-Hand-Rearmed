@@ -36,7 +36,9 @@ replace = false
 address = "0x0079A650"
 value = "0x3C013E00"
 flag = "fps60"
+k = ["0x3DAAAAAB", "0x3D800000", "0x3D4CCCCD", "0x3D2AAAAB", "0x3D124925", "0x3D000000"]  # k = 3..8: c/k (constant from 0x79A650)
 [[patches.conditional]] # z += 0.5
 address = "0x0079A7AC"
 value = "0x3C013E80"
 flag = "fps60"
+k = ["0x3E2AAAAB", "0x3E000000", "0x3DCCCCCD", "0x3DAAAAAB", "0x3D924925", "0x3D800000"]  # k = 3..8: c/k (constant from 0x79A7AC)

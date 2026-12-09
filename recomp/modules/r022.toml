@@ -38,36 +38,43 @@ replace = true
 address = "0x00799A1C"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x799A1C)
 
 [[patches.conditional]]
 address = "0x00799B54"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x799B54)
 
 [[patches.conditional]]
 address = "0x00799DC8"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x799DC8)
 
 [[patches.conditional]]
 address = "0x0079A30C"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x79A30C)
 
 [[patches.conditional]]
 address = "0x0079A3F4"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x79A3F4)
 
 [[patches.conditional]]
 address = "0x0079A5AC"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x79A5AC)
 
 [[patches.conditional]]
 address = "0x0079AFA0"
 value = "0x3C014220"
 flag = "fps60"
+k = ["0x41D55555", "0x41A00000", "0x41800000", "0x41555555", "0x4136DB6E", "0x41200000"]  # k = 3..8: c/k (constant from 0x79AFA0)
 
 # The rolls once per 30 FPS frame (see r021.toml): ClearTime 2, EM_LV 2 (kills) and 3 (the level), Continue 2,
 # Dead_man 2. The press tests after each switch still run every vblank.

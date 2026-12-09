@@ -345,6 +345,11 @@ namespace ps2recomp
             ss << "#include \"ps2_log.h\"\n";
             ss << "#endif\n\n";
         }
+        // Constants with values for higher frame rates (config `k = [...]`) read the run-time rate: its header only where
+        // used, so ps2_runtime.h (every generated file's) stays as it is; an include, so build.py modules keeps it outside
+        // the module's namespace.
+        if (std::any_of(instructions.begin(), instructions.end(), [](const Instruction &i) { return !i.patchByK.empty(); }))
+            ss << "#include \"ps2_rate_k.h\"\n\n";
 
         CodeGenerator::AnalysisResult analysisResult = cg.collectInternalBranchTargets(function, instructions);
         std::vector<uint32_t> resumeTargets(analysisResult.resumeEntryPoints.begin(),

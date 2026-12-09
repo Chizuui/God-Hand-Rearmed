@@ -4,9 +4,11 @@
 #include "kamite/game/frame_rate.h"
 
 #include "kamite/game_layout.h"
+#include "ps2_rate_k.h"
 #include "ps2_runtime.h"
 #include "runtime/ps2_save_state.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
@@ -136,6 +138,7 @@ namespace kamite::game::rate
     void setK(uint32_t updates)
     {
         g_k = updates > 1u ? updates : 1u;
+        g_ps2xRateK.store(g_k, std::memory_order_relaxed); // the recompiled code's per-k constants (kamite.toml `k = [...]`)
     }
 
     void restartGrid(const uint8_t *rdram)

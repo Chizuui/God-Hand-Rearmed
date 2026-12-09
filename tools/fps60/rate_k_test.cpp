@@ -18,6 +18,8 @@
 #include <cstdlib>
 #include <vector>
 
+std::atomic<uint32_t> g_ps2xRateK{1u}; // the runtime's (ps2_runtime.cpp), set by rate::setK
+
 namespace
 {
     namespace rate = kamite::game::rate;

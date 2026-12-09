@@ -28,3 +28,8 @@ stubs = []
 address = "0x00799FD8"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x799FD8 (its word unchanged at k = 2)
+address = "0x00799FDC"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x799FD8)

@@ -2195,16 +2195,29 @@ namespace ps2recomp
                         throw PatchPlacementError(fmt::format("conditional patch at 0x{:X}: branches and jumps cannot be switched", address));
                     inst.patchFlag = conditional->second.flag;
                     inst.patchAlt = std::make_shared<const Instruction>(alt);
+                    inst.patchByK = conditional->second.byK;
+                    if (!inst.patchByK.empty() && (alt.rt == 0u || (alt.opcode != OPCODE_LUI && alt.opcode != OPCODE_ORI &&
+                                                                      alt.opcode != OPCODE_ADDIU && alt.opcode != OPCODE_ADDI)))
+                        throw PatchPlacementError(fmt::format("conditional patch at 0x{:X}: k values need a lui / ori / addiu (it sets rt)", address));
                     m_reporter.info("patch", fmt::format("Conditional patch at 0x{:X} (flag {})", address, inst.patchFlag));
                 }
                 if (auto hook = m_config.hookPatches.find(address); hook != m_config.hookPatches.end())
                 {
-                    if (!plain(inst) || inst.patchAlt)
-                        throw PatchPlacementError(fmt::format("hook at 0x{:X}: only on a plain instruction without a conditional patch", address));
+                    if (!plain(inst) || (inst.patchAlt && hook->second.hookReplaces))
+                        throw PatchPlacementError(fmt::format("hook at 0x{:X}: only on a plain instruction (beside a conditional patch: one that does not replace it)", address));
+                    if (inst.patchAlt)
+                    { // runs before the switchable instruction, under its own flag
+                        inst.preHookFlag = hook->second.flag;
+                        inst.preHookName = hook->second.hook;
+                        m_reporter.info("patch", fmt::format("Hook {} at 0x{:X} (flag {}), before its conditional patch", inst.preHookName, address, inst.preHookFlag));
+                    }
+                    else
+                    {
                     inst.patchFlag = hook->second.flag;
                     inst.hookName = hook->second.hook;
                     inst.hookReplaces = hook->second.hookReplaces;
                     m_reporter.info("patch", fmt::format("Hook {} at 0x{:X} (flag {})", inst.hookName, address, inst.patchFlag));
+                    }
                 }
 
                 auto mmioIt = m_config.mmioByInstructionAddress.find(address);

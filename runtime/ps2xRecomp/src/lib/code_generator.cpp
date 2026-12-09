@@ -231,6 +231,17 @@ namespace ps2recomp
 
     std::string CodeGenerator::translateInstruction(const Instruction &inst, const MemoryAccessHint &memoryHint)
     {
+        // A hook before a conditional patch's instruction (its own flag), then the switchable instruction.
+        if (!inst.preHookName.empty())
+        {
+            Instruction rest = inst;
+            rest.preHookFlag.clear();
+            rest.preHookName.clear();
+            return fmt::format("{{ static const uint32_t preHookMask = ps2xPatchFlagMask(\"{}\");\n"
+                               "if (g_ps2xPatchFlags.load(std::memory_order_relaxed) & preHookMask) {{ static PS2Runtime::RecompiledFunction hook = nullptr; "
+                               "if (!hook) hook = ps2xHostHook(\"{}\"); if (hook) hook(rdram, ctx, runtime); }}\n{}\n}}",
+                               inst.preHookFlag, inst.preHookName, translateInstruction(rest, memoryHint));
+        }
         // Switchable patch: both forms, chosen by the run-time flag (ps2xPatchFlagMask / g_ps2xPatchFlags).
         if (!inst.patchFlag.empty())
         {
@@ -241,7 +252,21 @@ namespace ps2recomp
             const std::string original = translateInstruction(plain, memoryHint);
             std::string patched;
             if (inst.patchAlt)
+            {
                 patched = translateInstruction(*inst.patchAlt, memoryHint);
+                if (!inst.patchByK.empty())
+                {
+                    // k = 3, 4, ..: rt's value from the table (k past its end: the last entry); 2: the word above
+                    std::string table;
+                    for (uint32_t v : inst.patchByK)
+                        table += fmt::format("{}0x{:08X}u", table.empty() ? "" : ", ", v);
+                    patched = fmt::format("{{ const uint32_t rateK = g_ps2xRateK.load(std::memory_order_relaxed);\n"
+                                          "if (rateK >= 3u) {{ static constexpr uint32_t kByK[] = {{{}}}; "
+                                          "SET_GPR_S32(ctx, {}, (int32_t)kByK[rateK - 3u < {}u ? rateK - 3u : {}u]); }}\n"
+                                          "else {{\n{}\n}} }}",
+                                          table, inst.patchAlt->rt, inst.patchByK.size(), inst.patchByK.size() - 1u, patched);
+                }
+            }
             else
             {
                 patched = fmt::format("{{ static PS2Runtime::RecompiledFunction hook = nullptr; if (!hook) hook = ps2xHostHook(\"{}\"); "

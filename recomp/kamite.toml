@@ -177,6 +177,7 @@ flag = "fps60"
 address = "0x0030F274"
 value = "0x3C013F00"
 flag = "fps60"
+k = ["0x3EAAAAAB", "0x3E800000", "0x3E4CCCCD", "0x3E2AAAAB", "0x3E124925", "0x3E000000"]  # k = 3..8: c/k (constant from 0x30F274)
 [[patches.hooks]] # cEmManage_SetSpeedRate: the effects' slow-motion rate (0x741DC0), half at 60
 address = "0x00292F44"
 hook = "km_fps60_effect_slow_rate"
@@ -208,6 +209,7 @@ flag = "fps60"
 address = "0x001426C0"
 value = "0x34213176"
 flag = "fps60"
+k = ["0x3D0D5B01", "0x3CD4F619", "0x3CAAD10E", "0x3C8E98B8", "0x3C74C1D9", "0x3C565D18"]  # k = 3..8: 1-(1-c)^(1/k) (constant from 0x1426BC)
 # Its glow (alpha +0x26E, 0 -> 76 -> 0 by 3 a frame while the bar fills; +0x26F = rising) pulsed twice as fast at 60:
 # 2 on the tick, 1 on the second half (immSplit), the PS2's 52-frame cycle.
 [[patches.hooks]] # lbu v0,0x26E(s2); addiu v0,v0,3
@@ -246,10 +248,12 @@ replace = true
 address = "0x00169098"
 value = "0x3C014248"
 flag = "fps60"
+k = ["0x42055555", "0x41C80000", "0x41A00000", "0x41855555", "0x41649249", "0x41480000"]  # k = 3..8: c/k (constant from 0x169098)
 [[patches.conditional]]
 address = "0x001691B4"
 value = "0x3C014248"
 flag = "fps60"
+k = ["0x42055555", "0x41C80000", "0x41A00000", "0x41855555", "0x41649249", "0x41480000"]  # k = 3..8: c/k (constant from 0x1691B4)
 # Roulette wheel (cCockRoulette, func_00145238's states): opening, the plates grow by a third of their size a frame
 # (/3.0 -> /6.0) and the pop eases x0.3 a frame; the cursor slide x0.7 a frame; the pick's ease x0.7 and its two fades
 # (alpha -0x20 / -0x10 a frame in the top byte, to exactly 0); closing, x0.3 and the plates /3.0. Factors -> square
@@ -262,6 +266,7 @@ flag = "fps60"
 address = "0x00145818"
 value = "0x34212F5A"
 flag = "fps60"
+k = ["0x3F634DAD", "0x3F6A2934", "0x3F6E5FD7", "0x3F7139B1", "0x3F73485B", "0x3F74D64C"]  # k = 3..8: c^(1/k) (constant from 0x145814)
 # Mid-boss bars (cCockMiddleBoss, func_0013F5D0): each bar's row +0x274 eases 0.5 of the gap a frame (1 - 0.5^0.5:
 # 0x3E96, lui only), the panel slides in / out 10 a frame -> 5.0, and the 10-frame lock on switching the lit bar
 # (+0x384, set by func_00140718) counts every other frame.
@@ -269,14 +274,17 @@ flag = "fps60"
 address = "0x00140320"
 value = "0x3C013E96"
 flag = "fps60"
+k = ["0x3E53402B", "0x3E22EC0D", "0x3E048E65", "0x3DDF707E", "0x3DC113F4", "0x3DA9F9C9"]  # k = 3..8: 1-(1-c)^(1/k) (constant from 0x140320)
 [[patches.conditional]]
 address = "0x0014049C"
 value = "0x3C0140A0"
 flag = "fps60"
+k = ["0x40555555", "0x40200000", "0x40000000", "0x3FD55555", "0x3FB6DB6E", "0x3FA00000"]  # k = 3..8: c/k (constant from 0x14049C)
 [[patches.conditional]]
 address = "0x00140524"
 value = "0x3C0140A0"
 flag = "fps60"
+k = ["0x40555555", "0x40200000", "0x40000000", "0x3FD55555", "0x3FB6DB6E", "0x3FA00000"]  # k = 3..8: c/k (constant from 0x140524)
 [[patches.hooks]] # lbu v0,0x384(s1); addiu v0,v0,-1
 address = "0x001405E0"
 hook = "km_fps60_countdown_self"
@@ -312,6 +320,7 @@ replace = true
 address = "0x00143810"
 value = "0x3C013F35"
 flag = "fps60"
+k = ["0x3F4B2FF5", "0x3F5744FD", "0x3F5EDC67", "0x3F6411F0", "0x3F67DD82", "0x3F6AC0C7"]  # k = 3..8: c^(1/k) (constant from 0x143810)
 [[patches.conditional]]
 address = "0x0014382C"
 value = "0x3C013F64"
@@ -320,6 +329,7 @@ flag = "fps60"
 address = "0x00143830"
 value = "0x3421F92E"
 flag = "fps60"
+k = ["0x3F6DA63C", "0x3F721C1F", "0x3F74D385", "0x3F76A772", "0x3F77F7D0", "0x3F78F544"]  # k = 3..8: c^(1/k) (constant from 0x14382C)
 [[patches.hooks]] # lhu v0,0(v1); addiu v0,v0,-1
 address = "0x00143870"
 hook = "km_fps60_countdown_self"
@@ -372,6 +382,7 @@ flag = "fps60"
 address = "0x0013EA84"
 value = "0x3421F5ED"
 flag = "fps60"
+k = ["0x3CC3C9EB", "0x3C9348E0", "0x3C6C150E", "0x3C44F907", "0x3C28FABD", "0x3C13F3E4"]  # k = 3..8: 1-(1-c)^(1/k) (constant from 0x13EA80)
 [[patches.conditional]]
 address = "0x001402BC"
 value = "0x3C013D11"
@@ -380,6 +391,7 @@ flag = "fps60"
 address = "0x001402C0"
 value = "0x3421F5ED"
 flag = "fps60"
+k = ["0x3CC3C9EB", "0x3C9348E0", "0x3C6C150E", "0x3C44F907", "0x3C28FABD", "0x3C13F3E4"]  # k = 3..8: 1-(1-c)^(1/k) (constant from 0x1402BC)
 [[patches.conditional]]
 address = "0x0028F44C"
 value = "0x3C013D11"
@@ -388,6 +400,7 @@ flag = "fps60"
 address = "0x0028F450"
 value = "0x3421F5ED"
 flag = "fps60"
+k = ["0x3CC3C9EB", "0x3C9348E0", "0x3C6C150E", "0x3C44F907", "0x3C28FABD", "0x3C13F3E4"]  # k = 3..8: 1-(1-c)^(1/k) (constant from 0x28F44C)
 [[patches.conditional]]
 address = "0x0028F944"
 value = "0x3C013D11"
@@ -396,6 +409,7 @@ flag = "fps60"
 address = "0x0028F948"
 value = "0x3421F5ED"
 flag = "fps60"
+k = ["0x3CC3C9EB", "0x3C9348E0", "0x3C6C150E", "0x3C44F907", "0x3C28FABD", "0x3C13F3E4"]  # k = 3..8: 1-(1-c)^(1/k) (constant from 0x28F944)
 [[patches.hooks]] # cIDLifeBar +0xBE
 address = "0x0013EAA4"
 hook = "km_fps60_countdown_self"
@@ -460,11 +474,13 @@ flag = "fps60"
 address = "0x0013C0A0"
 value = "0x3C014000"
 flag = "fps60"
+k = ["0x3FAAAAAB", "0x3F800000", "0x3F4CCCCD", "0x3F2AAAAB", "0x3F124925", "0x3F000000"]  # k = 3..8: c/k + moved threshold (constant from 0x13C0A0)
 
 [[patches.conditional]]
 address = "0x0013C104"
 value = "0x3C014040"
 flag = "fps60"
+k = ["0x40000000", "0x3FC00000", "0x3F99999A", "0x3F800000", "0x3F5B6DB7", "0x3F400000"]  # k = 3..8: c/k + moved threshold (constant from 0x13C104)
 
 # The in-game roulette is up (cCockRoulette move, before lhu v0,0x4D0(s3): reached only while the wheel shows): its
 # d-pad up/down scroll support (src/kamite/frame_patches.cpp).
@@ -963,30 +979,65 @@ flag = "fps60"
 address = "0x00209964"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x209964 (its word unchanged at k = 2)
+address = "0x00209968"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x209964)
 [[patches.conditional]] # func_00208BE0: alpha += 0.1 back to 1.0
 address = "0x00209A00"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x209A00 (its word unchanged at k = 2)
+address = "0x00209A04"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x209A00)
 [[patches.conditional]] # func_002856C0: alpha -= 0.1 down to 0.3
 address = "0x00285910"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x285910 (its word unchanged at k = 2)
+address = "0x00285914"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x285910)
 [[patches.conditional]] # func_002856C0: alpha += 0.1 back to 1.0
 address = "0x002859A0"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x2859A0 (its word unchanged at k = 2)
+address = "0x002859A4"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x2859A0)
 [[patches.conditional]] # func_00289E38: alpha -= 0.1 down to 0.3
 address = "0x00289FF0"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x289FF0 (its word unchanged at k = 2)
+address = "0x00289FF4"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x289FF0)
 [[patches.conditional]] # object state func_001C0678: alpha -= 0.02
 address = "0x001C1D9C"
 value = "0x3C013C23"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1C1D9C (its word unchanged at k = 2)
+address = "0x001C1DA0"
+value = "0x3421D70A"
+flag = "fps60"
+k = ["0x3BDA740D", "0x3BA3D70A", "0x3B83126E", "0x3B5A740D", "0x3B3B3EE7", "0x3B23D70A"]  # k = 3..8: c/k (constant from 0x1C1D9C)
 [[patches.conditional]] # object state func_001C0678: alpha -= 0.02
 address = "0x001C1FEC"
 value = "0x3C013C23"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1C1FEC (its word unchanged at k = 2)
+address = "0x001C1FF0"
+value = "0x3421D70A"
+flag = "fps60"
+k = ["0x3BDA740D", "0x3BA3D70A", "0x3B83126E", "0x3B5A740D", "0x3B3B3EE7", "0x3B23D70A"]  # k = 3..8: c/k (constant from 0x1C1FEC)
 # Nov 7 (K's case pickup_animations_and_subboss_intro: pickups rise too high and spin too fast at 60): per-frame
 # steps inside loops whose countdowns already count at 30 (km_fps60_countdown*: +0x568 / +0x60C / +0x602), so the
 # step ran twice per 30 FPS frame: twice the rise, spin and flip. Halved (the lui of the constant, exponent - 1):
@@ -995,26 +1046,56 @@ flag = "fps60"
 address = "0x001C0BB4"
 value = "0x3C013D32"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1C0BB4 (its word unchanged at k = 2)
+address = "0x001C0BB8"
+value = "0x3421B8C2"
+flag = "fps60"
+k = ["0x3CEE4BAD", "0x3CB2B8C2", "0x3C8EFA35", "0x3C6E4BAD", "0x3C4C40DE", "0x3C32B8C2"]  # k = 3..8: c/k (constant from 0x1C0BB4)
 [[patches.conditional]] # func_001C0678: picked up, yaw += 30 deg a frame -> 15
 address = "0x001C1A80"
 value = "0x3C013E86"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1C1A80 (its word unchanged at k = 2)
+address = "0x001C1A84"
+value = "0x34210A92"
+flag = "fps60"
+k = ["0x3E32B8C3", "0x3E060A92", "0x3DD67750", "0x3DB2B8C3", "0x3D9930A7", "0x3D860A92"]  # k = 3..8: c/k (constant from 0x1C1A80)
 [[patches.conditional]] # func_001C0678: picked up, y += 0.2 a frame while +0x568 counts -> 0.1
 address = "0x001C1AB4"
 value = "0x3C013DCC"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1C1AB4 (its word unchanged at k = 2)
+address = "0x001C1AB8"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D888889", "0x3D4CCCCD", "0x3D23D70A", "0x3D088889", "0x3CEA0EA1", "0x3CCCCCCD"]  # k = 3..8: c/k + countdown guard (constant from 0x1C1AB4)
 [[patches.conditional]] # func_001C0678: part 0 pitch += -10 deg a frame down to -90 -> -5
 address = "0x001C1B6C"
 value = "0x3C01BDB2"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1C1B6C (its word unchanged at k = 2)
+address = "0x001C1B70"
+value = "0x3421B8C2"
+flag = "fps60"
+k = ["0xBD6E4BAD", "0xBD32B8C2", "0xBD0EFA35", "0xBCEE4BAD", "0xBCCC40DE", "0xBCB2B8C2"]  # k = 3..8: c/k (constant from 0x1C1B6C)
 [[patches.conditional]] # func_001C0678: the shown item (+0x678) y += 0.18 a frame while +0x568 counts -> 0.09
 address = "0x001C1F98"
 value = "0x3C013DB8"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1C1F98 (its word unchanged at k = 2)
+address = "0x001C1F9C"
+value = "0x342151EC"
+flag = "fps60"
+k = ["0x3D75C290", "0x3D3851EC", "0x3D1374BD", "0x3CF5C290", "0x3CD2A6C5", "0x3CB851EC"]  # k = 3..8: c/k (constant from 0x1C1F98)
 [[patches.conditional]] # object state func_001CC668: alpha -= 0.02
 address = "0x001CC994"
 value = "0x3C013C23"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1CC994 (its word unchanged at k = 2)
+address = "0x001CC998"
+value = "0x3421D70A"
+flag = "fps60"
+k = ["0x3BDA740D", "0x3BA3D70A", "0x3B83126E", "0x3B5A740D", "0x3B3B3EE7", "0x3B23D70A"]  # k = 3..8: c/k (constant from 0x1CC994)
 # Nov 2 (cases enemyfade30 / enemyfade60: the goon's death fade still 0.15 s at 60): the scan above missed loads in
 # branch delay slots (bc1fl / bnel ... lwc1 0x24C) far from the step. Wider scan: every lui 0x3DCC / 0x3CA3 in a
 # function that stores +0x24C. Removed again: func_001CE6C8 / 001CED40 / 001CEF28 multiply 0.1 by
@@ -1023,22 +1104,47 @@ flag = "fps60"
 address = "0x002099AC"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x2099AC (its word unchanged at k = 2)
+address = "0x002099B0"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x2099AC)
 [[patches.conditional]] # func_002856C0: alpha += 0.1 back to 1.0 (second path)
 address = "0x00285958"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x285958 (its word unchanged at k = 2)
+address = "0x0028595C"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x285958)
 [[patches.conditional]] # func_00289E38: alpha += 0.1 back to 1.0
 address = "0x0028A038"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x28A038 (its word unchanged at k = 2)
+address = "0x0028A03C"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x28A038)
 [[patches.conditional]] # func_00289E38: alpha += 0.1 back to 1.0 (second path)
 address = "0x0028A07C"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x28A07C (its word unchanged at k = 2)
+address = "0x0028A080"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x28A07C)
 [[patches.conditional]] # held object (func_001C8020): the carry offset's blend +0x624 += 0.05 -> 0.025
 address = "0x001C8244"
 value = "0x3C013CCC"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1C8244 (its word unchanged at k = 2)
+address = "0x001C8248"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3C888889", "0x3C4CCCCD", "0x3C23D70A", "0x3C088889", "0x3BEA0EA1", "0x3BCCCCCD"]  # k = 3..8: c/k (constant from 0x1C8244)
 # Random rolls made every frame (frame_patches.cpp randPaired; fps60-notes family 8): a roll at the same call site for
 # the same object on two game frames in a row repeats the first frame's number. Hooks after the twister returns in
 # irand / frand / frand - 0.5 (the caller's ra at 0(sp)), and around MoveObj's update call (the object being updated).
@@ -1472,14 +1578,29 @@ flag = "fps60"
 address = "0x00116F04"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x116F04 (its word unchanged at k = 2)
+address = "0x00116F08"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x116F04)
 [[patches.conditional]]
 address = "0x001173B0"
 value = "0x3C013CCC"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1173B0 (its word unchanged at k = 2)
+address = "0x001173B4"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3C888889", "0x3C4CCCCD", "0x3C23D70A", "0x3C088889", "0x3BEA0EA1", "0x3BCCCCCD"]  # k = 3..8: c/k (constant from 0x1173B0)
 [[patches.conditional]]
 address = "0x0011748C"
 value = "0x3C013CCC"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x11748C (its word unchanged at k = 2)
+address = "0x00117490"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3C888889", "0x3C4CCCCD", "0x3C23D70A", "0x3C088889", "0x3BEA0EA1", "0x3BCCCCCD"]  # k = 3..8: c/k (constant from 0x11748C)
 # Gene's stick turn in mode 0 phases 0-3 (standing, and the 1-3 states that share the code): heading +0x104 +=
 # (stick +0x608 - 0.526) x 0.2 (0.4), capped, a frame, with no rate: twice as fast at 60 (case spinning_broken, Nov 4:
 # 6 degrees a vblank). The step is in f1 at the heading's lwc1; halved there. Three more copies in func_001027D8 /
@@ -1596,6 +1717,7 @@ flag = "fps60"
 address = "0x002D76C8"
 value = "0x34218319"
 flag = "fps60"
+k = ["0x3C5D6EBB", "0x3C265B48", "0x3C05388F", "0x3BDE2F92", "0x3BBE8997", "0x3BA6C7F0"]  # k = 3..8: 1-(1-c)^(1/k) (constant from 0x2D76C4)
 [[patches.conditional]] # lui at,0x3F75 (0.96): 0.9797959 = sqrt(0.96)
 address = "0x002D76D0"
 value = "0x3C013F7A"
@@ -1604,6 +1726,7 @@ flag = "fps60"
 address = "0x002D76D4"
 value = "0x3421D3E7"
 flag = "fps60"
+k = ["0x3F7C8A45", "0x3F7D6693", "0x3F7DEB1E", "0x3F7E43A1", "0x3F7E82ED", "0x3F7EB270"]  # k = 3..8: c^(1/k) (constant from 0x2D76D0)
 [[patches.conditional]] # lui at,0x3D4C (0.05, f24): 0.0253206 = 1 - sqrt(0.95)
 address = "0x002D7C78"
 value = "0x3C013CCF"
@@ -1612,6 +1735,7 @@ flag = "fps60"
 address = "0x002D7C7C"
 value = "0x34216D13"
 flag = "fps60"
+k = ["0x3C8ADFD1", "0x3C50C189", "0x3C2737FC", "0x3C0B77C8", "0x3BEF3BD2", "0x3BD16CDC"]  # k = 3..8: 1-(1-c)^(1/k) (constant from 0x2D7C78)
 [[patches.hooks]] # timed lights: lw v0,0x84(v1); beqz; ...; addiu v0,v0,-1 (here); bnez v0 (removal at 0)
 address = "0x002D7A38"
 hook = "km_fps60_countdown_self"
@@ -2708,6 +2832,7 @@ replace = true
 address = "0x001BA078"
 value = "0x3C013F00"
 flag = "fps60"
+k = ["0x3EAAAAAB", "0x3E800000", "0x3E4CCCCD", "0x3E2AAAAB", "0x3E124925", "0x3E000000"]  # k = 3..8: c/k (constant from 0x1BA078)
 [[patches.hooks]] # func_001C0678 lhu +0x56A
 address = "0x001C0DD0"
 hook = "km_fps60_countdown_self"
@@ -3696,6 +3821,7 @@ flag = "fps60"
 address = "0x00109770"
 value = "0x34210535"
 flag = "fps60"
+k = ["0x3F72802C", "0x3F75CEA8", "0x3F77D014", "0x3F7928B0", "0x3F7A1FFB", "0x3F7ADA14"]  # k = 3..8: c^(1/k) (constant from 0x10976C)
 [[patches.conditional]] # the hip dip + 0.15 -> 1 - sqrt 0.85
 address = "0x0010977C"
 value = "0x3C013D9F"
@@ -3704,6 +3830,7 @@ flag = "fps60"
 address = "0x00109780"
 value = "0x3421D659"
 flag = "fps60"
+k = ["0x3D57FD43", "0x3D23157C", "0x3D02FEBC", "0x3CDAEA11", "0x3CBC00B2", "0x3CA4BD8A"]  # k = 3..8: 1-(1-c)^(1/k) (constant from 0x10977C)
 
 # Hanging cloth (flags r003 / r105, r203's banner, r507's laundry, the curtains cOm57; func_002AD590; Dec 7, claude/rate-lab-b.md O1):
 # the solver gets 1/30 s an update from its four callers. The rooms' gust phases: recomp/modules/r003, r105, r203, r507.
@@ -3735,6 +3862,11 @@ replace = true
 address = "0x001CCCF4"
 value = "0x3C013C0E"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x1CCCF4 (its word unchanged at k = 2)
+address = "0x001CCCF8"
+value = "0x3421FA35"
+flag = "fps60"
+k = ["0x3BBEA2F1", "0x3B8EFA35", "0x3B64C388", "0x3B3EA2F1", "0x3B236718", "0x3B0EFA35"]  # k = 3..8: c/k (constant from 0x1CCCF4)
 
 # A picked-up item rises 0.2 a frame while +0x568 counts: its last half step was lost (the 1 -> 0 step; Dec 8, claude/rate-lab-b.md).
 [[patches.hooks]] # lh v0,0x568(s2)

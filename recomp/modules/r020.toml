@@ -103,56 +103,67 @@ replace = true
 address = "0x00799ACC"
 value = "0x3C013FE0"
 flag = "fps60"
+k = ["0x3F955555", "0x3F600000", "0x3F333333", "0x3F155555", "0x3F000000", "0x3EE00000"]  # k = 3..8: c/k (constant from 0x799ACC)
 
 [[patches.conditional]]
 address = "0x00799DA4"
 value = "0x3C013F80"
 flag = "fps60"
+k = ["0x3F2AAAAB", "0x3F000000", "0x3ECCCCCD", "0x3EAAAAAB", "0x3E924925", "0x3E800000"]  # k = 3..8: c/k (constant from 0x799DA4)
 
 [[patches.conditional]]
 address = "0x0079A5D8"
 value = "0x3C013FC0"
 flag = "fps60"
+k = ["0x3F800000", "0x3F400000", "0x3F19999A", "0x3F000000", "0x3EDB6DB7", "0x3EC00000"]  # k = 3..8: c/k (constant from 0x79A5D8)
 
 [[patches.conditional]]
 address = "0x0079A5FC"
 value = "0x3C013F00"
 flag = "fps60"
+k = ["0x3EAAAAAB", "0x3E800000", "0x3E4CCCCD", "0x3E2AAAAB", "0x3E124925", "0x3E000000"]  # k = 3..8: c/k (constant from 0x79A5FC)
 
 [[patches.conditional]]
 address = "0x0079ABE4"
 value = "0x3C014040"
 flag = "fps60"
+k = ["0x40000000", "0x3FC00000", "0x3F99999A", "0x3F800000", "0x3F5B6DB7", "0x3F400000"]  # k = 3..8: c/k (constant from 0x79ABE4)
 
 [[patches.conditional]]
 address = "0x0079B228"
 value = "0x3C013FE0"
 flag = "fps60"
+k = ["0x3F955555", "0x3F600000", "0x3F333333", "0x3F155555", "0x3F000000", "0x3EE00000"]  # k = 3..8: c/k (constant from 0x79B228)
 
 [[patches.conditional]]
 address = "0x0079B218"
 value = "0x3C013F00"
 flag = "fps60"
+k = ["0x3EAAAAAB", "0x3E800000", "0x3E4CCCCD", "0x3E2AAAAB", "0x3E124925", "0x3E000000"]  # k = 3..8: c/k (constant from 0x79B218)
 
 [[patches.conditional]]
 address = "0x0079A400"
 value = "0x3C014120"
 flag = "fps60"
+k = ["0x40D55555", "0x40A00000", "0x40800000", "0x40555555", "0x4036DB6E", "0x40200000"]  # k = 3..8: c/k (constant from 0x79A400)
 
 [[patches.conditional]]
 address = "0x0079A408"
 value = "0x3C0140F0"
 flag = "fps60"
+k = ["0x40A00000", "0x40700000", "0x40400000", "0x40200000", "0x40092492", "0x3FF00000"]  # k = 3..8: c/k (constant from 0x79A408)
 
 [[patches.conditional]]
 address = "0x0079BB78"
 value = "0x3C0140F0"
 flag = "fps60"
+k = ["0x40A00000", "0x40700000", "0x40400000", "0x40200000", "0x40092492", "0x3FF00000"]  # k = 3..8: c/k (constant from 0x79BB78)
 
 [[patches.conditional]]
 address = "0x0079BC4C"
 value = "0x3C013E80"
 flag = "fps60"
+k = ["0x3E2AAAAB", "0x3E000000", "0x3DCCCCCD", "0x3DAAAAAB", "0x3D924925", "0x3D800000"]  # k = 3..8: c/k (constant from 0x79BC4C)
 
 # Pops ended by a threshold, then snapped (SetPos_ModeID / SetPos_LevelID put every item in place): the parity form, the
 # full step on the tick and none on the second half, so they run through the PS2's values (a half step would end a

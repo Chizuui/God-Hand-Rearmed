@@ -169,6 +169,11 @@ namespace ps2recomp
                         RecompilerConfig::SwitchablePatch entry;
                         entry.flag = toml::find<std::string>(patch, "flag");
                         entry.value = readAddress(patch, "value");
+                        // k = [..]: the register's value at frame-rate factor k = 3, 4, .. (claude/k-generic-map.md)
+                        if (patch.contains("k") && patch.at("k").is_array())
+                            for (const auto &v : patch.at("k").as_array())
+                                entry.byK.push_back(v.is_string() ? static_cast<uint32_t>(std::stoul(v.as_string(), nullptr, 0))
+                                                                   : static_cast<uint32_t>(v.as_integer()));
                         config.conditionalPatches[readAddress(patch, "address")] = entry;
                     }
                 // [[patches.hooks]] address, hook, flag, replace: while the flag is on, the host function registered

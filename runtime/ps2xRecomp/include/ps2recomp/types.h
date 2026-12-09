@@ -55,6 +55,12 @@ namespace ps2recomp
         std::shared_ptr<const Instruction> patchAlt;
         std::string hookName;
         bool hookReplaces = false;
+        // A conditional patch's values for higher frame rates (config `k = [...]`: k = 3, 4, ..): at a run-time rate
+        // g_ps2xRateK of 3 or more, the instruction's rt gets the value for that k instead of running patchAlt.
+        std::vector<uint32_t> patchByK;
+        // A hook that runs before a conditional patch's instruction (it does not replace it), under its own flag.
+        std::string preHookFlag;
+        std::string preHookName;
 
         struct
         {
@@ -210,6 +216,7 @@ namespace ps2recomp
         {
             std::string flag;
             uint32_t value = 0;     // conditional: the replacement instruction word
+            std::vector<uint32_t> byK; // conditional: rt's value at k = 3, 4, .. (empty: the word at every rate)
             std::string hook;       // hook: the host function's registered name
             bool hookReplaces = false;
         };

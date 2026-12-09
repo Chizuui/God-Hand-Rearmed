@@ -36,11 +36,26 @@ replace = true
 address = "0x00799B4C"
 value = "0x3C013D4C"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x799B4C (its word unchanged at k = 2)
+address = "0x00799B50"
+value = "0x3421CCCD"
+flag = "fps60"
+k = ["0x3D088889", "0x3CCCCCCD", "0x3CA3D70A", "0x3C888889", "0x3C6A0EA1", "0x3C4CCCCD"]  # k = 3..8: c/k (constant from 0x799B4C)
 [[patches.conditional]] # om094: -20 deg (ori stays)
 address = "0x0079A368"
 value = "0x3C01BE32"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x79A368 (its word unchanged at k = 2)
+address = "0x0079A36C"
+value = "0x3421B8C2"
+flag = "fps60"
+k = ["0xBDEE4BAD", "0xBDB2B8C2", "0xBD8EFA35", "0xBD6E4BAD", "0xBD4C40DE", "0xBD32B8C2"]  # k = 3..8: c/k (constant from 0x79A368)
 [[patches.conditional]] # om094: 20 deg
 address = "0x0079A448"
 value = "0x3C013E32"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x79A448 (its word unchanged at k = 2)
+address = "0x0079A44C"
+value = "0x3421B8C2"
+flag = "fps60"
+k = ["0x3DEE4BAD", "0x3DB2B8C2", "0x3D8EFA35", "0x3D6E4BAD", "0x3D4C40DE", "0x3D32B8C2"]  # k = 3..8: c/k (constant from 0x79A448)

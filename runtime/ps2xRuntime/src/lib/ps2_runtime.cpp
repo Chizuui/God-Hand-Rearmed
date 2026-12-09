@@ -1,6 +1,7 @@
 #include "runtime/ps2_async_vif.h"
 #include "ps2_runtime.h"
 #include "ps2_module_table.h"
+#include "ps2_rate_k.h"
 #include "runtime/ps2_save_state.h"
 #include "runtime/ps2_pnach.h"
 #include "runtime/ps2_game_menu.h"
@@ -1886,6 +1887,7 @@ namespace
 }
 
 std::atomic<uint32_t> g_ps2xPatchFlags{0u};
+std::atomic<uint32_t> g_ps2xRateK{1u}; // ps2_rate_k.h
 
 namespace
 {

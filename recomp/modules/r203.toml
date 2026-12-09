@@ -33,3 +33,8 @@ replace = true
 address = "0x007998D4"
 value = "0x3C013C88"
 flag = "fps60"
+[[patches.conditional]] # finishes the constant of 0x7998D4 (its word unchanged at k = 2)
+address = "0x007998D8"
+value = "0x34218889"
+flag = "fps60"
+k = ["0x3C360B61", "0x3C088889", "0x3BDA740E", "0x3BB60B61", "0x3B9C09C1", "0x3B888889"]  # k = 3..8: c/k (constant from 0x7998D4)
