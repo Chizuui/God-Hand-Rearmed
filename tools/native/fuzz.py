@@ -9,6 +9,9 @@
 
     FUZZ_GCC=1 fuzz.py ...                                                 the plugin built by GCC: for a new family, and before a push
 
+The build has to be a rate-lab one generated with --lab (build.py): the originals then carry their 60 FPS patches
+(recomp/fps60_reference.toml), which the game build leaves out once their native is live.
+
 register function: with its namespace, e.g. kamite::game::gene::registerMashNatives. The source becomes a plugin (its compile line from
 build/port), so GHR itself needs no rebuild. Planted bugs: one random change of a line of code (a number, an operator, a comparison, a
 statement left out); one that can't be seen by the game (the report's MISSED) has to be read: an equivalent change, or a hole in the spec.
@@ -148,6 +151,8 @@ def main():
                 print('\n'.join(x for x in (r.stdout + r.stderr).splitlines() if ': ok, ' not in x)[:3000], flush=True)
         sys.exit(1 if bad else 0)
     args = p.parse_args()
+    if not os.path.exists(os.path.join(ROOT, 'generated', 'FPS60_REFERENCE')):  # the originals' 60 FPS patches (fps60_reference.py)
+        sys.exit('generated/ has no 60 FPS reference: python3 -I build.py generate --lab, then build again')
     os.makedirs(WORK, exist_ok=True)
     base = flags()
     stem = f'{WORK}/{os.path.splitext(os.path.basename(args.source))[0]}'

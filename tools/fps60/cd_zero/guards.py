@@ -5,7 +5,8 @@ ins=mk(rd)
 G=[0x1148cc,0x11b7d0,0x25fc98,0x1cbc6c,0x209fa0,0x218b28,0x237214,0x237558,0x23784c,0x237c2c,0x238268,0x239060,0x2393cc,0x25bf68,0x2472f0,0x1bbe10,0x1a7b98,0x1af644,0x1b07e0,0x1b8f2c,0x1bf7a8,0x17b28c,0x17b4f8,0x17e484,0x17e618,0x1a495c,0x1a4b20]
 hooked={a for m,a,h,_ in sites() if m=='kamite'}
 import tomllib
-allh={int(h['address'],16) for h in tomllib.load(open(__import__('os').path.join(__import__('os').path.dirname(__file__), '../../../recomp/kamite.toml'),'rb'))['patches']['hooks']}
+allh={int(h['address'],16) for n in ('kamite.toml','fps60_reference.toml') if __import__('os').path.exists(__import__('os').path.join(__import__('os').path.dirname(__file__), '../../../recomp', n))
+      for h in tomllib.load(open(__import__('os').path.join(__import__('os').path.dirname(__file__), '../../../recomp', n),'rb'))['patches'].get('hooks',[])}
 out=[]
 for g in G:
     w=rd(g); op,base,rt,_,off=fields(w)

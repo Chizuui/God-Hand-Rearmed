@@ -7,6 +7,7 @@ a copy of recomp/ whose kamite.toml points at SLUS_215.03:
     cmake -G Ninja -S runtime/ps2xRecomp -B /tmp/recomp && ninja -C /tmp/recomp
     cp -r recomp /tmp/rc && cp <SLUS_215.03> /tmp/rc/
     sed -i 's|^input = .*|input = "SLUS_215.03"|; s|^output = .*|output = "/tmp/gen"|' /tmp/rc/kamite.toml
+    (echo; cat /tmp/rc/fps60_reference.toml) >> /tmp/rc/kamite.toml   # the 60 FPS reference of live natives' originals
     (cd /tmp/rc && /tmp/recomp/ps2_recomp kamite.toml)
 
 Then (INC = the include list in claude/workspace.md "Checks without a Windows build", plus -I/tmp/gen and a stub dir

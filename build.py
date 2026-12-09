@@ -1,6 +1,9 @@
 """The game (USA, SLUS-21503) PC port: generate, configure, build, boot.
 
     python -I build.py generate [--iso X] [--toml F]  recompile SLUS_215.03 from your disc image into generated/
+    python -I build.py generate --lab [...]           ... with recomp/fps60_reference.toml's patches too: the rate lab's
+                                                      and the fuzzer's 60 FPS reference (generated/FPS60_REFERENCE says
+                                                      so; a release build refuses it)
     python -I build.py modules [--force] [mod ...]    recompile SNR2 DLLs (recomp/modules/<mod>.toml, after
                                                       tools/snr2/gen_modules.py) into generated_modules/<mod>/;
                                                       unchanged modules are skipped (stamp)
@@ -47,6 +50,9 @@ VSENV = ROOT / "tools" / "win" / "vsenv.cmd"
 JOBS = os.environ.get("KAMITE_JOBS", str(os.cpu_count() or 8))
 GENERATED = ROOT / "generated"
 TOML = Path(os.environ.get("KAMITE_TOML", ROOT / "recomp" / "kamite.toml"))
+# The 60 FPS patches of functions that are native and live (tools/native/fps60_reference.py): generate --lab only.
+FPS60_REFERENCE = ROOT / "recomp" / "fps60_reference.toml"
+FPS60_MARKER = "FPS60_REFERENCE"
 
 SERIAL = "SLUS-21503"
 BOOT_ELF = "SLUS_215.03"
@@ -262,9 +268,15 @@ def find_recompiler():
     return None
 
 
-def stage_toml(toml_path, elf, staging):
-    """recomp/kamite.toml with input/output pointed at build/ and its relative CSV paths made absolute."""
+def stage_toml(toml_path, elf, staging, lab=False):
+    """recomp/kamite.toml with input/output pointed at build/ and its relative CSV paths made absolute; lab: with
+    recomp/fps60_reference.toml's patches after its own (both hold only [[patches.*]] entries after [patches])."""
     text = toml_path.read_text(encoding="utf-8")
+    if lab:
+        extra = FPS60_REFERENCE.read_text(encoding="utf-8")
+        if re.search(r'(?m)^\[(?!\[patches\.(hooks|conditional)\]\])', extra):
+            raise SystemExit(f"{FPS60_REFERENCE} may hold only [[patches.hooks]] / [[patches.conditional]] entries")
+        text = text.rstrip("\n") + "\n\n" + extra
     text = re.sub(r'(?m)^input\s*=.*$', f'input = "{elf.as_posix()}"', text)
     text = re.sub(r'(?m)^output\s*=.*$', f'output = "{staging.as_posix()}"', text)
 
@@ -306,6 +318,7 @@ def generate(args=()):
     args = list(args)
     iso_arg = args[args.index("--iso") + 1] if "--iso" in args and args.index("--iso") + 1 < len(args) else None
     toml_path = Path(args[args.index("--toml") + 1]) if "--toml" in args and args.index("--toml") + 1 < len(args) else TOML
+    lab = "--lab" in args
     if not toml_path.exists():
         print(f"{toml_path} not found (the recompiler config; see KAMITE_PORT_NOTES.md).")
         return 1
@@ -342,7 +355,7 @@ def generate(args=()):
     staging = ROOT / "build" / "generated_staging"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
-    staged = stage_toml(toml_path, elf, staging)
+    staged = stage_toml(toml_path, elf, staging, lab)
     log = ROOT / "build" / "recomp.log"
     print(f"+ {recompiler} {staged}  (output in {log})", flush=True)
     with open(log, "w", encoding="utf-8") as out:
@@ -354,7 +367,11 @@ def generate(args=()):
     if not (staging / "register_functions.cpp").exists():
         print(f"ps2_recomp wrote no register_functions.cpp into {staging}; see {log}")
         return 1
+    if lab:  # src/CMakeLists.txt: a release refuses it; tools/native/fuzz.py needs it
+        (staging / FPS60_MARKER).write_text("Generated with recomp/fps60_reference.toml (build.py generate --lab): the "
+                                            "rate lab's 60 FPS reference, not a game build.\n", encoding="utf-8")
     sync_tree(staging, GENERATED)
+    print("with the 60 FPS reference (--lab)" if lab else "the game build's code (no 60 FPS reference: generate --lab adds it)")
     return 0
 
 

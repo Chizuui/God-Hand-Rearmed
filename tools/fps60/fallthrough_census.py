@@ -16,7 +16,7 @@ step's block, "no" = none does ("may" has not come up). Branches on anything els
 --toml prints the [[patches.hooks]] block (an observer before each store: frame_patches.cpp stepFallThrough). A store that
 several steps share is listed only when each of them runs on. Needs rabbitizer (pip install rabbitizer).
 """
-import csv, re, struct, sys
+import csv, os, re, struct, sys
 import rabbitizer
 CAT = rabbitizer.InstrCategory.R5900
 
@@ -247,6 +247,10 @@ def main(argv):
         print(__doc__)
         return 1
     elf, fns, patches = Elf(argv[0]), functions(argv[1]), open(argv[2], newline='').read()
+    ref = os.path.join(os.path.dirname(argv[2]), 'fps60_reference.toml')  # native functions' hooks (tools/native/fps60_reference.py)
+    if os.path.exists(ref):
+        with open(ref, newline='') as f:
+            patches += f.read()
     have = set(int(x, 16) for x in re.findall(r'address = "(0x[0-9A-Fa-f]+)"\r?\nhook = "km_fps60_step_ft', patches))
     toml = '--toml' in argv
     only = [int(x, 16) for x in argv[3:] if x.startswith('0x')]

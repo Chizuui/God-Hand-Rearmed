@@ -493,6 +493,18 @@ if(EXISTS "${KAMITE_GENERATED_DIR}/KAMITE_STUB")
 else()
     file(REMOVE "${KAMITE_STUB_NOTE}")
 endif()
+# The 60 FPS patches of native functions (recomp/fps60_reference.toml) are the lab's reference, never the game's:
+# build.py generate --lab leaves FPS60_REFERENCE in generated/ (tools/native/fps60_reference.py).
+if(EXISTS "${KAMITE_GENERATED_DIR}/FPS60_REFERENCE")
+    if(KAMITE_RELEASE)
+        message(FATAL_ERROR "Kamite: generated/ carries the lab's 60 FPS reference (build.py generate --lab): a release "
+                            "needs the game build's code (python -I build.py generate)")
+    endif()
+    message(STATUS "Kamite: the game code carries the lab's 60 FPS reference (build.py generate --lab)")
+elseif(KAMITE_RATE_LAB)
+    message(WARNING "Kamite: a rate-lab build without the 60 FPS reference: tools/native/fuzz.py and natives switched "
+                    "off at 60 need python -I build.py generate --lab")
+endif()
 target_include_directories(kamite PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_BINARY_DIR}/kamite_generated"

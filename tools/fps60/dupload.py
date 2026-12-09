@@ -7,7 +7,7 @@ the countdown is not halved. Lists every such copy and whether it is hooked.
 
 usage: dupload.py <ELF> <recomp/kamite.toml> <recomp/kamite_functions.csv>
 """
-import bisect, csv, struct, sys, tomllib
+import bisect, csv, os, struct, sys, tomllib
 import rabbitizer
 
 def main(elf, toml_path, funcs_path):
@@ -24,6 +24,10 @@ def main(elf, toml_path, funcs_path):
                 return struct.unpack_from('<I', d, off + a - va)[0]
         return None
     hooks = tomllib.load(open(toml_path, 'rb'))['patches']['hooks']
+    ref = os.path.join(os.path.dirname(toml_path), 'fps60_reference.toml')  # native functions' (tools/native/fps60_reference.py)
+    if os.path.exists(ref):
+        with open(ref, 'rb') as f:
+            hooks += tomllib.load(f)['patches'].get('hooks', [])
     hooked = {int(h['address'], 16): h for h in hooks}
     fs = sorted((int(r[1], 16), int(r[2], 16), r[0]) for r in csv.reader(open(funcs_path)) if r[1].startswith('0x'))
     starts = [f[0] for f in fs]
