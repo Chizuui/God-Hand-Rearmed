@@ -6,11 +6,12 @@
 //   3. rules for single kinds (emNo 0x208, 0x211, 0x22F, 0x256, 0x265, 0x278, 0x27E) and the bomb reaction;
 //   4. the attack choice: switches on emNo pick an attack from the squared distance to the player (playerDist), the angle to
 //      the player and to the wall point, the game level and irand().
-// Frame-rate lines are marked [fr]: at k = 1 (30 FPS) the decomp's logic; at k > 1 what the fps60 hooks of the recompiled
-// function did (recomp/kamite.toml): the staggered think (km_fps60_think_v0_v1), and the Modern camera's enemy view widening
-// the attack cones (km_em_lunge / km_em_hold_f0 / km_em_hold_f1) and Gene's facing yaw (km_em_facing).
+// Frame-rate lines are marked [fr]: at k = 1 (30 FPS) the decomp's logic; at k > 1 what the fps60 hook of the recompiled
+// function did (recomp/kamite.toml): the staggered think (km_fps60_think_v0_v1). The Modern camera's enemy view (patch flag
+// enemy_view, kamite/enemy_view.h) widens the attack cones (km_em_lunge / km_em_hold_f0 / km_em_hold_f1) and turns Gene's
+// facing yaw to the free camera's (km_em_facing), as its hooks did.
 
-#include "kamite/camera.h"
+#include "kamite/enemy_view.h"
 #include "kamite/game/enemies/enemy_handler.h"
 
 namespace kamite::game::enemies
@@ -257,8 +258,14 @@ namespace kamite::game::enemies
                     clock = this->held() ? slot + 1u : rate::frame30(this->env.ram);
                 return (clock & 7u) == (slot & 7u);
             }
-            // [fr] the Modern camera's enemy view widens an attack cone (km_em_lunge / km_em_hold_f0 / km_em_hold_f1)
-            float cone(float angle) const { return kamite::enemy_view::cone(this->env.ram, this->self, angle); }
+            // The Modern camera's enemy view widens an attack cone (km_em_lunge / km_em_hold_f0 / km_em_hold_f1)
+            float cone(float angle) const { return kamite::enemy_view::cone(angle, this->playerDist()); }
+            // ... and judges in front / behind by the free camera's yaw (km_em_facing); its reads go through the env
+            float facing(float geneYaw) const
+            {
+                const auto read32 = [this](uint32_t address) { return static_cast<uint32_t>(this->template mem<uint32_t>(address)); };
+                return kamite::enemy_view::facingYaw(kamite::enemy_view::view(), read32, this->self, geneYaw);
+            }
 
             // The partner look-up of the 0x213 / 0x217 / ... arms: a free enemy of the same actor group in front of this one
             // (func_00291010, 1.5 away, within 0.5236 rad of the direction to Gene), at levels 2..5, Gene 9..25 away.
@@ -661,7 +668,7 @@ namespace kamite::game::enemies
                 plPos = mem<uint32_t>(geneForPos + 0xF0u);
                 const uint32_t geneForYaw = player(0x263524U);
                 float geneYaw = mem<float>(geneForYaw + 0x104u);
-                geneYaw = kamite::enemy_view::facingYaw(this->env.ram, this->self, geneYaw); // [fr] km_em_facing
+                geneYaw = facing(geneYaw); // km_em_facing
                 plTurn = callF(C::Turn_dest, 0x263540U, {word(plPos), word(pos())}, {geneYaw, 3.1415927f});
                 if (flt(plTurn, 0.0f))
                 {

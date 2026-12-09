@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstdint>
 #include <filesystem>
 
 class PS2Runtime;
@@ -27,15 +26,3 @@ namespace kamite
     [[nodiscard]] const std::filesystem::path &cameraIniPath();
 }
 
-// The Modern camera's "enemies follow the view" filters (patch flag enemy_view): the hooks in the enemies' AI and the
-// natives of the functions they hook call the same functions.
-namespace kamite::enemy_view
-{
-    // An attack / hold / wedge cone (radians) of the enemy at guest address `enemy`, widened with the view.
-    [[nodiscard]] float cone(const uint8_t *rdram, uint32_t enemy, float cone);
-    // Gene's yaw as that enemy judges in front / behind: the free camera's while it has the view, else `geneYaw`.
-    [[nodiscard]] float facingYaw(const uint8_t *rdram, uint32_t enemy, float geneYaw);
-#ifdef KAMITE_RATE_LAB
-    void setForTests(bool on, bool freeCamera, float freeYaw); // the fuzzer: the view's state, a wide field of view
-#endif
-}

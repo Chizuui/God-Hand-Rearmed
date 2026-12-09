@@ -18,7 +18,7 @@
 #include "kamite/native_fuzz.h"
 
 #ifdef KAMITE_RATE_LAB
-#include "kamite/camera.h"
+#include "kamite/enemy_view.h"
 #include "kamite/frame_patches.h"
 #include "kamite/game/countdown_notes.h"
 #include "kamite/game/frame_rate.h"
