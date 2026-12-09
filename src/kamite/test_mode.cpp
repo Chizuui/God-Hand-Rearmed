@@ -1774,6 +1774,10 @@ namespace kamite::test_mode
 #endif
             notes.push_back(std::string("replay: ") + name + "=" + pinned + " (pinned: render only)");
         }
+        // The sound settings too (game_options.cpp setVolumes, options_screen.cpp readGameOptions; native-next.md item 6 step 0,
+        // K, Dec 9): Music / Voices scale the CRI stream volumes in game memory and Mode shapes every voice volume, so .ram.bin
+        // followed this machine's [Sound] (K's Music 65 / Voices 70).
+        notes.push_back("replay: MusicVolume=100 EffectsVolume=100 VoicesVolume=100 Mode=stereo (pinned: sound values in game memory)");
         const fs::path path = fs::path(value).is_absolute() ? fs::path(value) : exeDir / value;
         std::ifstream file(path, std::ios::binary);
         std::string head(4096, '\0');

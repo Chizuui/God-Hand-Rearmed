@@ -1710,6 +1710,11 @@ namespace kamite
 
     void setVolumes(int music, int effects, int voices)
     {
+        // A replay plays at 100 % whatever this machine's [Sound] holds (native-next.md item 6 step 0, K, Dec 9): the Music /
+        // Voices gains scale the CRI stream volumes the game keeps in its memory, so .ram.bin followed the replaying GHR.ini.
+        static const bool replay = [] { const char *v = std::getenv("KAMITE_REPLAY_CASE"); return v && *v; }();
+        if (replay)
+            music = effects = voices = 100;
         g_musicGain.store(gainOf(music), std::memory_order_relaxed);
         g_voicesGain.store(gainOf(voices), std::memory_order_relaxed);
         g_effectsGain.store(gainOf(effects), std::memory_order_relaxed);

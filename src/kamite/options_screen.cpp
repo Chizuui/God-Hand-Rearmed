@@ -887,6 +887,10 @@ namespace kamite::options_screen
                 ps2_host_display::setFpsCounter(settings::on(g_ini, *s));
             const settings::Setting *mode = settings::find("Mode");
             g_soundModeWanted = soundModeIndex(mode ? settings::value(g_ini, *mode) : "stereo");
+            // A replay plays in stereo whatever this machine's [Sound] Mode (native-next.md item 6 step 0, K, Dec 9): onFrame
+            // writes the mode into the game (0x76A7A4, save +0x170) and it shapes every voice volume the game computes.
+            if (const char *replay = std::getenv("KAMITE_REPLAY_CASE"); replay && *replay)
+                g_soundModeWanted = 1;
             ps2x::audio::setProLogicDecode(g_soundModeWanted == 2); // decoded for 4+ speakers (issue #18)
             applyVolumes();
         }
