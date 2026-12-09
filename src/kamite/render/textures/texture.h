@@ -61,7 +61,8 @@ namespace kamite::tex
 
 	// Whether this model can name and decode the texture: a known format, every block it reads known, a palette given
 	// for a palette format.
-	bool Supported(const Memory& mem, const Desc& d, bool have_palette);
+	// newest: when given, the newest stamp among the texture's blocks (what a name made now stays right for)
+	bool Supported(const Memory& mem, const Desc& d, bool have_palette, u32* newest = nullptr);
 
 	// The texture's pack name; pal: the 32-bit palette (count 16 / 256) for a palette format, else null.
 	Key MakeKey(const Memory& mem, const Desc& d, const u32* pal, u32 count);

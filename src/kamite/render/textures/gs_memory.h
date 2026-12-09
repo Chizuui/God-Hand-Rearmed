@@ -59,6 +59,12 @@ namespace kamite::tex
 	// The block (0 .. kBlocks - 1) holding texel (x, y) of a buffer in format psm; kBlocks for an unknown format.
 	u32 BlockOf(u32 bp, u32 bw, u32 psm, u32 x, u32 y);
 
+	// One whole block (CT32 8 x 8, T8 16 x 16 or T4 32 x 16 texels) from rows of a transfer `stride` bytes apart, into blk
+	// (256 bytes, the block's own layout). simd false: the plain table walk (what platforms without SSE2 run; the offline
+	// check holds the two against each other). Other formats: nothing.
+	// Returns whether the block's bytes changed.
+	bool WriteBlock(u32 psm, u8* blk, const u8* src, std::size_t stride, bool simd = true);
+
 	class Memory
 	{
 	public:
@@ -79,13 +85,23 @@ namespace kamite::tex
 
 		// A texel's raw value: the palette index (T8 / T4 / the high-bit formats), else the colour word / halfword.
 		u32 Texel(u32 psm, u32 bp, u32 bw, u32 x, u32 y) const;
+		// The w x h CT32 picture at bp (buffer width 1; w, h <= 16: a palette), row by row: Texel(PSM_CT32, bp, 1, x, y)
+		// for every texel, the blocks found once.
+		void Picture32(u32 bp, u32 w, u32 h, u32* out) const;
 		const u8* Data() const { return m_vm.get(); }
 		const u8* Block(u32 b) const { return m_vm.get() + static_cast<std::size_t>(b & (kBlocks - 1)) * 256; }
 
-		// A stamp per block, raised by every write to it (a cached texture is stale once any block it reads moved).
+		// A stamp per block, raised by every write that changes its bytes (a cached texture is stale once any block it
+		// reads moved; the same bytes sent again leave it, so the names stay).
 		u32 Stamp(u32 b) const { return m_stamp[b & (kBlocks - 1)]; }
 		// Blocks written in a format this memory does not lay out (their contents unknown until the next load).
 		bool Unknown(u32 b) const { return m_unknown[b & (kBlocks - 1)] != 0; }
+		// The blocks of [l, r) x [t, b) of a buffer in format psm (a known one): the newest stamp among them, and
+		// whether any is unknown (one pass, the format's block arrangement chosen once).
+		u32 Scan(u32 psm, u32 bp, u32 bw, int l, int t, int r, int b, bool& unknown) const;
+		// The same blocks' bytes, one after another (rows of blocks top down, each left to right) into out (256 bytes a
+		// block); returns the bytes written.
+		std::size_t Gather(u32 psm, u32 bp, u32 bw, int l, int t, int r, int b, u8* out) const;
 
 		struct Counts
 		{
@@ -97,6 +113,14 @@ namespace kamite::tex
 		// stamps the blocks of a rectangle (inclusive); unknown: marks them unknown too (a format without a layout here: its pages)
 		void Touch(u32 psm, u32 bp, u32 bw, int x0, int y0, int x1, int y1, bool unknown = false);
 		void WriteTexel(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 v);
+		// a block a known format wrote to: its stamp moves if its bytes changed (or were unknown); it is known from now on
+		void Wrote(u32 blk, bool changed)
+		{
+			blk &= kBlocks - 1;
+			if (changed || m_unknown[blk])
+				m_stamp[blk] = m_clock;
+			m_unknown[blk] = 0;
+		}
 		std::unique_ptr<u8[]> m_vm;
 		std::unique_ptr<u32[]> m_stamp;
 		std::unique_ptr<u8[]> m_unknown;

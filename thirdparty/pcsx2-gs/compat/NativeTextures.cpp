@@ -51,6 +51,7 @@ namespace
 		u64 resent = 0, resent_bytes = 0, whole = 0, whole_bytes = 0; // whole transfers in one part; the same bytes to the same place, untouched since
 		double resent_ms = 0.0;
 		u64 lookups = 0, no_source = 0, from_target = 0, unsupported = 0, region_heuristic = 0, tex0_differ = 0;
+		u64 reuse_same = 0, reuse_differ = 0; // check: a name kept while its blocks did not change, against a fresh one
 		u64 names_same = 0, names_differ = 0, palettes_differ = 0, clut_buffers_differ = 0, blocks_differ = 0, sizes_differ = 0;
 		u64 texels_compared = 0, texels_differ = 0, alpha_differ = 0, replaced = 0;
 		u64 views_same = 0, views_differ = 0;
@@ -183,14 +184,10 @@ namespace
 
 	u32 NewestStampRect(u32 bp, u32 bw, u32 psm, int l, int t, int r, int b)
 	{
-		const kamite::tex::Psm& p = kamite::tex::PsmOf(psm);
-		if (!p.known)
+		if (!kamite::tex::PsmOf(psm).known)
 			return 0;
-		u32 newest = 0;
-		for (int y = t & ~(p.bsy - 1); y < b; y += p.bsy)
-			for (int x = l & ~(p.bsx - 1); x < r; x += p.bsx)
-				newest = std::max(newest, g_mem->Stamp(kamite::tex::BlockOf(bp, bw, psm, static_cast<u32>(x), static_cast<u32>(y))));
-		return newest;
+		bool unknown = false;
+		return g_mem->Scan(psm, bp, bw, l, t, r, b, unknown);
 	}
 } // namespace
 
@@ -286,6 +283,11 @@ void pcsx2gs::tex::Tex0(const GIFRegTEX0& TEX0, const GIFRegTEXCLUT& TEXCLUT)
 	g_s.clut_ms += Ms(t0);
 }
 
+namespace
+{
+	const Key& NameOf(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, const kamite::tex::Desc& d, const u32* pal, u32 count, u32 stamp, bool& reused);
+} // namespace
+
 void pcsx2gs::tex::CheckSource(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, const GIFRegCLAMP& CLAMP, bool hash_lod, const void* source)
 {
 	if (!Ready() || g_applied != 1 || !g_gs_renderer)
@@ -347,7 +349,8 @@ void pcsx2gs::tex::CheckSource(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, c
 				static_cast<u32>(TEX0.CSA));
 		}
 	}
-	if (!kamite::tex::Supported(*g_mem, d, have_pal))
+	u32 stamp = 0;
+	if (!kamite::tex::Supported(*g_mem, d, have_pal, &stamp))
 	{
 		++g_s.unsupported;
 		g_s.check_ms += Ms(t0);
@@ -374,6 +377,23 @@ void pcsx2gs::tex::CheckSource(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, c
 			++g_s.blocks_differ;
 	}
 	const Key ours = kamite::tex::MakeKey(*g_mem, d, have_pal ? pal : nullptr, count);
+	{
+		// live's name: kept while the texture's blocks' newest stamp stays (a stamp moves only when a block's bytes change)
+		bool reused = false;
+		const Key& kept = NameOf(TEX0, TEXA, d, have_pal ? pal : nullptr, count, stamp, reused);
+		if (reused)
+		{
+			if (kept == ours)
+				++g_s.reuse_same;
+			else
+			{
+				++g_s.reuse_differ;
+				Note("TEX0 %016llx region %016llx: the kept name %016llx is stale, now %016llx", static_cast<unsigned long long>(TEX0.U64),
+					static_cast<unsigned long long>(d.region.bits), static_cast<unsigned long long>(kept.tex0_hash),
+					static_cast<unsigned long long>(ours.tex0_hash));
+			}
+		}
+	}
 	GSTextureCache::SourceRegion region;
 	region.bits = src->m_region.bits;
 	const GSTextureCache::HashCacheKey theirs =
@@ -487,19 +507,6 @@ namespace
 	std::unordered_map<SlotKey, Slot, SlotHasher> g_slots;
 	u32 g_aged_at = 0;
 
-	// the newest stamp among a texture's blocks (stamps only grow: equal = nothing written there since)
-	u32 NewestStamp(const kamite::tex::Desc& d, u32 tbp, u32 tbw, u32 psm)
-	{
-		const kamite::tex::Psm& p = kamite::tex::PsmOf(psm);
-		const int l = d.region.HasX() ? d.region.MinX() : 0, t = d.region.HasY() ? d.region.MinY() : 0;
-		const int r = l + d.Width(), b = t + d.Height();
-		u32 newest = 0;
-		for (int y = t & ~(p.bsy - 1); y < b; y += p.bsy)
-			for (int x = l & ~(p.bsx - 1); x < r; x += p.bsx)
-				newest = std::max(newest, g_mem->Stamp(kamite::tex::BlockOf(tbp, tbw, psm, static_cast<u32>(x), static_cast<u32>(y))));
-		return newest;
-	}
-
 	// PCSX2's hash cache ages entries unused for 30 fields out (GSTextureCache::AgeHashCache); so does ours
 	void Age(u32 frame)
 	{
@@ -517,8 +524,30 @@ namespace
 			else
 				++it;
 		}
-		if (g_slots.size() > 4096)
+	}
+} // namespace
+
+namespace
+{
+	// A texture's name: the identity's (TEX0's shape, region, TEXA where it counts, palette) last one while the newest
+	// stamp of its blocks is the same (stamps move only when a block's bytes change), else hashed again.
+	const Key& NameOf(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, const kamite::tex::Desc& d, const u32* pal, u32 count, u32 stamp, bool& reused)
+	{
+		const SlotKey sk{TEX0.U64 & 0x00000003FFFFFFFFull, d.region.bits,
+			(GSLocalMemory::m_psm[TEX0.PSM].pal == 0 && (TEX0.PSM == PSMCT24 || TEX0.PSM == PSMCT16 || TEX0.PSM == PSMCT16S)) ?
+				(TEXA.U64 & 0x000000FF000080FFull) :
+				0,
+			pal ? XXH3_64bits(pal, count * 4u) : 0};
+		if (g_slots.size() > 4096 && g_slots.find(sk) == g_slots.end())
 			g_slots.clear(); // identities only save a hash; the names stay
+		Slot& slot = g_slots[sk];
+		reused = slot.stamp == stamp && stamp != 0;
+		if (!reused)
+		{
+			slot.key = kamite::tex::MakeKey(*g_mem, d, pal, count);
+			slot.stamp = stamp;
+		}
+		return slot.key;
 	}
 } // namespace
 
@@ -545,27 +574,16 @@ bool pcsx2gs::tex::OwnSource(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, con
 	bool have_pal = false;
 	if (psm.pal > 0 && !(have_pal = g_clut.Read32(TEX0.U64, pal, count)))
 		return decline(D_PALETTE);
-	if (!kamite::tex::Supported(*g_mem, d, have_pal))
+	u32 stamp = 0; // the newest stamp among the texture's blocks (a block's moves only when its bytes change)
+	if (!kamite::tex::Supported(*g_mem, d, have_pal, &stamp))
 		return decline(kamite::tex::PsmOf(TEX0.PSM).known ? D_UNKNOWN : D_FORMAT);
 	// a texture where a GS target lies: the GS cache may take it from the target (drawn there, not in memory)
 	if (pcsx2gs::native::HW::TargetOverlaps(TEX0.TBP0, TEX0.TBW, TEX0.PSM, TexRect(d)))
 		return decline(D_TARGET);
 
-	// the name: the identity's last one while its blocks are unchanged, else hashed again
-	const SlotKey sk{TEX0.U64 & 0x00000003FFFFFFFFull, d.region.bits,
-		(psm.pal == 0 && (TEX0.PSM == PSMCT24 || TEX0.PSM == PSMCT16 || TEX0.PSM == PSMCT16S)) ? (TEXA.U64 & 0x000000FF000080FFull) : 0,
-		have_pal ? XXH3_64bits(pal, count * 4u) : 0};
-	const u32 stamp = NewestStamp(d, TEX0.TBP0, TEX0.TBW, TEX0.PSM);
-	Slot& slot = g_slots[sk];
-	if (slot.stamp != stamp || stamp == 0)
-	{
-		slot.key = kamite::tex::MakeKey(*g_mem, d, have_pal ? pal : nullptr, count);
-		slot.stamp = stamp;
-		++g_s.own_new_names;
-	}
-	else
-		++g_s.own_reused;
-	const Key& key = slot.key;
+	bool reused = false;
+	const Key& key = NameOf(TEX0, TEXA, d, have_pal ? pal : nullptr, count, stamp, reused);
+	++(reused ? g_s.own_reused : g_s.own_new_names);
 
 	// a texture a pack replaces (the prompts are such): the GS cache's, which loads it (step 4 moves that here)
 	if (GSConfig.LoadTextureReplacements && GSTextureReplacements::HasAnyReplacementTextures())
@@ -661,13 +679,14 @@ std::string pcsx2gs::tex::Report()
 	{
 		std::snprintf(line, sizeof(line),
 			"  own textures' check: lookups %llu (no source %llu, from a target %llu, not ours %llu; region from the GS cache's heuristics %llu, "
-			"TEX0 differs %llu; a target overlaps: ours declines where the GS used memory %llu, the GS used a target ours would not decline %llu); names same %llu / differ %llu; palettes differ %llu (CLUT buffers %llu); GS memory differs %llu; sizes differ %llu; "
+			"TEX0 differs %llu; a target overlaps: ours declines where the GS used memory %llu, the GS used a target ours would not decline %llu); names same %llu / differ %llu (kept names same %llu / stale %llu); palettes differ %llu (CLUT buffers %llu); GS memory differs %llu; sizes differ %llu; "
 			"texels compared %llu (names) / differ %llu; alpha ranges differ %llu; pack replacements %llu; source views same %llu / differ %llu\n",
 			static_cast<unsigned long long>(g_s.lookups), static_cast<unsigned long long>(g_s.no_source),
 			static_cast<unsigned long long>(g_s.from_target), static_cast<unsigned long long>(g_s.unsupported),
 			static_cast<unsigned long long>(g_s.region_heuristic), static_cast<unsigned long long>(g_s.tex0_differ),
 			static_cast<unsigned long long>(g_s.target_overlap_memory), static_cast<unsigned long long>(g_s.target_overlap_missed),
 			static_cast<unsigned long long>(g_s.names_same), static_cast<unsigned long long>(g_s.names_differ),
+			static_cast<unsigned long long>(g_s.reuse_same), static_cast<unsigned long long>(g_s.reuse_differ),
 			static_cast<unsigned long long>(g_s.palettes_differ), static_cast<unsigned long long>(g_s.clut_buffers_differ),
 			static_cast<unsigned long long>(g_s.blocks_differ), static_cast<unsigned long long>(g_s.sizes_differ),
 			static_cast<unsigned long long>(g_s.texels_compared), static_cast<unsigned long long>(g_s.texels_differ),

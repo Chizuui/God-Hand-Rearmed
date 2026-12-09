@@ -90,9 +90,11 @@ namespace kamite::tex
 		{
 			// 16 entries: an 8 x 2 CT32 picture at CBP, into group CSA & 15
 			const u32 g = t.csa & 15;
+			u32 pic[16];
+			mem.Picture32(t.cbp, 8, 2, pic);
 			for (u32 e = 0; e < 16; ++e)
 			{
-				const u32 c = mem.Texel(PSM_CT32, t.cbp, 1, e & 7, e >> 3);
+				const u32 c = pic[e];
 				m_buf[g * 16 + e] = static_cast<u16>(c);
 				m_buf[256 + g * 16 + e] = static_cast<u16>(c >> 16);
 			}
@@ -102,13 +104,15 @@ namespace kamite::tex
 		{
 			// 256 entries: a 16 x 16 CT32 picture at CBP, CSM1's order (entries 8-15 and 16-23 of every 32 swapped);
 			// groups below CSA & 15 are not loaded (PCSX2's WriteCLUT_T32_I8_CSM1 starts at that group)
+			u32 pic[256];
+			mem.Picture32(t.cbp, 16, 16, pic);
 			for (u32 g = t.csa & 15; g < 16; ++g)
 			{
 				for (u32 j = 0; j < 16; ++j)
 				{
 					const u32 e = g * 16 + j;
 					const u32 l = (e & 0xE7u) | ((e & 0x08u) << 1) | ((e & 0x10u) >> 1);
-					const u32 c = mem.Texel(PSM_CT32, t.cbp, 1, l & 15, l >> 4);
+					const u32 c = pic[l]; // texel (l & 15, l >> 4)
 					m_buf[e] = static_cast<u16>(c);
 					m_buf[256 + e] = static_cast<u16>(c >> 16);
 				}

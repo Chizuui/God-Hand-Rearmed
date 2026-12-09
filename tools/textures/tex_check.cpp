@@ -1,12 +1,13 @@
 // Offline check of the port's own GS memory, palette, pack names and decode (src/kamite/render/textures, swap-plan.md step
 // 1) against PCSX2's: random uploads in every format, CLUT loads and textures, the same inputs to both, byte for byte.
 //
-// Build (cloud, after ghr-sandbox/gsplay/gs_setup.sh built /tmp/gsb; R = the repository):
+// Build (cloud, after ghr-sandbox/gsplay/gs_setup.sh built /tmp/gsb; R = the repository; C = /tmp/gsb/CMakeFiles/pcsx2gs.dir/compat):
 //   g++ -std=gnu++20 -O2 -msse4.1 -w -D_M_X86=1 -DPCSX2GS_LIBRARY -DENABLE_VULKAN -DX11_API -DCPUINFO_SUPPORTED_PLATFORM=1 \
 //     -I$R/src -I$R/thirdparty/pcsx2 -I$R/thirdparty/pcsx2/pcsx2 -I$R/thirdparty/pcsx2-gs/compat \
 //     -I$R/thirdparty/pcsx2/3rdparty/{fmt,imgui,fast_float,vulkan,cpuinfo}/include -I$R/thirdparty/pcsx2/3rdparty/xbyak \
 //     -I$R/thirdparty/pcsx2/3rdparty/include $R/tools/textures/tex_check.cpp $R/src/kamite/render/textures/{gs_memory,gs_clut,texture}.cpp \
-//     -L/tmp/gsb -lpcsx2_gs -lpcsx2_gs_host -lpcsx2_common -lpcsx2_fmt /tmp/gsb/cpuinfo/libcpuinfo.a -lpthread -ldl -o /tmp/tex_check
+//     $C/{Bridge,NativeRender,NativeRenderVK,NativeScreen,NativeTextures}.cpp.o /tmp/gsb/libpcsx2_{gs,gs_host,common,fmt,imgui}.a \
+//     /tmp/gsb/cpuinfo/libcpuinfo.a -lpthread -ldl -o /tmp/tex_check
 //   /tmp/tex_check [iterations] [seed]
 // Prints one line per area (uploads, CLUT loads / reads, names, texels) with its count and mismatches, and the first
 // mismatches in full.
@@ -153,7 +154,38 @@ int main(int argc, char** argv)
 	pm->m_clut.Reset(); // as the GS's reset at open (the buffer is not cleared before)
 	auto om = std::make_unique<kamite::tex::Memory>();
 	kamite::tex::Clut oc;
-	Tally up{"uploads"}, cl{"CLUT loads"}, cr{"CLUT reads"}, nm{"names"}, tx{"texels"}, al{"alpha range"};
+	Tally up{"uploads"}, cl{"CLUT loads"}, cr{"CLUT reads"}, nm{"names"}, tx{"texels"}, al{"alpha range"}, bk{"SIMD blocks"},
+		st{"stamps"}, rs{"re-sends"};
+	std::vector<u8> before(kamite::tex::kBytes);
+	std::vector<u32> stamps_before(kamite::tex::kBlocks);
+	auto snapshot = [&] {
+		std::memcpy(before.data(), om->Data(), kamite::tex::kBytes);
+		for (u32 b = 0; b < kamite::tex::kBlocks; ++b)
+			stamps_before[b] = om->Stamp(b);
+	};
+	{
+		// the SIMD block writers against the plain table walk (the one platforms without SSE2 run): random rows and strides
+		std::vector<u8> rows(4096);
+		u8 a[256], b[256];
+		for (int i = 0; i < iterations * 8; ++i)
+		{
+			for (auto& v : rows)
+				v = static_cast<u8>(Next());
+			const u32 psm = std::array<u32, 3>{kamite::tex::PSM_CT32, kamite::tex::PSM_T8, kamite::tex::PSM_T4}[Rand(3)];
+			const std::size_t stride = (psm == kamite::tex::PSM_CT32 ? 32 : 16) + Rand(8) * 16 + Rand(2) * 4; // row bytes and more
+			const u8* src = rows.data() + Rand(16);
+			kamite::tex::WriteBlock(psm, a, src, stride, true);
+			kamite::tex::WriteBlock(psm, b, src, stride, false);
+			++bk.n;
+			if (std::memcmp(a, b, 256) != 0)
+			{
+				int at = 0;
+				while (a[at] == b[at])
+					++at;
+				bk.Fail("psm %02x stride %zu: byte %d %02x vs plain %02x", psm, stride, at, a[at], b[at]);
+			}
+		}
+	}
 	std::vector<u8> data, temp;
 	std::vector<u32> palette_cbps;
 	u32 pal_ours[256], pal_count = 0;
@@ -181,7 +213,10 @@ int main(int argc, char** argv)
 				pos.DSAX &= ~1u; // mostly from an even x (from an odd one ours marks it unknown, as for an odd width below)
 			if (p.trbpp == 4)
 				reg.RRW = (reg.RRW + 1) & ~1u; // odd-width 4-bit transfers: PCSX2's own path scatters them (ours marks them unknown)
-			if (Rand(5)) // mostly inside the buffer's width (wider ones are marked unknown by ours: PCSX2's two paths differ)
+			const u32 page_w = (p.bpp == 8 || p.bpp == 4) ? 128 : 64;
+			if (Rand(6) == 0 && pos.DSAX + reg.RRW <= page_w)
+				blit.DBW = Rand(2); // "wide": DBW 0 (or 1 for 8 / 4-bit) inside the first page column, as the game's palettes
+			else if (Rand(5)) // mostly inside the buffer's width (wider ones are marked unknown by ours: PCSX2's two paths differ)
 			{
 				const u32 need = (pos.DSAX + reg.RRW + 63) / 64;
 				blit.DBW = std::max<u32>(blit.DBW, need);
@@ -205,6 +240,9 @@ int main(int argc, char** argv)
 			int ptx = pos.DSAX, pty = pos.DSAY, otx = pos.DSAX, oty = pos.DSAY;
 			u32 done = 0;
 			const bool whole = Rand(2) == 0;
+			const bool stamps = up.n < 3000; // every block's bytes and stamp before and after (4 MB a time: the first ones only)
+			if (stamps)
+				snapshot();
 			while (done < total)
 			{
 				u32 len = whole ? total : std::min<u32>(total - done, 16u * (1 + Rand(64)));
@@ -213,6 +251,39 @@ int main(int argc, char** argv)
 				done += len;
 			}
 			++up.n;
+			if (stamps)
+			{
+				// a block whose bytes changed must have a new stamp (else a cached texture would not see it)
+				++st.n;
+				for (u32 b = 0; b < kamite::tex::kBlocks; ++b)
+					if (std::memcmp(before.data() + b * 256, om->Block(b), 256) != 0 && om->Stamp(b) == stamps_before[b])
+					{
+						st.Fail("psm %02x %ux%u at %u,%u bp %x bw %u: block %x changed, its stamp did not", psm, reg.RRW, reg.RRH, pos.DSAX, pos.DSAY,
+							blit.DBP, blit.DBW, b);
+						break;
+					}
+				// the same transfer again, whole, after a whole one (24-bit parts drop bytes, so a re-send after parts is not the
+				// same bytes): a plain one (no unknown marks) moves no stamp
+				const bool small = p.bpp == 8 || p.bpp == 4;
+				const u32 width = small ? (blit.DBW >> 1) * 128 : blit.DBW * 64;
+				if (whole && p.known && !(p.trbpp == 4 && (pos.DSAX & 1)) && pos.DSAX + reg.RRW <= width && Rand(3) == 0)
+				{
+					snapshot();
+					ptx = otx = pos.DSAX;
+					pty = oty = pos.DSAY;
+					GSLocalMemory::m_psm[psm].wi(*pm, ptx, pty, data.data(), static_cast<int>(total), blit, pos, reg);
+					om->WriteImage(psm, otx, oty, data.data(), static_cast<int>(total), blit.DBP, blit.DBW, static_cast<int>(pos.DSAX),
+						static_cast<int>(pos.DSAY), static_cast<int>(reg.RRW), static_cast<int>(reg.RRH));
+					++rs.n;
+					for (u32 b = 0; b < kamite::tex::kBlocks; ++b)
+						if (om->Stamp(b) != stamps_before[b])
+						{
+							rs.Fail("psm %02x %ux%u at %u,%u bp %x bw %u: block %x's stamp moved, its bytes %s", psm, reg.RRW, reg.RRH, pos.DSAX,
+								pos.DSAY, blit.DBP, blit.DBW, b, std::memcmp(before.data() + b * 256, om->Block(b), 256) ? "changed" : "did not");
+							break;
+						}
+				}
+			}
 			if (ptx != otx || pty != oty)
 				up.Fail("psm %02x %ux%u at %u,%u bp %x bw %u: position %d,%d vs ours %d,%d", psm, reg.RRW, reg.RRH, pos.DSAX, pos.DSAY, blit.DBP, blit.DBW, ptx, pty, otx, oty);
 			size_t at = kamite::tex::kBytes;
@@ -332,11 +403,11 @@ int main(int argc, char** argv)
 		if (amin != t.alpha_min || amax != t.alpha_max)
 			al.Fail("%u..%u vs ours %u..%u", amin, amax, t.alpha_min, t.alpha_max);
 	}
-	for (const Tally* t : {&up, &cl, &cr, &nm, &tx, &al})
+	for (const Tally* t : {&bk, &up, &st, &rs, &cl, &cr, &nm, &tx, &al})
 		std::printf("%-12s %8llu checked, %llu differ\n", t->name, static_cast<unsigned long long>(t->n), static_cast<unsigned long long>(t->bad));
 	const auto& c = om->counts();
 	std::printf("ours: %llu fast blocks, %llu texels one at a time, %llu odd 4-bit / %llu wider than their buffer (unknown)\n",
 		static_cast<unsigned long long>(c.fast_blocks), static_cast<unsigned long long>(c.slow_texels), static_cast<unsigned long long>(c.odd_t4),
 		static_cast<unsigned long long>(c.wide));
-	return (up.bad | cl.bad | cr.bad | nm.bad | tx.bad | al.bad) ? 1 : 0;
+	return (bk.bad | up.bad | st.bad | rs.bad | cl.bad | cr.bad | nm.bad | tx.bad | al.bad) ? 1 : 0;
 }

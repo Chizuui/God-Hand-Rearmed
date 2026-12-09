@@ -131,7 +131,7 @@ namespace kamite::tex
 		return static_cast<std::size_t>(h ^ (h >> 29));
 	}
 
-	bool Supported(const Memory& mem, const Desc& d, bool have_palette)
+	bool Supported(const Memory& mem, const Desc& d, bool have_palette, u32* newest)
 	{
 		const Tex0Bits t(d.tex0);
 		const Psm& p = PsmOf(t.psm);
@@ -142,12 +142,12 @@ namespace kamite::tex
 		const int tw = d.Width(), th = d.Height();
 		if (tw <= 0 || th <= 0)
 			return false;
-		const Rect br = AlignOut(TexRect(d, tw, th), p);
-		for (int y = br.t; y < br.b; y += p.bsy)
-			for (int x = br.l; x < br.r; x += p.bsx)
-				if (mem.Unknown(BlockOf(t.tbp, t.tbw, t.psm, static_cast<u32>(x), static_cast<u32>(y))))
-					return false;
-		return true;
+		const Rect r = TexRect(d, tw, th);
+		bool unknown = false;
+		const u32 stamp = mem.Scan(t.psm, t.tbp, t.tbw, r.l, r.t, r.r, r.b, unknown);
+		if (newest)
+			*newest = stamp;
+		return !unknown;
 	}
 
 	Key MakeKey(const Memory& mem, const Desc& d, const u32* pal, u32 count)
@@ -165,8 +165,6 @@ namespace kamite::tex
 		const int tw = d.Width(), th = d.Height();
 		const Rect r = TexRect(d, tw, th);
 		const Rect br = AlignOut(r, p);
-		XXH3_state_t st;
-		XXH3_64bits_reset(&st);
 		if (tw < p.bsx || th < p.bsy || p.fmsk != 0xFFFFFFFFu || d.region.MaxX() > 0 || d.region.MinY() > 0)
 		{
 			// the texels expanded (palette formats: one index byte a texel; direct formats: RGBA8 through TEXA), each row
@@ -179,6 +177,8 @@ namespace kamite::tex
 			std::vector<u8> row(static_cast<std::size_t>(width) * 4 + 64, 0);
 			const std::size_t row_size = static_cast<std::size_t>(tw) * esz;
 			const std::size_t skip = static_cast<std::size_t>(r.l - br.l);
+			XXH3_state_t st;
+			XXH3_64bits_reset(&st);
 			for (int y = r.t; y < r.t + th; ++y)
 			{
 				for (int x = 0; x < width; ++x)
@@ -194,14 +194,16 @@ namespace kamite::tex
 				}
 				XXH3_64bits_update(&st, row.data() + skip, row_size);
 			}
+			k.tex0_hash = XXH3_64bits_digest(&st);
 		}
 		else
 		{
-			for (int y = br.t; y < br.b; y += p.bsy)
-				for (int x = br.l; x < br.r; x += p.bsx)
-					XXH3_64bits_update(&st, mem.Block(BlockOf(t.tbp, t.tbw, t.psm, static_cast<u32>(x), static_cast<u32>(y))), 256);
+			// the blocks one after another, hashed in one go (the same hash as fed a block at a time, about twice as fast)
+			thread_local std::vector<u8> blocks;
+			blocks.resize(static_cast<std::size_t>((br.r - br.l) / p.bsx) * static_cast<std::size_t>((br.b - br.t) / p.bsy) * 256);
+			const std::size_t n = mem.Gather(t.psm, t.tbp, t.tbw, r.l, r.t, r.r, r.b, blocks.data());
+			k.tex0_hash = XXH3_64bits(blocks.data(), n);
 		}
-		k.tex0_hash = XXH3_64bits_digest(&st);
 		return k;
 	}
 
