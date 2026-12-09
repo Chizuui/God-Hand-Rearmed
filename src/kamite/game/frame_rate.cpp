@@ -101,7 +101,7 @@ namespace kamite::game::rate
     namespace
     {
         uint32_t g_enemyRateAt = ~0u;
-        float g_enemyRate = 0.5f;
+        float g_enemyRate = 0.5f; // the tick's rate as handed out (set on every tick before it is read)
     }
 
     bool enemyRateHeld(bool tick, uint32_t counter, float &rate)
@@ -130,7 +130,7 @@ namespace kamite::game::rate
 
     void setEffectSlowRate(float rate)
     {
-        g_effectSlowRate = rate < 0.5f ? rate : 0.5f;
+        g_effectSlowRate = rate < perUpdate() ? rate : perUpdate();
     }
 
     void setK(uint32_t updates)

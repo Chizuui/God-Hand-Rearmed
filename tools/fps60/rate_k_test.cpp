@@ -7,9 +7,11 @@
 // The module's .cpp files are included whole; what they reference and the tests never reach (the scheduler, save
 // states, the logger) is left unresolved.
 
+#include "../../src/kamite/frame_patches.cpp"
 #include "../../src/kamite/game/frame_rate.cpp"
 #include "../../src/kamite/game/countdown_notes.cpp"
 #include "../../src/kamite/game/step_hold.cpp"
+#include "../../src/kamite/game/guest_call.cpp"
 #include "kamite/cloth_pace.h"
 
 #include <cstdio>
@@ -294,10 +296,140 @@ namespace
             }
         }
     }
+
+    // ---- frame_patches.cpp's literal rules (batch 2): the hooks' own functions on a fake context, k updates against the 30
+    // FPS frame's one ----
+    R5900Context g_ctx{};
+    R5900Context *ctx() { return &g_ctx; }
+    bool near(float a, float b, float tol = 2e-5f) { return std::fabs(a - b) <= tol * std::max(1.0f, std::fabs(b)); }
+    // Runs `update` once per update of `frames` 30 FPS frames at k (the counter on the grid) and once a frame at 30.
+    template <class Update>
+    void overFrames(uint32_t k, uint32_t frames, Update update)
+    {
+        const uint32_t first = startGrid(k);
+        for (uint32_t u = 0; u < frames * k; ++u)
+        {
+            wr(kCounter, first + u);
+            update(u);
+        }
+    }
+    void testLiteralRules()
+    {
+        uint32_t seed = 777u;
+        const auto rnd = [&seed] { seed = seed * 1664525u + 1013904223u; return static_cast<float>(seed >> 8) / 16777216.0f; };
+        for (uint32_t k : {2u, 3u, 4u, 8u})
+            for (int trial = 0; trial < 200; ++trial)
+            {
+                const float c = rnd() * 4.0f - 2.0f, d = rnd() * 0.4f + 0.55f, t = rnd() * 10.0f - 5.0f, g = rnd() * 0.05f + 0.001f;
+                const float x0 = rnd() * 10.0f - 5.0f, v0 = rnd() * 2.0f - 1.0f;
+                // x += c (floatAddHalf, floatSubHalf, scrollHalf)
+                {
+                    float x = x0, y = x0, z = x0;
+                    overFrames(k, 1u, [&](uint32_t) {
+                        ctx()->f[1] = x, ctx()->f[2] = c, kamite::floatAddHalf<0, 1, 2>(ram(), ctx(), nullptr), x = ctx()->f[0];
+                        ctx()->f[1] = y, ctx()->f[2] = c, kamite::floatSubHalf<0, 1, 2>(ram(), ctx(), nullptr), y = ctx()->f[0];
+                        ctx()->f[1] = z, ctx()->f[2] = c, kamite::scrollHalf<0, 1, 2>(ram(), ctx(), nullptr), z = ctx()->f[0];
+                    });
+                    CHECK(near(x, x0 + c) && near(y, x0 - c) && near(z, x0 + c), "k %u add/sub %f %f", k, static_cast<double>(x), static_cast<double>(x0 + c));
+                }
+                // x *= d (mulRoot), x += (t - x) d (lerpRoot)
+                {
+                    float x = x0, y = x0;
+                    overFrames(k, 3u, [&](uint32_t) {
+                        ctx()->f[1] = x, ctx()->f[2] = d, kamite::mulRoot<0, 1, 2>(ram(), ctx(), nullptr), x = ctx()->f[0];
+                        ctx()->f[1] = t - y, ctx()->f[2] = d, kamite::lerpRoot<0, 1, 2>(ram(), ctx(), nullptr), y = y + ctx()->f[0];
+                    });
+                    float x30 = x0, y30 = x0;
+                    for (int f = 0; f < 3; ++f)
+                        x30 *= d, y30 += (t - y30) * d;
+                    CHECK(near(x, x30, 1e-4f) && near(y, y30, 1e-4f), "k %u mulRoot %f %f lerpRoot %f %f", k, static_cast<double>(x), static_cast<double>(x30), static_cast<double>(y), static_cast<double>(y30));
+                }
+                // x += v; v *= d (geomAdd + mulRoot), and the slide: v *= d; x += v (mulRoot + slideCopy, d a constant)
+                {
+                    float x = x0, v = v0;
+                    overFrames(k, 3u, [&](uint32_t) {
+                        ctx()->f[1] = x, ctx()->f[2] = v, ctx()->f[3] = d, kamite::geomAdd<0, 1, 2, 3>(ram(), ctx(), nullptr), x = ctx()->f[0];
+                        ctx()->f[1] = v, ctx()->f[2] = d, kamite::mulRoot<0, 1, 2>(ram(), ctx(), nullptr), v = ctx()->f[0];
+                    });
+                    float x30 = x0, v30 = v0;
+                    for (int f = 0; f < 3; ++f)
+                        x30 += v30, v30 *= d;
+                    CHECK(near(x, x30, 1e-4f) && near(v, v30, 1e-4f), "k %u geomAdd %f %f", k, static_cast<double>(x), static_cast<double>(x30));
+                }
+                {
+                    constexpr uint32_t kD = 0x3F666666u; // 0.9
+                    constexpr uint32_t kV = 0x500300u;
+                    float x = x0, v = v0;
+                    overFrames(k, 3u, [&](uint32_t) {
+                        ctx()->f[1] = v, ctx()->f[2] = std::bit_cast<float>(kD), kamite::mulRoot<0, 1, 2>(ram(), ctx(), nullptr), v = ctx()->f[0];
+                        wr(kV, std::bit_cast<uint32_t>(v));
+                        SET_GPR_U32(ctx(), 4, kV);
+                        kamite::slideCopy<5, 4, 0u, kD>(ram(), ctx(), nullptr), x += ctx()->f[5];
+                    });
+                    float x30 = x0, v30 = v0;
+                    for (int f = 0; f < 3; ++f)
+                        v30 *= std::bit_cast<float>(kD), x30 += v30;
+                    CHECK(near(x, x30, 1e-4f) && near(v, v30, 1e-4f), "k %u slideCopy %f %f", k, static_cast<double>(x), static_cast<double>(x30));
+                }
+                // Gene's fall: v -= g, then y += v (geneFallSpeed, geneFallY; g at Gene +0x1604)
+                {
+                    constexpr uint32_t kGene = 0x510000u;
+                    wr(kGene + 0x1604u, std::bit_cast<uint32_t>(g));
+                    SET_GPR_U32(ctx(), 17, kGene);
+                    float y = x0, v = v0;
+                    overFrames(k, 4u, [&](uint32_t) {
+                        ctx()->f[1] = v, ctx()->f[2] = g, kamite::geneFallSpeed<0, 1, 2>(ram(), ctx(), nullptr), v = ctx()->f[0];
+                        ctx()->f[3] = y, ctx()->f[4] = v, kamite::geneFallY<3, 4>(ram(), ctx(), nullptr), y = ctx()->f[3];
+                    });
+                    float y30 = x0, v30 = v0;
+                    for (int f = 0; f < 4; ++f)
+                        v30 -= g, y30 += v30;
+                    CHECK(near(y, y30, 1e-4f) && near(v, v30, 1e-4f), "k %u gene fall %f %f", k, static_cast<double>(y), static_cast<double>(y30));
+                }
+                // a launch: y += v, then v -= g (launchRise / launchFall: f1 y, f0 v, f2 g)
+                {
+                    float y = x0, v = v0;
+                    overFrames(k, 4u, [&](uint32_t) {
+                        ctx()->f[1] = y, ctx()->f[0] = v, ctx()->f[2] = g, kamite::launchRise(ram(), ctx(), nullptr), y = ctx()->f[1];
+                        ctx()->f[0] = v, ctx()->f[2] = g, kamite::launchFall(ram(), ctx(), nullptr), v = ctx()->f[0];
+                    });
+                    float y30 = x0, v30 = v0;
+                    for (int f = 0; f < 4; ++f)
+                        y30 += v30, v30 -= g;
+                    CHECK(near(y, y30, 1e-4f) && near(v, v30, 1e-4f), "k %u launch %f %f", k, static_cast<double>(y), static_cast<double>(y30));
+                }
+                // a whole step split over the frame (immSplit's form): the parts add up to the step, the tick the biggest
+                for (int32_t step : {1, 2, 3, 5, 16, -3, -16, 255})
+                {
+                    int32_t sum = 0, tickPart = 0, most = INT32_MIN;
+                    for (uint32_t sub = 0; sub < k; ++sub)
+                    {
+                        const int32_t part = kamite::splitPart(step, sub, k);
+                        sum += part;
+                        if (sub == 0u)
+                            tickPart = part;
+                        most = std::max(most, std::abs(part));
+                    }
+                    CHECK(sum == step && std::abs(tickPart) == most, "k %u split %d: sum %d tick %d", k, step, sum, tickPart);
+                }
+            }
+        // k = 2: the split is Step - Step / 2 on the tick, Step / 2 on the second half (60 FPS's, before)
+        for (int32_t step : {1, 3, 16, -3, -17})
+            CHECK(kamite::splitPart(step, 0u, 2u) == step - step / 2 && kamite::splitPart(step, 1u, 2u) == step / 2, "k 2 split %d", step);
+        // the task sleep: N >= 2 frames -> N k updates
+        for (uint32_t k : {2u, 3u, 4u, 8u})
+        {
+            rate::setK(k);
+            SET_GPR_U32(ctx(), 5, 25u);
+            kamite::taskSleep(ram(), ctx(), nullptr);
+            CHECK(GPR_U32(ctx(), 5) == 25u * k, "k %u sleep %u", k, GPR_U32(ctx(), 5));
+        }
+    }
 }
 
 int main()
 {
+    testLiteralRules();
     testClothPace();
     testGrid();
     testExactCountdown();

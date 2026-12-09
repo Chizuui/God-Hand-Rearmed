@@ -124,6 +124,42 @@ namespace kamite
         bool lastUpdate(uint8_t *rdram) { return game::rate::subStep(rdram) + 1u == std::max(2u, game::rate::k()); }
         // Records older than this many updates are from an earlier 30 FPS frame and can go.
         uint32_t recordAge() { return std::max(2u, game::rate::k()); }
+        // The k-generic forms of the literal rules (claude/k-generic-map.md, batch 2; the sheet's forms). At k = 2 each is the
+        // number 60 FPS has always used, bit for bit (0.5, 2, 0.125, sqrt, Step / 2).
+        float perUpdate() { return game::rate::perUpdate(); }               // 1 / k
+        float updatesF() { return static_cast<float>(game::rate::k()); }  // k
+        // An arc's per-update height term under constant pull g: g (k - 1) / (2 k^2) (k = 2: 1 / 8)
+        float arcTerm() { const float k = updatesF(); return (k - 1.0f) / (2.0f * k * k); }
+        // A whole step split over the frame's k updates, update `sub` of them, the tick the bigger part (C++'s division,
+        // toward zero, as Step / 2 at k = 2): the k parts add up to the step.
+        int32_t splitPart(int32_t step, uint32_t sub, uint32_t k)
+        {
+            if (k < 2u)
+                return step;
+            const int64_t a = static_cast<int64_t>(step) * (k - sub), b = static_cast<int64_t>(step) * (k - sub - 1u);
+            return static_cast<int32_t>(a / static_cast<int64_t>(k) - b / static_cast<int64_t>(k));
+        }
+        int32_t splitPart(int32_t step, uint8_t *rdram) { return splitPart(step, game::rate::subStep(rdram), std::max(2u, game::rate::k())); }
+        // 1 + r + .. + r^(k - 1): a decay d a frame shared as r = d^(1/k) an update moves (1 - r) / (1 - d) of the frame's
+        // push each update (k = 2: 1 + sqrt d)
+        float geomSum(float r)
+        {
+            const uint32_t k = std::max(2u, game::rate::k());
+            if (k == 2u)
+                return 1.0f + r;
+            float sum = 1.0f, power = 1.0f;
+            for (uint32_t i = 1; i < k; ++i)
+                sum += power *= r;
+            return sum;
+        }
+        // r^(k - 1), the last update's share of a decayed push (k = 2: r)
+        float lastPower(float r)
+        {
+            float power = 1.0f;
+            for (uint32_t i = 1; i < std::max(2u, game::rate::k()); ++i)
+                power *= r;
+            return power;
+        }
 
         // KAMITE_CALL_PROFILE=1 with KAMITE_CALL_PROFILE_EVERY=<game frames>: a call count report of every function
         // called in each window of that many frames (finding the code behind something seen on screen: compare the
@@ -856,12 +892,12 @@ namespace kamite
         // (Nov 1, K: the first room's sky clouds and the dust drifting over the ground, the demon's summoning clouds).
         // Visual only: half the step each vblank (k: 1/k).
         template <int Dst, int A, int B>
-        void scrollHalf(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[Dst] = ctx->f[A] + ctx->f[B] * 0.5f; }
+        void scrollHalf(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[Dst] = ctx->f[A] + ctx->f[B] * perUpdate(); }
         // cModel_ScrollTexture (0x14E4D0: the model's texture scroll += its speed x f12, every call) is given the
         // enemies' rate +0x5A8 by enemy code (already half at 60) but a plain 1.0 by cObjSimple_Update (0x2B6974) and
         // func_001B76D8 (0x1B7740), once a game frame: those objects' textures scrolled twice as fast at 60 (Nov 1, K:
         // the first room's sky clouds still fast after the effect scrolls). Replaces mtc1 at,f12 (1.0): 0.5.
-        void modelScrollHalf(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[12] = 0.5f; }
+        void modelScrollHalf(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[12] = perUpdate(); }
         // The map's scroll objects (vtable 0x450CE8: the sky domes and other texture-scrolled map pieces, every room;
         // Nov 2, K: the sky clouds twice as fast at 60 everywhere; found in the standing case's RAM snapshots: the dome's
         // texture-matrix V offset fell 0.06 a second at 30 and 0.12 at 60). Their time step is GameWork +0x574 x the
@@ -869,7 +905,7 @@ namespace kamite
         // some of their phases come from the frame counter GameWork +0x210 directly. At 60: the step halved, the
         // counter read as half the vblanks. Visual only (k: 1/k).
         // func_00319970 (+0x38C / +0x390 += speed x step): mul.s f1,f0,f20 at 0x319A80 and 0x319B54.
-        void mapScrollStep(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[1] = ctx->f[0] * ctx->f[20] * 0.5f; }
+        void mapScrollStep(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[1] = ctx->f[0] * ctx->f[20] * perUpdate(); }
         // The stage 5 boat ride's scrolling town (r501, func at 0x79A7C0: K, Nov 7, case boat_too_fast: the buildings
         // slid by 0.11 a game frame at both rates, 3.3 m/s at 30 and 6.6 at 60): its step is GameWork +0x574 x the
         // object rate 0x754C48 (1.0 at either rate, as the map scroll objects above), which then moves the scenery
@@ -889,22 +925,22 @@ namespace kamite
             _mm_store_ps(b, ctx->vu0_vf[5]);
             const bool half = motion60(rdram);
             for (int i = 0; i < 3; ++i)
-                a[i] += half ? 0.5f * b[i] : b[i];
+                a[i] += half ? perUpdate() * b[i] : b[i];
             if (half)
             {
                 float g = 0.0f;
                 std::memcpy(&g, &ram8(rdram, GPR_U32(ctx, 18) + 0x600u), sizeof(g));
-                a[1] += g * 0.125f;
+                a[1] += g * arcTerm();
             }
             ctx->vu0_vf[4] = _mm_load_ps(a);
         }
         void itemDropPull(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces sub.s f0,f0,f1 (f1 = g)
         {
-            ctx->f[0] = ctx->f[0] - ctx->f[1] * (motion60(rdram) ? 0.5f : 1.0f);
+            ctx->f[0] = ctx->f[0] - ctx->f[1] * (motion60(rdram) ? perUpdate() : 1.0f);
         }
         void r501BoatStep(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[4] = ctx->f[4] * ctx->f[0] * (motion60(rdram) ? 0.5f : 1.0f);
+            ctx->f[4] = ctx->f[4] * ctx->f[0] * (motion60(rdram) ? perUpdate() : 1.0f);
         }
 
         // Gene's position one 30 FPS frame ago (Dec 7, the rate lab): his update ends with +0x630 = the last update's end
@@ -1102,26 +1138,25 @@ namespace kamite
         template <int Dst, int A, int B>
         void floatSubHalf(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[Dst] = ctx->f[A] - ctx->f[B] * 0.5f;
+            ctx->f[Dst] = ctx->f[A] - ctx->f[B] * perUpdate();
         }
         template <int Dst, int A, int K>
         void lerpRoot(uint8_t *, R5900Context *ctx, PS2Runtime *) // mul.s Dst,A,K: (t - x) x k
         {
             const float k = ctx->f[K];
-            ctx->f[Dst] = ctx->f[A] * (k > 0.0f && k < 1.0f ? 1.0f - std::sqrt(1.0f - k) : k);
+            ctx->f[Dst] = ctx->f[A] * (k > 0.0f && k < 1.0f ? 1.0f - game::rate::root(1.0f - k) : k);
         }
         template <int Dst, int A, int R>
         void mulRoot(uint8_t *, R5900Context *ctx, PS2Runtime *) // mul.s Dst,A,R: x x r (a decay)
         {
-            const float r = ctx->f[R];
-            ctx->f[Dst] = ctx->f[A] * (r > 0.0f ? std::sqrt(r) : r);
+            ctx->f[Dst] = ctx->f[A] * game::rate::root(ctx->f[R]); // r^(1/k) (r <= 0 as it is)
         }
         // x += v ahead of v *= r (R holds r): x += v / (1 + sqrt r).
         template <int Dst, int A, int V, int R>
         void geomAdd(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
             const float r = ctx->f[R];
-            ctx->f[Dst] = ctx->f[A] + ctx->f[V] / (1.0f + (r > 0.0f ? std::sqrt(r) : 0.0f));
+            ctx->f[Dst] = ctx->f[A] + ctx->f[V] / geomSum(r > 0.0f ? game::rate::root(r) : 0.0f);
         }
         // Enemy slides that copy their own velocity +0x5C0 into the null speed +0x330 every frame with no speed rate and
         // damp it by a constant each frame (v *= d; null speed = v; addNullSpeed x 1.0): mode 0 phase 25 step 5 (the
@@ -1138,8 +1173,17 @@ namespace kamite
             float d = 0.0f, v = 0.0f;
             std::memcpy(&d, &bits, sizeof(d));
             std::memcpy(&v, rdram + ((GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK), sizeof(v));
-            const float r = std::sqrt(d);
-            ctx->f[F] = v * (r / (1.0f + r));
+            // k = 2 as it has always been written: d is the template's constant, so the compiler works r / (1 + r) out
+            // (rounded to nearest, where the game thread rounds toward zero: 1 ulp apart for d = 0.92; the native slides
+            // do the same, hit_e.cpp / act_b.cpp)
+            if (game::rate::k() == 2u)
+            {
+                const float r = std::sqrt(d);
+                ctx->f[F] = v * (r / (1.0f + r));
+                return;
+            }
+            const float r = game::rate::root(d);
+            ctx->f[F] = v * (lastPower(r) / geomSum(r)); // r^(k - 1) / (1 + r + .. + r^(k - 1))
         }
         template <int Reg>
         void countupReg(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // addiu Reg,Reg,1
@@ -1155,8 +1199,8 @@ namespace kamite
             _mm_store_ps(a, ctx->vu0_vf[4]);
             _mm_store_ps(b, ctx->vu0_vf[5]);
             for (int i = 0; i < 3; ++i)
-                a[i] += 0.5f * b[i];
-            a[1] += -0.02f / 8.0f;
+                a[i] += perUpdate() * b[i];
+            a[1] += -0.02f * arcTerm(); // k = 2: -0.02 / 8
             ctx->vu0_vf[4] = _mm_load_ps(a);
         }
         // The hit banner's wobble (0x79EF5C / 0x79EFAC: phase = +0x6C x 0x1C8 / x 0xEA): +0x6C now counts every other
@@ -1166,8 +1210,8 @@ namespace kamite
         {
             const int32_t step = GPR_S32(ctx, Reg);
             int32_t value = GPR_S32(ctx, 2) * step;
-            if (skipFrame(rdram))
-                value -= step / 2;
+            if (const uint32_t sub = game::rate::subStep(rdram), k = std::max(2u, game::rate::k()); sub != 0u) // (n - 1 + sub / k) x step
+                value -= static_cast<int32_t>(static_cast<int64_t>(step) * (k - sub) / static_cast<int64_t>(k));
             SET_GPR_S32(ctx, 2, value);
             ctx->lo = static_cast<uint64_t>(static_cast<int64_t>(value));
             ctx->hi = 0;
@@ -1177,8 +1221,8 @@ namespace kamite
         template <int Axis, int Dst, int A, int D>
         void r501AimDamp(uint8_t *, R5900Context *ctx, PS2Runtime *) // mul.s Dst,A,D
         {
-            const float root = ctx->f[D] > 0.0f ? std::sqrt(ctx->f[D]) : 0.0f;
-            g_aimMove[Axis] = 1.0f / (1.0f + root);
+            const float root = ctx->f[D] > 0.0f ? game::rate::root(ctx->f[D]) : 0.0f;
+            g_aimMove[Axis] = 1.0f / geomSum(root);
             ctx->f[Dst] = ctx->f[A] * root;
         }
         template <int Axis, int Dst, int A, int V>
@@ -1187,21 +1231,21 @@ namespace kamite
             ctx->f[Dst] = ctx->f[A] + ctx->f[V] * g_aimMove[Axis];
         }
         // func_00318B58's step f23 (counter x f23 at 0x319470, a vector step at 0x3190B8): mul.s f23,f0,f1 at 0x318BB4.
-        void mapScrollStep23(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[23] = ctx->f[0] * ctx->f[1] * 0.5f; }
+        void mapScrollStep23(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[23] = ctx->f[0] * ctx->f[1] * perUpdate(); }
         // func_00318B58's camera-locked dome: V += (counter & 0xFF) / 256 (mul.s f0,f2,f0 at 0x319088): half the count.
         void mapScrollCounter(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[0] = std::fmod(static_cast<float>(gameFrames(rdram)) * 0.5f, 256.0f) * ctx->f[0];
+            ctx->f[0] = std::fmod(static_cast<float>(gameFrames(rdram)) * perUpdate(), 256.0f) * ctx->f[0];
         }
         // func_00318B58's wobble phase: the counter as a float in f3 (both paths meet at 0x3191A0): half of it.
-        void mapScrollPhase(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[3] *= 0.5f; }
+        void mapScrollPhase(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[3] *= perUpdate(); }
         void launchRise(uint8_t *, R5900Context *ctx, PS2Runtime *) // add.s f1,f1,f0
         {
-            ctx->f[1] = ctx->f[1] + ctx->f[0] * 0.5f + ctx->f[2] * 0.125f;
+            ctx->f[1] = ctx->f[1] + ctx->f[0] * perUpdate() + ctx->f[2] * arcTerm();
         }
         void launchFall(uint8_t *, R5900Context *ctx, PS2Runtime *) // sub.s f0,f0,f2
         {
-            ctx->f[0] = ctx->f[0] - ctx->f[2] * 0.5f;
+            ctx->f[0] = ctx->f[0] - ctx->f[2] * perUpdate();
         }
 
         // The other airborne states (family 12b, Nov 1; case "Goon jump out of juggle incorrect speed", the juggle
@@ -1216,14 +1260,14 @@ namespace kamite
         template <int Dst, int V, int G>
         void geneFallSpeed(uint8_t *, R5900Context *ctx, PS2Runtime *) // sub.s Dst, V, G
         {
-            ctx->f[Dst] = ctx->f[V] - ctx->f[G] * 0.5f;
+            ctx->f[Dst] = ctx->f[V] - ctx->f[G] * perUpdate();
         }
         template <int Dst, int V>
         void geneFallY(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // add.s Dst, Dst, V (y + new vy); Gene in s1
         {
             float g = 0.0f;
             std::memcpy(&g, rdram + ((GPR_U32(ctx, 17) + 0x1604u) & PS2_RAM_MASK), 4);
-            ctx->f[Dst] = ctx->f[Dst] + ctx->f[V] * 0.5f - g * 0.125f;
+            ctx->f[Dst] = ctx->f[Dst] + ctx->f[V] * perUpdate() - g * arcTerm();
         }
 
         template <int F, int Base>
@@ -1240,7 +1284,7 @@ namespace kamite
             if (pos == 0u)
                 return;
             std::memcpy(&y, rdram + ((pos + 4u) & PS2_RAM_MASK), 4);
-            y += (before - after) * rate * 0.5f;
+            y += (before - after) * rate * (updatesF() - 1.0f) * 0.5f; // x (k - 1) / 2
             std::memcpy(rdram + ((pos + 4u) & PS2_RAM_MASK), &y, 4);
         }
 
@@ -1259,7 +1303,7 @@ namespace kamite
             if ((std::binary_search(std::begin(kTgtTurnRateSites), std::end(kTgtTurnRateSites), site) &&
                  inEnemyList(rdram, GPR_U32(ctx, 16))) ||
                 std::binary_search(std::begin(kTgtTurnObjectSites), std::end(kTgtTurnObjectSites), site))
-                step *= 2.0f;
+                step *= updatesF();
             // A snap (pi a frame at 30: the knock-backs' set-ups 0x252174 / 0x253130 / 0x253EB0, 0x218508, 0x239D64, Gene's
             // 0x114B3C): most run once, so half a snap left him up to 90 degrees short.
             if (step * static_cast<float>(game::rate::k()) > 3.1415f)
@@ -1314,13 +1358,13 @@ namespace kamite
             if (std::binary_search(std::begin(kMotionStepRateSites), std::end(kMotionStepRateSites), site) &&
                 inEnemyList(rdram, GPR_U32(ctx, 4)))
             {
-                ctx->f[12] *= 2.0f;
+                ctx->f[12] *= updatesF();
                 return;
             }
             if (std::find(std::begin(kMotionStepGetSpeedRateSites), std::end(kMotionStepGetSpeedRateSites), site) !=
                 std::end(kMotionStepGetSpeedRateSites))
             {
-                ctx->f[12] *= 2.0f;
+                ctx->f[12] *= updatesF();
                 return;
             }
             if (site == kMotionStepOwnerRateSite)
@@ -1328,7 +1372,7 @@ namespace kamite
                 uint32_t owner = 0;
                 std::memcpy(&owner, &ram8(rdram, GPR_U32(ctx, 4) + kMotionStepOwnerOffset), sizeof(owner));
                 if (owner == 0u || inEnemyList(rdram, owner))
-                    ctx->f[12] *= 2.0f;
+                    ctx->f[12] *= updatesF();
                 return;
             }
             for (const MotionStepObjectSite &s : kMotionStepObjectSites)
@@ -1339,7 +1383,7 @@ namespace kamite
                 if (s.holder != 0u)
                     std::memcpy(&holder, &ram8(rdram, GPR_U32(ctx, 4) + s.holder), sizeof(holder));
                 if (holder == 0u ? s.site != 0x1C80C0u : inEnemyList(rdram, holder))
-                    ctx->f[12] *= 2.0f;
+                    ctx->f[12] *= updatesF();
                 return;
             }
         }
@@ -1912,7 +1956,7 @@ namespace kamite
         // mul.s f12,f12,f1 at 0x2E7E80: half the step a vblank.
         void effectLightSpin(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[12] = ctx->f[12] * ctx->f[1] * 0.5f;
+            ctx->f[12] = ctx->f[12] * ctx->f[1] * perUpdate();
         }
 
         void effectWorldSlow(uint8_t *, R5900Context *ctx, PS2Runtime *)
@@ -1922,7 +1966,7 @@ namespace kamite
         // The effects' colour fade at 60 (Nov 1; kamite.toml at 0x2FC7F0): RGBA x a per-frame factor each PS2 frame, so
         // the square root of each factor a vblank (two vblanks = one 30 FPS frame). Replaces mul.s f0,f0,f4 (R, with G
         // f6 and B f7 already loaded) and mul.s f3,f3,f5 (A).
-        float fadeRoot(float factor) { return factor > 0.0f ? std::sqrt(factor) : factor; }
+        float fadeRoot(float factor) { return game::rate::root(factor); } // k = 2: sqrt (factor <= 0 as it is)
         void effectFadeRgb(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
             ctx->f[4] = fadeRoot(ctx->f[4]);
@@ -1952,7 +1996,7 @@ namespace kamite
             _mm_store_ps(a, ctx->vu0_vf[4]);
             _mm_store_ps(b, ctx->vu0_vf[5]);
             for (int i = 0; i < 3; ++i)
-                a[i] += 0.5f * b[i];
+                a[i] += perUpdate() * b[i];
             ctx->vu0_vf[4] = _mm_load_ps(a);
         }
 
@@ -1962,16 +2006,16 @@ namespace kamite
             std::memcpy(&ram8(rdram, GPR_U32(ctx, 3) + 0x3BB8u), &zero, sizeof(zero));
             uint32_t flags = 0;
             std::memcpy(&flags, &ram8(rdram, 0x747A84u), sizeof(flags));
-            float slowed = 0.5f;
+            float slowed = perUpdate();
             std::memcpy(&slowed, &ram8(rdram, 0x741DC0u), sizeof(slowed));
             game::rate::setEffectSlowRate(slowed);
             if ((flags & 0x20000u) == 0u)
-                setRamF32(rdram, 0x741DC0u, 0.5f);
+                setRamF32(rdram, 0x741DC0u, perUpdate());
         }
         // Replaces swc1 f12,0x1DC0(v1) in cEmManage_SetSpeedRate: the effects' slow-motion rate, half at 60.
         void effectSlowRate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            const float value = ctx->f[12] * 0.5f;
+            const float value = ctx->f[12] * perUpdate();
             std::memcpy(&ram8(rdram, GPR_U32(ctx, 3) + 0x1DC0u), &value, sizeof(value));
         }
 
@@ -2024,7 +2068,7 @@ namespace kamite
         template <int Dst, int A, int B>
         void floatAddHalf(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[Dst] = ctx->f[A] + ctx->f[B] * 0.5f;
+            ctx->f[Dst] = ctx->f[A] + ctx->f[B] * perUpdate();
         }
         // The cloth step func_00104010 (Gene's coat, the enemies' cloth) is a Verlet solver with no time factor: per node
         // vel.y -= gravity, pos += vel + the wind push, spring corrections x k, vel = (pos - old) x damp, every frame. At 60
@@ -2308,7 +2352,7 @@ namespace kamite
         {
             float rate = ctx->f[1];
             if (isGene(rdram, GPR_U32(ctx, 2)) || rate == 1.0f)
-                rate *= 0.5f;
+                rate *= perUpdate();
             ctx->f[1] = rate * ctx->f[0];
         }
         // The God Hand (tension) drain: pl00 0x123550 calls the gauge helper func_2A9AD0(D_005CB000, 1) with
@@ -2317,25 +2361,25 @@ namespace kamite
         // 60 before the hook (Oct 29).
         void tensionDrainRate(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[12] *= 0.5f;
+            ctx->f[12] *= perUpdate();
         }
         // Gene's rate just loaded into f0 for a per-frame step (the spin mash state func_001162C0: its turn toward the
         // target, rate x 22.5 degrees a frame, and its float timer +0x15C0 -= rate): halved at 60. Hook before the
         // instruction after the lwc1.
         void geneRateHalfF0(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[0] *= 0.5f;
+            ctx->f[0] *= perUpdate();
         }
         // The same state's null speed z, (rate - 1.5) x 0.1 a frame (f21, before its swc1 at 0x11677C): halved at 60.
         void halfF21(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[21] *= 0.5f;
+            ctx->f[21] *= perUpdate();
         }
         // Gene's stick turn step (f1) at the heading's load in mode 0 phases 0-3 (kamite.toml): a fixed step a frame,
         // halved at 60.
         void stickTurnHalfF1(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[1] *= 0.5f;
+            ctx->f[1] *= perUpdate();
         }
         // An enemy's speed rate +0x5A8 read as a state ("slowed": below 1.0) rather than a step. Enemies on cEmManage's
         // rate are 0.5 at 60 (the 0x29059C patch), so every such test fired all the time: the devil (kind 0x220) only
@@ -2370,7 +2414,7 @@ namespace kamite
             {
                 game::rate::hold::slowRateCalled(rdram, GPR_U32(ctx, 4), ctx->f[12]);
             }
-            const float value = ctx->f[12] * 0.5f;
+            const float value = ctx->f[12] * perUpdate();
             std::memcpy(&ram8(rdram, GPR_U32(ctx, 4) + 0x548u), &value, sizeof(value));
         }
         // cEmManage's update (func_00290250) hands every enemy the manager's rate (+0x5A8 = +0x548 x GameWork +0x574,
@@ -2411,7 +2455,7 @@ namespace kamite
         // already holds the 30 FPS value for the step): the enemy keeps half, as every other enemy.
         void grabRateCopy(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            setRamF32(rdram, GPR_U32(ctx, 16) + 0x5A8u, ctx->f[0] * 0.5f);
+            setRamF32(rdram, GPR_U32(ctx, 16) + 0x5A8u, ctx->f[0] * perUpdate());
         }
         // Gene held and pummelled (mode 1 phase 24, func_0011FD10 step 1: Azel's pummel, phase 90): each frame he reads
         // the holder's seq level (+0x3AC & 3, the holder's blow span) and, while it is set, rolls a new reaction motion,
@@ -2436,7 +2480,7 @@ namespace kamite
         void enemyRate30(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             if (inEnemyList(rdram, GPR_U32(ctx, ObjReg)))
-                ctx->f[FReg] *= 2.0f;
+                ctx->f[FReg] *= updatesF();
         }
         // addiu v0,v0,1 on a counter that counts game frames up (the mash states' +0x15B0: frames since the last
         // press): every other frame at 60, the mirror of km_fps60_countdown.
@@ -2451,8 +2495,7 @@ namespace kamite
         template <int Dst, int A, int B>
         void stepSplit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            const int32_t step = GPR_S32(ctx, B), half = step / 2;
-            SET_GPR_S32(ctx, Dst, GPR_S32(ctx, A) + (skipFrame(rdram) ? half : step - half));
+            SET_GPR_S32(ctx, Dst, GPR_S32(ctx, A) + splitPart(GPR_S32(ctx, B), rdram));
         }
         // addiu Reg,Reg,Step with a whole per-frame step (an integer the game shows, no rate): the same split as
         // stepSplit with the step in the instruction, so a fade lasts as many vblanks as the PS2's frames x 2 and still
@@ -2463,8 +2506,7 @@ namespace kamite
         template <int Reg, int Step>
         void immSplit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            constexpr int32_t half = Step / 2;
-            SET_GPR_S32(ctx, Reg, GPR_S32(ctx, Reg) + (skipFrame(rdram) ? half : Step - half));
+            SET_GPR_S32(ctx, Reg, GPR_S32(ctx, Reg) + splitPart(Step, rdram));
         }
         // The money counter (cCockPrintData's move func_00143670): the shown number +0x84 (of the object at a2) rolls
         // toward the gold by 1000 / 100 / 10 / 1 a frame. Replaces lw v1,0x84(a2) at 0x1436BC: on second halves v1 =
@@ -2489,7 +2531,7 @@ namespace kamite
         void pointFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             const int8_t frame = static_cast<int8_t>(ram8(rdram, GPR_U32(ctx, 4)));
-            SET_GPR_S32(ctx, 2, frame / 2);
+            SET_GPR_S32(ctx, 2, frame / static_cast<int32_t>(std::max(2u, game::rate::k())));
         }
         // `l[w|hu|bu] Dst,Offset(Base)` of a count-up whose ++ sits in a branch delay slot: `if (n) { n++; if (n == N)
         // act }`. On second halves a non-zero n reads one less, so the ++ stores it back unchanged and the test can't
@@ -2556,15 +2598,14 @@ namespace kamite
         template <int Dst, int Src, int Step>
         void immSplitTo(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            constexpr int32_t half = Step / 2;
-            SET_GPR_S32(ctx, Dst, GPR_S32(ctx, Src) + (skipFrame(rdram) ? half : Step - half));
+            SET_GPR_S32(ctx, Dst, GPR_S32(ctx, Src) + splitPart(Step, rdram));
         }
         // div.s Dst,A,B where the quotient is a step added once a frame (McPort.rel's save progress bar,
         // cMcSys::setProgressSave 0x7C7C30: the stage's share / its weight in frames, 30..100): 1/k of it a vblank.
         template <int Dst, int A, int B>
         void floatDivPerVblank(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
-            ctx->f[Dst] = ctx->f[A] / ctx->f[B] * 0.5f;
+            ctx->f[Dst] = ctx->f[A] / ctx->f[B] * perUpdate();
         }
         // cMcSys::Sleep(n)'s loop count (move s0,a1 at 0x7C8B54, McPort.rel): n frames of the memory-card screen's move
         // and draw, each a cTaskWork_sleep(1) poll. Sleep(1) is the screens' own per-frame step and stays one vblank;
@@ -2574,7 +2615,7 @@ namespace kamite
         void sleepCount(uint8_t *, R5900Context *ctx, PS2Runtime *)
         {
             const int32_t n = GPR_S32(ctx, Src);
-            SET_GPR_S32(ctx, Dst, n >= 2 ? n * 2 : n);
+            SET_GPR_S32(ctx, Dst, n >= 2 ? n * static_cast<int32_t>(std::max(2u, game::rate::k())) : n);
         }
         // The results screens' rolls (r021 / r022, cR02x::move_ClearTime / EM_LV / Continue / Dead_man / Gold): `lh
         // Dst,2(Base)` loads a section's sub-step for its five-case jump table. On second halves a sub-step in Mask
@@ -2671,9 +2712,9 @@ namespace kamite
         {
             const uint32_t frames = GPR_U32(ctx, 5) & 0xFFFFu;
             if (frames >= 2u)
-                SET_GPR_U32(ctx, 5, std::min(frames * 2u, 0xFFFFu));
+                SET_GPR_U32(ctx, 5, std::min(frames * std::max(2u, game::rate::k()), 0xFFFFu));
             else if (frames == 1u && motion60(rdram) && fadeLoopSleep(rdram, game::guest::siteOf(GPR_U32(ctx, 31))))
-                SET_GPR_U32(ctx, 5, skipFrame(rdram) ? 1u : 2u);
+                SET_GPR_U32(ctx, 5, std::max(2u, game::rate::k()) - game::rate::subStep(rdram)); // to the next tick
         }
 
         // r206's spawner (the building that sends out enemies; recomp/modules/r206.toml, K's case MADHOUSE, Nov 24): a
