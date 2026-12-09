@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 9, 2026
 
+- Internal: the enemies' attack decision now runs as the port's own code (plays the same at 30 and 60 FPS).
 - Internal: the port builds its own list of each frame's draws (dev replays only), checked against the GS's: the next step toward the new renderer.
 - Strafing Tiger: a carried object stays in Gene's hands and in time with them while he strafes (it rocked out of step).
 - Strafing Tiger: carrying a crate, barrel or chair, Gene keeps his arms and upper body on it; only his legs strafe.
