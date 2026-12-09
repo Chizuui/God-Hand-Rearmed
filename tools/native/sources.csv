@@ -685,3 +685,7 @@ func_001CA238,0x001CA238,decomp,func_001CA238,src/cod/001ca238.c,3a183ef,75c7e20
 CheckSlotsShort2FEAndSetByte1864_262A10,0x00262A10,decomp,CheckSlotsShort2FEAndSetByte1864_262A10,src/cod/0014a2b0.c,16e642e,67ad208d85a8,enemy natives batch 1 (game/enemies/attack_decision.cpp)
 cEmManage_SetSpeedRate,0x00292F38,decomp,cEmManage_SetSpeedRate,src/cod/00292f38.c,16e642e,d8840e85cc89,enemy natives batch 1 (game/enemies/attack_decision.cpp)
 func_00262AA8,0x00262AA8,decomp,func_00262AA8,src/cod/00262aa8.c,16e642e,b21f5043f709,enemy natives batch 1 (game/enemies/cEm00_decide.cpp)
+func_0020F3C0,0x0020F3C0,asm,,,,,enemy natives batch 2 (game/enemies/cEm00_dispatch0.cpp: mode 0's dispatcher)
+func_0024BB68,0x0024BB68,asm,,,,,enemy natives batch 2 (game/enemies/cEm00_checks.cpp)
+func_0024BDA0,0x0024BDA0,asm,,,,,enemy natives batch 2 (game/enemies/cEm00_checks.cpp)
+func_00271EB0,0x00271EB0,asm,,,,,enemy natives batch 2 (game/enemies/cEm00_checks.cpp: the knock-backs' wall test)
