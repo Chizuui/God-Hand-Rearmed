@@ -38,6 +38,7 @@ namespace pcsx2gs
 namespace pcsx2gs::tex
 {
 	std::atomic<int> g_mode{0};
+	std::atomic<bool> g_timed{false};
 }
 
 namespace
@@ -76,7 +77,12 @@ namespace
 	std::unordered_map<Key, std::pair<u8, u8>, KeyHasher> g_seen; // names whose texels were compared, and their alpha range
 
 	using Clock = std::chrono::steady_clock;
-	double Ms(Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); }
+	// the render.txt timers: a clock read only where one is written (play pays none); an untimed start is the epoch
+	Clock::time_point Now() { return pcsx2gs::tex::g_timed.load(std::memory_order_relaxed) ? Clock::now() : Clock::time_point{}; }
+	double Ms(Clock::time_point a)
+	{
+		return a == Clock::time_point{} ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - a).count();
+	}
 
 	void Note(const char* fmt, ...)
 	{
@@ -193,13 +199,14 @@ namespace
 
 u64 pcsx2gs::tex::Ticks()
 {
-	return static_cast<u64>(Clock::now().time_since_epoch().count());
+	// 1 when untimed: still "fed" for GSState's hooks, no clock read
+	return g_timed.load(std::memory_order_relaxed) ? static_cast<u64>(Clock::now().time_since_epoch().count()) : 1u;
 }
 
 void pcsx2gs::tex::Write(u32 psm, int tx, int ty, const u8* src, int len, const GIFRegBITBLTBUF& blit, const GIFRegTRXPOS& pos,
 	const GIFRegTRXREG& reg, int ptx, int pty, u64 gs_start)
 {
-	if (gs_start)
+	if (gs_start > 1)
 		g_s.gs_write_ms += std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch() - Clock::duration(gs_start)).count();
 	if (!Ready())
 		return;
@@ -210,7 +217,7 @@ void pcsx2gs::tex::Write(u32 psm, int tx, int ty, const u8* src, int len, const 
 	bool same = false;
 	if (whole)
 	{
-		const auto tr = Clock::now();
+		const auto tr = Now();
 		const ResendKey k{(static_cast<u64>(blit.DBP) | (static_cast<u64>(blit.DBW) << 14) | (static_cast<u64>(psm) << 20)) |
 							  (static_cast<u64>(pos.DSAX) << 26) | (static_cast<u64>(pos.DSAY) << 37),
 			static_cast<u64>(reg.RRW) | (static_cast<u64>(reg.RRH) << 12)};
@@ -231,14 +238,14 @@ void pcsx2gs::tex::Write(u32 psm, int tx, int ty, const u8* src, int len, const 
 		if (g_resends.size() > 8192)
 			g_resends.clear();
 	}
-	const auto t0 = Clock::now();
+	const auto t0 = Now();
 	int x = tx, y = ty;
 	g_mem->WriteImage(psm, x, y, src, len, blit.DBP, blit.DBW, static_cast<int>(pos.DSAX), static_cast<int>(pos.DSAY),
 		static_cast<int>(reg.RRW), static_cast<int>(reg.RRH));
 	g_s.write_ms += Ms(t0);
 	if (rs)
 	{
-		const auto tr = Clock::now();
+		const auto tr = Now();
 		rs->stamp = NewestStampRect(blit.DBP, blit.DBW, psm, static_cast<int>(pos.DSAX), static_cast<int>(pos.DSAY),
 			static_cast<int>(pos.DSAX + reg.RRW), static_cast<int>(pos.DSAY + reg.RRH));
 		g_s.resent_ms += Ms(tr);
@@ -278,7 +285,7 @@ void pcsx2gs::tex::Tex0(const GIFRegTEX0& TEX0, const GIFRegTEXCLUT& TEXCLUT)
 {
 	if (!Ready())
 		return;
-	const auto t0 = Clock::now();
+	const auto t0 = Now();
 	g_clut.Apply(TEX0.U64, TEXCLUT.U64, *g_mem);
 	g_s.clut_ms += Ms(t0);
 }
@@ -292,7 +299,7 @@ void pcsx2gs::tex::CheckSource(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, c
 {
 	if (!Ready() || g_applied != 1 || !g_gs_renderer)
 		return;
-	const auto t0 = Clock::now();
+	const auto t0 = Now();
 	const auto* src = static_cast<const GSTextureCache::Source*>(source);
 	const GSLocalMemory& mem = g_gs_renderer->m_mem;
 	++g_s.lookups;
@@ -483,7 +490,8 @@ namespace
 		GSTexture* tex = nullptr;
 		u8 alpha_min = 0, alpha_max = 255;
 		int levels = 1;
-		u32 used = 0; // the field it was last used in
+		bool lod = false; // made for a draw that hashes its mip levels (hash_lod: HW mipmapping or forced trilinear)
+		u32 used = 0;     // the field it was last used in
 	};
 	std::unordered_map<Key, Entry, KeyHasher> g_cache;
 	struct SlotKey
@@ -556,7 +564,7 @@ bool pcsx2gs::tex::OwnSource(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, con
 {
 	if (!Ready() || g_applied != 2 || !g_gs_device)
 		return false;
-	const auto t0 = Clock::now();
+	const auto t0 = Now();
 	const u32 frame = pcsx2gs::g_frame.load(std::memory_order_relaxed);
 	Age(frame);
 	auto decline = [&](DeclineWhy why) {
@@ -600,9 +608,17 @@ bool pcsx2gs::tex::OwnSource(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, con
 	}
 
 	auto it = g_cache.find(key);
+	if (it != g_cache.end() && it->second.lod != hash_lod)
+	{
+		// trilinear switched in the options while playing: the GS cache empties itself (GSUpdateConfig); ours makes this
+		// one again with the levels the draw now wants
+		g_gs_device->Recycle(it->second.tex);
+		g_cache.erase(it);
+		it = g_cache.end();
+	}
 	if (it == g_cache.end())
 	{
-		const auto t1 = Clock::now();
+		const auto t1 = Now();
 		kamite::tex::Texels t;
 		kamite::tex::Decode(*g_mem, d, have_pal ? pal : nullptr, t);
 		const int levels = !hash_lod ? 1 : GSConfig.HWMipmap ? std::min(1, GSDevice::GetMipmapLevelsForSize(t.w, t.h)) : -1;
@@ -617,6 +633,7 @@ bool pcsx2gs::tex::OwnSource(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, con
 		e.alpha_min = t.alpha_min;
 		e.alpha_max = t.alpha_max;
 		e.levels = tex->GetMipmapLevels();
+		e.lod = hash_lod;
 		it = g_cache.emplace(key, e).first;
 		g_s.decode_ms += Ms(t1);
 	}

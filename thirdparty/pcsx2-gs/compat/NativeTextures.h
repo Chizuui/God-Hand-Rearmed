@@ -25,6 +25,7 @@ namespace pcsx2gs::native
 namespace pcsx2gs::tex
 {
 	extern std::atomic<int> g_mode;
+	extern std::atomic<bool> g_timed; // the render.txt timers (dev replays: native_render.cpp's report())
 	inline bool Fed() { return g_mode.load(std::memory_order_relaxed) != 0; }
 	inline bool Live() { return g_mode.load(std::memory_order_relaxed) == 2; }
 

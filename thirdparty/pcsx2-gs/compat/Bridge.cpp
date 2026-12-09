@@ -1088,6 +1088,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::g_nativeChecks.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "native_textures") == 0) // the swap's step 1 (compat/NativeTextures.h): 0 off, 1 check, 2 live
         pcsx2gs::tex::g_mode.store(std::clamp(std::atoi(value), 0, 2), std::memory_order_relaxed);
+    else if (std::strcmp(key, "native_textures_timed") == 0) // their render.txt timers (dev replays; play pays no clock reads)
+        pcsx2gs::tex::g_timed.store(std::atoi(value) != 0, std::memory_order_relaxed);
     else if (std::strcmp(key, "native_no_rt") == 0)
         pcsx2gs::g_nativeNoRt.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "native_quads") == 0)

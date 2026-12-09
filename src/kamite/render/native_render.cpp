@@ -53,6 +53,11 @@ namespace kamite::render::native_render
             GSPcsx2Backend::SetOption("native_quads", "1");
         native::hud_draws::enable(ps2xGsGifContinuationEnabled());
         native::screen_draws::enable(g_live); // the screen-copies rung (the tech deck's claude/copies-map.md)
+        // The swap's step 1 (the tech deck's claude/swap-plan.md "Step 1's speed"): the live draws' textures from the port's
+        // own cache wherever live draws are (K, Dec 9, after his AB of bc3e58c: no measurable cost); its timers only where a
+        // render.txt is written (report())
+        if (g_live && GSPcsx2Backend::Requested())
+            GSPcsx2Backend::SetOption("native_textures", "2");
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());
@@ -87,12 +92,12 @@ namespace kamite::render::native_render
                 const bool checks_off = checks && *checks == '0';
                 GSPcsx2Backend::SetOption("native_checks", g_live && !checks_off ? "1" : "0");
                 // The swap's step 1 (the tech deck's claude/swap-plan.md "Step 1 built"): the live native draws' textures
-                // from the port's own cache in dev replays (render.txt "own textures"; play: the GS cache's until K's run);
-                // KAMITE_NATIVE_TEXTURES=0 off, 1 the check against the GS cache's answers, 2 live (the default wherever
-                // live's checks run)
+                // from the port's own cache (render.txt "own textures", timed here only); KAMITE_NATIVE_TEXTURES=0 off, 1 the
+                // check against the GS cache's answers, 2 live (the default wherever live draws are, play too: begin())
                 const char *textures = std::getenv("KAMITE_NATIVE_TEXTURES");
-                const char *texMode = textures && *textures ? textures : (g_live && !checks_off ? "2" : "0");
+                const char *texMode = textures && *textures ? textures : (g_live ? "2" : "0");
                 GSPcsx2Backend::SetOption("native_textures", texMode);
+                GSPcsx2Backend::SetOption("native_textures_timed", "1");
                 std::fprintf(stderr, "[native] own textures: %s\n", texMode); // tools/perf/ab.py --textures tells the runs apart by it
                 // The picture dump (rung5-map.md "The picture dump"; Replay-Picture-Dump.cmd): KAMITE_PIC_DUMP names a
                 // list file of "<case file>.<rate>: frames" lines; this replay's frames are saved as

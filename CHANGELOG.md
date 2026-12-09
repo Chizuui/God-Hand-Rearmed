@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 9, 2026
 
+- The port's own renderer now keeps its own copy of the PS2's graphics memory and makes the game's textures itself (Vulkan); textures look the same, texture packs keep working, and it costs no measurable time.
 - 60 FPS: the item shown when Gene picks one up rises its full time (it stopped a sixtieth of a second early and a little low before).
 - 60 FPS: the sideways scrolling arrow of a button prompt cycles in 4 frames, as at 30 (3.5 before).
 - 60 FPS: the falling basin flies the same arc as at 30 (it fell 0.15 short over its 30 frames before).
