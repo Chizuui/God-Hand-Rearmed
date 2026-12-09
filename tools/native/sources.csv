@@ -684,3 +684,4 @@ func_001C9AF0,0x001C9AF0,decomp,func_001C9AF0,src/cod/001c9af0.c,3a183ef,c4eeb4d
 func_001CA238,0x001CA238,decomp,func_001CA238,src/cod/001ca238.c,3a183ef,75c7e200db3d,om_more.cpp
 CheckSlotsShort2FEAndSetByte1864_262A10,0x00262A10,decomp,CheckSlotsShort2FEAndSetByte1864_262A10,src/cod/0014a2b0.c,16e642e,67ad208d85a8,enemy natives batch 1 (game/enemies/attack_decision.cpp)
 cEmManage_SetSpeedRate,0x00292F38,decomp,cEmManage_SetSpeedRate,src/cod/00292f38.c,16e642e,d8840e85cc89,enemy natives batch 1 (game/enemies/attack_decision.cpp)
+func_00262AA8,0x00262AA8,decomp,func_00262AA8,src/cod/00262aa8.c,16e642e,b21f5043f709,enemy natives batch 1 (game/enemies/cEm00_decide.cpp)
