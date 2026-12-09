@@ -3887,6 +3887,14 @@ address = "0x001C1AA0"
 hook = "km_fps60_cd_guard_s2_568"
 flag = "fps60"
 replace = true
+# The item shown when picked up (+0x678) rises 0.18 a frame while +0x568 counts down from 30, the state ending on n < 0
+# (bgezl): the test after the tick that stepped 0 -> -1 ended it on that frame's second half, an update early and 0.09 short
+# (Dec 9, chat C's census).
+[[patches.hooks]] # lh v0,0x568(s2)
+address = "0x001C1EF8"
+hook = "km_fps60_cd_guard_neg_s2_568"
+flag = "fps60"
+replace = true
 
 # Gene's step hold in mode 1 too (hit reactions, held by an enemy; func_0011A820, his object in s0, jalr a2 at 0x11A8DC): on the b's delay
 # slot and the fall-through before the jalr, as 0x10B740 / 44 (Dec 8, claude/rate-lab-b.md M1; src/kamite/game/step_hold.cpp decide).
