@@ -496,10 +496,10 @@ namespace kamite::game::effects
                 const float t = x.div(x.sub(x.div(time, number(length)), start), x.sub(f(to), start));
                 return x.add(x.mul(f(from + 4u), x.sub(motion::one(), t)), x.mul(f(to + 4u), t));
             }
-            // [fr] the k-th root (k = 2) of a 30 FPS frame's factor (frame_patches.cpp fadeRoot: km_fps60_effect_fade_rgb / _a)
+            // [fr] the k-th root of a 30 FPS frame's factor (frame_patches.cpp fadeRoot: km_fps60_effect_fade_rgb / _a)
             static float fadeFactor(float factor)
             {
-                return rate::k() > 1u && factor > 0.0f ? std::sqrt(factor) : factor;
+                return rate::k() > 1u ? rate::root(factor) : factor;
             }
             // The clock's fade: the colour goes `step` x the rate, the step being what one frame's factor takes off the colour.
             // [fr] At k > 1 that share would be taken from a colour already faded, and the frame would fade less: each update
@@ -513,7 +513,7 @@ namespace kamite::game::effects
                         return colour;
                     const float frame = x.sub(colour, x.mul(step, x.mul(now, number(static_cast<int32_t>(rate::k())))));
                     if (fpuLess(zero, frame))
-                        return std::sqrt(x.mul(colour, frame));
+                        return rate::k() == 2u ? std::sqrt(x.mul(colour, frame)) : rate::between(colour, frame);
                 }
                 return x.sub(colour, x.mul(step, now));
             }

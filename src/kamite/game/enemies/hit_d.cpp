@@ -102,7 +102,7 @@ namespace kamite::game::enemies
             {
                 gene = this->call(kGetPlayer, raPlayer, {});
                 const float rate = this->template mem<float>(gene + 0x5A8u);
-                this->em().speedRate() = rate::k() == 1u ? rate : rate * 0.5f; // [fr]
+                this->em().speedRate() = rate::k() == 1u ? rate : rate * rate::perUpdate(); // [fr]
                 this->call(kSetMotionStep, raStep, {this->s()}, {rate});
             }
             // the enemy's virtual hit (vtable entry +0xA8): (damage, Gene, 1, 0)

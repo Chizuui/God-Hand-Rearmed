@@ -79,7 +79,7 @@ namespace kamite::game::enemies
             {
                 gene = this->call(kGetPlayer, raPlayer, {});
                 const float rate = this->template mem<float>(gene + 0x5A8u);
-                this->em().speedRate() = rate::k() == 1u ? rate : rate * 0.5f; // [fr] km_fps60_grab_rate_copy: the enemy keeps half
+                this->em().speedRate() = rate::k() == 1u ? rate : rate * rate::perUpdate(); // [fr] km_fps60_grab_rate_copy: the enemy keeps half
                 this->call(kSetMotionStep, raStep, {this->s()}, {rate});
             }
             void collisionOff(uint32_t raActive) { this->call(kSetActive, raActive, {word(kCollision), this->s(), word(0u)}); }
@@ -784,7 +784,8 @@ namespace kamite::game::enemies
                 // home.z x= 0.92, and the copy to the null speed (60 FPS: z x sqrt 0.92, the copy x r / (1 + r) with r = sqrt 0.92,
                 // km_fps60_mul_root_f0f0f1 / km_fps60_slide92_*)
                 const float damp = bitsToFloat(0x3F6B851Fu);
-                const float r = std::sqrt(damp);
+                // d^(1/k); k = 2 a constant the compiler works out (rounded to nearest), as frame_patches.cpp slideCopy's
+                const float r2 = std::sqrt(damp), r = rate::k() == 2u ? r2 : rate::root(damp);
                 const float z = em.home().z();
                 em.home().z() = rate::k() == 1u ? fmul(z, damp) : z * r; // [fr]
                 for (uint32_t i = 0; i < 12u; i += 4u)
@@ -792,7 +793,7 @@ namespace kamite::game::enemies
                     if (rate::k() == 1u)
                         h.template field<uint32_t>(0x330u + i) = static_cast<uint32_t>(h.template field<uint32_t>(0x5C0u + i));
                     else
-                        h.template field<float>(0x330u + i) = static_cast<float>(h.template field<float>(0x5C0u + i)) * (r / (1.0f + r)); // [fr]
+                        h.template field<float>(0x330u + i) = static_cast<float>(h.template field<float>(0x5C0u + i)) * (rate::k() == 2u ? r2 / (1.0f + r2) : rate::lastPower(r) / rate::geomSum(r)); // [fr]
                 }
                 h.nullSpeeds(0x25D4CCu, 0x25D4D8u);
                 if ((em.seqFlags() & 0x10u) != 0u && em.hp() <= 0)
@@ -1007,7 +1008,7 @@ namespace kamite::game::enemies
                 h.stepInto(5u); // [fr]
             const uint32_t step = em.step();
             // [fr] the two fades' step (0.1; 0.05 at 60: the conditional patches at 0x25F5B4 / 0x25F7AC)
-            const float fade = bitsToFloat(rate::k() == 1u ? 0x3DCCCCCDu : 0x3D4CCCCDu);
+            const float fade = rate::perFrame(0x3DCCCCCDu, 0x3D4CCCCDu, rate::Per::Div);
             if (step == 0u)
             {
                 killEffect(0x25F2ACu, 1u);

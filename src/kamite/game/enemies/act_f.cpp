@@ -122,7 +122,7 @@ namespace kamite::game::enemies
             float stateRate() const
             {
                 const float rate = this->em().speedRate();
-                return rate::k() > 1u && listed(this->self) ? rate * 2.0f : rate;
+                return rate::k() > 1u && listed(this->self) ? rate * rate::updates() : rate; // [fr] km_fps60_em_rate_*: x k
             }
             // x = x * keep + target * share on pos.x and pos.z (home as the target), keep + share = 1 [fr] km_rate_em_keep_f3f2: the 0.99
             // becomes its root and the 0.01 the rest of 1, before the first product

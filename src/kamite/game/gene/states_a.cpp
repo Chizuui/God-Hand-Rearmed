@@ -70,7 +70,7 @@ namespace kamite::game::gene
         constexpr uint32_t kFlagsWord = 0x747A24u; // D_00747A24
 
         // [fr] a per-frame step, halved at 60 (km_fps60_tension_drain)
-        float halved(float x) { return rate::k() > 1u ? x * 0.5f : x; }
+        float halved(float x) { return rate::k() > 1u ? x * rate::perUpdate() : x; } // 1 / k
 
         // Common steps of a Gene state.
         template <class Env>

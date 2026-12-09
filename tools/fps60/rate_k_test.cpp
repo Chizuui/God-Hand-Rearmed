@@ -15,6 +15,7 @@
 #include "kamite/cloth_pace.h"
 
 #include <cstdio>
+#include <xmmintrin.h>
 #include <cstdlib>
 #include <vector>
 
@@ -429,8 +430,85 @@ namespace
     }
 }
 
+namespace
+{
+    // ---- rate::perFrame, frames, between (batch 4: the natives' constants) ----
+    uint32_t bitsOf(float f)
+    {
+        uint32_t b;
+        std::memcpy(&b, &f, 4);
+        return b;
+    }
+    void testPerFrame()
+    {
+        using rate::Per;
+        struct Case
+        {
+            uint32_t c;
+            Per rule;
+            uint32_t at[6]; // k = 3..8: tools/fps60/k_constants.py's apply (Python, correctly rounded)
+        };
+        static const Case cases[] = {
+            {0x3F800000u, Per::Div, {0x3EAAAAABu, 0x3E800000u, 0x3E4CCCCDu, 0x3E2AAAABu, 0x3E124925u, 0x3E000000u}},
+            {0x3DCCCCCDu, Per::Div, {0x3D088889u, 0x3CCCCCCDu, 0x3CA3D70Au, 0x3C888889u, 0x3C6A0EA1u, 0x3C4CCCCDu}},
+            {0x3D8F5C29u, Per::Pull, {0x3CC3C9EBu, 0x3C9348E0u, 0x3C6C150Eu, 0x3C44F907u, 0x3C28FABDu, 0x3C13F3E4u}},
+            {0x3E99999Au, Per::Root, {0x3F2B5FF5u, 0x3F3D7611u, 0x3F493780u, 0x3F5174D3u, 0x3F578C29u, 0x3F5C3B5Au}},
+            {0x3F333333u, Per::Root, {0x3F634DADu, 0x3F6A2934u, 0x3F6E5FD7u, 0x3F7139B1u, 0x3F73485Bu, 0x3F74D64Cu}},
+            {0x40400000u, Per::Mul, {0x41100000u, 0x41400000u, 0x41700000u, 0x41900000u, 0x41A80000u, 0x41C00000u}},
+            {0x3D567750u, Per::DivSq, {0x3BBEA2F2u, 0x3B567750u, 0x3B09421Fu, 0x3ABEA2F2u, 0x3A8C0F39u, 0x3A567750u}},
+            {0x3EB33333u, Per::Pull, {0x3E08F89Eu, 0x3DD11968u, 0x3DA90FAEu, 0x3D8DE2D8u, 0x3D747852u, 0x3D56BA47u}},
+            {0xBE32B8C2u, Per::Div, {0xBD6E4BADu, 0xBD32B8C2u, 0xBD0EFA35u, 0xBCEE4BADu, 0xBCCC40DEu, 0xBCB2B8C2u}},
+            {0x3F666666u, Per::Root, {0x3F772A50u, 0x3F79584Fu, 0x3F7AA977u, 0x3F7B8B3Au, 0x3F7C2CF9u, 0x3F7CA68Cu}},
+            {0x3C23D70Au, Per::Div, {0x3B5A740Du, 0x3B23D70Au, 0x3B03126Eu, 0x3ADA740Du, 0x3ABB3EE7u, 0x3AA3D70Au}},
+        };
+        const uint32_t saved = _mm_getcsr();
+        for (const uint32_t csr : {saved, 0xFFC0u}) // the default rounding and the game thread's (toward zero, FTZ / DAZ)
+        {
+            _mm_setcsr(csr);
+            for (const Case &c : cases)
+            {
+                rate::setK(1u);
+                CHECK(bitsOf(rate::perFrame(c.c, 0x12345678u, c.rule)) == c.c, "k = 1 keeps the 30 FPS bits");
+                rate::setK(2u);
+                CHECK(bitsOf(rate::perFrame(c.c, 0x12345678u, c.rule)) == 0x12345678u, "k = 2 keeps the 60 FPS bits");
+                for (uint32_t k = 3u; k <= 8u; ++k)
+                {
+                    rate::setK(k);
+                    const uint32_t got = bitsOf(rate::perFrame(c.c, 0u, c.rule));
+                    CHECK(got == c.at[k - 3u], "%08X rule %d k %u: %08X, want %08X (csr %04X)", c.c, static_cast<int>(c.rule), k, got, c.at[k - 3u], csr);
+                }
+            }
+            for (uint32_t k = 1u; k <= 8u; ++k)
+            {
+                rate::setK(k);
+                CHECK(rate::frames(0x24) == (0x24 - 1) * static_cast<int32_t>(k) + 1, "frames k %u", k);
+                if (k >= 2u)
+                {
+                    // between: k updates from a reach b (as factors), k = 2 the square root of the product
+                    const float a = 128.0f, b = 96.0f;
+                    float x = a;
+                    for (uint32_t u = 0; u < k; ++u)
+                        x = x * std::pow(b / a, 1.0f / static_cast<float>(k)) * (1.0f + 0.0f);
+                    CHECK(near(rate::between(a, b) / a, std::pow(b / a, 1.0f / static_cast<float>(k))), "between k %u", k);
+                    CHECK(near(x, b, 1e-4f), "between composes k %u", k);
+                    if (k == 2u)
+                        CHECK(bitsOf(rate::between(a, b)) == bitsOf(std::sqrt(a * b)), "between k = 2");
+                    // the alpha split: the k parts of a frame's 0x20 add up to it, the tick the biggest
+                    int32_t sum = 0;
+                    for (uint32_t sub = 0; sub < k; ++sub)
+                        sum += rate::splitPart(0x20, sub);
+                    CHECK(sum == 0x20 && rate::splitPart(0x20, 0u) >= rate::splitPart(0x20, k - 1u), "split k %u", k);
+                }
+            }
+        }
+        _mm_setcsr(saved);
+        rate::setK(1u);
+    }
+}
+
 int main()
 {
+    testPerFrame();
     testLiteralRules();
     testClothPace();
     testGrid();

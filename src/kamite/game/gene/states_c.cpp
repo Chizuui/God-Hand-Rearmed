@@ -168,9 +168,9 @@ namespace kamite::game::gene
             // z += v; v x= r a frame, at k x the rate (km_fps60_lunge_add_*, km_fps60_mul_root_*: v / (1 + sqrt r) and v x sqrt r)
             static float lungeAdd(float z, float v, float r)
             {
-                return rate::k() > 1u ? z + v / (1.0f + (r > 0.0f ? std::sqrt(r) : 0.0f)) : fadd(z, v);
+                return rate::k() > 1u ? z + v / rate::geomSum(r > 0.0f ? rate::root(r) : 0.0f) : fadd(z, v);
             }
-            static float rootMul(float v, float r) { return rate::k() > 1u ? v * (r > 0.0f ? std::sqrt(r) : r) : fmul(v, r); }
+            static float rootMul(float v, float r) { return rate::k() > 1u ? v * rate::root(r) : fmul(v, r); }
             uint32_t heat(uint32_t n, uint32_t ra) { return call(kHeatSwitch, ra, {s(), word(n)}); }
             void orFlag(uint32_t offset, uint32_t bits) const { U32(offset) = U32(offset) | bits; }
         };
@@ -1313,7 +1313,7 @@ namespace kamite::game::gene
                     [[fallthrough]];
                 case 1:
                 {
-                    const float k = bitsToFloat(rate::k() > 1u ? 0x3D523176u : 0x3DCCCCCDu); // [fr] const patch 0x110090 / 0x110094
+                    const float k = rate::perFrame(0x3DCCCCCDu, 0x3D523176u, rate::Per::Pull); // [fr] const patch 0x110090 / 0x110094
                     this->storeVec(b20, this->loadVec(drift));
                     const __m128 d = this->loadVec(b20);
                     this->storeVec(b20, xyzOf(d, PS2_VMUL(d, _mm_set1_ps(k))));
@@ -1349,7 +1349,7 @@ namespace kamite::game::gene
         constexpr uint32_t kHeld = 0x5CB010u;    // D_005CB010 (byte)
 
         // [fr] a per-frame step, halved at 60 (km_fps60_stick_turn_half)
-        float halved(float x) { return rate::k() > 1u ? x * 0.5f : x; }
+        float halved(float x) { return rate::k() > 1u ? x * rate::perUpdate() : x; } // 1 / k
 
         template <class Env>
         struct RunState : Gs<Env>
@@ -1644,7 +1644,7 @@ namespace kamite::game::gene
                 float push = fadd(f0(), 1.0f);
                 const float step = rdF(kWind + 0x14u), strength = rdF(kWind + 0xCu);
                 float phase = rdF(kWind + 0x10u);
-                phase = rate::k() > 1u ? phase + step * 0.5f : fadd(phase, step); // [fr] km_fps60_coat_wind: 0.4 a frame at 60
+                phase = rate::k() > 1u ? phase + step * rate::perUpdate() : fadd(phase, step); // [fr] km_fps60_coat_wind: 0.4 a frame at 60
                 push = fmul(push, 0.5f);
                 this->template mem<float>(kWind + 0x10u) = phase;
                 push = fmul(push, strength);

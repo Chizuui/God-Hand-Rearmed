@@ -2177,7 +2177,7 @@ namespace kamite::game::gene
                     const uint32_t from = U32(0xF0u);
                     const float scale = F32(0x15C0u);
                     // [fr] 12.86 degrees an update at 60 (0x115624)
-                    const float limit = rate::k() > 1u ? bitsToFloat(0x3DE5C8FAu) : bitsToFloat(0x3E65C8FAu);
+                    const float limit = rate::perFrame(0x3E65C8FAu, 0x3DE5C8FAu, rate::Per::Div);
                     call(kTurnDest, 0x115638u, {word(from), word(self + 0x580u)}, {scale, limit});
                     const float turn = f0();
                     const float s2 = fadd(F32(0x15C0u), turn);

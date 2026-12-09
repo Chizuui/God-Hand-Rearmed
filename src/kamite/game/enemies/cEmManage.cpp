@@ -184,7 +184,7 @@ namespace kamite::game::enemies
                     if (recordAt(em, view::cEmActorLayout::speedRate + 4u, emAt)) // (never outside RAM)
                         view::cEmActor<Env>{env, emAt}.speedRate() = v;
                     // [fr] the motion's step per 30 FPS frame: the rate x k (k = 2: the 60 FPS patch's add.s f12,f1,f1)
-                    ee::setFBits(ctx, 12, bitsOf(k == 1u ? v : FPU_ADD_S(v, v)));
+                    ee::setFBits(ctx, 12, bitsOf(k == 1u ? v : k == 2u ? FPU_ADD_S(v, v) : FPU_MUL_S(v, rate::updates())));
                     ee::setS32(ctx, ee::a0, em);
                     env.callGuest(ctx, kSetMotionStep, Ra{0x290590u}, false, 1, 1);
                 }
@@ -198,7 +198,7 @@ namespace kamite::game::enemies
 
             // EM_SPEED_RATE_NORMAL, per update: [fr] 1 / k (k = 2: the 60 FPS patch's 0.5); the updates after the tick
             // leave it alone
-            const float normal = k == 1u ? 1.0f : 0.5f;
+            const float normal = rate::perUpdate();
             float held;
             const uint32_t counter = frameCounter(env);
             if (!rate::enemyRateHeld(rate::subStepAt(counter) == 0u, counter, held))

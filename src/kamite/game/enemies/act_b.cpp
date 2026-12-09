@@ -1827,7 +1827,8 @@ namespace kamite::game::enemies
                     this->em().step() = uint8_t{6};
                 // 60 FPS: z x sqrt 0.95, the copy x r / (1 + r) with r = sqrt 0.95 (km_fps60_mul_root_f0f0f1 / km_fps60_slide95_*)
                 const float damp = bitsToFloat(0x3F733333u);
-                const float r = std::sqrt(damp);
+                // d^(1/k); k = 2 a constant the compiler works out (rounded to nearest), as frame_patches.cpp slideCopy's
+                const float r2 = std::sqrt(damp), r = rate::k() == 2u ? r2 : rate::root(damp);
                 const float z = this->f32(0x5C8u);
                 this->f32(0x5C8u) = rate::k() == 1u ? fmul(z, damp) : z * r; // [fr]
                 for (uint32_t i = 0; i < 12u; i += 4u)
@@ -1835,7 +1836,7 @@ namespace kamite::game::enemies
                     if (rate::k() == 1u)
                         this->u32(0x330u + i) = static_cast<uint32_t>(this->u32(0x5C0u + i));
                     else
-                        this->f32(0x330u + i) = static_cast<float>(this->f32(0x5C0u + i)) * (r / (1.0f + r)); // [fr]
+                        this->f32(0x330u + i) = static_cast<float>(this->f32(0x5C0u + i)) * (rate::k() == 2u ? r2 / (1.0f + r2) : rate::lastPower(r) / rate::geomSum(r)); // [fr]
                 }
                 this->nullSpeeds(0x223F14u, 0x223F20u);
                 return false;

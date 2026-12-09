@@ -134,7 +134,7 @@ namespace kamite::game::enemies
                 if (fle(this->f32(0x1704u), 0.0f))
                     return 0;
                 this->call(kSetActive, 0x26EA8Cu, {word(kSolidManage), this->s(), word(0u)});
-                const float step = bitsToFloat(rate::k() == 1u ? 0x3CA3D70Au : 0x3C23D70Au); // [fr] the conditional patch at 0x26EA90
+                const float step = rate::perFrame(0x3CA3D70Au, 0x3C23D70Au, rate::Per::Div); // [fr] the conditional patch at 0x26EA90
                 const float left = fsub(this->f32(0x1704u), step);
                 const float alpha = fsub(1.0f, left);
                 this->f32(0x1704u) = left;
@@ -342,7 +342,7 @@ namespace kamite::game::enemies
             float stateRate() const
             {
                 const float rate = this->em().speedRate();
-                return rate::k() > 1u && listed(this->self) ? rate * 2.0f : rate;
+                return rate::k() > 1u && listed(this->self) ? rate * rate::updates() : rate; // [fr] km_fps60_em_rate_*: x k
             }
             void go(uint8_t phase, uint8_t arg) const { this->setState(0, phase, 0, arg); }
             void run()

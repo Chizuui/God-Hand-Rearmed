@@ -818,7 +818,7 @@ namespace kamite::game::enemies
                     h.template mem<float>(posAt + 4u) = fadd(y, v2);
                 else
                 {
-                    const float p = 1.0f / static_cast<float>(rate::k());
+                    const float p = rate::perUpdate();
                     h.template mem<float>(posAt + 4u) = y + v2 * p - static_cast<float>(gravity) * (1.0f - p) * p * 0.5f;
                 }
                 if (flt(h.template mem<float>(em.pos() + 4u), floorY))
@@ -1103,7 +1103,7 @@ namespace kamite::game::enemies
             if (step <= 1u)
             {
                 // [fr] the fade's step: 0.1; 0.05 at 60 (the conditional patch at 0x279878)
-                const float fade = bitsToFloat(rate::k() == 1u ? 0x3DCCCCCDu : 0x3D4CCCCDu);
+                const float fade = rate::perFrame(0x3DCCCCCDu, 0x3D4CCCCDu, rate::Per::Div);
                 const float alpha = fsub(em.tint().w(), fade);
                 em.tint().w() = alpha;
                 if (fle(alpha, 0.0f))

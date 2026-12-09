@@ -53,7 +53,7 @@ namespace kamite::game::enemies
         constexpr uint32_t kItem = 0x15C4u;      // int: the dropped item's handle
 
         // The fade of 0.1 an update becomes 0.05 at 60 FPS (conditional patch 0x3C013D4C: lui at, 0x3D4C for 0x3DCC).
-        KM_NATIVE_INLINE float fadeStep() { return bitsToFloat(rate::k() == 1u ? 0x3DCCCCCDu : 0x3D4CCCCDu); } // [fr]
+        KM_NATIVE_INLINE float fadeStep() { return rate::perFrame(0x3DCCCCCDu, 0x3D4CCCCDu, rate::Per::Div); } // [fr]
 
         template <class Env, uint32_t Frame>
         struct ClsC : Enemy<Env>

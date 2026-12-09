@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 9, 2026
+
+- Internal: every 60 FPS rule (the game's patched rules and constants, the native code) now works from the number of updates per 30 FPS frame, ready for 90, 120 and 240 FPS later; 30 and 60 FPS play the same.
+
 ## December 8, 2026
 
 - The credits film fills a 16:9 screen, undistorted (Vulkan).

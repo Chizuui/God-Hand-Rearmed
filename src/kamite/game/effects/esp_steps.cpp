@@ -293,7 +293,7 @@ namespace kamite::game::effects
             }
             static bool less(float a, float b) { return ee::fpuKey(floatBits(a)) < ee::fpuKey(floatBits(b)); }
             static bool equal(float a, float b) { return ee::fpuKey(floatBits(a)) == ee::fpuKey(floatBits(b)); }
-            static float share() { return 1.0f / static_cast<float>(rate::k()); }                          // [fr]
+            static float share() { return rate::perUpdate(); }                                             // [fr] 1 / k
             static Vec4 partOf(Vec4 move) { return rate::k() > 1u ? scale(move, share()) : move; }          // [fr]
             static float part(float speed) { return rate::k() > 1u ? FPU_MUL_S(speed, share()) : speed; } // [fr]
         };

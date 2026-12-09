@@ -126,40 +126,13 @@ namespace kamite
         uint32_t recordAge() { return std::max(2u, game::rate::k()); }
         // The k-generic forms of the literal rules (claude/k-generic-map.md, batch 2; the sheet's forms). At k = 2 each is the
         // number 60 FPS has always used, bit for bit (0.5, 2, 0.125, sqrt, Step / 2).
-        float perUpdate() { return game::rate::perUpdate(); }               // 1 / k
-        float updatesF() { return static_cast<float>(game::rate::k()); }  // k
-        // An arc's per-update height term under constant pull g: g (k - 1) / (2 k^2) (k = 2: 1 / 8)
-        float arcTerm() { const float k = updatesF(); return (k - 1.0f) / (2.0f * k * k); }
-        // A whole step split over the frame's k updates, update `sub` of them, the tick the bigger part (C++'s division,
-        // toward zero, as Step / 2 at k = 2): the k parts add up to the step.
-        int32_t splitPart(int32_t step, uint32_t sub, uint32_t k)
-        {
-            if (k < 2u)
-                return step;
-            const int64_t a = static_cast<int64_t>(step) * (k - sub), b = static_cast<int64_t>(step) * (k - sub - 1u);
-            return static_cast<int32_t>(a / static_cast<int64_t>(k) - b / static_cast<int64_t>(k));
-        }
-        int32_t splitPart(int32_t step, uint8_t *rdram) { return splitPart(step, game::rate::subStep(rdram), std::max(2u, game::rate::k())); }
-        // 1 + r + .. + r^(k - 1): a decay d a frame shared as r = d^(1/k) an update moves (1 - r) / (1 - d) of the frame's
-        // push each update (k = 2: 1 + sqrt d)
-        float geomSum(float r)
-        {
-            const uint32_t k = std::max(2u, game::rate::k());
-            if (k == 2u)
-                return 1.0f + r;
-            float sum = 1.0f, power = 1.0f;
-            for (uint32_t i = 1; i < k; ++i)
-                sum += power *= r;
-            return sum;
-        }
-        // r^(k - 1), the last update's share of a decayed push (k = 2: r)
-        float lastPower(float r)
-        {
-            float power = 1.0f;
-            for (uint32_t i = 1; i < std::max(2u, game::rate::k()); ++i)
-                power *= r;
-            return power;
-        }
+        float perUpdate() { return game::rate::perUpdate(); }  // 1 / k
+        float updatesF() { return game::rate::updates(); }     // k
+        float arcTerm() { return game::rate::arcTerm(); }      // g (k - 1) / (2 k^2)
+        int32_t splitPart(int32_t step, uint32_t sub, uint32_t k) { return game::rate::splitPart(step, sub, k); }
+        int32_t splitPart(int32_t step, uint8_t *rdram) { return game::rate::splitPart(step, game::rate::subStep(rdram)); }
+        float geomSum(float r) { return game::rate::geomSum(r); }     // 1 + r + .. + r^(k - 1)
+        float lastPower(float r) { return game::rate::lastPower(r); } // r^(k - 1)
 
         // KAMITE_CALL_PROFILE=1 with KAMITE_CALL_PROFILE_EVERY=<game frames>: a call count report of every function
         // called in each window of that many frames (finding the code behind something seen on screen: compare the
@@ -347,7 +320,7 @@ namespace kamite
                 g_dashArmed = false;
                 return;
             }
-            const uint32_t perFrame = g_fps60 ? 2u : 1u; // game frames per 30 FPS frame
+            const uint32_t perFrame = game::rate::k(); // game frames per 30 FPS frame
             if (g_dashFrames++ == 0u)
                 g_dashArmed = true;
             uint32_t gene = 0;
@@ -368,13 +341,13 @@ namespace kamite
             }
         }
 
-        // The roulette's time: one count every g_roulettePeriod game frames. 1 at 30 frames/s, 2 at 60 (the PS2's
+        // The roulette's time: one count every g_roulettePeriod game frames. 1 at 30 frames/s, k (2 at 60: the PS2's
         // time); [Game] RouletteTimer=double doubles it (2 at 30, 4 at 60), for the timer and the time to choose.
         std::atomic<uint32_t> g_roulettePeriod{1};
 
         void applyRoulettePeriod()
         {
-            const uint32_t period = (g_fps60 ? 2u : 1u) * (g_rouletteSlow.load() ? 2u : 1u);
+            const uint32_t period = game::rate::k() * (g_rouletteSlow.load() ? 2u : 1u); // k: the mode's (setFps60 sets both)
             g_roulettePeriod.store(period);
             ps2xSetPatchFlag("roulette_timer", period > 1u);
         }

@@ -65,7 +65,7 @@ namespace kamite::game::gene
         constexpr uint32_t kLungeSpeed = 0x1588u;          // float
 
         // [fr] Gene's rate or a per-frame step, halved at 60 (km_fps60_gene_rate_half, km_fps60_half_f21).
-        float halved(float x) { return rate::k() > 1u ? x * 0.5f : x; }
+        float halved(float x) { return rate::k() > 1u ? x * rate::perUpdate() : x; } // 1 / k
 
         // ---------------------------------------------------------------------------------------------------------------
         // Room 700's pit (phase 55). Steps: 0 / 1 turn toward the target and walk back, 2 / 3 the mash loop (the level picks
@@ -113,7 +113,7 @@ namespace kamite::game::gene
                 if (call(kMoveMotion, 0x116418u, {s()}) != 0u)
                     this->nextStep();
                 call(kNullRotation, 0x116440u, {s()}, {1.0f});
-                obj().nullSpeed().z() = bitsToFloat(rate::k() > 1u ? 0xBD4CCCCDu : 0xBDCCCCCDu); // [fr] -0.1 a frame, -0.05 at 60
+                obj().nullSpeed().z() = rate::perFrame(0xBDCCCCCDu, 0xBD4CCCCDu, rate::Per::Div); // [fr] -0.1 a frame, -0.05 at 60
                 call(kNullSpeed, 0x11645Cu, {s()}, {1.0f});
             }
             void startLoop() // step 2
@@ -353,9 +353,9 @@ namespace kamite::game::gene
                 // the lunge: null speed z += v, v x= 0.9 a frame
                 const float v = this->template field<float>(kLungeSpeed), z = obj().nullSpeed().z();
                 const float damp = bitsToFloat(0x3F666666u);
-                const float nextZ = rate::k() > 1u ? z + v / (1.0f + std::sqrt(damp)) : fadd(z, v); // [fr] km_fps60_lunge_add_f1f1f0
+                const float nextZ = rate::k() > 1u ? z + v / rate::geomSum(rate::root(damp)) : fadd(z, v); // [fr] km_fps60_lunge_add_f1f1f0
                 const uint32_t held = this->template field<uint32_t>(kHeld);
-                const float nextV = rate::k() > 1u ? v * std::sqrt(damp) : fmul(v, damp);          // [fr] km_fps60_mul_root_f0f0f2
+                const float nextV = rate::k() > 1u ? v * rate::root(damp) : fmul(v, damp);          // [fr] km_fps60_mul_root_f0f0f2
                 obj().nullSpeed().z() = nextZ;
                 this->template field<float>(kLungeSpeed) = nextV;
                 if (held != 0u)

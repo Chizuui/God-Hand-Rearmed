@@ -107,8 +107,7 @@ namespace kamite::game::objects
         void topple(Om<Env> &h)
         {
             const auto w = h.flt32(0x600u), rotX = h.flt32(0x100u);
-            const bool k1 = rate::k() == 1u;
-            const float accel = bitsToFloat(k1 ? 0x3C03126Fu : 0x3B83126Fu), gain = bitsToFloat(k1 ? 0x3C8EFA35u : 0x3C0EFA35u); // [fr] const 0x178984 / 0x1789B4
+            const float accel = rate::perFrame(0x3C03126Fu, 0x3B83126Fu, rate::Per::Div), gain = rate::perFrame(0x3C8EFA35u, 0x3C0EFA35u, rate::Per::Div); // [fr] const 0x178984 / 0x1789B4
             const float two = 2.0f, quarter = bitsToFloat(0x3FC90FDBu);
             float v = fadd(w, accel);
             w = v;
@@ -237,7 +236,6 @@ namespace kamite::game::objects
             constexpr uint32_t kShakePart = 5u;
             if (h.part(kShakePart) == 0u)
                 return;
-            const bool k1 = rate::k() == 1u;
             const uint32_t pos = 0x10u, rot = 0x20u; // the frame's copies: position (w = 1), rotation
             const uint32_t first = h.part(kShakePart);
             h.loc32(pos) = h.at32(first + 0x30u);
@@ -257,7 +255,7 @@ namespace kamite::game::objects
             h.locf(rot) = fadd(h.flt32(kRotX), fmul(h.flt32(kAmpX), sin));
             sin = sine(0x186494u);
             h.locf(rot + 8u) = fadd(h.flt32(kRotZ), fmul(h.flt32(kAmpZ), sin));
-            const float step = bitsToFloat(k1 ? 0x3F490FDBu : 0x3EC90FDBu), damp = bitsToFloat(k1 ? 0x3F666666u : 0x3F72DCE9u); // [fr] const 0x1864A0 / 0x1864C0
+            const float step = rate::perFrame(0x3F490FDBu, 0x3EC90FDBu, rate::Per::Div), damp = rate::perFrame(0x3F666666u, 0x3F72DCE9u, rate::Per::Root); // [fr] const 0x1864A0 / 0x1864C0
             const float angle = h.flt32(kPhase);
             h.call(kAdjustTheta, 0x1864C0u, {}, {fadd(angle, step)});
             const float next = h.f0();
@@ -371,7 +369,6 @@ namespace kamite::game::objects
         {
             constexpr uint32_t kFloor = 0x61Cu, kStop = 0x620u, kTop = 0x624u, kPhaseN = 0x613u, kSkip = 0x614u, kWait = 0x616u, kHold = 0x618u, kWaitFrom = 0x628u;
             const auto obj = h.obj();
-            const bool k1 = rate::k() == 1u;
             const auto y = [&]() -> float { return h.memf(h.at32(h.self + 0xF0u) + 4u); }; // the position's y
             switch (obj.step())
             {
@@ -404,7 +401,7 @@ namespace kamite::game::objects
             }
             case 1:
             {
-                const float drop = bitsToFloat(k1 ? 0x3F000000u : 0x3E800000u); // [fr] const 0x1A7B34
+                const float drop = rate::perFrame(0x3F000000u, 0x3E800000u, rate::Per::Div); // [fr] const 0x1A7B34
                 const uint32_t pos = h.u32(0xF0u);
                 h.memf(pos + 4u) = fsub(h.memf(pos + 4u), drop);
                 if (fle(y(), h.flt32(kStop)))
@@ -440,7 +437,7 @@ namespace kamite::game::objects
             }
             case 4:
             {
-                const float rise = bitsToFloat(k1 ? 0x3DCCCCCDu : 0x3D4CCCCDu); // [fr] const 0x1A7BD4
+                const float rise = rate::perFrame(0x3DCCCCCDu, 0x3D4CCCCDu, rate::Per::Div); // [fr] const 0x1A7BD4
                 const uint32_t pos = h.u32(0xF0u);
                 h.memf(pos + 4u) = fadd(h.memf(pos + 4u), rise);
                 if (fle(h.flt32(kTop), y()))
@@ -514,7 +511,7 @@ namespace kamite::game::objects
         void settleBall(Om<Env> &h)
         {
             const float pi = bitsToFloat(0x40490FDBu), limit = bitsToFloat(0x40437A14u);
-            const float damp = bitsToFloat(rate::k() == 1u ? 0x3F666666u : 0x3F72DCE9u); // [fr] const 0x1B3580 (sqrt 0.9 at 60)
+            const float damp = rate::perFrame(0x3F666666u, 0x3F72DCE9u, rate::Per::Root); // [fr] const 0x1B3580 (sqrt 0.9 at 60)
             const uint32_t part = h.part(2u);
             const float x = fadd(fmul(fsub(h.memf(part + 0x100u), pi), damp), pi);
             h.memf(part + 0x100u) = x;
@@ -534,7 +531,7 @@ namespace kamite::game::objects
             {
                 if (h.part(1u) == 0u)
                     return;
-                const float step = bitsToFloat(rate::k() == 1u ? 0x3E32B8C2u : 0x3DB2B8C2u); // [fr] const 0x1BF368
+                const float step = rate::perFrame(0x3E32B8C2u, 0x3DB2B8C2u, rate::Per::Div); // [fr] const 0x1BF368
                 h.memf(h.part(1u) + 0x100u) = fadd(h.memf(h.part(1u) + 0x100u), step);
                 const float angle = h.memf(h.part(1u) + 0x100u);
                 if (!flt(0.0f, angle))
@@ -564,7 +561,7 @@ namespace kamite::game::objects
             const auto flags2 = h.u32(kFlags2);
             if ((h.u32(kFlags0) & 1u) == 1u && ((flags2 >> 9) & 1u) == 0u && (h.m32(kSystem) & 0x1000000u) == 0u)
                 flags2 = flags2 & 0xFFFFFFBFu;
-            h.call(0x14E4D0u, 0x1B7754u, {h.s()}, {rate::k() == 1u ? 1.0f : 0.5f}); // [fr] km_fps60_model_scroll
+            h.call(0x14E4D0u, 0x1B7754u, {h.s()}, {rate::perUpdate()}); // [fr] km_fps60_model_scroll (1 / k)
             bool changed = ((flags2 >> 4) & 1u) == 1u || ((flags2 >> 3) & 1u) == 1u;
             if (!changed)
             {
@@ -853,7 +850,7 @@ namespace kamite::game::objects
             const uint32_t rot = h.localAddress(0u), arg = h.localAddress(0x10u), diff = h.localAddress(0x20u);
             h.virtualCall(h.self, kGetScale, 0x1BF60Cu);
             h.storeVec(rot, h.loadVec(ee::u32(h.ctx, ee::v0)));
-            const float step = bitsToFloat(rate::k() == 1u ? 0x3DD67750u : 0x3D567750u); // [fr] const 0x1BF618
+            const float step = rate::perFrame(0x3DD67750u, 0x3D567750u, rate::Per::Div); // [fr] const 0x1BF618
             const float turned = fadd(h.locf(4u), step);
             h.locf(4u) = turned;
             h.call(kAdjustTheta, 0x1BF638u, {}, {turned});
@@ -987,7 +984,6 @@ namespace kamite::game::objects
         void fallAway(Om<Env> &h)
         {
             constexpr uint32_t kCount = 0x568u, kBlink = 0x56Au, kNullSpeed = 0x330u, kTintW = 0x24Cu, kObjFlags = 0x250u;
-            const bool k1 = rate::k() == 1u;
             const auto obj = h.obj();
             const auto count = h.s16(kCount);
             const auto countU = h.u16(kCount);
@@ -1003,7 +999,7 @@ namespace kamite::game::objects
             if (step <= 1u)
             {
                 const uint32_t pos = h.u32(0xF0u);
-                h.memf(pos + 4u) = fsub(h.memf(pos + 4u), bitsToFloat(k1 ? 0x3DCCCCCDu : 0x3D4CCCCDu)); // [fr] const 0x1BBC6C
+                h.memf(pos + 4u) = fsub(h.memf(pos + 4u), rate::perFrame(0x3DCCCCCDu, 0x3D4CCCCDu, rate::Per::Div)); // [fr] const 0x1BBC6C
                 if (h.guardLoad(count, 1, kCount) != 0) // [fr]
                     h.countDown(countU);                // [fr]
                 else
@@ -1024,16 +1020,16 @@ namespace kamite::game::objects
                 obj.step() = static_cast<uint8_t>(next);
             }
             const float yaw = h.flt32(0x104u);
-            h.call(0x14FA60u, 0x1BBD34u, {h.s()}, {yaw, bitsToFloat(k1 ? 0x3F800000u : 0x3F000000u)}); // [fr] const 0x1BBD24
-            h.flt32(0x100u) = fadd(h.flt32(0x100u), bitsToFloat(k1 ? 0xBE32B8C2u : 0xBDB2B8C2u));       // [fr] const 0x1BBD38
+            h.call(0x14FA60u, 0x1BBD34u, {h.s()}, {yaw, rate::perFrame(0x3F800000u, 0x3F000000u, rate::Per::Div)}); // [fr] const 0x1BBD24
+            h.flt32(0x100u) = fadd(h.flt32(0x100u), rate::perFrame(0xBE32B8C2u, 0xBDB2B8C2u, rate::Per::Div));       // [fr] const 0x1BBD38
             {
                 const __m128 v = h.loadVec(h.self + kNullSpeed);
-                const float slow = bitsToFloat(k1 ? 0x3CA3D70Au : 0x3C23D70Au); // [fr] const 0x1BBD44
+                const float slow = rate::perFrame(0x3CA3D70Au, 0x3C23D70Au, rate::Per::Div); // [fr] const 0x1BBD44
                 h.storeVec(h.self + kNullSpeed, PS2_VBLEND(v, PS2_VSUB(v, _mm_set1_ps(slow)), _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1))));
             }
             if (count < 0xF)
             {
-                const float tint = fsub(h.flt32(kTintW), bitsToFloat(k1 ? 0x3DCCCCCDu : 0x3D4CCCCDu)); // [fr] const 0x1BBD80
+                const float tint = fsub(h.flt32(kTintW), rate::perFrame(0x3DCCCCCDu, 0x3D4CCCCDu, rate::Per::Div)); // [fr] const 0x1BBD80
                 const uint32_t flags = h.u32(kObjFlags);
                 h.u32(kObjFlags) = flags | 0x10u;
                 h.flt32(kTintW) = tint;
@@ -1067,7 +1063,6 @@ namespace kamite::game::objects
         {
             constexpr uint32_t kState = 0x608u, kAlpha = 0x604u, kActive = 0x60Cu, kTake = 0x624u, kDamage = 0x618u;
             constexpr uint32_t kDisp = 0x1B7280u, kAlphaOf = 0x1B7220u, kColor = 0x1B71A0u; // (self, layer, on) / (self, layer, f12) / (self, layer, r, g, b)
-            const bool k1 = rate::k() == 1u;
             const auto obj = h.obj();
             const auto disp = [&](uint32_t layer, uint32_t on, uint32_t ra) { h.call(kDisp, ra, {h.s(), word(layer), word(on)}); };
             const auto alphaOf = [&](uint32_t layer, float alpha, uint32_t ra) { h.call(kAlphaOf, ra, {h.s(), word(layer)}, {alpha}); };
@@ -1127,7 +1122,7 @@ namespace kamite::game::objects
                 disp(3u, 0u, 0x1AC578u);
                 disp(4u, 0u, 0x1AC588u);
                 disp(5u, 0u, 0x1AC598u);
-                const float alpha = fadd(h.flt32(kAlpha), bitsToFloat(k1 ? 0x3D4CCCCDu : 0x3CCCCCCDu)); // [fr] const 0x1AC59C
+                const float alpha = fadd(h.flt32(kAlpha), rate::perFrame(0x3D4CCCCDu, 0x3CCCCCCDu, rate::Per::Div)); // [fr] const 0x1AC59C
                 h.flt32(kAlpha) = alpha;
                 if (fle(1.0f, alpha))
                 {
@@ -1148,7 +1143,7 @@ namespace kamite::game::objects
                 disp(3u, 0u, 0x1AC648u);
                 disp(4u, 0u, 0x1AC658u);
                 disp(5u, 0u, 0x1AC668u);
-                const float alpha = fadd(h.flt32(kAlpha), bitsToFloat(k1 ? 0x3CA3D70Au : 0x3C23D70Au)); // [fr] const 0x1AC66C
+                const float alpha = fadd(h.flt32(kAlpha), rate::perFrame(0x3CA3D70Au, 0x3C23D70Au, rate::Per::Div)); // [fr] const 0x1AC66C
                 h.flt32(kAlpha) = alpha;
                 if (fle(1.0f, alpha))
                 {
@@ -1206,7 +1201,7 @@ namespace kamite::game::objects
             wait = left;
             if (static_cast<int8_t>(left) <= 0)
             {
-                wait = static_cast<uint8_t>(rate::k() == 1u ? 5u : 10u); // [fr] const 0x1ACA2C
+                wait = static_cast<uint8_t>(5u * rate::k()); // [fr] const 0x1ACA2C (5 frames: n k)
                 setHp(obj.hp() + 1);
             }
             const uint32_t take = h.u32(0x624u);
@@ -1220,7 +1215,7 @@ namespace kamite::game::objects
                     h.setState(1, 0, 0, 0);
                 else
                 {
-                    h.s16(0x610u) = static_cast<int16_t>(rate::k() == 1u ? 8 : 16); // [fr] const 0x1ACADC
+                    h.s16(0x610u) = static_cast<int16_t>(8u * rate::k()); // [fr] const 0x1ACADC (n k)
                     h.u32(0x614u) = h.at32(h.u32(0xF0u) + 4u);
                 }
                 h.sound(0u, 10u, 0x1ACB18u);
@@ -1239,7 +1234,6 @@ namespace kamite::game::objects
         void swingArms(Om<Env> &h)
         {
             const auto obj = h.obj();
-            const bool k1 = rate::k() == 1u;
             const auto angle = h.flt32(0x794u);
             const auto wait = h.u16(0x61Eu);
             const auto swings = h.u8(0x620u);
@@ -1262,7 +1256,7 @@ namespace kamite::game::objects
                 angle = 0.0f;
                 const uint32_t r = h.call(kIrand, 0x1ACBB8u, {});
                 obj.step() = uint8_t{1};
-                wait = static_cast<uint16_t>((r & (k1 ? 0xFu : 0x1Fu)) + (k1 ? 0xFu : 0x1Eu)); // [fr] consts 0x1ACBB8 / 0x1ACBC0
+                wait = static_cast<uint16_t>(r % (16u * rate::k()) + 15u * rate::k()); // [fr] consts 0x1ACBB8 / 0x1ACBC0 (k = 2: & 0x1F, + 0x1E)
                 swings = uint8_t{0};
                 obj.stepArg() = uint8_t{0};
                 step = 1u;
@@ -1275,7 +1269,7 @@ namespace kamite::game::objects
                 wait = n;
                 if (static_cast<int16_t>(n) > 0)
                     return;
-                wait = static_cast<uint16_t>(k1 ? 8u : 16u); // [fr] const 0x1ACBEC
+                wait = static_cast<uint16_t>(8u * rate::k()); // [fr] const 0x1ACBEC (n k)
                 obj.step() = uint8_t{2};
                 swings = static_cast<uint8_t>(swings + 1u);
                 obj.stepArg() = uint8_t{0};
@@ -1294,7 +1288,7 @@ namespace kamite::game::objects
                 return go(static_cast<int16_t>(n) > 0 ? uint8_t{2} : uint8_t{4});
             }
             case 4:
-                angle = fadd(angle, bitsToFloat(k1 ? 0x3EB2B8C2u : 0x3E32B8C2u)); // [fr] const 0x1ACDC4
+                angle = fadd(angle, rate::perFrame(0x3EB2B8C2u, 0x3E32B8C2u, rate::Per::Div)); // [fr] const 0x1ACDC4
                 arms();
                 if (fle(bitsToFloat(0x3FC90FDBu), angle))
                 {
@@ -1308,7 +1302,7 @@ namespace kamite::game::objects
                 return;
             case 5:
             {
-                angle = fsub(angle, bitsToFloat(k1 ? 0x3DB2B8C2u : 0x3D32B8C2u)); // [fr] const 0x1ACEF0
+                angle = fsub(angle, rate::perFrame(0x3DB2B8C2u, 0x3D32B8C2u, rate::Per::Div)); // [fr] const 0x1ACEF0
                 arms();
                 if (!fle(angle, 0.0f))
                     return;
@@ -1316,7 +1310,7 @@ namespace kamite::game::objects
                 const uint32_t r = h.call(kIrand, 0x1AD06Cu, {});
                 if ((r & 1u) != 0u || static_cast<int8_t>(swings) >= 2)
                     return go(6);
-                wait = static_cast<uint16_t>(k1 ? 4u : 8u); // [fr] const 0x1AD084
+                wait = static_cast<uint16_t>(4u * rate::k()); // [fr] const 0x1AD084 (n k)
                 obj.step() = uint8_t{1};
                 angle = 0.0f;
                 obj.stepArg() = uint8_t{0};
@@ -1339,7 +1333,6 @@ namespace kamite::game::objects
         void openDoor(Om<Env> &h)
         {
             const auto obj = h.obj();
-            const bool k1 = rate::k() == 1u;
             const auto angle = h.flt32(0x798u);
             const auto timer = h.s16(0x61Cu);
             const uint32_t sub = h.self + 0x630u;
@@ -1360,8 +1353,8 @@ namespace kamite::game::objects
                 h.call(kSetVibration, flipped ? 0x1AD22Cu : 0x1AD1B4u, {word(sub), word(0u), word(5u)}, {0.0f, 1.0f, 2.0f});
                 h.u32(0x5B8u) = h.u32(0x5B8u) & 0xFFFFFEFFu;
                 h.zeroArms();
-                timer = static_cast<int16_t>(k1 ? 20 : 40);                          // [fr] const 0x1AD2E8
-                angle = bitsToFloat(k1 ? 0x3D20D97Cu : 0x3CA0D97Cu);                 // [fr] const 0x1AD2DC
+                timer = static_cast<int16_t>(20u * rate::k());                       // [fr] const 0x1AD2E8 (n k)
+                angle = rate::perFrame(0x3D20D97Cu, 0x3CA0D97Cu, rate::Per::Div);                 // [fr] const 0x1AD2DC
                 const bool both = h.part(1u) != 0u && h.part(2u) != 0u;
                 obj.step() = uint8_t{0};
                 obj.phase() = static_cast<uint8_t>(both ? 1u : 2u);
@@ -1370,7 +1363,7 @@ namespace kamite::game::objects
             }
             if (swing)
             {
-                angle = fadd(angle, bitsToFloat(k1 ? 0x3D567750u : 0x3C567750u));    // [fr] const 0x1AD360
+                angle = fadd(angle, rate::perFrame(0x3D567750u, 0x3C567750u, rate::Per::DivSq));    // [fr] const 0x1AD360
                 armAngle(1u) = fsub(armAngle(1u), angle);
                 armAngle(2u) = fadd(armAngle(2u), angle);
                 if (flt(armAngle(1u), -limit))
@@ -1383,7 +1376,7 @@ namespace kamite::game::objects
                 {
                     armAngle(1u) = -limit;
                     armAngle(2u) = limit;
-                    timer = static_cast<int16_t>(k1 ? 10 : 20);                      // [fr] const 0x1AD508
+                    timer = static_cast<int16_t>(10u * rate::k());                   // [fr] const 0x1AD508 (n k)
                     obj.phase() = uint8_t{2};
                     obj.step() = uint8_t{0};
                     obj.stepArg() = uint8_t{0};
@@ -1700,7 +1693,6 @@ namespace kamite::game::objects
         void openChest(Om<Env> &h)
         {
             const auto obj = h.obj();
-            const bool k1 = rate::k() == 1u;
             const uint8_t phase = obj.phase();
             if (phase > 10u)
                 return;
@@ -1734,7 +1726,7 @@ namespace kamite::game::objects
                 if (h.part(1u) == 0u)
                     return;
                 const auto rotX = [&]() { return h.memf(h.part(1u) + 0x100u); };
-                const float step = bitsToFloat(k1 ? 0xBE32B8C2u : 0xBDB2B8C2u); // [fr] const 0x1BEC48
+                const float step = rate::perFrame(0xBE32B8C2u, 0xBDB2B8C2u, rate::Per::Div); // [fr] const 0x1BEC48
                 rotX() = fadd(rotX(), step);
                 const float quarter = bitsToFloat(0xBFC90FDBu);
                 if (flt(rotX(), quarter))
@@ -1874,7 +1866,7 @@ namespace kamite::game::objects
                 if (const uint32_t item = h.u32(0x608u); item != 0u)
                 {
                     const uint32_t at = h.at32(item + 0xF0u);
-                    h.memf(at + 4u) = fadd(h.memf(at + 4u), bitsToFloat(k1 ? 0x3E3851ECu : 0x3DB851ECu)); // [fr] const 0x1BF214
+                    h.memf(at + 4u) = fadd(h.memf(at + 4u), rate::perFrame(0x3E3851ECu, 0x3DB851ECu, rate::Per::Div)); // [fr] const 0x1BF214
                 }
                 [[fallthrough]];
             }

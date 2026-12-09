@@ -320,8 +320,9 @@ namespace kamite::game::events
         constexpr uint32_t kEntFlags = 0x2Cu, kEntPosX = 0x38u, kEntPosY = 0x3Cu, kEntSclX = 0x40u, kEntSclY = 0x44u, kEntRot = 0x48u;
         constexpr uint32_t kEntSrc = 0x1Cu; // its source record
 
-        // The 60 FPS value of a per-frame step (the toml's conditional patches change the instruction words at 60).
-        float perFrame(uint32_t bits30, uint32_t bits60) { return bitsToFloat(rate::k() > 1u ? bits60 : bits30); }
+        // A per-frame step at this k (the toml's conditional patches changed the instruction words at 60; rate::perFrame).
+        using rate::Per;
+        using rate::perFrame;
 
         template <class Env>
         struct Screen : Handler<Env>
@@ -462,14 +463,14 @@ namespace kamite::game::events
                     const float lag = F<float>(0xA8u);
                     M<float>(back + 0x40u) = lag;
                     const float lag2 = F<float>(0xA8u);
-                    const float pull = perFrame(0x3D8F5C29u, 0x3D11F5EDu); // [fr] the lag eases 0.07 of the gap a frame
+                    const float pull = perFrame(0x3D8F5C29u, 0x3D11F5EDu, Per::Pull); // [fr] the lag eases 0.07 of the gap a frame
                     F<float>(0xA8u) = fsub(lag2, fmul(fsub(lag2, r), pull));
                 }
                 else
                     F<uint16_t>(0xB4u) = waitLeft;
                 F<float>(0xACu) = r;
                 // The two sliding pieces run in by 10 a frame to the end of their source.
-                const float slide = perFrame(0x41200000u, 0x40A00000u); // [fr]
+                const float slide = perFrame(0x41200000u, 0x40A00000u, Per::Div); // [fr]
                 const uint32_t y = ptr(0xC8u);
                 this->addFloat(y + kEntPosY, slide);
                 const uint32_t y2 = ptr(0xC8u);
@@ -544,8 +545,8 @@ namespace kamite::game::events
 
             void run()
             {
-                const float grow = perFrame(0x3CF5C28Fu, 0x3C75C28Fu); // [fr] 0.03 a 30 FPS frame
-                const float spin = perFrame(0x3CA9930Cu, 0x3C29930Cu); // [fr] 0.0207
+                const float grow = perFrame(0x3CF5C28Fu, 0x3C75C28Fu, Per::Div); // [fr] 0.03 a 30 FPS frame
+                const float spin = perFrame(0x3CA9930Cu, 0x3C29930Cu, Per::Div); // [fr] 0.0207
                 const uint32_t main = ptr(0xA4u); // ent[4]
                 this->addFloat(main + kEntSclX, grow);
                 const uint32_t main2 = ptr(0xA4u);
@@ -597,7 +598,7 @@ namespace kamite::game::events
 
             void run()
             {
-                const int32_t life = rate::k() > 1u ? 0x47 : 0x24; // [fr] MARKER_LIFE: a marker lives twice the updates
+                const int32_t life = rate::frames(0x24); // [fr] MARKER_LIFE: 0x24 frames, (0x24 - 1) k + 1 updates (0x47 at 60)
                 for (uint32_t i = 0; i < 8u; ++i)
                 {
                     if (i != 0u)
@@ -639,7 +640,7 @@ namespace kamite::game::events
                 static constexpr uint32_t kRa[4] = {0x13EE74u, 0x13EE84u, 0x13EE94u, 0x13EEA4u};
                 for (uint32_t n = 0; n < 4u; ++n)
                     w[n] = call(kGetWork, kRa[n], {s(), word(n)});
-                const float step = perFrame(0x3CF5C28Fu, 0x3C75C28Fu); // [fr] 0.03 a 30 FPS frame
+                const float step = perFrame(0x3CF5C28Fu, 0x3C75C28Fu, Per::Div); // [fr] 0.03 a 30 FPS frame
                 for (uint32_t i = 0; i < 2u; ++i)
                 {
                     if (i != 0u)
@@ -749,7 +750,7 @@ namespace kamite::game::events
             }
             void grow()
             {
-                const float third = perFrame(0x40400000u, 0x40C00000u); // [fr] a third (a sixth) of the size a frame
+                const float third = perFrame(0x40400000u, 0x40C00000u, Per::Mul); // [fr] a third (a sixth) of the size a frame
                 const float eps = bitsToFloat(0x3A83126Fu);
                 for (uint32_t i = 0; i < 4u; ++i)
                 {
@@ -819,7 +820,7 @@ namespace kamite::game::events
             }
             void plates()
             {
-                const float rate = perFrame(0x3E99999Au, 0x3F0C378Cu); // [fr] the rest of the size a frame (0.3, 0.3 ^ 0.5)
+                const float rate = perFrame(0x3E99999Au, 0x3F0C378Cu, Per::Root); // [fr] the rest of the size a frame (0.3, 0.3 ^ 0.5)
                 const float scale = F<float>(kRowScale);
                 F<float>(kRowScale) = fmul(scale, rate);
                 for (uint32_t i = 0; i < 5u; ++i)
@@ -894,7 +895,7 @@ namespace kamite::game::events
 
             void run()
             {
-                const float keep = perFrame(0x3F333333u, 0x3F562F5Au); // [fr] 0.7 (0.7 ^ 0.5) a frame
+                const float keep = perFrame(0x3F333333u, 0x3F562F5Au, Per::Root); // [fr] 0.7 (0.7 ^ 0.5) a frame
                 const float scale = F<float>(kRowScale);
                 const int16_t step = F<int16_t>(kRowStep);
                 const uint16_t stepRaw = F<uint16_t>(kRowStep);
@@ -916,9 +917,16 @@ namespace kamite::game::events
                     F<uint16_t>(kRowPhase) = uint16_t{0};
                 }
             }
+            // [fr] The alpha byte's step a 30 FPS frame (-0x20 or -0x10 in the colour's top byte, to 0 exactly): each update's
+            // part of it (k = 2: half; k = 3: 11 / 11 / 10, 6 / 5 / 5).
+            uint32_t alphaStep(int32_t frame) const
+            {
+                const int32_t part = rate::k() == 1u ? frame : rate::splitPart(frame, subStep(this->env));
+                return static_cast<uint32_t>(-part) << 24;
+            }
             void fadeIn()
             {
-                const uint32_t add = rate::k() > 1u ? 0xF0000000u : 0xE0000000u; // [fr] the colour's step
+                const uint32_t add = alphaStep(0x20); // [fr] the colour's step
                 const uint32_t col = F<uint32_t>(kRowCol0) + add;
                 F<uint32_t>(kRowCol0) = col;
                 if (col == 0x808080u)
@@ -951,7 +959,7 @@ namespace kamite::game::events
             }
             void fadeSecond(uint16_t stepRaw)
             {
-                const uint32_t add = rate::k() > 1u ? 0xF8000000u : 0xF0000000u; // [fr]
+                const uint32_t add = alphaStep(0x10); // [fr]
                 const uint32_t col = F<uint32_t>(kRowCol1) + add;
                 F<uint32_t>(kRowCol1) = col;
                 if (col == 0x808080u)
@@ -997,7 +1005,7 @@ namespace kamite::game::events
             }
             void plates()
             {
-                const float rate = perFrame(0x3E99999Au, 0x3F0C378Cu); // [fr] 0.3 (0.3 ^ 0.5) a frame
+                const float rate = perFrame(0x3E99999Au, 0x3F0C378Cu, Per::Root); // [fr] 0.3 (0.3 ^ 0.5) a frame
                 const float scale = F<float>(kRowScale);
                 F<float>(kRowScale) = fmul(scale, rate);
                 for (uint32_t i = 0; i < 5u; ++i)
@@ -1016,7 +1024,7 @@ namespace kamite::game::events
             }
             void labels()
             {
-                const float third = perFrame(0x40400000u, 0x40C00000u); // [fr] a third (a sixth) of the size a frame
+                const float third = perFrame(0x40400000u, 0x40C00000u, Per::Mul); // [fr] a third (a sixth) of the size a frame
                 const float eps = bitsToFloat(0x3A83126Fu);
                 for (uint32_t i = 0; i < 4u; ++i)
                 {
@@ -1129,7 +1137,7 @@ namespace kamite::game::events
             // The plate falls to its place, spinning (3 pi times the share of the way it has done).
             void drop(float low)
             {
-                const float step = perFrame(0x41200000u, 0x40A00000u); // [fr] 10 a 30 FPS frame
+                const float step = perFrame(0x41200000u, 0x40A00000u, Per::Div); // [fr] 10 a 30 FPS frame
                 const uint32_t w1 = work(0);
                 const float y = M<float>(w1 + kEntPosY);
                 M<float>(w1 + kEntPosY) = fadd(y, step);
@@ -1154,7 +1162,7 @@ namespace kamite::game::events
             }
             void grow()
             {
-                const float step = perFrame(0x3E99999Au, 0x3E19999Au); // [fr] 0.3 a 30 FPS frame
+                const float step = perFrame(0x3E99999Au, 0x3E19999Au, Per::Div); // [fr] 0.3 a 30 FPS frame
                 const uint32_t w1 = work(1);
                 const float x = M<float>(w1 + kEntSclX);
                 M<float>(w1 + kEntSclX) = fadd(x, step);
@@ -1186,7 +1194,7 @@ namespace kamite::game::events
             }
             void shrink()
             {
-                const float step = perFrame(0x3E99999Au, 0x3E19999Au); // [fr]
+                const float step = perFrame(0x3E99999Au, 0x3E19999Au, Per::Div); // [fr]
                 const uint32_t w1 = work(1);
                 const float x = M<float>(w1 + kEntSclX);
                 M<float>(w1 + kEntSclX) = fsub(x, step);
@@ -1200,7 +1208,7 @@ namespace kamite::game::events
             }
             void slideOut()
             {
-                const float step = perFrame(0x41200000u, 0x40A00000u); // [fr]
+                const float step = perFrame(0x41200000u, 0x40A00000u, Per::Div); // [fr]
                 const uint32_t w1 = work(0);
                 const float x = M<float>(w1 + kEntPosX);
                 M<float>(w1 + kEntPosX) = fsub(x, step);
@@ -1314,7 +1322,7 @@ namespace kamite::game::events
             }
             void grow()
             {
-                const float d = perFrame(0x3DCCCCCDu, 0x3D4CCCCDu); // [fr] 0.1 a 30 FPS frame
+                const float d = perFrame(0x3DCCCCCDu, 0x3D4CCCCDu, Per::Div); // [fr] 0.1 a 30 FPS frame
                 const uint32_t p1 = ptr(0x90u);
                 const float x = M<float>(p1 + kEntSclX);
                 M<float>(p1 + kEntSclX) = fadd(x, d);
@@ -1362,7 +1370,7 @@ namespace kamite::game::events
             }
             void shrink()
             {
-                const float d = perFrame(0x3DCCCCCDu, 0x3D4CCCCDu); // [fr]
+                const float d = perFrame(0x3DCCCCCDu, 0x3D4CCCCDu, Per::Div); // [fr]
                 const uint32_t a = ptr(0x94u);
                 this->setFlag(a, kNoDraw);
                 const uint32_t b = ptr(0x98u);
@@ -1410,9 +1418,7 @@ namespace kamite::game::events
             // The fade's step (16 a 30 FPS frame): the update's share of it.
             int32_t fade(int32_t whole) const
             {
-                if (rate::k() == 1u)
-                    return whole;
-                return this->held() ? whole / 2 : whole - whole / 2; // [fr] immSplit
+                return rate::k() == 1u ? whole : rate::splitPart(whole, subStep(this->env)); // [fr] immSplit (k = 2: whole - whole / 2, whole / 2)
             }
             void run()
             {
@@ -1546,7 +1552,7 @@ namespace kamite::game::events
             }
             void ramp(uint32_t at)
             {
-                const float d = perFrame(0x3DCCCCCDu, 0x3D4CCCCDu); // [fr] 0.1 a 30 FPS frame
+                const float d = perFrame(0x3DCCCCCDu, 0x3D4CCCCDu, Per::Div); // [fr] 0.1 a 30 FPS frame
                 const float v = fadd(F<float>(at), d);
                 F<float>(at) = v;
                 if (!flt(1.0f, v))
@@ -1652,7 +1658,7 @@ namespace kamite::game::events
                 const float py = L<float>(4u);
                 const uint32_t e2 = ptr(0x80u);
                 M<float>(e2 + kEntPosY) = fsub(py, 16.0f);
-                const float step = perFrame(0x3C23D70Au, 0x3BA3D70Au); // [fr] 0.01 a 30 FPS frame
+                const float step = perFrame(0x3C23D70Au, 0x3BA3D70Au, Per::Div); // [fr] 0.01 a 30 FPS frame
                 const float now = fadd(M<float>(kSlideTimer), step);
                 M<float>(kSlideTimer) = now;
                 const uint32_t p = ptr(0xDCu);
@@ -1712,7 +1718,7 @@ namespace kamite::game::events
             {
                 if (F<int8_t>(0x5Cu) != int8_t{1})
                 {
-                    const float step = perFrame(0x3C23D70Au, 0x3BA3D70Au); // [fr]
+                    const float step = perFrame(0x3C23D70Au, 0x3BA3D70Au, Per::Div); // [fr]
                     const float v = fadd(M<float>(kSlideTimer), step);
                     M<float>(kSlideTimer) = v;
                 }

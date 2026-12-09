@@ -56,9 +56,9 @@ namespace kamite::game::enemies
 
         // ---- [fr] the steps with no speed rate in them (at k = 1 the game's own operation) ----
         // Plain * and +, as the hooks have them (not fmul / fadd, which treat huge values apart).
-        static float addShare(float x, float c) { return rate::k() == 1u ? fadd(x, c) : x + c * (1.0f / static_cast<float>(rate::k())); } // km_rate_em_add
-        static float subShare(float x, float c) { return rate::k() == 1u ? fsub(x, c) : x - c * (1.0f / static_cast<float>(rate::k())); } // km_rate_em_sub
-        static float mulShare(float a, float b) { return rate::k() == 1u ? fmul(a, b) : a * b * (1.0f / static_cast<float>(rate::k())); } // km_rate_em_mul
+        static float addShare(float x, float c) { return rate::k() == 1u ? fadd(x, c) : x + c * rate::perUpdate(); } // km_rate_em_add
+        static float subShare(float x, float c) { return rate::k() == 1u ? fsub(x, c) : x - c * rate::perUpdate(); } // km_rate_em_sub
+        static float mulShare(float a, float b) { return rate::k() == 1u ? fmul(a, b) : a * b * rate::perUpdate(); } // km_rate_em_mul
         static float decay(float x, float d) { return rate::k() == 1u ? fmul(x, d) : x * rate::root(d); }                                // km_rate_em_root
     };
 }

@@ -8,9 +8,11 @@
 #include "ps2_runtime.h"
 #include "runtime/ps2_save_state.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 
 namespace kamite::game::rate
 {
@@ -61,6 +63,86 @@ namespace kamite::game::rate
     {
         return a < 1.0f ? (k() == 1u ? a : 1.0f - root(1.0f - a)) : a;
     }
+
+    float updates() { return static_cast<float>(k()); }
+    float arcTerm()
+    {
+        const float n = updates();
+        return (n - 1.0f) / (2.0f * n * n);
+    }
+    int32_t splitPart(int32_t step, uint32_t sub, uint32_t n)
+    {
+        if (n < 2u)
+            return step;
+        const int64_t a = static_cast<int64_t>(step) * (n - sub), b = static_cast<int64_t>(step) * (n - sub - 1u);
+        return static_cast<int32_t>(a / static_cast<int64_t>(n) - b / static_cast<int64_t>(n));
+    }
+    int32_t splitPart(int32_t step, uint32_t sub) { return splitPart(step, sub, std::max(2u, k())); }
+    float geomSum(float r)
+    {
+        const uint32_t n = std::max(2u, k());
+        if (n == 2u)
+            return 1.0f + r;
+        float sum = 1.0f, power = 1.0f;
+        for (uint32_t i = 1; i < n; ++i)
+            sum += power *= r;
+        return sum;
+    }
+    float lastPower(float r)
+    {
+        float power = 1.0f;
+        for (uint32_t i = 1; i < std::max(2u, k()); ++i)
+            power *= r;
+        return power;
+    }
+    float between(float a, float b)
+    {
+        const uint32_t n = std::max(2u, k());
+        return n == 2u ? std::sqrt(a * b) : a * std::pow(b / a, 1.0f / static_cast<float>(n));
+    }
+
+    namespace
+    {
+        // A double rounded to the nearest float, ties to even, whatever the thread's rounding mode (the game thread
+        // rounds toward zero): the conversion's float and its neighbours, the nearest by exact differences (Sterbenz).
+        float nearest(double d)
+        {
+            const float f = static_cast<float>(d);
+            float best = f;
+            double gap = std::fabs(d - static_cast<double>(f));
+            for (const float g : {std::nextafter(f, -INFINITY), std::nextafter(f, INFINITY)})
+            {
+                const double e = std::fabs(d - static_cast<double>(g));
+                uint32_t gb = 0u, bb = 0u;
+                std::memcpy(&gb, &g, 4);
+                std::memcpy(&bb, &best, 4);
+                if (e < gap || (e == gap && (gb & 1u) == 0u && (bb & 1u) != 0u))
+                    best = g, gap = e;
+            }
+            return best;
+        }
+    }
+
+    float perFrame(uint32_t bits30, uint32_t bits60, Per rule)
+    {
+        const uint32_t n = k();
+        float c = 0.0f;
+        std::memcpy(&c, n == 2u ? &bits60 : &bits30, 4);
+        if (n <= 2u)
+            return c;
+        const double v = c, kd = n;
+        switch (rule)
+        {
+        case Per::Div: return nearest(v / kd);
+        case Per::DivSq: return nearest(v / (kd * kd));
+        case Per::Mul: return nearest(v * kd);
+        case Per::Root: return v > 0.0 ? nearest(std::pow(v, 1.0 / kd)) : c;
+        case Per::Pull: return v > 0.0 && v < 1.0 ? nearest(1.0 - std::pow(1.0 - v, 1.0 / kd)) : c;
+        }
+        return c;
+    }
+
+    int32_t frames(int32_t n) { return (n - 1) * static_cast<int32_t>(k()) + 1; }
 
     uint32_t subStepAt(uint32_t value)
     {

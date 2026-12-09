@@ -406,14 +406,14 @@ namespace kamite::game::enemies
             const float rate2 = em.speedRate();
             const float after = fsub(v, fmul(rate2, cLe(v, 0.0f) ? f32(0x3BFF9725u) : f32(0x3C54FDF4u)));
             setHomeY(after);
-            if (rate::k() > 1u) // [fr] air_step_f0_s1: y += (vy before - vy after) x rate / 2 (the 30 FPS arc)
+            if (rate::k() > 1u) // [fr] air_step_f0_s1: y += (vy before - vy after) x rate (k - 1) / 2 (the 30 FPS arc)
             {
                 const uint32_t pos = em.pos();
                 if (pos != 0u)
                 {
                     const uint32_t yAt = ram(pos + 4u, 4u);
                     float y = readF(env, yAt);
-                    y += (v - after) * rate2 * 0.5f;
+                    y += (v - after) * rate2 * (rate::updates() - 1.0f) * 0.5f; // x (k - 1) / 2
                     writeF(env, yAt, y);
                 }
             }

@@ -28,6 +28,12 @@ namespace kamite::game
     {
         return rate::subStepAt(frameCounter(env)) == 0u;
     }
+    // Which update of its 30 FPS frame this is (0 .. k - 1; 0 at k = 1).
+    template <class Env>
+    KM_NATIVE_INLINE uint32_t subStep(Env &env)
+    {
+        return rate::subStepAt(frameCounter(env));
+    }
 
     // Retail's cycle charges (the recompiler's model: a back-edge is a checkpoint, a jal 8 cycles): a native charges
     // what the recompiled function would, so the EE's timing (thread switches, vblanks) stays the PS2 game's.

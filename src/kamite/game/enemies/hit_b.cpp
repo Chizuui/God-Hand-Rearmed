@@ -540,8 +540,8 @@ namespace kamite::game::enemies
             static constexpr float kGravity = 0.0260000005f; // 0x3CD4FDF4
 
             // y += vy (the rise) and vy -= g (the fall): the hooks' forms at k > 1 (km_fps60_launch_rise / km_fps60_launch_fall)
-            static float rise(float y, float vy, float g) { return rate::k() == 1u ? fadd(y, vy) : y + vy * 0.5f + g * 0.125f; } // [fr]
-            static float fall(float vy, float g) { return rate::k() == 1u ? fsub(vy, g) : vy - g * 0.5f; }                     // [fr]
+            static float rise(float y, float vy, float g) { return rate::k() == 1u ? fadd(y, vy) : y + vy * rate::perUpdate() + g * rate::arcTerm(); } // [fr]
+            static float fall(float vy, float g) { return rate::k() == 1u ? fsub(vy, g) : vy - g * rate::perUpdate(); }                     // [fr]
 
             // the records of the enemy number's group: step 0's pair (which = 0) or step 2's (1)
             void records(uint32_t which, uint32_t &recA, uint32_t &recB) const
@@ -760,7 +760,7 @@ namespace kamite::game::enemies
                 if (pos != 0u)
                 {
                     float y = this->template mem<float>(pos + 4u);
-                    y += (before - after) * rate * 0.5f;
+                    y += (before - after) * rate * (rate::updates() - 1.0f) * 0.5f; // x (k - 1) / 2
                     this->template mem<float>(pos + 4u) = y;
                 }
             }
@@ -1230,7 +1230,7 @@ namespace kamite::game::enemies
             void crest()
             {
                 const auto em = this->em();
-                this->template field<float>(0x600u) = rate::k() == 1u ? 30.0f : 60.0f; // [fr] const 0x252DF4 (lui 0x4270 at 60)
+                this->template field<float>(0x600u) = rate::perFrame(0x41F00000u, 0x42700000u, rate::Per::Mul); // [fr] const 0x252DF4 (lui 0x4270 at 60)
                 zeroFrame(kB);
                 this->storeVec(this->localAddress(kB), subXyz(this->loadVec(this->self + 0x5D0u), this->loadVec(em.pos())));
                 this->storeVec(this->localAddress(kA), this->loadVec(this->localAddress(kB)));

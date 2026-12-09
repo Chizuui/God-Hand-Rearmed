@@ -141,6 +141,7 @@
 #include "kamite/game_options.h"
 #include "kamite/punter_plate.inc"
 #include "kamite/frame_patches.h"
+#include "kamite/game/frame_rate.h"
 #include "kamite/function_hooks.h"
 #include "kamite/log.h"
 #include "kamite/mods.h"
@@ -1841,7 +1842,7 @@ namespace kamite
         if (roulette)
         {
             s_punter = punterWanted(rdram, gene);
-            s_hold = ps2xPatchFlag("fps60") ? 180 : 90;
+            s_hold = 90 * static_cast<int>(game::rate::k()); // 90 frames (180 updates at 60)
         }
         else if (s_hold > 0)
             --s_hold;
@@ -1875,7 +1876,6 @@ namespace kamite
                     g_replay.active = false;
             }
         }
-        const bool fps60 = ps2xPatchFlag("fps60");
         const uint32_t current = ram32(rdram, gene + 0x640u);
         const uint32_t genePos = ram32(rdram, gene + 0xF0u);
         if (!inGuest(genePos))
@@ -1897,7 +1897,7 @@ namespace kamite
                 d += 6.2831853f;
             if (std::fabs(d) < 0.005f)
                 s_ease = 0;
-            heading += d * (fps60 ? 0.194f : 0.35f); // 0.35 a 30 FPS frame
+            heading += d * game::rate::perFrame(0x3EB33333u, 0x3E46A7F0u, game::rate::Per::Pull); // 0.35 a 30 FPS frame (0.194 at 60: rounded at 60)
             while (heading > 3.14159265f)
                 heading -= 6.2831853f;
             while (heading < -3.14159265f)
@@ -2020,7 +2020,7 @@ namespace kamite
             g_replay.gene = gene;
             g_replay.clock = 0.0f;
         }
-        s_ease = fps60 ? 40 : 20;
+        s_ease = 20 * static_cast<int>(game::rate::k());
     }
 
     bool rouletteTargetCycle()

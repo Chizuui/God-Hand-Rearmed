@@ -22,6 +22,41 @@ namespace kamite::game::rate
     // A pull toward a target every 30 FPS frame (x += (target - x) a), as one update's share: 1 - (1 - a)^(1/k).
     float pull(float a);
 
+    // The k-generic forms of the literal 60 FPS rules (claude/k-generic-map.md; the hooks' and the natives'). At k = 2 each
+    // is the number 60 FPS has always used, bit for bit (0.5, 2, 0.125, sqrt, Step / 2); at k = 1 the natives keep their
+    // own 30 FPS lines (these assume k > 1).
+    // k as a float (a rate x k).
+    float updates();
+    // An arc's per-update height term under a constant pull g: g (k - 1) / (2 k^2) (k = 2: 1 / 8).
+    float arcTerm();
+    // A whole step split over the frame's k updates, update `sub` of them, the tick the bigger part (C++'s division,
+    // toward zero, as Step / 2 at k = 2): the k parts add up to the step.
+    int32_t splitPart(int32_t step, uint32_t sub, uint32_t updates);
+    int32_t splitPart(int32_t step, uint32_t sub); // at this k (2 at k = 1, as the hooks' grid)
+    // 1 + r + .. + r^(k - 1): a decay d a frame shared as r = d^(1/k) an update moves (1 - r) / (1 - d) of the frame's
+    // push each update (k = 2: 1 + r).
+    float geomSum(float r);
+    // r^(k - 1), the last update's share of a decayed push (k = 2: r).
+    float lastPower(float r);
+    // The k-th part of the way from a to b as a factor: a (b / a)^(1/k), so k updates go from a to b (k = 2: sqrt(a b)).
+    float between(float a, float b);
+
+    // A per-frame constant of the PS2 code at this k: its 30 FPS bits at k = 1, its 60 FPS bits at k = 2 (the patch's and
+    // the native's, as they have always been), at k > 2 the rule's value from the 30 FPS one, rounded to nearest (as
+    // tools/fps60/k_constants.py gives the conditional patches; tools/fps60/k_constants.py --natives checks the 60 FPS bits
+    // against the rule).
+    enum class Per
+    {
+        Div,   // c / k: a step a frame
+        DivSq, // c / k^2: an acceleration a frame (a speed's step, the speed itself stepped a k-th an update)
+        Mul,  // c k: a divisor, a rate given as frames
+        Root, // c^(1/k): a factor a frame
+        Pull, // 1 - (1 - c)^(1/k): a share of a gap a frame
+    };
+    float perFrame(uint32_t bits30, uint32_t bits60, Per rule);
+    // A count of frames, (n - 1) k + 1 updates: the same last update (k = 1: n).
+    int32_t frames(int32_t n);
+
     // Which update of its 30 FPS frame the coming one is: 0..k-1 on the grid (the game's frame counter, GameWork
     // +0x210, relative to the base a rate switch or a load sets). Game thread.
     uint32_t subStep(const uint8_t *rdram);
