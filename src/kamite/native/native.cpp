@@ -6,6 +6,7 @@
 #include "kamite/native/draw_list.h"
 #include "kamite/render/native_render.h"
 #include "kamite/native/dead_frames.h"
+#include "kamite/audio/cri_native.h"
 
 #include "kamite/frame_patches.h"
 #include "kamite/function_hooks.h"
@@ -296,6 +297,12 @@ namespace kamite::native
 #else
         render::native_render::begin(false);
 #endif
+        // Native audio step 1a (kamite/audio/cri_native.h): KAMITE_NATIVE_AUDIO; IOP natives, registered before the IOP boots.
+#if !defined(KAMITE_RELEASE)
+        audio::cri_native::install(replayCase() != nullptr, shadowOutput().c_str(), shadowHeader().c_str());
+#else
+        audio::cri_native::install(false, nullptr, nullptr);
+#endif
 
 #if !defined(KAMITE_RELEASE)
         const bool replaying = replayCase() != nullptr;
@@ -413,6 +420,7 @@ namespace kamite::native
 
     void flush()
     {
+        audio::cri_native::end();
 #if !defined(KAMITE_RELEASE)
         chain_digest::end();
         draw_list::end();

@@ -1,0 +1,26 @@
+#pragma once
+
+// Native audio step 1a (the tech deck's native-next.md item 6; audio-map.md "Step 1 design"): the work of CRI's PSMOUT
+// callback as IOP natives inside the running cri_adxi.irx (CRI ADX driver 9.67, the IOP side of the game's streams):
+//   +0x6398  the RCV pass: every started stream's rate converter (48k copy or 24k -> 48k) into its 1 KB ring;
+//   +0x50EC  the mixer of one SPU2 core: the streams' rings mixed (per-slot gain, int32 sum, clamp) into the ADMA blocks.
+// +0x2030 (the callback itself) stays interpreted. The natives are exact to the module (the reference: the audio kit's
+// find/S1a_tree.c, proven against the original words) and leave the lock globals as a balanced lock / unlock leaves
+// them. They run at the call, at once: no IOP time is charged (K, Dec 9). A native that meets anything the module could
+// not finish (an unknown ring type or converter, an error callback, a division trap, a loop that would never end) puts
+// back what it wrote and lets the interpreted function run.
+namespace kamite::audio::cri_native
+{
+    // native.cpp installFromEnvironment, before the guest boots. KAMITE_NATIVE_AUDIO (hidden, GHR.ini [Runtime]):
+    //   unset      = shadow during a dev build's case replay, else off (play, releases);
+    //   shadow     = the native runs, its writes are kept aside and put back, the interpreted function runs, and at its
+    //                return both are compared over what the native wrote and the module's image (dev builds; all IOP
+    //                RAM is no use: other IOP threads, interrupts and DMA write it while the module's code runs);
+    //   live (1)   = the native instead of the interpreted function;
+    //   0          = off.
+    // output: <output>.iopnative.txt takes the shadow's summary (the .native.txt format); header: its first line.
+    void install(bool devReplay, const char *output, const char *header);
+
+    // At exit (native::flush): the shadow summary, and a line per native in the log.
+    void end();
+}

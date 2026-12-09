@@ -137,6 +137,7 @@ set(KAMITE_HOST_SOURCES
     kamite/render/scenery_strip.cpp
     kamite/render/vu1_programs.cpp
     kamite/native/native.cpp
+    kamite/audio/cri_native.cpp
     kamite/native/shadow.cpp
     kamite/native/libvu0.cpp
     kamite/native/packet.cpp

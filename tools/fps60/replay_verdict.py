@@ -23,7 +23,7 @@ a build is accepted; without it the previous build's .prev files and fingerprint
               (<case>.<rate>.settings.txt, cases/ref/ref-settings.txt): render settings are no case setting (Nov 28)
   snap        snap_compare.py's verdict against the previous build (fingerprints.txt), when it ran
 Then the draw list's totals (this batch's *.drawlist.txt, live or shadow: src/kamite/native/draw_list.h), the natives' shadow
-totals (this batch's *.native.txt: a build that shadows nothing called writes none, and the
+totals (this batch's *.native.txt and *.iopnative.txt: a build that shadows nothing called writes none, and the
 older ones left in cases/ say nothing about it) and the commit (this batch's *.stacks.txt headers, written by every dev
 replay). Anything that moves: list every commit in the
 range (render, HUD and tools commits too, not only natives) before blaming one (Nov 23: a 16:9 HUD commit moved 8 cases'
@@ -284,6 +284,8 @@ def main():
     # this batch's own files: a case no longer in cases/ leaves its last ones behind (2026-11-03_14-53-38's), and a build
     # that shadows nothing called writes no .native.txt, so the older build's stay (Nov 23, 2b12c70)
     natives, stale_natives = batch_files(cases, "native.txt")
+    # the IOP natives' rows (native audio, src/kamite/audio/cri_native.h): the same format, <case>.<rate>.iopnative.txt
+    iop_natives, stale_iop = batch_files(cases, "iopnative.txt")
     stacks, _ = batch_files(cases, "stacks.txt")
     commits = {c for c in map(head_commit, stacks or natives) if c}
     print(f"build {now}  commit {', '.join(sorted(commits)) or '?'}")
@@ -428,6 +430,7 @@ def main():
             print(f"  ({stale_drawlists} older .drawlist.txt left out)")
         print()
     totals = {}
+    natives, stale_natives = natives + iop_natives, stale_natives + stale_iop
     for p in natives:
         for line in open(p, encoding="utf-8", errors="replace"):
             if line.startswith("#"):

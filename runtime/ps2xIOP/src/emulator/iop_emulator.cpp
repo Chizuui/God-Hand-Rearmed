@@ -475,7 +475,7 @@ namespace ps2x::iop::detail
 
         bool runNative(CpuState &cpu, const NativeSite &site)
         {
-            NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site.base, totalCycles};
+            NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site.base, totalCycles, memory.interruptControl()};
             const NativeResult result = site.entry->fn(call);
             ++totalInstructions;
             ++totalCycles;
@@ -506,7 +506,8 @@ namespace ps2x::iop::detail
                 returnWatches.erase(returnWatches.begin() + static_cast<std::ptrdiff_t>(i));
                 if (const auto site = nativeSites.find(watch.pc); site != nativeSites.end() && site->second.entry->onReturn)
                 {
-                    NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site->second.base, totalCycles};
+                    NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site->second.base, totalCycles,
+                                    memory.interruptControl()};
                     site->second.entry->onReturn(call);
                 }
                 return;

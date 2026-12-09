@@ -21,7 +21,8 @@ namespace ps2x::iop
         uint8_t *ram;                  // IOP RAM, little-endian
         uint32_t ramSize;
         uint32_t moduleBase;
-        uint64_t cycle; // IOP cycle (logs)
+        uint64_t cycle;            // IOP cycle (logs)
+        uint32_t interruptControl; // I_CTRL at the call: what an interpreted CpuSuspendIntr would save (0 / 1)
     };
 
     enum class NativeResult
