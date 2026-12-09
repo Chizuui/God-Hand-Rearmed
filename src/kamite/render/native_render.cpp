@@ -91,7 +91,9 @@ namespace kamite::render::native_render
                 // KAMITE_NATIVE_TEXTURES=0 off, 1 the check against the GS cache's answers, 2 live (the default wherever
                 // live's checks run)
                 const char *textures = std::getenv("KAMITE_NATIVE_TEXTURES");
-                GSPcsx2Backend::SetOption("native_textures", textures && *textures ? textures : (g_live && !checks_off ? "2" : "0"));
+                const char *texMode = textures && *textures ? textures : (g_live && !checks_off ? "2" : "0");
+                GSPcsx2Backend::SetOption("native_textures", texMode);
+                std::fprintf(stderr, "[native] own textures: %s\n", texMode); // tools/perf/ab.py --textures tells the runs apart by it
                 // The picture dump (rung5-map.md "The picture dump"; Replay-Picture-Dump.cmd): KAMITE_PIC_DUMP names a
                 // list file of "<case file>.<rate>: frames" lines; this replay's frames are saved as
                 // <case>.<rate>.pic.<frame>.png

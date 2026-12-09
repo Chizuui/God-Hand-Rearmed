@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Live against GS-only from one AB run (Replay-Cases-AB.cmd: each case live, then GS-only, back to back).
 
-    python3 -I tools/perf/ab.py <godhand.log> [--top 12]
+    python3 -I tools/perf/ab.py <godhand.log> [--top 12] [--textures]
+
+--textures: an AB of the port's own textures (Replay-Cases-AB-Textures.cmd: both runs live, run 1 with them, run 2 with
+the GS cache's): the runs told apart by "[native] own textures: 2 / 0" in place of the render mode.
 
 Takes the log's replay processes ("===== GHR.exe run" headers) from the last "[native] render:" lines, 100 of them
 (25 cases x 2 rates x 2 modes; --last N for another count). Per process: its mode (the word after "[native] render:"),
@@ -23,11 +26,14 @@ THREAD = re.compile(r'\s+thread \d+ "GSThread": busy ([\d.]+)% of (\d+) samples'
 # every sampled thread's CPU (pc_sampler, rung 5 step 6): the game / VU side's share shows here, not on the GS thread
 ANYTHREAD = re.compile(r'\s+thread \d+ "([^"]+)": busy [\d.]+% of \d+ samples, cpu ([\d.]+) M cycles')
 FUNC = re.compile(r"\s{6}([\d.]+)%  (.*)")
+TEX = re.compile(r"\[native\] own textures: (\d)")
 
 
 def main():
     args = sys.argv[1:]
     top = int(args[args.index("--top") + 1]) if "--top" in args else 12
+    textures = "--textures" in args
+    names = ("the GS cache's textures", "own textures") if textures else ("GS-only", "live")
     last = int(args[args.index("--last") + 1]) if "--last" in args else 100
     lines = open(args[0], encoding="utf-8", errors="replace").read().splitlines()
     starts = [i for i, l in enumerate(lines) if RENDER.match(l)]
@@ -42,6 +48,9 @@ def main():
         i = a
         while i < b:
             l = lines[i]
+            m = TEX.search(l) if textures else None
+            if m:
+                mode = "live" if m.group(1) == "2" else "off"
             m = DIGEST.search(l)
             if m:
                 key = (m.group(1), m.group(2))
@@ -91,10 +100,10 @@ def main():
                 return "n/a"
             mean = sum(d) / len(d)
             sd = math.sqrt(sum((x - mean) ** 2 for x in d) / (len(d) - 1))
-            return f"mean {mean:+.2f}, sd {sd:.2f}, standard error {sd / math.sqrt(len(d)):.2f}, live lower in {sum(1 for x in d if x < 0)} of {len(d)}"
+            return f"mean {mean:+.2f}, sd {sd:.2f}, standard error {sd / math.sqrt(len(d)):.2f}, {names[1]} lower in {sum(1 for x in d if x < 0)} of {len(d)}"
 
         o, l = tot["off"], tot["live"]
-        print(f"== {rate} FPS: {len(cases)} cases, GS-only / live / difference")
+        print(f"== {rate} FPS: {len(cases)} cases, {names[0]} / {names[1]} / difference")
         if o["frames"] and l["frames"]:
             co, cl = o["cpu"] / o["frames"] / 1e3, l["cpu"] / l["frames"] / 1e3
             print(f"  GS thread CPU, k cycles a frame  {co:9.1f} {cl:9.1f} {cl - co:+9.1f} ({100 * (cl - co) / co:+.1f}%)")
@@ -102,7 +111,7 @@ def main():
         else:
             print("  GS thread CPU: no '[native] GS thread CPU' lines (a build before the counter)")
         if o["frames"] and l["frames"] and (o["t"] or l["t"]):
-            print("  every thread's CPU, k cycles a frame (pc sampler; GS-only / live / difference):")
+            print(f"  every thread's CPU, k cycles a frame (pc sampler; {names[0]} / {names[1]} / difference):")
             names = sorted(set(o["t"]) | set(l["t"]), key=lambda n: -(o["t"][n] + l["t"][n]))
             so = sum(o["t"].values()) / o["frames"] / 1e3
             sl = sum(l["t"].values()) / l["frames"] / 1e3
