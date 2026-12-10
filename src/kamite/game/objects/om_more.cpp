@@ -281,8 +281,9 @@ namespace kamite::game::objects
         }
 
         // ---- func_0018F618, func_001A6310: a rocking prop (cOmRocker, cOmRockerLow) ----------------------------------------------
-        // Phase 0 picks a swing direction from the knock (a unit vector x 0.04 plus a little noise), then it swings 3 times 2 updates:
-        // the angle follows the speed, which dies down x 0.9 and turns round; then it is back at rest in mode 0.
+        // Phase 0 picks a swing direction from the knock (a unit vector x 0.04 plus a little noise), then it swings 3 times 2 frames:
+        // the angle follows the speed, which dies down x 0.9 and turns round; then it is back at rest in mode 0. At k > 1 each update
+        // takes its share of the frame's swing; the frame's last update does the rest (F5).
         struct Rocker
         {
             Function fn;
@@ -303,7 +304,8 @@ namespace kamite::game::objects
             const auto count = h.s16(r.timer + 2u);
             if (obj.phase() != 0u && obj.phase() != 1u)
                 return;
-            if (obj.phase() == 0u)
+            const bool entry = obj.phase() == 0u; // [fr] F5: the swing's first update
+            if (entry)
             {
                 h.sound(2u, r.sound, r.soundRa);
                 for (uint32_t i = 0; i < 12u; i += 4u)
@@ -340,11 +342,18 @@ namespace kamite::game::objects
                 obj.step() = uint8_t{0};
                 obj.stepArg() = uint8_t{0};
             }
-            h.call(kAdjustTheta, r.thetaRa, {}, {fadd(h.flt32(0x100u), h.flt32(r.vel))});
+            // [fr] F5 (Dec 10): real sub-steps: the angle takes vel / k every update (its first update the frame's share so far:
+            // entered on a second half, the whole step), the frame's discrete work (the decay, the timer, the turn round or the end)
+            // is its last update's (km_fps60_rocker_swing / _decay / _timer)
+            const float share = entry ? rate::shareTo(subStep(h.env)) : rate::perUpdate();
+            const float swing = rate::k() > 1u ? fmul(h.flt32(r.vel), share) : static_cast<float>(h.flt32(r.vel));
+            h.call(kAdjustTheta, r.thetaRa, {}, {fadd(h.flt32(0x100u), swing)});
             const float angle = h.f0();
-            const float vel = fmul(h.flt32(r.vel), bitsToFloat(0x3F666666u));
+            const bool last = subStep(h.env) + 1u == rate::k(); // [fr]
+            const float vel = last ? fmul(h.flt32(r.vel), bitsToFloat(0x3F666666u)) : static_cast<float>(h.flt32(r.vel));
             h.flt32(0x100u) = angle;
-            h.countDown(timer); // [fr]
+            if (last) // [fr]
+                timer = static_cast<uint16_t>(timer - 1u);
             h.flt32(r.vel) = vel;
             if (static_cast<int16_t>(timer) > 0)
                 return;

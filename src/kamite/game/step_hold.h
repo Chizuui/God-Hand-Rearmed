@@ -317,6 +317,8 @@ namespace kamite::game::rate::hold
 
     // A hook's host call is running (shadow.cpp's lockstep matches a shadowed native's hostCall against it).
     bool inHookCall();
+    // The game's frame counter as the records note it (GameWork +0x210).
+    uint32_t counterNow(const uint8_t *rdram);
 
     // ---- the objects' step hold (F1, Dec 10: claude/f1-map.md "Grilled") ----
     // The props' and gimmicks' Moves (78 in 0x171200 .. 0x1C9860: lbu +0x2F4 -> the mode's member-function table -> jalr

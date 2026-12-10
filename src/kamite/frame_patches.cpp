@@ -2715,6 +2715,33 @@ namespace kamite
             SET_GPR_S32(ctx, Dst, skipFrame(rdram) ? 0 : value);
         }
 
+        // F5 (Dec 10, claude/f1-map.md): the rockers (func_0018F618 cOmRocker, func_001A6310 cOmRockerLow) with real sub-steps,
+        // the 60 FPS reference of om_more.cpp's rock(): the swing's angle takes vel / k every update, the frame's discrete work
+        // (the decay x 0.9, the timer, the turn round or the end) is the frame's last update's. Before, the whole swing ran
+        // every update (~1.8x as far at 60).
+        // The swing's first update (phase 0 ran this update and fell through into the swing: its phase_ft observer's record) takes
+        // the frame's share so far (rate::shareTo).
+        void rockerSwing(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces add.s f12,f0,f12 (the object in s0)
+        {
+            const auto &ft = game::rate::hold::state().fallThrough;
+            const auto it = ft.find(GPR_U32(ctx, 16));
+            const bool entry = it != ft.end() && it->second.phase && it->second.step == 1u &&
+                               it->second.counter == game::rate::hold::counterNow(rdram);
+            const float share = entry ? game::rate::shareTo(game::rate::subStep(rdram)) : game::rate::perUpdate();
+            const float add = game::rate::k() > 1u ? FPU_MUL_S(ctx->f[12], share) : ctx->f[12];
+            ctx->f[12] = FPU_ADD_S(ctx->f[0], add);
+        }
+        void rockerDecay(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces mul.s f2,f2,f1
+        {
+            if (lastUpdate(rdram))
+                ctx->f[2] = FPU_MUL_S(ctx->f[2], ctx->f[1]);
+        }
+        void rockerTimer(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces addiu v0,v0,-1
+        {
+            const int32_t v = static_cast<int32_t>(GPR_U32(ctx, 2));
+            SET_GPR_S32(ctx, 2, lastUpdate(rdram) ? static_cast<int32_t>(static_cast<uint32_t>(v) - 1u) : v);
+        }
+
         // The 1 -> 0 step (Nov 7 census of the 472 countdown hooks, claude/countdown-step.md): the frame-rate module's
         // since Dec 6 (kamite/game/countdown_notes.h, batch C: natives read it too); these are its hooks.
         // countdownLoadAny (unsigned loads) plus the 1 -> 0 step: a 0 the tick left behind is raised too.
@@ -2957,7 +2984,10 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_dograce_cd_s0_c", &countdownLoadExact<16, 0xCu, 2, 4>);
         ps2xRegisterHostHook("km_fps60_dograce_cd_s1_10", &countdownLoadExact<17, 0x10u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_dograce_payout_gate", &stateTickGate<17, 0x8u, 3, 0x8u>); // the results' payout: lw v1,8(s1)
-        ps2xRegisterHostHook("km_fps60_tick_only_s0_606", &tickOnlyLoad<16, 0x606u, 2, 2>); // cOl1b's shake: lh v0,0x606(s0) at 0x17AEC4
+        ps2xRegisterHostHook("km_fps60_tick_only_s0_606", &tickOnlyLoad<16, 0x606u, 2, 2>);
+        ps2xRegisterHostHook("km_fps60_rocker_swing", &rockerSwing);
+        ps2xRegisterHostHook("km_fps60_rocker_decay", &rockerDecay);
+        ps2xRegisterHostHook("km_fps60_rocker_timer", &rockerTimer); // cOl1b's shake: lh v0,0x606(s0) at 0x17AEC4
         ps2xRegisterHostHook("km_fps60_r505_cd_s2_0", &countdownLoadAll<18, 0x0u>); // raised at 0 too
         ps2xRegisterHostHook("km_fps60_r501_cd_s1_18", &countdownLoadExact<17, 0x18u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_r501_cd_s0_70", &countdownLoadExact<16, 0x70u, 2, 4>);

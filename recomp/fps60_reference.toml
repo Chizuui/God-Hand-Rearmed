@@ -1978,9 +1978,19 @@ address = "0x0018C6C4"
 hook = "km_fps60_om_cd_s1_654_2"
 flag = "fps60"
 replace = true
-[[patches.hooks]] # func_0018F618 lhu +0x650
+[[patches.hooks]] # func_0018F618 lhu +0x650: F5 (Dec 10), the swing timer steps on the frame's last update
 address = "0x0018F7D8"
-hook = "km_fps60_countdown_self"
+hook = "km_fps60_rocker_timer"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # func_0018F618: F5, the swing's add (rot.x + vel / k: add.s f12,f0,f12 in the jal's delay slot)
+address = "0x0018F7B8"
+hook = "km_fps60_rocker_swing"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # func_0018F618: F5, the decay (vel x 0.9: mul.s f2,f2,f1) on the frame's last update
+address = "0x0018F7D0"
+hook = "km_fps60_rocker_decay"
 flag = "fps60"
 replace = true
 [[patches.hooks]] # func_0018F858 lhu +0x650
@@ -2193,9 +2203,19 @@ address = "0x001A5924"
 hook = "km_fps60_om_cd_s1_628_2"
 flag = "fps60"
 replace = true
-[[patches.hooks]] # func_001A6310 lhu +0x600
+[[patches.hooks]] # func_001A6310 lhu +0x600: F5 (Dec 10), the swing timer steps on the frame's last update
 address = "0x001A64D0"
-hook = "km_fps60_countdown_self"
+hook = "km_fps60_rocker_timer"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # func_001A6310: F5, the swing's add (rot.x + vel / k: add.s f12,f0,f12 in the jal's delay slot)
+address = "0x001A64B0"
+hook = "km_fps60_rocker_swing"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # func_001A6310: F5, the decay (vel x 0.9: mul.s f2,f2,f1) on the frame's last update
+address = "0x001A64C8"
+hook = "km_fps60_rocker_decay"
 flag = "fps60"
 replace = true
 [[patches.hooks]] # func_001A7A28 lhu +0x616

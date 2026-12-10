@@ -142,6 +142,7 @@ namespace kamite::game::rate::hold
     State &state() { return g_state; }
     float wrapped(float angle) { return std::remainder(angle, 6.2831853f); }
     bool inHookCall() { return g_hookCalls > 0; }
+    uint32_t counterNow(const uint8_t *rdram) { return counterOf(rdram); }
 
     Plan decide(const Dispatch &d)
     {
