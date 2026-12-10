@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 10, 2026
 
+- The audio driver's per-frame work (stream data in and out, volume, pan and start/stop messages) now runs as the port's own code: about a quarter less work for the IOP, and the game reads the audio driver's replies at the same moment every run.
 - Internal: the port's frame list also carries the GS memory's uploads and the screen effects whole (dev replays only): what the new renderer will draw from.
 - 60 FPS: at the start of a knock-down, an enemy moved up half as far as at 30 FPS, and its dust and wait began half a frame early.
 - Internal: the rest of the enemies' hit reactions now run as the port's own code (plays the same at 30 and 60 FPS).

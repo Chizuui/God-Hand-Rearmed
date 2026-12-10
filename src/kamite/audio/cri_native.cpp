@@ -1332,9 +1332,10 @@ namespace kamite::audio::cri_native
         // 0 declined; his Twice of 0cdf245: 0 declined, ram =)
         std::string text, tickText;
         const Mode audio = parseMode("KAMITE_NATIVE_AUDIO", Mode::Live, text);
-        // step 1b part 1 (the main tick): KAMITE_NATIVE_AUDIO_TICK; unset = live in dev replays (K's shadow run of 7d7bccd:
-        // 75,163 calls, 75,163 matched, 0 declined), off in play until K's go
-        const Mode tick = parseMode("KAMITE_NATIVE_AUDIO_TICK", replaying ? Mode::Live : Mode::Off, tickText);
+        // step 1b part 1 (the main tick): KAMITE_NATIVE_AUDIO_TICK; unset = live (K's shadow run of 7d7bccd: 75,163 calls,
+        // 75,163 matched, 0 declined; his Twice of 85e1e11: runs equal; his go for play, Dec 10)
+        (void)replaying;
+        const Mode tick = parseMode("KAMITE_NATIVE_AUDIO_TICK", Mode::Live, tickText);
         g_sites[kSiteRcv].mode = g_sites[kSiteMixer].mode = audio;
         g_sites[kSiteTick].mode = tick;
         if (!text.empty() && audio == Mode::Off)
