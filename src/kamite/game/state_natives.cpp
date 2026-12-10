@@ -42,6 +42,7 @@ namespace kamite::game
         void registerChecksNatives();   // enemies/cEm00_checks.cpp: the jump chances, the knock-backs' wall test
         void registerDispatch0Natives(); // enemies/cEm00_dispatch0.cpp: mode 0's dispatcher (family em_core)
         void registerUpdateNatives();    // enemies/cEm00_update.cpp: the enemies' common update and its callees
+        void registerSteps0Natives();    // enemies/cEm00_steps0.cpp: mode 0's common sub-steps (idle chooser, approach, turns)
     }
     namespace events
     {
@@ -83,5 +84,6 @@ namespace kamite::game
         enemies::registerChecksNatives();
         enemies::registerDispatch0Natives();
         enemies::registerUpdateNatives();
+        enemies::registerSteps0Natives();
     }
 }
