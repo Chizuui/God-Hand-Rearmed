@@ -233,6 +233,19 @@ if(NOT WIN32)
         # An APK carries only lib*.so files (the package manager extracts nothing else) and the app's own libraries
         # are found by that file name: libshaderc_shared.so, unversioned (VKShaderCache.cpp opens that name there).
         set_target_properties(shaderc_shared PROPERTIES SOVERSION "" VERSION "")
+
+        # GRAPHICS > GPU Driver (VKLoader.cpp): custom Vulkan drivers (Turnip, malisx2) through libadrenotools. Its
+        # static library goes into libpcsx2gs.so; its hook libraries (libhook_impl.so, libmain_hook.so) must sit in the
+        # APK's native library folder, so they are built beside libpcsx2gs.so (tools/android/build_apk.py packs them).
+        include(FetchContent)
+        FetchContent_Declare(adrenotools
+            GIT_REPOSITORY https://github.com/bylaws/libadrenotools.git
+            GIT_TAG 8fae8ce254dfc1344527e05301e43f37dea2df80 # Sep 10 2024
+            EXCLUDE_FROM_ALL)
+        FetchContent_MakeAvailable(adrenotools)
+        target_link_libraries(pcsx2_gs PRIVATE adrenotools)
+        set_target_properties(main_hook hook_impl PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${PCSX2GS_OUTPUT_DIR}")
+        add_dependencies(pcsx2gs main_hook)
     endif()
 
     # libpcsx2gs.so: no undefined symbol left for the loader (-z defs); only the C interface exported, also of what

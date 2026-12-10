@@ -1,5 +1,6 @@
 // Android's on-screen controller (ps2_touch_pad.h).
 #include "ps2_touch_pad.h"
+#include "ps2_host_input.h"
 #include "runtime/ps2_input_options.h"
 
 #include <algorithm>
@@ -28,16 +29,16 @@ namespace ps2_touch_pad
     // GLFW buttons: 0 cross, 1 circle, 2 square, 3 triangle, 4 L1, 5 R1, 6 select, 7 start, 11-14 d-pad up right down
     // left.
     const std::array<Button, 10> kButtons = {{
-        {Label, "L2", -1, 4, GroupL2, 0.0f, 0.0f, 0.17f, 0.08f},
-        {Label, "L1", 4, -1, GroupL1, 0.0f, 0.0f, 0.17f, 0.08f},
-        {Label, "R1", 5, -1, GroupR1, 0.0f, 0.0f, 0.17f, 0.08f},
-        {Label, "R2", -1, 5, GroupR2, 0.0f, 0.0f, 0.17f, 0.08f},
-        {Label, "SELECT", 6, -1, GroupSelect, 0.0f, 0.0f, 0.17f, 0.06f},
-        {Label, "START", 7, -1, GroupStart, 0.0f, 0.0f, 0.17f, 0.06f},
-        {Triangle, nullptr, 3, -1, GroupFace, 0.0f, -0.10f, 0.115f, 0.115f},
-        {Circle, nullptr, 1, -1, GroupFace, 0.10f, 0.0f, 0.115f, 0.115f},
-        {Cross, nullptr, 0, -1, GroupFace, 0.0f, 0.10f, 0.115f, 0.115f},
-        {Square, nullptr, 2, -1, GroupFace, -0.10f, 0.0f, 0.115f, 0.115f},
+        {Pill, -1, 4, GroupL2, 0.0f, 0.0f, 0.17f, 0.08f},
+        {Pill, 4, -1, GroupL1, 0.0f, 0.0f, 0.17f, 0.08f},
+        {Pill, 5, -1, GroupR1, 0.0f, 0.0f, 0.17f, 0.08f},
+        {Pill, -1, 5, GroupR2, 0.0f, 0.0f, 0.17f, 0.08f},
+        {Pill, 6, -1, GroupSelect, 0.0f, 0.0f, 0.17f, 0.06f},
+        {Pill, 7, -1, GroupStart, 0.0f, 0.0f, 0.17f, 0.06f},
+        {Disc, 3, -1, GroupFace, 0.0f, -0.10f, 0.115f, 0.115f},
+        {Disc, 1, -1, GroupFace, 0.10f, 0.0f, 0.115f, 0.115f},
+        {Disc, 0, -1, GroupFace, 0.0f, 0.10f, 0.115f, 0.115f},
+        {Disc, 2, -1, GroupFace, -0.10f, 0.0f, 0.115f, 0.115f},
     }};
     const Stick kLeftStick = {GroupLeftStick, 0.12f};
     const Stick kRightStick = {GroupRightStick, 0.10f}; // God Hand's dodges
@@ -48,6 +49,17 @@ namespace ps2_touch_pad
         {"RESET", -0.18f, 0.62f, 0.14f, 0.05f},
         {"DONE", 0.18f, 0.62f, 0.14f, 0.05f},
     }};
+
+    uint8_t shownInput(const ps2_host_input::prompts::Snapshot &snapshot, size_t index)
+    {
+        namespace pr = ps2_host_input::prompts;
+        // The button's own PS2 button, from what it presses (GLFW: cross circle square triangle L1 R1 select start).
+        static constexpr uint8_t kByGlfw[8] = {pr::Cross, pr::Circle, pr::Square, pr::Triangle, pr::L1, pr::R1, pr::Select, pr::Start};
+        const Button &button = kButtons[index];
+        const uint8_t own = button.trigger >= 0 ? (button.trigger == 4 ? pr::L2 : pr::R2) : kByGlfw[button.button];
+        const uint8_t on = pr::inputOnPlace(snapshot, own);
+        return on <= pr::Select ? on : own;
+    }
 
     namespace
     {
@@ -520,6 +532,19 @@ namespace ps2_touch_pad
             if (editing)
                 box(0.5f * width, 0.5f * height, 0.5f * width, 0.5f * height, 0.0f, rgba(0, 0, 0, 150), 0u, 0.0f);
 
+            // What each button shows, read again when the bindings change (CONTROLS > BUTTON MAPPING).
+            namespace pr = ps2_host_input::prompts;
+            static uint32_t shownFor = ~0u;
+            static std::array<uint8_t, 10> shown{};
+            if (const uint32_t generation = pr::generation(); generation != shownFor)
+            {
+                shownFor = generation;
+                const pr::Snapshot snapshot = pr::snapshot();
+                for (size_t i = 0; i < kButtons.size(); ++i)
+                    shown[i] = shownInput(snapshot, i);
+            }
+            static constexpr const char *kText[pr::Select + 1] = {"", "", "", "", "L1", "R1", "L2", "R2", "L3", "R3", "START", "SELECT"};
+
             for (size_t i = 0; i < kButtons.size(); ++i)
             {
                 const Button &button = kButtons[i];
@@ -528,18 +553,12 @@ namespace ps2_touch_pad
                 const bool lit = button.group == picked || (!editing && g_tracker.held[i]);
                 const uint32_t fill = lit ? kHeldFill : kFill;
                 const uint32_t stroke = button.group == picked ? kPicked : kOutline;
-                if (button.look == Label)
+                box(c[0], c[1], hw, hh, button.shape == Disc ? hw : hh, fill, stroke, outline);
+                // Its PS2 button: a face button's symbol in PlayStation's colours, any other's name.
+                const float r = std::min(hw, hh), s = 0.42f * r, t = 0.15f * r;
+                switch (shown[i])
                 {
-                    box(c[0], c[1], hw, hh, hh, fill, stroke, outline);
-                    label(c[0], c[1], 0.42f * 2.0f * hh, button.label, kInk);
-                    continue;
-                }
-                // A face button: a disc and its symbol in PlayStation's colours.
-                box(c[0], c[1], hw, hh, hw, fill, stroke, outline);
-                const float s = 0.42f * hw, t = 0.075f * 2.0f * hw;
-                switch (button.look)
-                {
-                case Triangle:
+                case pr::Triangle:
                 {
                     const uint32_t ink = rgba(64, 226, 160, 240);
                     const float ax = c[0], ay = c[1] - 1.05f * s, bx = c[0] + s, by = c[1] + 0.68f * s, cx = c[0] - s;
@@ -548,18 +567,21 @@ namespace ps2_touch_pad
                     line(cx, by, ax, ay, t, ink);
                     break;
                 }
-                case Circle:
+                case pr::Circle:
                     box(c[0], c[1], s, s, s, 0u, rgba(255, 102, 102, 240), t);
                     break;
-                case Cross:
+                case pr::Cross:
                 {
                     const uint32_t ink = rgba(124, 178, 255, 240);
                     line(c[0] - 0.9f * s, c[1] - 0.9f * s, c[0] + 0.9f * s, c[1] + 0.9f * s, t, ink);
                     line(c[0] - 0.9f * s, c[1] + 0.9f * s, c[0] + 0.9f * s, c[1] - 0.9f * s, t, ink);
                     break;
                 }
-                default: // Square
+                case pr::Square:
                     box(c[0], c[1], 0.85f * s, 0.85f * s, 0.15f * s, 0u, rgba(255, 125, 210, 240), t);
+                    break;
+                default:
+                    label(c[0], c[1], (button.shape == Disc ? 0.6f : 0.84f) * hh, kText[shown[i]], kInk);
                     break;
                 }
             }

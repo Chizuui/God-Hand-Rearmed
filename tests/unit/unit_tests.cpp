@@ -1,11 +1,14 @@
 // GHR's unit tests: the pure logic of the operating-system layer (paths, the Steam Deck, update downloads and the
 // tar.gz, Steam's shortcut list). One plain program, no framework: each CHECK prints the failures, the exit code is
 // the number of them. Needs neither the game code nor a display. Run: ctest (or the ghr_unit_tests program itself).
+#include "kamite/mod_zip.h"
 #include "kamite/paths.h"
 #include "kamite/portal_file_chooser.h"
 #include "kamite/steam_deck.h"
 #include "kamite/steam_shortcuts.h"
 #include "kamite/update_archive.h"
+#include "ipu/ps2_ipu_idct.h"
+#include "ps2_host_input.h"
 #include "ps2_touch_pad.h"
 
 #include <algorithm>
@@ -570,6 +573,168 @@ namespace
         CHECK(std::fabs(x) < 1e-6f && std::fabs(y + 1.0f) < 1e-6f);
         tp::stickAxes(0.1f, 0.0f, x, y);
         CHECK_EQ(x, 0.0f); // inside the dead zone
+
+        // Each button shows what CONTROLS > BUTTON MAPPING puts on it (kButtons: 0 L2, 1 L1, 7 circle, 8 cross,
+        // 9 square). Nothing published yet, or the default layout: its own.
+        namespace pr = ps2_host_input::prompts;
+        namespace gp = ps2_host_gamepads;
+        pr::Snapshot mapping;
+        CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 8)), static_cast<int>(pr::Cross));
+        const auto bind = [&](pr::Input input, pr::Type type, int16_t code, int8_t sign) {
+            mapping.controller[input].type = type;
+            mapping.controller[input].code = code;
+            mapping.controller[input].sign = sign;
+        };
+        mapping.generation = 1u;
+        bind(pr::Cross, pr::Type::PadButton, gp::South, 0);
+        bind(pr::Circle, pr::Type::PadButton, gp::East, 0);
+        bind(pr::Square, pr::Type::PadButton, gp::West, 0);
+        bind(pr::L1, pr::Type::PadButton, gp::LeftShoulder, 0);
+        bind(pr::L2, pr::Type::PadAxis, gp::LeftTrigger, 1);
+        CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 8)), static_cast<int>(pr::Cross));
+        CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 0)), static_cast<int>(pr::L2));
+        // Cross and circle swapped; L1 on the cross's button and cross on L1's; square's button left empty.
+        bind(pr::Cross, pr::Type::PadButton, gp::East, 0);
+        bind(pr::Circle, pr::Type::PadButton, gp::South, 0);
+        CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 8)), static_cast<int>(pr::Circle));
+        CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 7)), static_cast<int>(pr::Cross));
+        bind(pr::Circle, pr::Type::PadButton, gp::LeftShoulder, 0);
+        bind(pr::L1, pr::Type::PadButton, gp::South, 0);
+        CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 8)), static_cast<int>(pr::L1));
+        CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 1)), static_cast<int>(pr::Circle));
+        bind(pr::Square, pr::Type::None, 0, 0);
+        CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 9)), static_cast<int>(pr::Square));
+    }
+
+    // ---- GPU driver packs (Android's GRAPHICS > Custom GPU Driver) -------------------------------------------------
+    // A zip of stored (uncompressed) files.
+    std::string storedZip(const std::vector<std::pair<std::string, std::string>> &files)
+    {
+        const auto u16 = [](std::string &s, size_t v) { s += static_cast<char>(v & 0xFFu), s += static_cast<char>((v >> 8) & 0xFFu); };
+        const auto u32 = [&](std::string &s, size_t v) { u16(s, v & 0xFFFFu), u16(s, (v >> 16) & 0xFFFFu); };
+        std::string local, central;
+        for (const auto &[name, data] : files)
+        {
+            const uint32_t crc = archive::crc32(reinterpret_cast<const uint8_t *>(data.data()), data.size());
+            const size_t offset = local.size();
+            u32(local, 0x04034B50u), u16(local, 20), u16(local, 0), u16(local, 0), u32(local, 0);
+            u32(local, crc), u32(local, data.size()), u32(local, data.size()), u16(local, name.size()), u16(local, 0);
+            local += name + data;
+            u32(central, 0x02014B50u), u16(central, 20), u16(central, 20), u16(central, 0), u16(central, 0), u32(central, 0);
+            u32(central, crc), u32(central, data.size()), u32(central, data.size()), u16(central, name.size());
+            u16(central, 0), u16(central, 0), u16(central, 0), u16(central, 0), u32(central, 0), u32(central, offset);
+            central += name;
+        }
+        std::string end;
+        u32(end, 0x06054B50u), u16(end, 0), u16(end, 0), u16(end, files.size()), u16(end, files.size());
+        u32(end, central.size()), u32(end, local.size()), u16(end, 0);
+        return local + central + end;
+    }
+
+    void testDriverPack()
+    {
+        namespace mz = kamite::mod_zip;
+        CHECK_EQ(mz::driverLibrary("{\"name\": \"Turnip\",\n  \"libraryName\" : \"vulkan.ad07XX.so\", \"minApi\": 28}"),
+                 std::string("vulkan.ad07XX.so"));
+        CHECK_EQ(mz::driverLibrary("{\"name\": \"none\"}"), std::string());
+        CHECK_EQ(mz::driverLibrary("{\"libraryName\": \"../outside.so\"}"), std::string());
+        CHECK_EQ(mz::driverLibrary("{\"libraryName\": 5}"), std::string());
+
+        TempDir temp;
+        std::string error;
+        writeText(temp.path / "pack.zip", storedZip({{"meta.json", "{\"libraryName\": \"vulkan.x.so\"}"}, {"lib/", ""},
+                                                     {"vulkan.x.so", std::string("\x7F" "ELF\0\1", 6)}}));
+        CHECK(mz::unpackAll(temp.path / "pack.zip", temp.path / "out", error));
+        CHECK_EQ(error, std::string());
+        CHECK_EQ(fs::file_size(temp.path / "out" / "vulkan.x.so"), static_cast<uintmax_t>(6));
+        writeText(temp.path / "bad.zip", storedZip({{"../outside.so", "x"}}));
+        CHECK(!mz::unpackAll(temp.path / "bad.zip", temp.path / "bad" / "out", error));
+        CHECK(!fs::exists(temp.path / "bad" / "outside.so"));
+        writeText(temp.path / "torn.zip", storedZip({{"a.so", "abc"}}).substr(5));
+        CHECK(!mz::unpackAll(temp.path / "torn.zip", temp.path / "torn", error));
+    }
+
+    // ---- the IPU's integer IDCT (videos) ----------------------------------------------------------------------------
+    // IEEE 1180's accuracy test against the double-precision formula ps2_ipu.c had: random pixel blocks, a forward DCT
+    // rounded and clamped to [-2048, 2047], then both inverses; peak error 1, overall mean square error 0.02 and overall
+    // mean error 0.0015 at most, for each pixel range and its negation.
+    void testIpuIdct()
+    {
+        double c[8][8];
+        for (int u = 0; u < 8; ++u)
+            for (int x = 0; x < 8; ++x)
+                c[u][x] = (u ? 1.0 : 0.70710678118654752440) * std::cos((2.0 * x + 1.0) * u * 3.14159265358979323846 / 16.0);
+        const auto reference = [&](const int16_t *in, int16_t *out)
+        {
+            double tmp[64];
+            for (int v = 0; v < 8; ++v)
+                for (int x = 0; x < 8; ++x)
+                {
+                    double sum = 0.0;
+                    for (int u = 0; u < 8; ++u)
+                        sum += c[u][x] * in[v * 8 + u];
+                    tmp[v * 8 + x] = sum * 0.5;
+                }
+            for (int x = 0; x < 8; ++x)
+                for (int y = 0; y < 8; ++y)
+                {
+                    double sum = 0.0;
+                    for (int v = 0; v < 8; ++v)
+                        sum += c[v][y] * tmp[v * 8 + x];
+                    sum *= 0.5;
+                    const int r = static_cast<int>(sum < 0 ? sum - 0.5 : sum + 0.5);
+                    out[y * 8 + x] = static_cast<int16_t>(std::clamp(r, -256, 255));
+                }
+        };
+        uint32_t seed = 1u;
+        const auto random = [&](int lo, int hi)
+        {
+            seed = seed * 1103515245u + 12345u;
+            return lo + static_cast<int>((seed >> 8) % static_cast<uint32_t>(hi - lo + 1));
+        };
+        for (const int range : {256, 5, 300})
+            for (const int sign : {1, -1})
+            {
+                int peak = 0;
+                double squares = 0.0, errors = 0.0;
+                constexpr int kBlocks = 10000;
+                for (int block = 0; block < kBlocks; ++block)
+                {
+                    int pixels[64];
+                    for (int &p : pixels)
+                        p = sign * random(-range, range - 1);
+                    int16_t coef[64], want[64], got[64];
+                    for (int v = 0; v < 8; ++v)
+                        for (int u = 0; u < 8; ++u)
+                        {
+                            double sum = 0.0;
+                            for (int y = 0; y < 8; ++y)
+                                for (int x = 0; x < 8; ++x)
+                                    sum += c[v][y] * c[u][x] * pixels[y * 8 + x];
+                            sum *= 0.25;
+                            const int r = static_cast<int>(sum < 0 ? sum - 0.5 : sum + 0.5);
+                            coef[v * 8 + u] = static_cast<int16_t>(std::clamp(r, -2048, 2047));
+                        }
+                    reference(coef, want);
+                    ps2x_idct_8x8(coef, got, -256, 255);
+                    for (int i = 0; i < 64; ++i)
+                    {
+                        const int e = got[i] - want[i];
+                        peak = std::max(peak, std::abs(e));
+                        squares += e * e;
+                        errors += e;
+                    }
+                }
+                CHECK(peak <= 1);
+                CHECK(squares / (64.0 * kBlocks) <= 0.02);
+                CHECK(std::abs(errors / (64.0 * kBlocks)) <= 0.0015);
+            }
+        int16_t zero[64] = {}, out[64];
+        ps2x_idct_8x8(zero, out, 0, 255);
+        CHECK(std::all_of(std::begin(out), std::end(out), [](int16_t v) { return v == 0; }));
+        int16_t dc[64] = {800}; // a flat block: 800 / 8 = 100 everywhere
+        ps2x_idct_8x8(dc, out, 0, 255);
+        CHECK(std::all_of(std::begin(out), std::end(out), [](int16_t v) { return v == 100; }));
     }
 }
 
@@ -588,6 +753,8 @@ int main()
         {"tar.gz extraction", testTarGz},
         {"steam shortcuts.vdf", testSteamShortcuts},
         {"touch controls", testTouchPad},
+        {"gpu driver packs", testDriverPack},
+        {"ipu idct", testIpuIdct},
     };
     for (const auto &test : tests)
     {

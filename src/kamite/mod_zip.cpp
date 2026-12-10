@@ -390,6 +390,50 @@ namespace kamite::mod_zip
         return plan;
     }
 
+    bool unpackAll(const fs::path &zip, const fs::path &dir, std::string &error)
+    {
+        std::ifstream in(zip, std::ios::binary);
+        std::vector<Entry> entries;
+        if (!in || !readTable(in, entries, error))
+            return false;
+        std::error_code ec;
+        for (const Entry &e : entries)
+        {
+            if (isFolder(e))
+                continue;
+            if (!safe(e.name))
+            {
+                error = e.name + ": leaves the folder";
+                return false;
+            }
+            std::vector<uint8_t> bytes;
+            if (!unpack(in, e, bytes, error))
+                return false;
+            const fs::path target = dir / fromUtf8(e.name);
+            fs::create_directories(target.parent_path(), ec);
+            std::ofstream out(target, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            if (!out)
+            {
+                error = "can't write " + utf8(target);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::string driverLibrary(const std::string &metaJson)
+    {
+        size_t at = metaJson.find("\"libraryName\"");
+        if (at == std::string::npos || (at = metaJson.find_first_not_of(" \t\r\n", at + 13)) == std::string::npos ||
+            metaJson[at] != ':' || (at = metaJson.find_first_not_of(" \t\r\n", at + 1)) == std::string::npos ||
+            metaJson[at] != '"')
+            return "";
+        const size_t end = metaJson.find('"', at + 1);
+        const std::string name = end == std::string::npos ? "" : metaJson.substr(at + 1, end - at - 1);
+        return name.find_first_of("/\\") == std::string::npos && name != "." && name != ".." ? name : "";
+    }
+
     bool install(const Plan &plan, const fs::path &modsDir, std::string &error, Progress *progress)
     {
         error.clear();

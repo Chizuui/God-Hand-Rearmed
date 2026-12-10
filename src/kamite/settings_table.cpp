@@ -187,6 +187,14 @@ namespace kamite::settings
 #endif
             return s;
         }
+        // A phone's: hidden everywhere but Android.
+        constexpr Setting androidOnly(Setting s)
+        {
+#if !defined(__ANDROID__)
+            s.hidden = true;
+#endif
+            return s;
+        }
         constexpr Setting note(Setting s, const char *text) { return s.note = text, s; }
         constexpr Setting gameNote(Setting s, const char *text) { return s.gameNote = text, s; }
         constexpr Setting sub(Setting s, const char *parent, const char *value = nullptr)
@@ -354,6 +362,11 @@ namespace kamite::settings
         desktopOnly(live(onLeave(gameNote(choice(Tab::Graphics, "Renderer", "Graphics API", kGraphicsApiHelp, "Video",
                                                  "GraphicsAPI", "vulkan", kGraphicsApis),
                                           kOnLeaveNote)))),
+        // A Vulkan driver of the player's instead of the phone's (android_platform::prepareGpuDriver, VKLoader.cpp).
+        androidOnly(live(gameNote(toggle(Tab::Graphics, "Renderer", "Custom GPU Driver",
+                                         "A Vulkan driver zip in the drivers folder (Turnip | malisx2).\nOff: the phone's own.",
+                                         "Video", "GpuDriver", false),
+                                  "\nApplies at the next start."))),
         live(onLeave(gameNote(choice(Tab::Graphics, "Renderer", "Internal Resolution",
                                      "1x: 448p | 2x: 896p | 3x: 1344p | 4x: 1792p", "Video", "InternalResolution", "3",
                                      kResolutions),

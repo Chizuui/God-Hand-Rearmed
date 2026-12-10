@@ -1,12 +1,18 @@
 // Android platform glue (android_platform.h). Only in the Android build (src/CMakeLists.txt).
 #include "kamite/android_platform.h"
+#include "kamite/ini_file.h"
+#include "kamite/mod_zip.h"
+#include "kamite/settings_table.h"
 #include "kamite/steam_deck.h"
+#include "runtime/gs/gs_pcsx2_backend.h"
 
 #include <android/asset_manager.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
 #include <pthread.h>
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <unistd.h>
 
 #include <cstdio>
@@ -16,6 +22,7 @@
 #include <iterator>
 #include <sstream>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "raylib.h"
@@ -293,6 +300,93 @@ namespace kamite::android_platform
             return picked;
         }();
         return preset;
+    }
+
+    std::vector<std::string> prepareGpuDriver(const fs::path &iniPath)
+    {
+        std::vector<std::string> notes;
+        android_app *app = GetAndroidApp();
+        const char *internal = app && app->activity ? app->activity->internalDataPath : nullptr;
+        if (!internal || !*internal)
+            return notes;
+        const fs::path root = fs::path(internal) / "gpu_driver";
+        const fs::path marker = root / "starting"; // written before a start with the driver, removed after 300 frames
+        std::error_code ec;
+        const char *wanted = std::getenv("KAMITE_GPU_DRIVER");
+        const bool on = wanted && *wanted == '1';
+        if (fs::remove(marker, ec) && on)
+        {
+            IniFile ini;
+            if (const settings::Setting *row = settings::find("GpuDriver"); row && ini.load(iniPath))
+            {
+                settings::write(ini, *row, "0");
+                ini.save();
+            }
+            setenv("KAMITE_GPU_DRIVER", "0", 1);
+            notes.push_back("the custom GPU driver did not get through the last start (a crash?): Custom GPU Driver turned off");
+            return notes;
+        }
+        if (!on)
+            return notes;
+
+        const char *home = std::getenv("KAMITE_HOME");
+        const fs::path drivers = fs::path(home && *home ? home : ".") / "drivers";
+        fs::create_directories(drivers, ec);
+        fs::path zip;
+        fs::file_time_type newest{};
+        for (const fs::directory_entry &entry : fs::directory_iterator(drivers, ec))
+        {
+            std::string extension = entry.path().extension().string();
+            std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
+            const fs::file_time_type time = entry.last_write_time(ec);
+            if (extension == ".zip" && entry.is_regular_file(ec) && (zip.empty() || time > newest))
+                zip = entry.path(), newest = time;
+        }
+        if (zip.empty())
+        {
+            notes.push_back("Custom GPU Driver is on but " + drivers.string() + " holds no driver zip: the phone's own driver is used");
+            return notes;
+        }
+        const std::string name = zip.filename().string();
+        const fs::path dir = root / "driver";
+        const std::string stamp = name + " " + std::to_string(fs::file_size(zip, ec)) + " " +
+                                  std::to_string(static_cast<long long>(newest.time_since_epoch().count())); // libc++: __int128
+        std::string unpacked;
+        if (std::ifstream in(root / "unpacked"); in)
+            std::getline(in, unpacked);
+        if (unpacked != stamp || !fs::is_directory(dir, ec))
+        {
+            fs::remove(root / "unpacked", ec);
+            fs::remove_all(dir, ec);
+            std::string error;
+            if (!mod_zip::unpackAll(zip, dir, error))
+            {
+                fs::remove_all(dir, ec);
+                notes.push_back("GPU driver " + name + " could not be unpacked (" + error + "): the phone's own driver is used");
+                return notes;
+            }
+            std::ofstream(root / "unpacked") << stamp;
+        }
+        std::ifstream meta(dir / "meta.json");
+        const std::string library = mod_zip::driverLibrary(std::string(std::istreambuf_iterator<char>(meta), {}));
+        if (library.empty() || !fs::is_regular_file(dir / library, ec))
+        {
+            notes.push_back("GPU driver " + name + ": its meta.json names no library in the zip (not a driver pack?): the "
+                            "phone's own driver is used");
+            return notes;
+        }
+        setenv("PS2X_VULKAN_DRIVER_DIR", (dir.string() + "/").c_str(), 1); // libadrenotools joins it to the name as is
+        setenv("PS2X_VULKAN_DRIVER_LIB", library.c_str(), 1);
+        std::ofstream(marker) << name;
+        std::thread([marker]
+                    {
+                        while (GSPcsx2Backend::Presents() < 300u)
+                            std::this_thread::sleep_for(std::chrono::seconds(1));
+                        std::error_code ignored;
+                        fs::remove(marker, ignored); })
+            .detach();
+        notes.push_back("GPU driver: " + name + " (" + library + "; the renderer's log says whether it took)");
+        return notes;
     }
 
     bool needsUnpack(const std::string &installed, const std::string &packaged, const fs::path &resources)

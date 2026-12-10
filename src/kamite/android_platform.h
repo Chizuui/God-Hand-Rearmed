@@ -3,6 +3,7 @@
 // Android (libGHR.so in the APK, started by raylib's NativeActivity glue). Built only there (src/CMakeLists.txt).
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace kamite::android_platform
 {
@@ -24,4 +25,10 @@ namespace kamite::android_platform
     // This phone's Graphics Preset (steam_deck::graphicsPresetFor over its CPU cores' top clock and its memory). Any
     // thread; read once.
     const char *graphicsPreset();
+
+    // GRAPHICS > Custom GPU Driver ([Video] GpuDriver: KAMITE_GPU_DRIVER), before the renderer starts: the newest driver
+    // pack in <play folder>/drivers/*.zip unpacked into the app's private folder (the only place the system loads a
+    // library from) and named to the renderer (PS2X_VULKAN_DRIVER_DIR / _LIB: VKLoader.cpp). A start that showed fewer
+    // than 300 frames with it (a driver that crashes) turns the setting off at the next one. What it did, for the log.
+    std::vector<std::string> prepareGpuDriver(const std::filesystem::path &iniPath);
 }

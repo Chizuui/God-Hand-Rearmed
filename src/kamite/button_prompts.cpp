@@ -799,7 +799,7 @@ namespace kamite::button_prompts
                         // LB / RB by their place too (the OPTIONS categories: the physical bumpers, the menu layer).
                         const bool pad = device == bindings::Device::Controller;
                         const auto shoulder = [&](uint8_t place) {
-                            const uint8_t input = pad ? menu_buttons::inputOnPlace(bindings::snapshot(), place) : place;
+                            const uint8_t input = pad ? bindings::inputOnPlace(bindings::snapshot(), place) : place;
                             return input == 0xFFu ? place : input;
                         };
                         for (int i = 0; i < sheets::IconCount; ++i)

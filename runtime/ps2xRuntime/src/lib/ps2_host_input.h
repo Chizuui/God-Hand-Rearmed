@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ps2_host_gamepads.h"
 #include "ps2x/iop/iop_pad.h"
 
 #include <array>
@@ -294,6 +295,40 @@ namespace ps2_host_input
             // the BUTTON MAPPING page edits only a layout where each of its buttons has exactly one.
             std::array<uint8_t, InputCount> controllerCount{};
         };
+
+        // The PS2 input (searched from `from` on) whose first controller binding is the physical button PS2 button
+        // `place` (0..15, Input's order) has on the default layout; 0xFF: none. CONTROLS > BUTTON MAPPING's view of a
+        // layout, and what Android's touch buttons show (the touch pad is controller 0).
+        [[nodiscard]] inline uint8_t inputOnPlace(const Snapshot &snapshot, uint8_t place, uint8_t from = 0)
+        {
+            struct Place
+            {
+                Type type;
+                int16_t code;
+                int8_t sign;
+            };
+            namespace pad = ps2_host_gamepads;
+            static constexpr Place kDefaultPlace[16] = {
+                {Type::PadButton, pad::South, 0},        {Type::PadButton, pad::East, 0},
+                {Type::PadButton, pad::West, 0},         {Type::PadButton, pad::North, 0},
+                {Type::PadButton, pad::LeftShoulder, 0}, {Type::PadButton, pad::RightShoulder, 0},
+                {Type::PadAxis, pad::LeftTrigger, 1},    {Type::PadAxis, pad::RightTrigger, 1},
+                {Type::PadButton, pad::LeftStick, 0},    {Type::PadButton, pad::RightStick, 0},
+                {Type::PadButton, pad::Start, 0},        {Type::PadButton, pad::Back, 0},
+                {Type::PadButton, pad::DPadUp, 0},       {Type::PadButton, pad::DPadDown, 0},
+                {Type::PadButton, pad::DPadLeft, 0},     {Type::PadButton, pad::DPadRight, 0},
+            };
+            if (place >= 16u || snapshot.generation == 0u)
+                return 0xFFu;
+            const Place &want = kDefaultPlace[place];
+            for (uint8_t i = from; i < InputCount; ++i)
+            {
+                const Binding &b = snapshot.controller[i];
+                if (b.type == want.type && b.code == want.code && (want.type != Type::PadAxis || b.sign == want.sign))
+                    return i;
+            }
+            return 0xFFu;
+        }
 
         [[nodiscard]] uint32_t generation(); // bumped when a rebuild changed any label (never 0 once published)
         [[nodiscard]] Snapshot snapshot();   // a copy (~1 KB) under a short lock

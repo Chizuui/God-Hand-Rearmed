@@ -2,9 +2,11 @@
  * 0x10002000-0x1000203C and the FIFOs, fed by the toIPU DMA and drained by fromIPU (ps2_memory.cpp).
  * From the Ace Combat 5 static recompilation (https://github.com/sal063/Ace-Combat-5-Static-recompilation,
  * runtime/src/ps2_ipu.c and ps2_ipu_dct.inc), Copyright its authors, Apache License 2.0 (compatible with this project's GPL-3.0; the license text is in
- * docs/licenses/AC5-Recomp-APACHE-2.0.txt). Changes: the two includes replaced by ps2_ipu_compat.h. */
+ * docs/licenses/AC5-Recomp-APACHE-2.0.txt). Changes: the two includes replaced by ps2_ipu_compat.h; the IDCT is
+ * ps2_ipu_idct.h's integer one (was double precision); bit_peek and CSC's input read whole bytes (Dec 10: these three
+ * were three quarters of the decoder's time on a phone). */
 #include "ps2_ipu_compat.h"
-#include <math.h>
+#include "ps2_ipu_idct.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,9 +133,14 @@ static u32 bit_peek(u32 n) {
     u64 v;
     int i;
     if (!n) return 0;
-    v = 0;
-    for (i = 0; i < 5; i++)
-        v = (v << 8) | (u64)(byte + (u32)i < in_len ? in_buf[byte + (u32)i] : 0u);
+    if (byte + 5u <= in_len) {
+        const u8 *p = in_buf + byte;
+        v = ((u64)p[0] << 32) | ((u64)p[1] << 24) | ((u64)p[2] << 16) | ((u64)p[3] << 8) | (u64)p[4];
+    } else {
+        v = 0;
+        for (i = 0; i < 5; i++)
+            v = (v << 8) | (u64)(byte + (u32)i < in_len ? in_buf[byte + (u32)i] : 0u);
+    }
     if (ipu_cmd_active && bit_avail() < n) ipu_starved = 1;
     return (u32)((v >> (40u - sh - n)) & ((1ull << n) - 1ull));
 }
@@ -341,38 +348,6 @@ static const u8 qscale_nonlin[32] = {
     24,28,32,36,40,44,48,52,56,64,72,80,88,96,104,112
 };
 
-static double idct_c[8][8];
-
-static void idct_init(void) {
-    int u, x;
-    for (u = 0; u < 8; u++)
-        for (x = 0; x < 8; x++)
-            idct_c[u][x] = (u ? 1.0 : 0.70710678118654752440)
-                         * cos((2.0 * x + 1.0) * u * 3.14159265358979323846 / 16.0);
-}
-
-static void idct_8x8(const s16 *in, s16 *out, int lo, int hi) {
-    double tmp[64];
-    int y, x, u, v;
-    for (y = 0; y < 8; y++)
-        for (x = 0; x < 8; x++) {
-            double s = 0.0;
-            for (u = 0; u < 8; u++) if (in[y * 8 + u]) s += idct_c[u][x] * in[y * 8 + u];
-            tmp[y * 8 + x] = s * 0.5;
-        }
-    for (x = 0; x < 8; x++)
-        for (y = 0; y < 8; y++) {
-            double s = 0.0;
-            int r;
-            for (v = 0; v < 8; v++) s += idct_c[v][y] * tmp[v * 8 + x];
-            s *= 0.5;
-            r = (int)(s < 0 ? s - 0.5 : s + 0.5);
-            if (r < lo) r = lo;
-            if (r > hi) r = hi;
-            out[y * 8 + x] = (s16)r;
-        }
-}
-
 #define IPU_CTRL_RW  0x07FF0000u
 
 #define CTRL_IDP(c)  (((c) >> 16) & 3u)
@@ -474,7 +449,7 @@ static int decode_block(s16 *out, int cc, int intra, u32 qsc) {
 
     if (!CTRL_MP1(ipu_ctrl) && !(sum & 1)) coef[63] ^= 1;
 
-    idct_8x8(coef, out, intra ? 0 : -256, intra ? 255 : 255);
+    ps2x_idct_8x8(coef, out, intra ? 0 : -256, 255);
     return 1;
 }
 
@@ -740,9 +715,17 @@ static void cmd_csc(u32 opt) {
     for (m = 0; m < mbc; m++) {
         s16 y[256], cb[64], cr[64];
         int i;
-        for (i = 0; i < 256; i++) y[i] = (s16)bit_get(8);
-        for (i = 0; i < 64; i++) cb[i] = (s16)bit_get(8);
-        for (i = 0; i < 64; i++) cr[i] = (s16)bit_get(8);
+        if (!(in_bit & 7u)) { /* whole bytes (the usual case: the data comes by DMA, in quadwords) */
+            const u8 *p = in_buf + (in_bit >> 3);
+            for (i = 0; i < 256; i++) y[i] = p[i];
+            for (i = 0; i < 64; i++) cb[i] = p[256 + i];
+            for (i = 0; i < 64; i++) cr[i] = p[320 + i];
+            in_bit += 384u * 8u;
+        } else {
+            for (i = 0; i < 256; i++) y[i] = (s16)bit_get(8);
+            for (i = 0; i < 64; i++) cb[i] = (s16)bit_get(8);
+            for (i = 0; i < 64; i++) cr[i] = (s16)bit_get(8);
+        }
         {   static int shown;
             if (!shown) {
                 shown = 1;
@@ -944,7 +927,6 @@ static void ipu_command(u32 cmd) {
 
 void ps2_ipu_init(void) {
     int i;
-    idct_init();
     tables_init();
     in_len = 0; in_bit = 0;
     out_reset();

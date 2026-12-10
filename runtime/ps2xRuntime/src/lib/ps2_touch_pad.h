@@ -6,8 +6,14 @@
 // editor (CONTROLS > TOUCH CONTROLS), kept in <play folder>/touch_layout.ini. The layout, the fingers' roles (Tracker)
 // and the editor's logic are plain code; the touch events and the drawing are Android's only.
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
+
+namespace ps2_host_input::prompts
+{
+    struct Snapshot;
+}
 
 namespace ps2_touch_pad
 {
@@ -56,22 +62,18 @@ namespace ps2_touch_pad
         float x, y;
     };
 
-    // What a button shows: a face button's symbol (round), a d-pad arrow (a rounded square) or its label (a pill).
-    enum Look : uint8_t
+    // A button's shape. What it shows is the PS2 button the controller's mapping puts on it (shownInput).
+    enum Shape : uint8_t
     {
-        Triangle,
-        Circle,
-        Cross,
-        Square,
-        Label,
+        Pill, // the shoulders, Select, Start
+        Disc, // the face buttons
     };
 
-    // A button: what it shows, what it presses (a GLFW button, or the L2 / R2 axis), its centre from its group's and
-    // its size, in view heights at the group's own size.
+    // A button: its shape, what it presses (a GLFW button, or the L2 / R2 axis), its centre from its group's and its
+    // size, in view heights at the group's own size.
     struct Button
     {
-        Look look;
-        const char *label; // Label only
+        Shape shape;
         int8_t button;     // GLFW button index, -1: none
         int8_t trigger;    // 4 (L2) or 5 (R2), -1: none
         Group group;
@@ -91,6 +93,11 @@ namespace ps2_touch_pad
     extern const Stick kLeftStick;
     extern const Stick kRightStick;
     extern const Stick kDpad;
+
+    // What button `index` (kButtons) shows (a ps2_host_input::prompts::Input): the PS2 button CONTROLS > BUTTON MAPPING
+    // puts on the controller button it presses (the touch pad is controller 0), or its own when that holds none of the
+    // twelve it can show (nothing, or a stick direction set in the launcher).
+    uint8_t shownInput(const ps2_host_input::prompts::Snapshot &snapshot, size_t index);
 
     // The player's place for a group: moved by dx dy (view heights) from its own, sized by scale.
     struct Place

@@ -448,6 +448,7 @@ namespace
         {"run", "test", "KAMITE_TEST"},
         {"video", "renderer", "PS2X_GS_RENDERER"},
         {"video", "graphicsapi", "PS2X_PCSX2_API"},
+        {"video", "gpudriver", "KAMITE_GPU_DRIVER"}, // Android: android_platform::prepareGpuDriver
         {"video", "internalresolution", "PS2X_GS_SCALE"},
         {"video", "startmaximized", "KAMITE_START_MAXIMIZED"},
         {"video", "windowsize", "PS2X_WINDOW_SIZE"},
@@ -1015,6 +1016,10 @@ int main(int argc, char *argv[])
     }
     for (const std::string &note : settingNotes)
         KM_INFO(Boot, "settings: " << note);
+#if defined(__ANDROID__)
+    for (const std::string &note : kamite::android_platform::prepareGpuDriver(exeDir / "GHR.ini"))
+        KM_INFO(Boot, note);
+#endif
     if (!padLayout.empty())
         KM_INFO(Boot, "settings: " << padLayout.size() << " PS2X_PAD<n> line(s) in GHR.ini are not used: the layout lives in the "
                                    "controls file (they only seed it when it is missing)");

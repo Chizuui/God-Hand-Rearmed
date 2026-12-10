@@ -66,40 +66,17 @@ namespace kamite::menu_buttons
         using bindings::Input;
         constexpr uint8_t kButtons = 16u; // Input values 0..15: the buttons (the stick directions follow)
         // Per Input 0..15 (Cross Circle Square Triangle L1 R1 L2 R2 L3 R3 Start Select Up Down Left Right): its bit in the
-        // raw word, its text icon (0xFFFF: none), and its controller binding on the default
-        // layout (ps2_host_input.cpp defaultBindings: type, ps2_host_gamepads code, axis sign).
+        // raw word and its text icon (0xFFFF: none). Its controller binding on the default layout: bindings::inputOnPlace.
         constexpr uint32_t kRawBit[kButtons] = {0x40u, 0x20u, 0x80u, 0x10u, 0x04u, 0x08u, 0x01u, 0x02u,
                                                 0x200u, 0x400u, 0x800u, 0x100u, 0x1000u, 0x4000u, 0x8000u, 0x2000u};
         constexpr uint16_t kIcon[kButtons] = {3u, 0u, 2u, 1u, 4u, 5u, 6u, 7u, 8u, 9u, 12u, 13u, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu};
-        struct Place
-        {
-            bindings::Type type;
-            int16_t code;
-            int8_t sign;
-        };
-        constexpr Place kDefaultPlace[kButtons] = {
-            {bindings::Type::PadButton, ps2_host_gamepads::South, 0},         {bindings::Type::PadButton, ps2_host_gamepads::East, 0},
-            {bindings::Type::PadButton, ps2_host_gamepads::West, 0},          {bindings::Type::PadButton, ps2_host_gamepads::North, 0},
-            {bindings::Type::PadButton, ps2_host_gamepads::LeftShoulder, 0},  {bindings::Type::PadButton, ps2_host_gamepads::RightShoulder, 0},
-            {bindings::Type::PadAxis, ps2_host_gamepads::LeftTrigger, 1},     {bindings::Type::PadAxis, ps2_host_gamepads::RightTrigger, 1},
-            {bindings::Type::PadButton, ps2_host_gamepads::LeftStick, 0},     {bindings::Type::PadButton, ps2_host_gamepads::RightStick, 0},
-            {bindings::Type::PadButton, ps2_host_gamepads::Start, 0},         {bindings::Type::PadButton, ps2_host_gamepads::Back, 0},
-            {bindings::Type::PadButton, ps2_host_gamepads::DPadUp, 0},        {bindings::Type::PadButton, ps2_host_gamepads::DPadDown, 0},
-            {bindings::Type::PadButton, ps2_host_gamepads::DPadLeft, 0},      {bindings::Type::PadButton, ps2_host_gamepads::DPadRight, 0},
-        };
         uint32_t rawBit(uint8_t input) { return input < kButtons ? kRawBit[input] : 0u; }
 
         // The PS2 button whose first controller binding is the physical button `of` has on the default layout.
         uint8_t placeOf(const bindings::Snapshot &snapshot, uint8_t of)
         {
-            const Place &want = kDefaultPlace[of];
-            for (uint8_t i = 0; i < kButtons; ++i)
-            {
-                const bindings::Binding &b = snapshot.controller[i];
-                if (b.type == want.type && b.code == want.code && (want.type != bindings::Type::PadAxis || b.sign == want.sign))
-                    return i;
-            }
-            return of;
+            const uint8_t on = bindings::inputOnPlace(snapshot, of);
+            return on < kButtons ? on : of;
         }
 
         constexpr uint32_t kSePlay = 0x2CB8A0u, kSeManager = 0x5FEE00u, kSeBack = 0x161u; // the menus' sound call (0x161 back)
@@ -885,20 +862,6 @@ namespace kamite::menu_buttons
         }
         const uint16_t out = input < kButtons ? kIcon[input] : 0xFFFFu;
         return out == 0xFFFFu ? icon : out;
-    }
-
-    uint8_t inputOnPlace(const bindings::Snapshot &snapshot, uint8_t place, uint8_t from)
-    {
-        if (place >= kButtons || snapshot.generation == 0u)
-            return 0xFFu;
-        const Place &want = kDefaultPlace[place];
-        for (uint8_t i = from; i < Input::InputCount; ++i)
-        {
-            const bindings::Binding &b = snapshot.controller[i];
-            if (b.type == want.type && b.code == want.code && (want.type != bindings::Type::PadAxis || b.sign == want.sign))
-                return i;
-        }
-        return 0xFFu;
     }
 
     void noteRightStick(uint8_t x) { g_rightX.store(x, std::memory_order_relaxed); }

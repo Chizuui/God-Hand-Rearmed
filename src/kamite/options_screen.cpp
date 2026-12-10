@@ -1564,9 +1564,9 @@ namespace kamite::options_screen
             mapping_page::State state;
             for (uint8_t place = 0; place < mapping_page::kRemappable; ++place)
             {
-                const uint8_t first = menu_buttons::inputOnPlace(snapshot, place);
+                const uint8_t first = bindings::inputOnPlace(snapshot, place);
                 state.onPlace[place] = first < mapping_page::kRemappable ? first : mapping_page::kNone;
-                const uint8_t second = first == 0xFFu ? 0xFFu : menu_buttons::inputOnPlace(snapshot, place, static_cast<uint8_t>(first + 1u));
+                const uint8_t second = first == 0xFFu ? 0xFFu : bindings::inputOnPlace(snapshot, place, static_cast<uint8_t>(first + 1u));
                 if (first >= mapping_page::kRemappable || second != 0xFFu || snapshot.controllerCount[place] != 1u + extras.copies[place])
                     state.readOnly = true; // a button with two PS2 buttons, none, or one with a second controller binding
             }

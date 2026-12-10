@@ -42,4 +42,11 @@ namespace kamite::mod_zip
     // Unpacks each mod into mods/.installing-<folder>, checks every file's CRC, then puts it in place (a folder of that
     // name moved aside and removed). False + error at the first failure: nothing half-unpacked is left as a mod.
     bool install(const Plan &plan, const std::filesystem::path &modsDir, std::string &error, Progress *progress = nullptr);
+
+    // Android's GRAPHICS > Custom GPU Driver: a driver pack (libadrenotools' format: a meta.json naming the driver's
+    // library, beside it in the zip) unpacked whole into `dir` (made; its files replaced), each file's CRC checked.
+    // False + error at the first failure (also: a name leaving the folder).
+    bool unpackAll(const std::filesystem::path &zip, const std::filesystem::path &dir, std::string &error);
+    // meta.json's "libraryName" ("" when missing, or when it is not a plain file name).
+    std::string driverLibrary(const std::string &metaJson);
 }

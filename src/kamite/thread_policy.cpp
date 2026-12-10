@@ -11,7 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__)
 #include <dirent.h>
 #include <sched.h>
 #include <sys/prctl.h>
@@ -324,7 +324,7 @@ namespace kamite::threadpolicy
         SetThreadDescription(GetCurrentThread(), L"MainThread");
         std::thread(governor).detach();
     }
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__linux__)
     // Linux (the Deck, Nov 23): no ideal processors here, so "auto" / "spread" keep one physical core for GameThread
     // alone (hard mask: the core and its SMT sibling) and let every helper float on the other cores; "ccx" also pins
     // each helper to one core, as on Windows. Topology from sysfs (core siblings, the L3's CPUs); threads by name from
@@ -359,6 +359,7 @@ namespace kamite::threadpolicy
             return text;
         }
 
+#if !defined(__ANDROID__)
         // "0-3,8" -> CPU numbers.
         std::vector<int> parseList(const std::string &text)
         {
@@ -466,6 +467,47 @@ namespace kamite::threadpolicy
             std::fprintf(stderr, "[thread-policy] %s: %zu cores; %s\n", modeNames[static_cast<int>(g_mode)], cores.size(), text.c_str());
             return plan;
         }
+#else
+        // Phones: big.LITTLE, no SMT. Movies on the Redmi 13C (Dec 10): the scheduler ran the IOP worker on the little
+        // cores, and the EE, on a big one, waited for its batches 11-23% of the time. GameThread and IOPThread get the
+        // fastest CPUs (cpu_capacity, else cpuinfo_max_freq), at least two, so the EE never spins waiting for a worker
+        // that shares its CPU (one prime core: the next cluster too); every other thread stays the scheduler's.
+        std::unordered_map<std::string, cpu_set_t> makePlan(const cpu_set_t &process)
+        {
+            std::unordered_map<std::string, cpu_set_t> plan;
+            std::vector<std::pair<long, int>> speeds; // (speed, CPU)
+            for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+            {
+                if (!CPU_ISSET(cpu, &process))
+                    continue;
+                const std::string base = g_sysRoot + "/sys/devices/system/cpu/cpu" + std::to_string(cpu);
+                std::string speed = readText(base + "/cpu_capacity");
+                if (speed.empty())
+                    speed = readText(base + "/cpufreq/cpuinfo_max_freq");
+                speeds.emplace_back(std::atol(speed.c_str()), cpu);
+            }
+            std::sort(speeds.rbegin(), speeds.rend());
+            // Every CPU as fast as the second fastest; nothing when that is the slowest speed too.
+            if (speeds.size() < 3u || speeds[1].first <= 0 || speeds[1].first == speeds.back().first)
+            {
+                std::fprintf(stderr, "[thread-policy] no faster CPUs: left to the scheduler\n");
+                return plan;
+            }
+            cpu_set_t fast;
+            CPU_ZERO(&fast);
+            std::string list;
+            for (const auto &[speed, cpu] : speeds)
+                if (speed >= speeds[1].first)
+                {
+                    CPU_SET(cpu, &fast);
+                    list += (list.empty() ? "" : ",") + std::to_string(cpu);
+                }
+            plan[kGame] = fast;
+            plan["IOPThread"] = fast;
+            std::fprintf(stderr, "[thread-policy] GameThread and IOPThread on CPUs %s, the fastest of %zu\n", list.c_str(), speeds.size());
+            return plan;
+        }
+#endif
 
         void governor()
         {
@@ -497,19 +539,25 @@ namespace kamite::threadpolicy
                         const auto it = plan.find(name);
                         if (it != plan.end())
                         {
-                            if (sched_setaffinity(tid, sizeof(it->second), &it->second) != 0)
+                            if (sched_setaffinity(tid, sizeof(it->second), &it->second) != 0 && !placed.count(name))
                                 std::fprintf(stderr, "[thread-policy] %s: affinity failed\n", name.c_str());
                             placed[name] = tid;
                         }
-                        // A thread named later (pthread_setname_np right after it starts) keeps the process's name
-                        // until then: only threads whose name is one of ours, or settled for a while, are done.
-                        if (it != plan.end() || name.rfind("GHR", 0) != 0)
+                        // A thread named later (pthread_setname_np right after it starts) keeps the name it started
+                        // with until then (the IOP worker: GameThread), so ours are looked at again every pass, their
+                        // masks set again (a phone resets them when the app moves between its foreground and
+                        // background CPU sets); any other is done once its name is settled.
+                        if (it == plan.end() && name.rfind("GHR", 0) != 0)
                             applied[tid] = true;
                     }
                     closedir(tasks);
                 }
                 // Every second until the named threads are placed, then every 15 s (threads may be recreated).
+#if defined(__ANDROID__)
+                std::this_thread::sleep_for(std::chrono::seconds(placed.size() >= plan.size() ? 5 : 1));
+#else
                 std::this_thread::sleep_for(std::chrono::seconds(placed.size() >= plan.size() - 1u ? 15 : 1));
+#endif
             }
         }
     }

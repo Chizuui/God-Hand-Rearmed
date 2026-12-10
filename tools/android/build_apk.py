@@ -182,10 +182,11 @@ def package():
          "--version-code", code, "--version-name", name])
 
     # The shipped libraries without their debug info (the unstripped ones stay in bin/ for reading crash addresses):
-    # the game, and PCSX2's GS with its shader compiler when the build has them (KAMITE_PCSX2_GS).
+    # the game, and PCSX2's GS with its shader compiler and libadrenotools' hooks (GRAPHICS > GPU Driver) when the build
+    # has them (KAMITE_PCSX2_GS).
     strip = tool(ndk() / "toolchains" / "llvm" / "prebuilt" / ("windows-x86_64" if os.name == "nt" else "linux-x86_64") / "bin", "llvm-strip")
     with zipfile.ZipFile(unaligned, "a", zipfile.ZIP_DEFLATED) as apk:
-        for lib in ("libGHR.so", "libpcsx2gs.so", "libshaderc_shared.so"):
+        for lib in ("libGHR.so", "libpcsx2gs.so", "libshaderc_shared.so", "libhook_impl.so", "libmain_hook.so"):
             if not (BIN / lib).exists():
                 continue
             run([strip, "--strip-unneeded", "-o", work / lib, BIN / lib])

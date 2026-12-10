@@ -64,9 +64,6 @@ namespace kamite::menu_buttons
     // triggers and stick presses, 12 Start, 13 Select) -> the icon of the PS2 button there now; any other code (the
     // stick icons 10 / 11 included) as it is.
     uint16_t placeIcon(uint16_t icon);
-    // The Button Mapping page (mapping_page.h): the PS2 input (prompts::Input, searched from `from` on) whose first
-    // controller binding is the physical button that PS2 button `place` (0..15) has on the default layout; 0xFF: none.
-    uint8_t inputOnPlace(const ps2_host_input::prompts::Snapshot &snapshot, uint8_t place, uint8_t from = 0);
 
     // Which keys the keyboard's button art shows (any thread): Play (play's bindings: in play and in tutorial pop-ups,
     // which explain play's buttons), Menu (the menu layer's: ps2_host_input prompts::Snapshot::menuKeys) or Roulette
