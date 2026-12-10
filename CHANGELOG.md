@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 10, 2026
 
+- 60 FPS: breakable props (breaking, vanishing, recovering from hits), the crusher, the four-part gate and the stage 2 crane's claw take each one-frame step on the same frame as at 30 FPS (half a frame early before; a break's end up to two frames early).
 - 60 FPS: the blade machine shakes its full time before it moves on (it stopped half a frame early).
 - 60 FPS: the gimmick that swings its arms down once its guard is broken waits its full time before the swing (half a frame early before).
 - 60 FPS: levers and the other gimmicks that turn when hit wait their full time before they turn (they turned half a frame early).

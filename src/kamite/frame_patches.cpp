@@ -2683,6 +2683,20 @@ namespace kamite
             SET_GPR_U32(ctx, Dst, gated ? 0x7FFFu : state);
         }
 
+        // A one-update phase (F1's kind, Dec 10: claude/suspicions-map.md): a state that does its work and moves on in one
+        // update (a break's shatter, its release, a hit's last step back to mode 0) ran on the second half of the 30 FPS frame
+        // whose tick entered it, so what followed came half a 30 FPS frame early, every such phase adding to it (a break's
+        // release 1.5 frames early). The state byte's `lbu Dst,Offset(Base)` before the dispatch reads 0xFF (out of range:
+        // the switch is skipped, the code after it, the debris' moves, still runs) for a state in Mask on the updates after the
+        // tick: the phase waits for the next tick, as at 30. The 60 FPS reference of the object natives' `held()` lines.
+        template <int Base, uint32_t Offset, int Dst, uint32_t Mask>
+        void onceOnTick(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint8_t state = ram8(rdram, (GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK);
+            const bool gated = state < 32u && ((Mask >> state) & 1u) != 0u && skipFrame(rdram);
+            SET_GPR_U32(ctx, Dst, gated ? 0xFFu : state);
+        }
+
         // The 1 -> 0 step (Nov 7 census of the 472 countdown hooks, claude/countdown-step.md): the frame-rate module's
         // since Dec 6 (kamite/game/countdown_notes.h, batch C: natives read it too); these are its hooks.
         // countdownLoadAny (unsigned loads) plus the 1 -> 0 step: a 0 the tick left behind is raised too.
@@ -2925,6 +2939,17 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_dograce_cd_s0_c", &countdownLoadExact<16, 0xCu, 2, 4>);
         ps2xRegisterHostHook("km_fps60_dograce_cd_s1_10", &countdownLoadExact<17, 0x10u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_dograce_payout_gate", &stateTickGate<17, 0x8u, 3, 0x8u>); // the results' payout: lw v1,8(s1)
+        // the one-update phases (onceOnTick): lbu v1 of +0x2F5 (phase) / +0x2F6 (step), the states in the mask wait for the tick
+        ps2xRegisterHostHook("km_fps60_once_s2_2f5_48", &onceOnTick<18, 0x2F5u, 3, 0x48u>);
+        ps2xRegisterHostHook("km_fps60_once_s2_2f5_24", &onceOnTick<18, 0x2F5u, 3, 0x24u>);
+        ps2xRegisterHostHook("km_fps60_once_s2_2f5_08", &onceOnTick<18, 0x2F5u, 3, 0x8u>);
+        ps2xRegisterHostHook("km_fps60_once_s1_2f5_08", &onceOnTick<17, 0x2F5u, 3, 0x8u>);
+        ps2xRegisterHostHook("km_fps60_once_s1_2f5_12", &onceOnTick<17, 0x2F5u, 3, 0x12u>);
+        ps2xRegisterHostHook("km_fps60_once_s0_2f5_08", &onceOnTick<16, 0x2F5u, 3, 0x8u>);
+        ps2xRegisterHostHook("km_fps60_once_s0_2f6_20", &onceOnTick<16, 0x2F6u, 3, 0x20u>);
+        ps2xRegisterHostHook("km_fps60_once_s1_2f6_04", &onceOnTick<17, 0x2F6u, 3, 0x4u>);
+        ps2xRegisterHostHook("km_fps60_once_s1_2f5_20", &onceOnTick<17, 0x2F5u, 3, 0x20u>);
+        ps2xRegisterHostHook("km_fps60_once_a0_2f5_04", &onceOnTick<4, 0x2F5u, 3, 0x4u>);
         ps2xRegisterHostHook("km_fps60_r505_cd_s2_0", &countdownLoadAll<18, 0x0u>); // raised at 0 too
         ps2xRegisterHostHook("km_fps60_r501_cd_s1_18", &countdownLoadExact<17, 0x18u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_r501_cd_s0_70", &countdownLoadExact<16, 0x70u, 2, 4>);
