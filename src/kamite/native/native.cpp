@@ -10,6 +10,7 @@
 
 #include "kamite/frame_patches.h"
 #include "kamite/function_hooks.h"
+#include "ps2_iop_transport.h"
 #include "kamite/git_commit.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_address.h"
@@ -305,12 +306,28 @@ namespace kamite::native
 #else
         render::native_render::begin(false);
 #endif
-        // Native audio step 1a (kamite/audio/cri_native.h): KAMITE_NATIVE_AUDIO; IOP natives, registered before the IOP boots.
+        // Native audio steps 1a / 1b (kamite/audio/cri_native.h): KAMITE_NATIVE_AUDIO, KAMITE_NATIVE_AUDIO_TICK; IOP natives,
+        // registered before the IOP boots.
 #if !defined(KAMITE_RELEASE)
-        audio::cri_native::install(shadowOutput().c_str(), shadowHeader().c_str());
+        const bool audioReplay = replayCase() != nullptr;
+        audio::cri_native::install(shadowOutput().c_str(), shadowHeader().c_str(), audioReplay);
 #else
-        audio::cri_native::install(nullptr, nullptr);
+        const bool audioReplay = false;
+        audio::cri_native::install(nullptr, nullptr, false);
 #endif
+        // Native audio step 1b (audio-map.md "Grilled (K, Dec 10): step 1b": the DTX replies reach the EE at a fixed game
+        // time): the IOP is brought up to the EE's time as each EE DTX pass starts (func_00332778, at the end of
+        // PS2RNA_ExecServer's DTR pass), so the EE reads exactly the replies the IOP made before that moment, whatever the IOP
+        // thread's timing. KAMITE_DTX_SYNC: unset = on in dev replays, off in play until K's go; 1 = on, 0 = off.
+        {
+            const char *value = std::getenv("KAMITE_DTX_SYNC");
+            if (value && *value ? *value != '0' : audioReplay)
+            {
+                FunctionHooks::instance().observeEntry(0x00332778u, "dtx_sync",
+                                                       [](uint8_t *, R5900Context *, PS2Runtime *rt) { PS2IopTransport::synchronize(rt); });
+                std::fprintf(stderr, "[native-audio] DTX sync: on (KAMITE_DTX_SYNC=%s)\n", value && *value ? value : "unset");
+            }
+        }
 
 #if !defined(KAMITE_RELEASE)
         const bool replaying = replayCase() != nullptr;

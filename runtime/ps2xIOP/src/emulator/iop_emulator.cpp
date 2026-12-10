@@ -441,6 +441,19 @@ namespace ps2x::iop::detail
         std::unordered_map<uint32_t, NativeSite> nativeSites; // entry pc -> site
         std::vector<ReturnWatch> returnWatches;
 
+        // what a native may ask of the kernel (iop_native.h NativeServices)
+        struct ServicesForNatives final : NativeServices
+        {
+            explicit ServicesForNatives(IopRpcBridge &bridge) : rpc(bridge) {}
+            uint32_t sifSetDma(uint32_t descriptors, uint32_t count) override { return rpc.nativeSetDma(descriptors, count); }
+            [[nodiscard]] uint32_t sifNextDmaId() const override { return rpc.nextDmaId(); }
+            [[nodiscard]] bool sifDmaAccepts(uint32_t descriptors, uint32_t count) const override
+            {
+                return rpc.dmaAccepts(descriptors, count);
+            }
+            IopRpcBridge &rpc;
+        };
+
         void applyNatives(const Module &module)
         {
             for (const NativeModule &native : nativeModules())
@@ -475,7 +488,8 @@ namespace ps2x::iop::detail
 
         bool runNative(CpuState &cpu, const NativeSite &site)
         {
-            NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site.base, totalCycles, memory.interruptControl()};
+            ServicesForNatives services(rpc);
+            NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site.base, totalCycles, memory.interruptControl(), &services};
             const NativeResult result = site.entry->fn(call);
             ++totalInstructions;
             ++totalCycles;
@@ -506,8 +520,9 @@ namespace ps2x::iop::detail
                 returnWatches.erase(returnWatches.begin() + static_cast<std::ptrdiff_t>(i));
                 if (const auto site = nativeSites.find(watch.pc); site != nativeSites.end() && site->second.entry->onReturn)
                 {
+                    ServicesForNatives services(rpc);
                     NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site->second.base, totalCycles,
-                                    memory.interruptControl()};
+                                    memory.interruptControl(), &services};
                     site->second.entry->onReturn(call);
                 }
                 return;

@@ -4,6 +4,7 @@
 // in a register: signed compares, shifts and divisions cast where the guest uses slt / sra / div.
 
 #include "kamite/audio/cri_native.h"
+#include "kamite/audio/cri_layout.h"
 
 #include "ps2x/iop/iop_native.h"
 
@@ -26,24 +27,32 @@ namespace kamite::audio::cri_native
     {
         using ps2x::iop::NativeCall;
         using ps2x::iop::NativeResult;
+        namespace L = cri_layout;
+        using L::Mix;
+        using L::Rbf;
+        using L::Rcv;
+        using L::RingVtable;
+        using L::Slot;
+        using L::Uni;
+        using L::UniNode;
 
         // ---- cri_adxi.irx (module-relative) ----
         constexpr uint32_t kImageSize = 0x162D0u; // .text .. the end of .bss
-        constexpr uint32_t kRcvPass = 0x6398u, kMixer = 0x50ECu;
-        constexpr uint32_t kSlots = 0x11C50u, kSlotSize = 0x24u, kSlotCount = 64u; // PSMSLT
-        constexpr uint32_t kPsmNest = 0xD820u, kPsmResult = 0xD824u, kPsmSaved = 0xDC14u; // the PSM lock (f_3188 / f_31D4)
-        constexpr uint32_t kSjNest = 0xD8B0u, kSjResult = 0xD8B4u, kSjSaved = 0xDC2Cu;    // the SJ lock (f_69A8 / f_69F4)
-        constexpr uint32_t kAccumulator = 0xD840u; // -> the 256 x s32 mix accumulator (module +0x113D0)
-        constexpr uint32_t kIsrFlags = 0xD85Cu;    // D85C[core]: the ADMA interrupt sets it while the callback runs
+        constexpr uint32_t kRcvPass = 0x6398u, kMixer = 0x50ECu, kMainTick = 0x11B4u;
+        constexpr uint32_t kSlots = L::kSlot.offset, kSlotSize = L::kSlot.stride, kSlotCount = L::kSlot.count; // PSMSLT
+        constexpr uint32_t kPsmNest = L::kPsmLockNest, kPsmResult = L::kPsmLockResult, kPsmSaved = L::kPsmLockSaved; // f_3188 / f_31D4
+        constexpr uint32_t kSjNest = L::kSjLockNest, kSjResult = L::kSjLockResult, kSjSaved = L::kSjLockSaved;       // f_69A8 / f_69F4
+        constexpr uint32_t kAccumulator = L::kAccumulator; // -> the 256 x s32 mix accumulator (module +0x113D0)
+        constexpr uint32_t kIsrFlags = L::kIsrFlags;       // [core]: the ADMA interrupt sets it while the callback runs
         // the module's SIF RPC server buffer (sceSifRegisterRpc at +0x820; the server data follows at +0xEB00): the EE's sync
         // RPCs write their arguments there between IOP batches, so also while the interpreted callback runs (K's run, Dec 9)
-        constexpr uint32_t kRpcBuffer = 0xE590u, kRpcBufferSize = 0xEB00u - 0xE590u;
+        constexpr uint32_t kRpcBuffer = L::kRpcBuffer, kRpcBufferSize = L::kRpcBufferEnd - L::kRpcBuffer;
         // ring functions as the vtables hold them (wrappers: SJ lock, body, unlock)
         constexpr uint32_t kRbfNum = 0x6FA8u, kRbfGet = 0x709Cu, kRbfPut = 0x7330u, kRbfUnget = 0x7524u; // SJRBF
         constexpr uint32_t kUniNum = 0x82A8u, kUniGet = 0x83A8u, kUniPut = 0x8560u, kUniUnget = 0x870Cu; // SJUNI
-        constexpr uint32_t kVtGet = 0x18u, kVtUnget = 0x1Cu, kVtPut = 0x20u, kVtNum = 0x24u;
+        constexpr uint32_t kVtGet = RingVtable::get, kVtUnget = RingVtable::unget, kVtPut = RingVtable::put, kVtNum = RingVtable::num;
         constexpr uint32_t kConvCopy = 0xA6D4u, kConv2x = 0xA7C4u; // the only RCV converters this disc starts
-        constexpr uint32_t kFree = 0u, kData = 1u;                 // ring lines
+        constexpr uint32_t kFree = L::kFree, kData = L::kData;     // ring lines
         constexpr uint32_t kStackWindow = 0x800u; // below the entry $sp: the interpreted frames (the natives keep none)
         constexpr uint32_t kListLimit = 1u << 16; // a ring's node list longer than this is a cycle (the guest would hang)
         constexpr uint32_t kLoopLimit = 1u << 16; // RCV convert iterations (the guest has no progress guard)
@@ -135,6 +144,33 @@ namespace kamite::audio::cri_native
             {
                 return static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(m_ram[phys(a, 1u)])));
             }
+            uint32_t ru8(uint32_t a) const // lbu
+            {
+                return m_ram[phys(a, 1u)];
+            }
+            uint32_t r16(uint32_t a) const // lhu
+            {
+                if (a & 1u)
+                    decline("unaligned halfword", a);
+                uint16_t v;
+                std::memcpy(&v, m_ram + phys(a, 2u), 2u);
+                return v;
+            }
+            void w8(uint32_t a, uint32_t v)
+            {
+                const uint32_t p = phys(a, 1u);
+                m_journal.touch(p, 1u);
+                m_ram[p] = static_cast<uint8_t>(v);
+            }
+            void w16(uint32_t a, uint32_t v)
+            {
+                if (a & 1u)
+                    decline("unaligned halfword", a);
+                const uint32_t p = phys(a, 2u);
+                m_journal.touch(p, 2u);
+                const auto h = static_cast<uint16_t>(v);
+                std::memcpy(m_ram + p, &h, 2u);
+            }
             void w32(uint32_t a, uint32_t v)
             {
                 if (a & 3u)
@@ -224,36 +260,36 @@ namespace kamite::audio::cri_native
                 for (uint32_t i = 0; i < kSlotCount; ++i)
                 {
                     const uint32_t slot = at(kSlots) + i * kSlotSize;
-                    if (m.rs8(slot) != 1u)
+                    if (m.rs8(slot + Slot::used) != 1u)
                         continue;
                     // f_632C(slot)
-                    if (m.rs8(slot + 1u) != 1u)
+                    if (m.rs8(slot + Slot::started) != 1u)
                         continue;
                     lock(kPsmNest, kPsmResult, kPsmSaved);
-                    execHandle(m.r32(slot + 0x20u));
+                    execHandle(m.r32(slot + Slot::rcv));
                     unlock(kPsmNest, kPsmResult, kPsmSaved);
-                    uint32_t rcv = m.r32(slot + 0x20u);
+                    uint32_t rcv = m.r32(slot + Slot::rcv);
                     if (rcv == 0u)
                         decline("RCV handle 0 (RCV_GetTotalIn)"); // f_B504's report
-                    const uint32_t in = m.r32(rcv + 0x2Cu);
-                    rcv = m.r32(slot + 0x20u);
-                    m.w32(slot + 0x18u, in);
+                    const uint32_t in = m.r32(rcv + Rcv::totalIn);
+                    rcv = m.r32(slot + Slot::rcv);
+                    m.w32(slot + Slot::totalIn, in);
                     if (rcv == 0u)
                         decline("RCV handle 0 (RCV_GetTotalOut)");
-                    m.w32(slot + 0x1Cu, m.r32(rcv + 0x30u));
+                    m.w32(slot + Slot::totalOut, m.r32(rcv + Rcv::totalOut));
                 }
             }
 
             // f_50EC: the mixer of one core (a0 = its PSMMIX)
             void mixer(uint32_t mix)
             {
-                if (mix == 0u || m.rs8(mix + 1u) != 1u)
+                if (mix == 0u || m.rs8(mix + Mix::running) != 1u)
                     return;
-                const uint32_t total = m.r32(mix + 0xCu), channels = m.r32(mix + 4u);
+                const uint32_t total = m.r32(mix + Mix::total), channels = m.r32(mix + Mix::channels);
                 const uint32_t perChannel = quotient(total, channels);
                 const uint32_t half = u32(s32(perChannel + (perChannel >> 31)) >> 1);
                 const int32_t steps = (s32(half) >= 0 ? s32(half) : s32(half + 0x1FFu)) >> 9;
-                const uint32_t room = numData(m.r32(mix + 0x90u), kFree);
+                const uint32_t room = numData(m.r32(mix + Mix::output), kFree);
                 if (s32(room) < s32(half) || steps <= 0)
                     return;
                 if (channels == 0u || channels > 2u) // the step's stack arrays and the output pair (+0x90 / +0x94) hold 2
@@ -294,7 +330,7 @@ namespace kamite::audio::cri_native
             {
                 if (sj == 0u)
                     decline("ring handle 0");
-                return m.r32(m.r32(sj) + slot) - m_base;
+                return m.r32(m.r32(sj + L::Rbf::vtable) + slot) - m_base;
             }
             uint32_t numData(uint32_t sj, uint32_t line)
             {
@@ -347,49 +383,49 @@ namespace kamite::audio::cri_native
             // buffer, +0x20 size, +0x24 extra, +0x28..+0x34 counters, +0x38 / +0x3C error callback / argument) ----
             void rbfValid(uint32_t obj)
             {
-                if (m.r32(obj + 4u) == 0u)
+                if (m.r32(obj + Rbf::valid) == 0u)
                     decline("SJRBF not valid (f_6A88 spins)");
             }
             void rbfError(uint32_t obj) // the error callback: the default one prints and spins
             {
-                if (const uint32_t callback = m.r32(obj + 0x38u); callback != 0u)
+                if (const uint32_t callback = m.r32(obj + Rbf::errorCallback); callback != 0u)
                     decline("SJRBF error callback", callback - m_base);
             }
             uint32_t rbfNum(uint32_t obj, uint32_t line) // f_6FF0
             {
                 rbfValid(obj);
                 if (line == kData)
-                    return m.r32(obj + 0xCu);
+                    return m.r32(obj + Rbf::data);
                 if (line == kFree)
-                    return m.r32(obj + 0x10u);
+                    return m.r32(obj + Rbf::free);
                 rbfError(obj);
                 return 0u;
             }
             void rbfGet(uint32_t obj, uint32_t line, uint32_t request, Chunk &chunk) // f_7100
             {
                 rbfValid(obj);
-                const uint32_t size = m.r32(obj + 0x20u);
+                const uint32_t size = m.r32(obj + Rbf::size);
                 if (size == 0u)
                     decline("SJRBF size 0 (f_6A88 spins)");
                 uint32_t pos, count, taken;
                 if (line == kFree)
-                    pos = 0x14u, count = 0x10u, taken = 0x28u;
+                    pos = Rbf::writePos, count = Rbf::free, taken = Rbf::takenFree;
                 else if (line == kData)
-                    pos = 0x18u, count = 0xCu, taken = 0x30u;
+                    pos = Rbf::readPos, count = Rbf::data, taken = Rbf::takenData;
                 else
                 {
                     chunk = Chunk{};
                     rbfError(obj);
                     return;
                 }
-                uint32_t avail = size - m.r32(obj + pos) + m.r32(obj + 0x24u);
+                uint32_t avail = size - m.r32(obj + pos) + m.r32(obj + Rbf::extra);
                 const uint32_t have = m.r32(obj + count);
                 if (s32(have) < s32(avail))
                     avail = have;
                 const uint32_t n = s32(avail) < s32(request) ? avail : request;
                 chunk.len = n;
-                chunk.addr = m.r32(obj + 0x1Cu) + m.r32(obj + pos);
-                m.w32(obj + pos, remainder(m.r32(obj + pos) + n, m.r32(obj + 0x20u)));
+                chunk.addr = m.r32(obj + Rbf::buffer) + m.r32(obj + pos);
+                m.w32(obj + pos, remainder(m.r32(obj + pos) + n, m.r32(obj + Rbf::size)));
                 m.w32(obj + count, m.r32(obj + count) - n);
                 m.w32(obj + taken, m.r32(obj + taken) + n);
             }
@@ -404,18 +440,18 @@ namespace kamite::audio::cri_native
                     // a chunk in the first `extra` bytes is mirrored past the end, one crossing the end is copied to
                     // the start: the ring stays linear for its readers
                     {
-                        const uint32_t buffer = m.r32(obj + 0x1Cu), extra = m.r32(obj + 0x24u);
+                        const uint32_t buffer = m.r32(obj + Rbf::buffer), extra = m.r32(obj + Rbf::extra);
                         const uint32_t offset = chunk.addr - buffer;
                         if (s32(offset) < s32(extra))
                         {
                             uint32_t n = extra - offset;
                             if (s32(len) < s32(n))
                                 n = len;
-                            copyGuest(buffer + m.r32(obj + 0x20u) + offset, chunk.addr, n);
+                            copyGuest(buffer + m.r32(obj + Rbf::size) + offset, chunk.addr, n);
                         }
                     }
                     {
-                        const uint32_t buffer = m.r32(obj + 0x1Cu), clen = chunk.len, size = m.r32(obj + 0x20u);
+                        const uint32_t buffer = m.r32(obj + Rbf::buffer), clen = chunk.len, size = m.r32(obj + Rbf::size);
                         const uint32_t end = chunk.addr - buffer + clen;
                         if (s32(size) < s32(end))
                         {
@@ -425,13 +461,13 @@ namespace kamite::audio::cri_native
                             copyGuest(buffer, buffer + (end - n), n);
                         }
                     }
-                    m.w32(obj + 0xCu, m.r32(obj + 0xCu) + chunk.len);
-                    m.w32(obj + 0x34u, m.r32(obj + 0x34u) + chunk.len);
+                    m.w32(obj + Rbf::data, m.r32(obj + Rbf::data) + chunk.len);
+                    m.w32(obj + Rbf::putData, m.r32(obj + Rbf::putData) + chunk.len);
                 }
                 else if (line == kFree)
                 {
-                    m.w32(obj + 0x10u, m.r32(obj + 0x10u) + len);
-                    m.w32(obj + 0x2Cu, m.r32(obj + 0x2Cu) + chunk.len);
+                    m.w32(obj + Rbf::free, m.r32(obj + Rbf::free) + len);
+                    m.w32(obj + Rbf::putFree, m.r32(obj + Rbf::putFree) + chunk.len);
                 }
                 else
                 {
@@ -442,7 +478,7 @@ namespace kamite::audio::cri_native
             void rbfUnget(uint32_t obj, uint32_t line, Chunk &chunk) // f_7578
             {
                 rbfValid(obj);
-                const uint32_t size = m.r32(obj + 0x20u);
+                const uint32_t size = m.r32(obj + Rbf::size);
                 if (size == 0u)
                     decline("SJRBF size 0 (f_6A88 spins)");
                 const uint32_t len = chunk.len;
@@ -450,9 +486,9 @@ namespace kamite::audio::cri_native
                     return;
                 uint32_t pos, count, taken;
                 if (line == kFree)
-                    pos = 0x14u, count = 0x10u, taken = 0x28u;
+                    pos = Rbf::writePos, count = Rbf::free, taken = Rbf::takenFree;
                 else if (line == kData)
-                    pos = 0x18u, count = 0xCu, taken = 0x30u;
+                    pos = Rbf::readPos, count = Rbf::data, taken = Rbf::takenData;
                 else
                 {
                     chunk = Chunk{};
@@ -461,7 +497,7 @@ namespace kamite::audio::cri_native
                 }
                 // the chunk must end where the position stands: the position steps back over it
                 const uint32_t back = remainder(m.r32(obj + pos) + size - len, size);
-                const uint32_t where = remainder(chunk.addr - m.r32(obj + 0x1Cu), size);
+                const uint32_t where = remainder(chunk.addr - m.r32(obj + Rbf::buffer), size);
                 if (back == where)
                 {
                     m.w32(obj + pos, back);
@@ -476,12 +512,12 @@ namespace kamite::audio::cri_native
             // node lists, +0x28 / +0x2C error callback / argument; node 16 B: next, -, addr +8, len +0xC) ----
             void uniValid(uint32_t obj)
             {
-                if (m.rs8(obj + 4u) == 0u)
+                if (m.rs8(obj + Uni::valid) == 0u)
                     decline("SJUNI not valid (f_7D28 spins)");
             }
             void uniError(uint32_t obj)
             {
-                if (const uint32_t callback = m.r32(obj + 0x28u); callback != 0u)
+                if (const uint32_t callback = m.r32(obj + Uni::errorCallback); callback != 0u)
                     decline("SJUNI error callback", callback - m_base);
             }
             uint32_t uniNum(uint32_t obj, uint32_t line) // f_82F0
@@ -493,11 +529,11 @@ namespace kamite::audio::cri_native
                     return 0u;
                 }
                 uint32_t total = 0u, steps = 0u;
-                for (uint32_t node = m.r32(obj + 0x18u + line * 4u); node != 0u; node = m.r32(node))
+                for (uint32_t node = m.r32(obj + Uni::lines + line * 4u); node != 0u; node = m.r32(node + UniNode::next))
                 {
                     if (++steps > kListLimit)
                         decline("SJUNI list cycle");
-                    total += m.r32(node + 0xCu);
+                    total += m.r32(node + UniNode::len);
                 }
                 return total;
             }
@@ -510,31 +546,31 @@ namespace kamite::audio::cri_native
                     chunk = Chunk{};
                     return;
                 }
-                const uint32_t head = obj + 0x18u + line * 4u;
+                const uint32_t head = obj + Uni::lines + line * 4u;
                 const uint32_t node = m.r32(head);
                 if (node == 0u)
                 {
                     chunk = Chunk{};
                     return;
                 }
-                const Chunk first{m.r32(node + 8u), m.r32(node + 0xCu)};
+                const Chunk first{m.r32(node + UniNode::addr), m.r32(node + UniNode::len)};
                 if (s32(request) < s32(first.len))
                 {
-                    if (m.rs8(obj + 5u) != 1u)
+                    if (m.rs8(obj + Uni::merge) != 1u)
                     {
                         chunk = Chunk{};
                         return;
                     }
                     Chunk rest;
                     split(first, request, chunk, rest);
-                    m.w32(node + 8u, rest.addr);
-                    m.w32(node + 0xCu, rest.len);
+                    m.w32(node + UniNode::addr, rest.addr);
+                    m.w32(node + UniNode::len, rest.len);
                     return;
                 }
                 chunk = first;
-                m.w32(head, m.r32(node));
-                m.w32(node, m.r32(obj + 0x14u));
-                m.w32(obj + 0x14u, node);
+                m.w32(head, m.r32(node + UniNode::next));
+                m.w32(node + UniNode::next, m.r32(obj + Uni::freeNodes));
+                m.w32(obj + Uni::freeNodes, node);
             }
             void uniPut(uint32_t obj, uint32_t line, Chunk &chunk) // f_85B4: to the line's tail (merged if contiguous)
             {
@@ -546,7 +582,7 @@ namespace kamite::audio::cri_native
                 }
                 if (s32(chunk.len) <= 0 || chunk.addr == 0u)
                     return;
-                uint32_t link = obj + 0x18u + line * 4u, tail = 0u, steps = 0u;
+                uint32_t link = obj + Uni::lines + line * 4u, tail = 0u, steps = 0u;
                 if (m.r32(link) != 0u)
                 {
                     do
@@ -555,27 +591,27 @@ namespace kamite::audio::cri_native
                             decline("SJUNI list cycle");
                         tail = m.r32(link);
                         link = tail;
-                    } while (m.r32(tail) != 0u);
+                    } while (m.r32(tail + UniNode::next) != 0u);
                 }
-                if (m.rs8(obj + 5u) == 1u && tail != 0u)
+                if (m.rs8(obj + Uni::merge) == 1u && tail != 0u)
                 {
-                    const uint32_t tailLen = m.r32(tail + 0xCu);
-                    if (m.r32(tail + 8u) + tailLen == chunk.addr)
+                    const uint32_t tailLen = m.r32(tail + UniNode::len);
+                    if (m.r32(tail + UniNode::addr) + tailLen == chunk.addr)
                     {
-                        m.w32(tail + 0xCu, tailLen + chunk.len);
+                        m.w32(tail + UniNode::len, tailLen + chunk.len);
                         return;
                     }
                 }
-                const uint32_t node = m.r32(obj + 0x14u);
+                const uint32_t node = m.r32(obj + Uni::freeNodes);
                 if (node == 0u)
                 {
                     uniError(obj);
                     return;
                 }
-                m.w32(obj + 0x14u, m.r32(node));
-                m.w32(node, 0u);
-                m.w32(node + 8u, chunk.addr);
-                m.w32(node + 0xCu, chunk.len);
+                m.w32(obj + Uni::freeNodes, m.r32(node + UniNode::next));
+                m.w32(node + UniNode::next, 0u);
+                m.w32(node + UniNode::addr, chunk.addr);
+                m.w32(node + UniNode::len, chunk.len);
                 m.w32(link, node);
             }
             void uniUnget(uint32_t obj, uint32_t line, Chunk &chunk) // f_8760: back to the line's head (merged if contiguous)
@@ -589,26 +625,26 @@ namespace kamite::audio::cri_native
                 const uint32_t len = chunk.len, addr = chunk.addr;
                 if (s32(len) <= 0 || addr == 0u)
                     return;
-                const uint32_t headLink = obj + 0x18u + line * 4u;
+                const uint32_t headLink = obj + Uni::lines + line * 4u;
                 const uint32_t head = m.r32(headLink);
-                if (m.rs8(obj + 5u) == 1u && head != 0u && addr + len == m.r32(head + 8u))
+                if (m.rs8(obj + Uni::merge) == 1u && head != 0u && addr + len == m.r32(head + UniNode::addr))
                 {
-                    const uint32_t headLen = m.r32(head + 0xCu);
-                    m.w32(head + 8u, addr);
-                    m.w32(head + 0xCu, headLen + chunk.len);
+                    const uint32_t headLen = m.r32(head + UniNode::len);
+                    m.w32(head + UniNode::addr, addr);
+                    m.w32(head + UniNode::len, headLen + chunk.len);
                     return;
                 }
-                const uint32_t node = m.r32(obj + 0x14u);
+                const uint32_t node = m.r32(obj + Uni::freeNodes);
                 if (node == 0u)
                 {
                     uniError(obj);
                     return;
                 }
-                m.w32(obj + 0x14u, m.r32(node));
-                m.w32(node, 0u);
-                m.w32(node + 8u, chunk.addr);
-                m.w32(node + 0xCu, chunk.len);
-                m.w32(node, m.r32(headLink));
+                m.w32(obj + Uni::freeNodes, m.r32(node + UniNode::next));
+                m.w32(node + UniNode::next, 0u);
+                m.w32(node + UniNode::addr, chunk.addr);
+                m.w32(node + UniNode::len, chunk.len);
+                m.w32(node + UniNode::next, m.r32(headLink));
                 m.w32(headLink, node);
             }
 
@@ -637,25 +673,25 @@ namespace kamite::audio::cri_native
             {
                 if (rcv == 0u)
                     decline("RCV handle 0 (RCV_ExecHndl)");
-                if (m.r32(rcv + 4u) == 1u)
+                if (m.r32(rcv + Rcv::started) == 1u)
                     convert(rcv);
             }
             // f_A1C4: as much input as the output ring has room for (min 0x20, max 0x200 samples), chunk by chunk
             void convert(uint32_t rcv)
             {
-                const uint32_t samplesIn = u32(s32(numData(m.r32(rcv + 8u), kData)) >> 1);
+                const uint32_t samplesIn = u32(s32(numData(m.r32(rcv + Rcv::input), kData)) >> 1);
                 if (s32(samplesIn) <= 0)
                     return;
-                const uint32_t room = u32(s32(numData(m.r32(rcv + 0xCu), kFree)) >> 1);
+                const uint32_t room = u32(s32(numData(m.r32(rcv + Rcv::output), kFree)) >> 1);
                 if (s32(room) <= 0)
                     return;
-                const uint32_t mult = m.r32(rcv + 0x3Cu);
+                const uint32_t mult = m.r32(rcv + Rcv::mult);
                 uint32_t want = static_cast<uint32_t>(static_cast<int64_t>(s32(samplesIn)) * s32(mult));
                 if (s32(room) < s32(want))
                     want = room;
-                if (s32(want) < s32(m.r32(rcv + 0x28u)))
+                if (s32(want) < s32(m.r32(rcv + Rcv::least)))
                     return;
-                if (const uint32_t most = m.r32(rcv + 0x24u); s32(most) < s32(want))
+                if (const uint32_t most = m.r32(rcv + Rcv::most); s32(most) < s32(want))
                     want = most;
                 const uint32_t inWant = quotient(want, mult) + 1u;
                 if (s32(want) <= 0)
@@ -666,10 +702,10 @@ namespace kamite::audio::cri_native
                     if (++loops > kLoopLimit)
                         decline("RCV convert makes no progress");
                     Chunk in, out, rest;
-                    get(m.r32(rcv + 8u), kData, (inWant - used) << 1, in);
-                    get(m.r32(rcv + 0xCu), kFree, (want - made) << 1, out);
+                    get(m.r32(rcv + Rcv::input), kData, (inWant - used) << 1, in);
+                    get(m.r32(rcv + Rcv::output), kFree, (want - made) << 1, out);
                     uint32_t countIn = u32(s32(in.len) >> 1), countOut = u32(s32(out.len) >> 1);
-                    const uint32_t converter = m.r32(rcv + 0x40u) - m_base;
+                    const uint32_t converter = m.r32(rcv + Rcv::converter) - m_base;
                     if (converter == kConvCopy)
                         convertCopy(rcv, in.addr, countIn, out.addr, countOut);
                     else if (converter == kConv2x)
@@ -677,11 +713,11 @@ namespace kamite::audio::cri_native
                     else
                         decline("RCV converter", converter);
                     split(in, countIn << 1, in, rest);
-                    put(m.r32(rcv + 8u), kFree, in);
-                    unget(m.r32(rcv + 8u), kData, rest);
+                    put(m.r32(rcv + Rcv::input), kFree, in);
+                    unget(m.r32(rcv + Rcv::input), kData, rest);
                     split(out, countOut << 1, out, rest);
-                    put(m.r32(rcv + 0xCu), kData, out);
-                    unget(m.r32(rcv + 0xCu), kFree, rest);
+                    put(m.r32(rcv + Rcv::output), kData, out);
+                    unget(m.r32(rcv + Rcv::output), kFree, rest);
                     used += countIn;
                     made += countOut;
                 } while (s32(made) < s32(want));
@@ -702,22 +738,22 @@ namespace kamite::audio::cri_native
                     decline("copy converter overlap");
                 const uint8_t *src = m.readSpan(in, bytes, 4u);
                 std::memcpy(m.writeSpan(out, bytes, 4u), src, bytes);
-                const uint32_t totalIn = m.r32(rcv + 0x2Cu), totalOut = m.r32(rcv + 0x30u);
-                m.w32(rcv + 0x2Cu, totalIn + n);
-                m.w32(rcv + 0x30u, totalOut + n);
+                const uint32_t totalIn = m.r32(rcv + Rcv::totalIn), totalOut = m.r32(rcv + Rcv::totalOut);
+                m.w32(rcv + Rcv::totalIn, totalIn + n);
+                m.w32(rcv + Rcv::totalOut, totalOut + n);
             }
             // f_A7C4 (24k -> 48k): each input sample x after prev gives (prev + x) >> 1, x; a half pair left over at the
             // end of the output carries into the next call (+0x14 flag, +0x18 the last sample).
             void convert2x(uint32_t rcv, uint32_t in, uint32_t &countIn, uint32_t out, uint32_t &countOut)
             {
-                const uint32_t flag = m.r32(rcv + 0x14u);
+                const uint32_t flag = m.r32(rcv + Rcv::half);
                 const uint32_t room = countOut - flag;
                 uint32_t pairs = u32(s32(room) >> 1);
                 if (const uint32_t inputs = countIn - 1u; s32(inputs) < s32(pairs))
                     pairs = inputs;
                 if (s32(pairs) < 0)
                     decline("2x converter with no input"); // its end pointer lies behind the start: a run over all memory
-                uint32_t prev = m.r32(rcv + 0x18u);
+                uint32_t prev = m.r32(rcv + Rcv::last);
                 const bool odd = (room & 1u) != 0u;
                 const uint32_t readCount = pairs + (odd ? 1u : 0u);
                 const uint32_t writeCount = (flag != 0u ? 1u : 0u) + pairs * 2u + (odd ? 1u : 0u);
@@ -751,11 +787,11 @@ namespace kamite::audio::cri_native
                     store16(dst, u32(s32(prev + x) >> 1));
                     prev = x;
                 }
-                const uint32_t totalIn = m.r32(rcv + 0x2Cu), totalOut = m.r32(rcv + 0x30u);
-                m.w32(rcv + 0x14u, carry);
-                m.w32(rcv + 0x18u, prev);
-                m.w32(rcv + 0x2Cu, totalIn + used);
-                m.w32(rcv + 0x30u, totalOut + made);
+                const uint32_t totalIn = m.r32(rcv + Rcv::totalIn), totalOut = m.r32(rcv + Rcv::totalOut);
+                m.w32(rcv + Rcv::half, carry);
+                m.w32(rcv + Rcv::last, prev);
+                m.w32(rcv + Rcv::totalIn, totalIn + used);
+                m.w32(rcv + Rcv::totalOut, totalOut + made);
                 countIn = used;
                 countOut = made;
             }
@@ -773,66 +809,66 @@ namespace kamite::audio::cri_native
                 uint32_t count = 0u;
                 for (uint32_t slot = 0; slot < 32u; ++slot)
                 {
-                    const uint32_t ring = m.r32(mix + 0x10u + slot * 4u);
+                    const uint32_t ring = m.r32(mix + Mix::ring + slot * 4u);
                     if (ring == 0u)
                         continue;
                     Chunk chunk;
                     get(ring, kData, 0x200u, chunk);
                     if (s32(chunk.len) < 512)
                     {
-                        unget(m.r32(mix + 0x10u + slot * 4u), kData, chunk);
+                        unget(m.r32(mix + Mix::ring + slot * 4u), kData, chunk);
                         continue;
                     }
                     Active &a = active[count];
-                    a.ring = m.r32(mix + 0x10u + slot * 4u);
+                    a.ring = m.r32(mix + Mix::ring + slot * 4u);
                     a.chunk = chunk;
-                    for (uint32_t ch = 0; s32(ch) < s32(m.r32(mix + 4u)); ++ch)
+                    for (uint32_t ch = 0; s32(ch) < s32(m.r32(mix + Mix::channels)); ++ch)
                     {
                         if (ch >= 2u)
                             decline("PSMMIX channel count");
-                        a.gain[ch] = m.r32(mix + 0x98u + slot * 8u + ch * 4u);
+                        a.gain[ch] = m.r32(mix + Mix::gain + slot * 8u + ch * 4u);
                     }
                     ++count;
                 }
                 if (count == 0u)
                 {
                     // nothing to play: silence into each output
-                    for (uint32_t ch = 0; s32(ch) < s32(m.r32(mix + 4u)); ++ch)
+                    for (uint32_t ch = 0; s32(ch) < s32(m.r32(mix + Mix::channels)); ++ch)
                     {
                         Chunk out;
-                        get(m.r32(mix + 0x90u + ch * 4u), kFree, 0x200u, out);
+                        get(m.r32(mix + Mix::output + ch * 4u), kFree, 0x200u, out);
                         fillGuest(out.addr, 0u, out.len);
-                        put(m.r32(mix + 0x90u + ch * 4u), kData, out);
+                        put(m.r32(mix + Mix::output + ch * 4u), kData, out);
                     }
                     return;
                 }
-                if ((m.r32(mix) & 0xFFFF0000u) == 0x01000000u) // core 0 with the digital-out flag
+                if ((m.r32(mix + Mix::used) & 0xFFFF0000u) == 0x01000000u) // Mix::core 0 with Mix::digital 1
                 {
                     if (count == 1u)
                     {
                         Chunk out;
-                        get(m.r32(mix + 0x90u), kFree, 0x200u, out);
+                        get(m.r32(mix + Mix::output), kFree, 0x200u, out);
                         copyGuest(out.addr, active[0].chunk.addr, out.len);
-                        put(m.r32(mix + 0x90u), kData, out);
-                        get(m.r32(mix + 0x94u), kFree, 0x200u, out);
+                        put(m.r32(mix + Mix::output), kData, out);
+                        get(m.r32(mix + Mix::output + 4u), kFree, 0x200u, out);
                         fillGuest(out.addr, 0u, out.len);
-                        put(m.r32(mix + 0x94u), kData, out);
+                        put(m.r32(mix + Mix::output + 4u), kData, out);
                     }
                     else
                         std::fprintf(stderr, "Multiple streams are output from CORE0(DIGITAL OUT).\n"); // the module's printf
                 }
                 else
                 {
-                    for (uint32_t ch = 0; s32(ch) < s32(m.r32(mix + 4u)); ++ch)
+                    for (uint32_t ch = 0; s32(ch) < s32(m.r32(mix + Mix::channels)); ++ch)
                     {
                         if (ch >= 2u)
                             decline("PSMMIX channel count");
                         for (uint32_t k = 0; k < count; ++k)
                             accumulate(m.r32(at(kAccumulator)), active[k].chunk.addr, active[k].gain[ch], k == 0u);
                         Chunk out;
-                        get(m.r32(mix + 0x90u + ch * 4u), kFree, 0x200u, out);
+                        get(m.r32(mix + Mix::output + ch * 4u), kFree, 0x200u, out);
                         clampOut(out.addr, m.r32(at(kAccumulator)));
-                        put(m.r32(mix + 0x90u + ch * 4u), kData, out);
+                        put(m.r32(mix + Mix::output + ch * 4u), kData, out);
                     }
                 }
                 for (uint32_t k = 0; k < count; ++k)
@@ -874,6 +910,10 @@ namespace kamite::audio::cri_native
                 }
             }
 
+        private:
+#include "kamite/audio/cri_psm.inc"
+#include "kamite/audio/cri_tick.inc"
+
             Mem &m;
             uint32_t m_base;
             uint32_t m_ictrl;
@@ -895,6 +935,7 @@ namespace kamite::audio::cri_native
         {
             const char *name;
             uint32_t offset;
+            Mode mode;
             Stats stats;
             std::string details; // the first mismatches (the summary)
             uint32_t loggedDeclines = 0, loggedMismatches = 0;
@@ -904,6 +945,13 @@ namespace kamite::audio::cri_native
         {
             kSiteRcv,
             kSiteMixer,
+            kSiteTick,
+        };
+
+        struct DmaCopy // one SIF DMA transfer: where from, where to, its bytes
+        {
+            uint32_t source = 0u, destination = 0u;
+            std::vector<uint8_t> bytes;
         };
 
         struct Pending // a shadowed call between its entry and its return
@@ -914,18 +962,39 @@ namespace kamite::audio::cri_native
             std::vector<uint32_t> pages;  // what the native wrote, 128-byte pages
             std::vector<uint8_t> result;  // those pages as the native left them
             std::vector<uint8_t> entry;   // the module image at the entry
+            std::vector<DmaCopy> dma;     // the main tick: the replies the native would send
+            std::vector<uint32_t> dmaIds; // ... and where their ids are kept
+            uint64_t psmoutCalls = 0u;    // the main tick: the PSMOUT callback's calls at the entry (see compare)
         };
 
-        Mode g_mode = Mode::Off;
         std::string g_output, g_header;
         std::mutex g_mutex; // the stats: written on the IOP thread, read at exit
-        std::array<Site, 2> g_sites{{{"cri_rcv_pass", kRcvPass, {}, {}, 0, 0, {}}, {"cri_mixer", kMixer, {}, {}, 0, 0, {}}}};
+        std::array<Site, 3> g_sites{{{"cri_rcv_pass", kRcvPass, Mode::Off, {}, {}, 0, 0, {}},
+                                     {"cri_mixer", kMixer, Mode::Off, {}, {}, 0, 0, {}},
+                                     {"cri_main_tick", kMainTick, Mode::Off, {}, {}, 0, 0, {}}}};
         Journal g_journal;
-        std::array<Pending, 2> g_pending;
+        std::array<Pending, 3> g_pending;
+        // the module's own sceSifSetDma transfers while a shadowed main tick runs interpreted (iop_native.h observer)
+        bool g_observing = false;
+        std::vector<DmaCopy> g_observed;
         std::vector<int32_t> g_pageIndex; // page -> index into Pending::pages during a compare
         std::chrono::steady_clock::time_point g_lastWrite;
 
-        bool shadowing() { return g_mode == Mode::Shadow; }
+        bool shadowing()
+        {
+            return std::any_of(g_sites.begin(), g_sites.end(), [](const Site &site) { return site.mode == Mode::Shadow; });
+        }
+        bool anyOn()
+        {
+            return std::any_of(g_sites.begin(), g_sites.end(), [](const Site &site) { return site.mode != Mode::Off; });
+        }
+
+        void observeDma(uint32_t source, uint32_t destination, const uint8_t *bytes, uint32_t size)
+        {
+            std::lock_guard<std::mutex> guard(g_mutex);
+            if (g_observing)
+                g_observed.push_back(DmaCopy{source, destination, std::vector<uint8_t>(bytes, bytes + size)});
+        }
 
         std::string where(uint32_t address, uint32_t base)
         {
@@ -968,6 +1037,8 @@ namespace kamite::audio::cri_native
                             "cycles) saved worst_ulps\n");
             for (const Site &site : g_sites)
             {
+                if (site.mode != Mode::Shadow)
+                    continue;
                 const Stats &s = site.stats;
                 std::fprintf(f, "%s 0x%08X %llu %llu %llu %llu %llu 0 %llu (0 %llu 0) 0 0\n", site.name, site.offset,
                              static_cast<unsigned long long>(s.calls), static_cast<unsigned long long>(s.checked),
@@ -975,10 +1046,11 @@ namespace kamite::audio::cri_native
                              static_cast<unsigned long long>(s.skipped), static_cast<unsigned long long>(s.mismatches),
                              static_cast<unsigned long long>(s.mismatches));
             }
-            std::fprintf(f, "# IOP natives (cri_adxi.irx, native audio step 1a): addresses are module offsets; compared over what "
-                            "the native wrote and the module image, less the %u bytes below the entry sp, the ADMA "
+            std::fprintf(f, "# IOP natives (cri_adxi.irx, native audio steps 1a / 1b): addresses are module offsets; compared over "
+                            "what the native wrote and the module image, less the %u bytes below the entry sp, the ADMA "
                             "interrupt's flags (+0x%X, 8 bytes) and the RPC server's buffer (+0x%X, 0x%X bytes: the EE's "
-                            "sync RPCs); skipped = a state load between the entry and the return\n",
+                            "sync RPCs), and for the main tick every SIF DMA reply (bytes and id); skipped = a state load "
+                            "between the entry and the return, or (the main tick) the PSMOUT callback ran inside it\n",
                          kStackWindow, kIsrFlags, kRpcBuffer, kRpcBufferSize);
             for (const Site &site : g_sites)
                 for (const auto &[reason, count] : site.reasons)
@@ -1003,7 +1075,8 @@ namespace kamite::audio::cri_native
             ++site.stats.calls;
             g_journal.attach(call.ram, call.ramSize);
             Pending &pending = g_pending[which];
-            if (shadowing())
+            const bool shadow = site.mode == Mode::Shadow;
+            if (shadow)
             {
                 if (pending.active) // its return never came (a state load in between)
                 {
@@ -1019,12 +1092,18 @@ namespace kamite::audio::cri_native
             }
             Mem mem(call.ram, call.ramSize, g_journal);
             Cri cri(mem, call.moduleBase, call.interruptControl);
+            Cri::DmaPlan plan;
+            plan.services = call.services;
+            plan.nextId = call.services != nullptr ? call.services->sifNextDmaId() : 1u;
+            cri.setDmaPlan(&plan);
             try
             {
                 if (which == kSiteRcv)
                     cri.rcvPass();
-                else
+                else if (which == kSiteMixer)
                     cri.mixer(call.gpr[4]);
+                else
+                    cri.mainTick();
                 if (cri.interruptControl() != call.interruptControl)
                     decline("locks left unbalanced", cri.interruptControl());
             }
@@ -1034,8 +1113,28 @@ namespace kamite::audio::cri_native
                 countDecline(site, d, call);
                 return NativeResult::RunOriginal;
             }
-            if (shadowing())
+            if (shadow)
             {
+                // the replies the native would send, as sceSifSetDma would copy them now
+                pending.dma.clear();
+                pending.dmaIds.clear();
+                for (const auto &request : plan.requests)
+                {
+                    uint32_t words[3];
+                    std::memcpy(words, call.ram + (request.descriptor & (call.ramSize - 1u)), sizeof words);
+                    const uint32_t from = words[0] & (call.ramSize - 1u), size = words[2];
+                    DmaCopy copy{words[0], words[1], {}};
+                    if (from <= call.ramSize && size <= call.ramSize - from)
+                        copy.bytes.assign(call.ram + from, call.ram + from + size);
+                    pending.dma.push_back(std::move(copy));
+                    pending.dmaIds.push_back(request.channel + L::Dtx::dmaId);
+                }
+                if (which == kSiteTick)
+                {
+                    g_observed.clear();
+                    g_observing = true;
+                    pending.psmoutCalls = g_sites[kSiteRcv].stats.calls + g_sites[kSiteMixer].stats.calls;
+                }
                 // keep what the native wrote, put the entry state back: the module's code runs on it, then compare
                 const auto &pages = g_journal.pages();
                 pending.pages = pages;
@@ -1051,7 +1150,17 @@ namespace kamite::audio::cri_native
                 return NativeResult::RunOriginal;
             }
             g_journal.clear();
-            call.gpr[2] = 0u; // $v0: neither caller reads it (f_2030 calls f_2028 next)
+            // the main tick's replies, now that nothing can decline: sceSifSetDma as the module calls it
+            for (const auto &request : plan.requests)
+            {
+                const uint32_t id = call.services->sifSetDma(request.descriptor, 1u);
+                if (id != request.id)
+                {
+                    std::fprintf(stderr, "[native-audio] cri_main_tick: sceSifSetDma gave id %u, planned %u\n", id, request.id);
+                    std::memcpy(call.ram + ((request.channel + L::Dtx::dmaId) & (call.ramSize - 1u)), &id, 4u);
+                }
+            }
+            call.gpr[2] = 0u; // $v0: no caller reads it (f_2030 calls f_2028 next; f_06F4's caller waits for the vblank)
             return NativeResult::Done;
         }
 
@@ -1066,8 +1175,46 @@ namespace kamite::audio::cri_native
             ++site.stats.checked;
             const uint8_t *ram = call.ram;
             const uint32_t base = pending.base, sp = pending.sp;
+            // the main tick: the module's replies against the native's (in order); a transfer of someone else's in
+            // between (an interrupt's) moves the ids, which are then left out of the compare
+            std::string dmaNote;
+            bool foreignDma = false;
+            if (which == kSiteTick)
+            {
+                g_observing = false;
+                // the PSMOUT thread ran inside the interpreted tick (an ADMA interrupt between its locked parts): the
+                // module then saw rings the native did not, so this call proves nothing either way
+                if (g_sites[kSiteRcv].stats.calls + g_sites[kSiteMixer].stats.calls != pending.psmoutCalls)
+                {
+                    --site.stats.checked;
+                    ++site.stats.skipped;
+                    g_observed.clear();
+                    return;
+                }
+                size_t k = 0;
+                for (const DmaCopy &seen : g_observed)
+                {
+                    const bool ours = k < pending.dma.size() && seen.source == pending.dma[k].source &&
+                                      seen.destination == pending.dma[k].destination;
+                    if (!ours)
+                    {
+                        foreignDma = true;
+                        continue;
+                    }
+                    if (seen.bytes != pending.dma[k].bytes && dmaNote.empty())
+                        dmaNote = " reply " + std::to_string(k) + " bytes differ;";
+                    ++k;
+                }
+                if (k != pending.dma.size())
+                    dmaNote += " replies native " + std::to_string(pending.dma.size()) + " module " + std::to_string(k) + ";";
+                g_observed.clear();
+            }
             const auto ignored = [&](uint32_t address)
             {
+                if (foreignDma)
+                    for (const uint32_t id : pending.dmaIds)
+                        if (address >= id && address < id + 4u)
+                            return true;
                 return (address < sp && sp - address <= kStackWindow) ||
                        (address >= base + kIsrFlags && address < base + kIsrFlags + 8u) ||
                        (address >= base + kRpcBuffer && address < base + kRpcBuffer + kRpcBufferSize);
@@ -1115,7 +1262,7 @@ namespace kamite::audio::cri_native
                 off += n;
             }
             std::sort(runs.begin(), runs.end(), [](const Run &a, const Run &b) { return a.start < b.start; });
-            if (runs.empty())
+            if (runs.empty() && dmaNote.empty())
                 ++site.stats.matched;
             else
             {
@@ -1123,7 +1270,7 @@ namespace kamite::audio::cri_native
                 if (site.loggedMismatches < 16u)
                 {
                     ++site.loggedMismatches;
-                    std::string line = "  IOP cycle " + std::to_string(pending.cycle) + ", " + std::to_string(bytes) + " bytes:";
+                    std::string line = "  IOP cycle " + std::to_string(pending.cycle) + "," + dmaNote + " " + std::to_string(bytes) + " bytes:";
                     for (size_t r = 0; r < runs.size() && r < 6u; ++r)
                     {
                         const Run &run = runs[r];
@@ -1154,64 +1301,88 @@ namespace kamite::audio::cri_native
 
         NativeResult rcvEntry(NativeCall &call) { return run(call, kSiteRcv); }
         NativeResult mixerEntry(NativeCall &call) { return run(call, kSiteMixer); }
+        NativeResult tickEntry(NativeCall &call) { return run(call, kSiteTick); }
         void rcvReturn(NativeCall &call) { compare(call, kSiteRcv); }
         void mixerReturn(NativeCall &call) { compare(call, kSiteMixer); }
+        void tickReturn(NativeCall &call) { compare(call, kSiteTick); }
+        void dmaObserver(uint32_t source, uint32_t destination, const uint8_t *bytes, uint32_t size)
+        {
+            observeDma(source, destination, bytes, size);
+        }
+
+        Mode parseMode(const char *variable, Mode unset, std::string &text)
+        {
+            const char *value = std::getenv(variable);
+            text = value ? value : "";
+            for (char &c : text)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            Mode mode = text.empty() ? unset : text == "live" || text == "1" ? Mode::Live : text == "shadow" ? Mode::Shadow : Mode::Off;
+#if defined(KAMITE_RELEASE)
+            if (mode == Mode::Shadow)
+                mode = Mode::Off;
+#endif
+            return mode;
+        }
+        const char *modeName(Mode mode) { return mode == Mode::Live ? "live" : mode == Mode::Shadow ? "shadow" : "off"; }
     }
 
-    void install(const char *output, const char *header)
+    void install(const char *output, const char *header, bool replaying)
     {
-        const char *value = std::getenv("KAMITE_NATIVE_AUDIO");
-        std::string mode = value ? value : "";
-        for (char &c : mode)
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (mode.empty()) // live: K's shadow run of aa3bcad (232,698 calls, 0 declined) and his Twice of 0cdf245 (0 declined, ram =)
-            g_mode = Mode::Live;
-        else if (mode == "live" || mode == "1")
-            g_mode = Mode::Live;
-        else if (mode == "shadow")
-            g_mode = Mode::Shadow;
-        else
-            g_mode = Mode::Off;
-#if defined(KAMITE_RELEASE)
-        if (shadowing())
-            g_mode = Mode::Off;
-#endif
-        const char *name = g_mode == Mode::Live ? "live" : g_mode == Mode::Shadow ? "shadow" : "off";
-        if (g_mode == Mode::Off)
-        {
-            if (!mode.empty())
-                std::fprintf(stderr, "[native-audio] off (KAMITE_NATIVE_AUDIO=%s)\n", mode.c_str());
+        // step 1a (the RCV pass + the mixer): KAMITE_NATIVE_AUDIO; unset = live (K's shadow run of aa3bcad: 232,698 calls,
+        // 0 declined; his Twice of 0cdf245: 0 declined, ram =)
+        std::string text, tickText;
+        const Mode audio = parseMode("KAMITE_NATIVE_AUDIO", Mode::Live, text);
+        // step 1b part 1 (the main tick): KAMITE_NATIVE_AUDIO_TICK; unset = shadow in dev replays, off in play until K's go
+        const Mode tick = parseMode("KAMITE_NATIVE_AUDIO_TICK", replaying ? Mode::Shadow : Mode::Off, tickText);
+        g_sites[kSiteRcv].mode = g_sites[kSiteMixer].mode = audio;
+        g_sites[kSiteTick].mode = tick;
+        if (!text.empty() && audio == Mode::Off)
+            std::fprintf(stderr, "[native-audio] RCV pass + mixer off (KAMITE_NATIVE_AUDIO=%s)\n", text.c_str());
+        if (!anyOn())
             return;
-        }
         g_output = output ? output : "";
         g_header = header ? header : "";
         g_lastWrite = std::chrono::steady_clock::now();
         ps2x::iop::NativeModule module;
-        module.name = "cri_adxi (CRI ADX 9.67): PSMOUT RCV pass + mixer";
+        module.name = "cri_adxi (CRI ADX 9.67): PSMOUT RCV pass + mixer, main tick";
         // prologues and the digital-out message of this build (the natives' own entries left out: a marker sits there)
         module.signature = {{0x2030u, 0x27BDFFE0u}, {0x639Cu, 0xAFB20018u}, {0x50F0u, 0xAFB20018u}, {0x33B4u, 0x27BDFCC0u},
                             {0x632Cu, 0x27BDFFE8u}, {0xA1C4u, 0x27BDFFA8u}, {0xA6D4u, 0x8FA90010u}, {0xA7C4u, 0x8FAF0010u},
-                            {0x8B90u, 0x8C880000u}, {0xCA40u, 0x746C754Du}};
-        const bool compared = shadowing();
-        module.entries = {{kRcvPass, &rcvEntry, compared ? &rcvReturn : nullptr, "cri RCV pass"},
-                          {kMixer, &mixerEntry, compared ? &mixerReturn : nullptr, "cri mixer"}};
+                            {0x8B90u, 0x8C880000u}, {0xCA40u, 0x746C754Du}, {0x0B2Cu, 0x27BDFFE8u}, {0x0E14u, 0x27BDFFE0u},
+                            {0x0EA0u, 0x27BDFFD0u}, {0x9360u, 0x27BDFFD8u}, {0x940Cu, 0x27BDFFC0u}, {0x11B8u, 0xAFB20018u}};
+        if (audio != Mode::Off)
+        {
+            const bool compared = audio == Mode::Shadow;
+            module.entries.push_back({kRcvPass, &rcvEntry, compared ? &rcvReturn : nullptr, "cri RCV pass"});
+            module.entries.push_back({kMixer, &mixerEntry, compared ? &mixerReturn : nullptr, "cri mixer"});
+        }
+        if (tick != Mode::Off)
+        {
+            module.entries.push_back({kMainTick, &tickEntry, tick == Mode::Shadow ? &tickReturn : nullptr, "cri main tick"});
+            if (tick == Mode::Shadow)
+                ps2x::iop::setSifDmaObserver(&dmaObserver);
+        }
         ps2x::iop::registerNativeModule(std::move(module));
-        std::fprintf(stderr, "[native-audio] CRI's RCV pass + mixer: %s (KAMITE_NATIVE_AUDIO=%s)\n", name,
-                     mode.empty() ? "unset" : mode.c_str());
+        std::fprintf(stderr, "[native-audio] CRI's RCV pass + mixer: %s (KAMITE_NATIVE_AUDIO=%s); main tick: %s "
+                             "(KAMITE_NATIVE_AUDIO_TICK=%s)\n",
+                     modeName(audio), text.empty() ? "unset" : text.c_str(), modeName(tick),
+                     tickText.empty() ? "unset" : tickText.c_str());
     }
 
     void end()
     {
-        if (g_mode == Mode::Off)
+        if (!anyOn())
             return;
         std::lock_guard<std::mutex> guard(g_mutex);
         writeSummary();
         for (const Site &site : g_sites)
         {
+            if (site.mode == Mode::Off)
+                continue;
             const Stats &s = site.stats;
             std::fprintf(stderr, "[native-audio] %s: %llu calls, %llu declined", site.name, static_cast<unsigned long long>(s.calls),
                          static_cast<unsigned long long>(s.declined));
-            if (shadowing())
+            if (site.mode == Mode::Shadow)
                 std::fprintf(stderr, ", %llu compared, %llu matched, %llu mismatched, %llu skipped",
                              static_cast<unsigned long long>(s.checked), static_cast<unsigned long long>(s.matched),
                              static_cast<unsigned long long>(s.mismatches), static_cast<unsigned long long>(s.skipped));

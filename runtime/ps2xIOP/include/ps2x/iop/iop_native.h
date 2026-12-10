@@ -15,6 +15,24 @@ namespace ps2x::iop
 {
     inline constexpr uint32_t kNativeMarker = 0x7C4E4154u; // opcode 0x1F: reserved on the R3000, never executed
 
+    // Kernel services a native may ask for (native audio step 1b): only what the replaced code itself calls.
+    class NativeServices
+    {
+    public:
+        virtual ~NativeServices() = default;
+        // sceSifSetDma (sifman 7), as the guest's import runs it: each transfer's bytes go to the EE now; the transfer id,
+        // 0 = refused
+        virtual uint32_t sifSetDma(uint32_t descriptors, uint32_t count) = 0;
+        // the id the next accepted sceSifSetDma returns, and whether these descriptors would be accepted (no copy)
+        [[nodiscard]] virtual uint32_t sifNextDmaId() const = 0;
+        [[nodiscard]] virtual bool sifDmaAccepts(uint32_t descriptors, uint32_t count) const = 0;
+    };
+
+    // The shadow's view of the guest's own sceSifSetDma: called for each transfer as its bytes are copied (IOP thread).
+    using SifDmaObserver = void (*)(uint32_t source, uint32_t destination, const uint8_t *bytes, uint32_t size);
+    void setSifDmaObserver(SifDmaObserver observer);
+    [[nodiscard]] SifDmaObserver sifDmaObserver();
+
     struct NativeCall
     {
         std::array<uint32_t, 32> &gpr; // the calling thread's registers: $a0-$a3 the arguments, $v0 the result
@@ -23,6 +41,7 @@ namespace ps2x::iop
         uint32_t moduleBase;
         uint64_t cycle;            // IOP cycle (logs)
         uint32_t interruptControl; // I_CTRL at the call: what an interpreted CpuSuspendIntr would save (0 / 1)
+        NativeServices *services = nullptr;
     };
 
     enum class NativeResult

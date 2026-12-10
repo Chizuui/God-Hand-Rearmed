@@ -7,6 +7,7 @@
 #include "../core/iop_kernel.h"
 #include "../core/iop_memory.h"
 #include "ps2x/iop/iop_host.h"
+#include "ps2x/iop/iop_native.h"
 
 #include <algorithm>
 #include <array>
@@ -94,12 +95,15 @@ namespace ps2x::iop::detail
                 return 0u;
         }
 
+        const SifDmaObserver observer = sifDmaObserver();
         for (uint32_t i = 0u; i < pendingCount; ++i)
         {
             const PendingTransfer &transfer = pending[i];
             if (!m_memory.readRam(transfer.source, scratch.data(), transfer.size) ||
                 !m_host.writeGuest(transfer.destination, scratch.data(), transfer.size))
                 return 0u;
+            if (observer)
+                observer(transfer.source, transfer.destination, scratch.data(), transfer.size);
             bytes += transfer.size;
         }
 
@@ -107,6 +111,32 @@ namespace ps2x::iop::detail
         if (m_nextDmaId == 0u || m_nextDmaId > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()))
             m_nextDmaId = 1u;
         return dmaId;
+    }
+
+    bool IopRpcBridge::dmaAccepts(uint32_t descriptorAddress, uint32_t descriptorCount) const
+    {
+        // setDma's checks, in its order, without the copy
+        constexpr uint32_t kDescriptorSize = 16u;
+        constexpr uint32_t kMaxDescriptors = 32u;
+        if (descriptorAddress == 0u || descriptorCount == 0u || descriptorCount > kMaxDescriptors)
+            return false;
+        std::array<uint32_t, kMaxDescriptors * 4u> descriptorWords{};
+        if (!m_memory.readRam(descriptorAddress, descriptorWords.data(), static_cast<size_t>(descriptorCount) * kDescriptorSize))
+            return false;
+        std::vector<uint8_t> scratch;
+        for (uint32_t i = 0u; i < descriptorCount; ++i)
+        {
+            const int32_t signedSize = static_cast<int32_t>(descriptorWords[i * 4u + 2u]);
+            if (signedSize <= 0)
+                continue;
+            const auto size = static_cast<uint32_t>(signedSize);
+            if (!m_memory.ownsRamRange(descriptorWords[i * 4u + 0u], size))
+                return false;
+            scratch.resize(size);
+            if (!m_host.readGuest(descriptorWords[i * 4u + 1u], scratch.data(), size))
+                return false;
+        }
+        return true;
     }
 
     std::optional<IopRpcBridge::DmaCallback> IopRpcBridge::takeDmaCallback() noexcept
