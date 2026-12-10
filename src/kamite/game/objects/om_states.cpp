@@ -340,8 +340,6 @@ namespace kamite::game::objects
                 h.template f<uint8_t>(kThrown) = uint8_t{1};
                 return h.enterPhase(5);
             case 5:
-                if (h.held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                    return;
                 return h.enterMode(2);
             default:
                 return;
@@ -509,8 +507,6 @@ namespace kamite::game::objects
                     h.enterPhase(3);
                 return;
             case 3:
-                if (h.held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                    return;
                 return h.enterMode(0);
             default:
                 return;
@@ -657,8 +653,6 @@ namespace kamite::game::objects
                     obj.phase() = uint8_t{2};
                 break;
             case 2:
-                if (h.held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                    break;
                 obj.mode() = uint8_t{2};
                 rotY = baseRotY;
                 obj.phase() = uint8_t{0};

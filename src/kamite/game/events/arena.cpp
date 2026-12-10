@@ -865,8 +865,6 @@ namespace kamite::game::events
                 break;
             }
             case 3:
-                if (e.held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                    break;
                 e.setState(2, 0, 0, 0);
                 e.u32(0x5B0u) = e.u32(0x5B0u) | 1u;
                 break;

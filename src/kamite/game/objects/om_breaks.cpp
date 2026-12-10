@@ -427,8 +427,7 @@ namespace kamite::game::objects
                 }
                 else if (slides && now == 1u)
                 {
-                    if (!this->held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                        phase(2);
+                    phase(2);
                 }
                 else if (slides && now == 5u)
                     slide(b);
@@ -438,8 +437,7 @@ namespace kamite::game::objects
                     fade(b);
                 else if (now == b.waitPhase + 2u)
                 {
-                    if (!this->held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                        phase(b.nextMode, 0);
+                    phase(b.nextMode, 0);
                 }
                 if (b.start == Start::Virtual)
                     flyCountedPieces(b.pieces);
@@ -510,8 +508,7 @@ namespace kamite::game::objects
                         pressStep(5, 0);
                     break;
                 case 5:
-                    if (!this->held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                        phase(this->template field<uint8_t>(kPressNext));
+                    phase(this->template field<uint8_t>(kPressNext));
                     break;
                 default:
                     break;

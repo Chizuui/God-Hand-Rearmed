@@ -398,8 +398,7 @@ namespace kamite::game::objects
                 }
                 else if (now == fall + 1u)
                 {
-                    if (!this->held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                        shatter(fall + 2u);
+                    shatter(fall + 2u);
                 }
                 else if (now == fall + 2u)
                 {
@@ -414,8 +413,7 @@ namespace kamite::game::objects
                     this->fade(fall + 4u);
                 else if (now == fall + 4u)
                 {
-                    if (!this->held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                        this->setState(3, 0, 0, 0);
+                    this->setState(3, 0, 0, 0);
                 }
             }
         };
@@ -522,8 +520,7 @@ namespace kamite::game::objects
                         phase(2u);
                     break;
                 case 2:
-                    if (!this->held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                        shatter();
+                    shatter();
                     break;
                 case 3:
                     if (this->timeUp())
@@ -542,8 +539,7 @@ namespace kamite::game::objects
                     this->fade(5u);
                     break;
                 case 5:
-                    if (!this->held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                        this->setState(3, 0, 0, 0);
+                    this->setState(3, 0, 0, 0);
                     break;
                 default:
                     break;
@@ -615,8 +611,7 @@ namespace kamite::game::objects
                     this->fade(3u);
                     break;
                 case 3:
-                    if (!this->held()) // [fr] a one-update phase runs on the tick (km_fps60_once_*; Dec 10, claude/suspicions-map.md)
-                        this->setState(3, 0, 0, 0);
+                    this->setState(3, 0, 0, 0);
                     break;
                 default:
                     break;
