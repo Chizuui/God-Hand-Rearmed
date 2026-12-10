@@ -43,6 +43,7 @@ namespace kamite::game
         void registerDispatch0Natives(); // enemies/cEm00_dispatch0.cpp: mode 0's dispatcher (family em_core)
         void registerUpdateNatives();    // enemies/cEm00_update.cpp: the enemies' common update and its callees
         void registerSteps0Natives();    // enemies/cEm00_steps0.cpp: mode 0's common sub-steps (idle chooser, approach, turns)
+        void registerBigBNatives();      // enemies/big_b.cpp: two big mode 0 handlers from the decomp's C (family em_phases0)
     }
     namespace events
     {
@@ -85,5 +86,6 @@ namespace kamite::game
         enemies::registerDispatch0Natives();
         enemies::registerUpdateNatives();
         enemies::registerSteps0Natives();
+        enemies::registerBigBNatives();
     }
 }

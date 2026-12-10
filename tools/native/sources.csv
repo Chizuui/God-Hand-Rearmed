@@ -700,3 +700,5 @@ func_00216760,0x00216760,asm,,,,,enemy natives batch 4 (game/enemies/cEm00_steps
 func_00217560,0x00217560,asm,,,,,enemy natives batch 4 (game/enemies/cEm00_steps0.cpp)
 func_00217980,0x00217980,asm,,,,,enemy natives batch 4 (game/enemies/cEm00_steps0.cpp)
 func_00218C48,0x00218C48,asm,,,,,enemy natives batch 4 (game/enemies/cEm00_steps0.cpp)
+func_0021A538,0x0021A538,decomp,func_0021A538,src/cod/0021a538.c,16e642e,918b20ece612,enemy natives batch 5 (game/enemies/big_b.cpp)
+func_0021FD50,0x0021FD50,decomp,func_0021FD50,src/cod/0021fd50.c,16e642e,e33659253769,enemy natives batch 5 (game/enemies/big_b.cpp)
