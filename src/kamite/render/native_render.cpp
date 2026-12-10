@@ -191,6 +191,23 @@ namespace kamite::render::native_render
                              static_cast<unsigned long long>(f.fromTargetSeen[i][1] & ~(1ull << 63)),
                              static_cast<unsigned long long>(f.fromTargetSeen[i][2]));
             std::fputc('\n', file);
+            // step 3: the transfers' data and state loads the list carries; the census against the native model
+            std::fprintf(file, "frame list (step 3): transfer data %llu pieces, %llu bytes; GS memory loads %llu\n",
+                         static_cast<unsigned long long>(f.images), static_cast<unsigned long long>(f.imageBytes),
+                         static_cast<unsigned long long>(f.memories));
+            std::fprintf(file, "frame list census (step 3): draws inside the native model %llu (%llu primitives), outside %llu (%llu primitives)",
+                         static_cast<unsigned long long>(f.inside), static_cast<unsigned long long>(f.insidePrims),
+                         static_cast<unsigned long long>(f.outside), static_cast<unsigned long long>(f.outsidePrims));
+            for (uint32_t k = 0; k < ps2x::gs::frame::C_COUNT; ++k)
+                if (f.census[k])
+                    std::fprintf(file, ", %s %llu", ps2x::gs::frame::kCensusNames[k], static_cast<unsigned long long>(f.census[k]));
+            for (uint32_t i = 0; i < 8u && f.blendSeen[i]; ++i)
+                std::fprintf(file, "%s ALPHA %u%u%u%u FIX %u: %llu", i ? ";" : "; blends outside:", f.blendSeen[i] & 3u,
+                             (f.blendSeen[i] >> 2) & 3u, (f.blendSeen[i] >> 4) & 3u, (f.blendSeen[i] >> 6) & 3u,
+                             (f.blendSeen[i] >> 8) & 0xFFu, static_cast<unsigned long long>(f.blendDraws[i]));
+            std::fprintf(file, "; alpha-tested draws by AFAIL: keep %llu, frame only %llu, depth only %llu, RGB only %llu\n",
+                         static_cast<unsigned long long>(f.afail[0]), static_cast<unsigned long long>(f.afail[1]),
+                         static_cast<unsigned long long>(f.afail[2]), static_cast<unsigned long long>(f.afail[3]));
         }
         native::effect_draws::report(file);
         native::hud_draws::report(file);

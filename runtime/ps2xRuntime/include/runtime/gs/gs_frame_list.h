@@ -23,11 +23,13 @@ namespace ps2x::gs::frame
     {
         K_DRAW = 1,  // State, u8 primitive class (0 point, 1 line, 2 triangle, 3 sprite), u8 pad[3], u32 vertices,
                      // u32 indices, Vertex[vertices], u32 index[indices] (n per primitive by class: 1, 2, 3, 2)
-        K_TRANSFER,  // u64 BITBLTBUF, TRXPOS, TRXREG, u8 TRXDIR (0 upload, 1 download, 2 local copy)
+        K_TRANSFER,  // u64 BITBLTBUF, TRXPOS, TRXREG, u8 TRXDIR (0 upload, 1 download, 2 local copy, 3 off)
         K_PALETTE,   // u64 TEX0 (or TEX2 merged into the context's TEX0) whose CLD loads the palette, u8 context
-        K_SCREEN,    // u32 the screen op's kind (runtime/ps2_native_screen.h), u32 its value
+        K_SCREEN,    // the screen op whole (NativeScreenOp, runtime/ps2_native_screen.h: kind, value, count, table)
         K_VSYNC,     // u64 the privileged registers PMODE .. BGCOLOR (15), then CSR
-        K_RESET,     // a GS reset or a state load: the GS's memory and registers start over
+        K_RESET,     // a GS reset or a state load: the GS's registers start over (a load's memory follows: K_MEMORY)
+        K_IMAGE,     // u32 bytes, the bytes: the next data of the host -> local transfer the last K_TRANSFER began (step 3)
+        K_MEMORY,    // u32 bytes, the bytes: the whole GS memory (a state load) (step 3)
     };
 
     // A draw's GPU state: the registers that decide how it draws, each zero where the draw does not use it (the GS's own
@@ -70,6 +72,8 @@ namespace ps2x::gs::frame
     void screen(const NativeDraw &draw);              // a screen op (program 7)
     void vsync(const uint64_t *regset1, uint64_t csr); // the frame ends
     void reset();
+    void image(const uint8_t *data, uint32_t bytes);  // a transfer's data (IMAGE, HWREG)
+    void memory(const uint8_t *data, uint32_t bytes); // the whole GS memory, after reset() (a state load)
 
     // The bytes to hand the back end as a GIF packet now (a chunk), if any; whole = take everything (the frame's end).
     bool take(std::vector<uint8_t> &out, bool whole);
@@ -85,6 +89,25 @@ namespace ps2x::gs::frame
         // target's FRAME / ZBUF, the draw's FRAME
         uint64_t fromTarget = 0;
         uint64_t fromTargetSeen[8][3] = {};
+        uint64_t images = 0, imageBytes = 0, memories = 0;
+        // The step-3 census: draws (and their primitives) by what lies outside the native model the new renderer
+        // starts from (Census below); a draw counts once in every reason it has. blends: the first ALPHA (A B C D) values
+        // outside it, with their draws.
+        uint64_t inside = 0, insidePrims = 0, outside = 0, outsidePrims = 0;
+        uint64_t census[32] = {};
+        uint64_t afail[4] = {}; // alpha-tested draws (ATE, ATST not ALWAYS) by AFAIL
+        uint32_t blendSeen[8] = {};
+        uint64_t blendDraws[8] = {};
     };
+    // The census's reasons (Stats::census), in order
+    enum Census : uint8_t
+    {
+        C_POINT, C_LINE, C_SPRITE, C_FST, C_AA1, C_FRAME_PSM, C_FBMSK, C_ZBUF_PSM, C_DATE, C_PABE, C_DTHE, C_FBA,
+        C_NO_COLCLAMP, C_BLEND, C_TEX_PSM, C_PAL_PSM, C_TFX, C_TCC0, C_REGION, C_MIPMAP, C_SCANMSK, C_COUNT
+    };
+    inline constexpr const char *kCensusNames[C_COUNT] = {
+        "point", "line", "sprite", "UV (FST)", "AA1", "frame not CT32", "FBMSK other", "depth not Z16S", "DATE", "PABE",
+        "dither", "FBA", "COLCLAMP off", "blend other", "texture format", "palette format", "TFX DECAL / HIGHLIGHT", "TCC 0",
+        "region clamp / repeat", "mipmaps", "SCANMSK"};
     Stats stats();
 }

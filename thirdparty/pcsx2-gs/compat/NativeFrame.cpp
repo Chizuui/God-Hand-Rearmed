@@ -2,13 +2,19 @@
 #include "NativeFrame.h"
 
 #include "NativeRender.h"
+#include "NativeTextures.h"
+
+#include "GS/GSLocalMemory.h"
+#include "kamite/render/textures/gs_memory.h"
 
 #include <algorithm>
 #include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
 #include <deque>
+#include <memory>
 #include <vector>
 
 namespace pcsx2gs
@@ -22,7 +28,8 @@ namespace pcsx2gs::frame
 	{
 		// The list's layout (the port's runtime/gs/gs_frame_list.h: keep the two the same)
 		constexpr u64 kMagic = 0x3154534C4D52464Bull; // "KFRMLST1"
-		enum Kind : u8 { K_DRAW = 1, K_TRANSFER, K_PALETTE, K_SCREEN, K_VSYNC, K_RESET };
+		enum Kind : u8 { K_DRAW = 1, K_TRANSFER, K_PALETTE, K_SCREEN, K_VSYNC, K_RESET, K_IMAGE, K_MEMORY };
+		constexpr u32 kScreenOpBytes = 16u + 256u * 4u; // NativeScreenOp (the port's runtime/ps2_native_screen.h)
 		struct State
 		{
 			u64 prim, frame, zbuf, test, alpha, tex0, tex1, clamp, miptbp1, miptbp2, scissor, xyoffset, fba;
@@ -73,6 +80,95 @@ namespace pcsx2gs::frame
 		} g_n;
 		std::string g_first; // the first differences, a line each
 		u32 g_firstCount = 0;
+
+		// Step 3: the GS memory the list alone gives (its transfers, their data, state loads), held against the memory
+		// step 1's hooks keep (fed by GSState: pcsx2gs::tex::Own) at every vsync
+		struct ListMemory
+		{
+			std::unique_ptr<kamite::tex::Memory> mem;
+			u64 blit = 0, pos = 0, reg = 0;
+			int tx = 0, ty = 0, total = 0, done = 0; // the host -> local transfer under way (GSState::GSTransferBuffer)
+			bool writing = false;
+			u64 images = 0, imageBytes = 0, ignored = 0, moves = 0, loads = 0;
+			u64 compared = 0, equal = 0, blocks = 0, unknownDiffer = 0, notOwn = 0;
+			std::string first;
+			u32 firstCount = 0;
+		} g_lm;
+
+		void ListTransfer(u64 blit, u64 pos, u64 reg, u8 dir)
+		{
+			g_lm.blit = blit, g_lm.pos = pos, g_lm.reg = reg;
+			g_lm.writing = false;
+			const u32 dpsm = static_cast<u32>((blit >> 56) & 0x3Fu);
+			const int w = static_cast<int>(reg & 0xFFFu), h = static_cast<int>((reg >> 32) & 0xFFFu);
+			if (dir == 0u)
+			{
+				// GSState::GSTransferBuffer::Init / Update: total = the rectangle's bytes, at most the whole memory
+				const int bytes = static_cast<int>((static_cast<s64>(w) * h * GSLocalMemory::m_psm[dpsm].trbpp + 7) >> 3);
+				g_lm.total = std::min(bytes, 4 * 1024 * 1024);
+				g_lm.done = 0;
+				g_lm.tx = static_cast<int>((pos >> 32) & 0x7FFu);
+				g_lm.ty = static_cast<int>((pos >> 48) & 0x7FFu);
+				g_lm.writing = g_lm.total > 0;
+			}
+			else if (dir == 2u && g_lm.mem)
+			{
+				++g_lm.moves;
+				g_lm.mem->Move(static_cast<u32>(blit & 0x3FFFu), static_cast<u32>((blit >> 16) & 0x3Fu), static_cast<u32>((blit >> 24) & 0x3Fu),
+					static_cast<int>(pos & 0x7FFu), static_cast<int>((pos >> 16) & 0x7FFu), static_cast<u32>((blit >> 32) & 0x3FFFu),
+					static_cast<u32>((blit >> 48) & 0x3Fu), dpsm, static_cast<int>((pos >> 32) & 0x7FFu), static_cast<int>((pos >> 48) & 0x7FFu),
+					w, h, ((pos >> 60) & 1u) != 0u, ((pos >> 59) & 1u) != 0u);
+			}
+		}
+
+		void ListImage(const u8* data, u32 bytes)
+		{
+			++g_lm.images;
+			g_lm.imageBytes += bytes;
+			if (!g_lm.writing || !g_lm.mem)
+			{
+				++g_lm.ignored;
+				return;
+			}
+			const int len = std::min(static_cast<int>(bytes), g_lm.total - g_lm.done);
+			const u64 b = g_lm.blit, p = g_lm.pos, r = g_lm.reg;
+			g_lm.mem->WriteImage(static_cast<u32>((b >> 56) & 0x3Fu), g_lm.tx, g_lm.ty, data, len, static_cast<u32>((b >> 32) & 0x3FFFu),
+				static_cast<u32>((b >> 48) & 0x3Fu), static_cast<int>((p >> 32) & 0x7FFu), static_cast<int>((p >> 48) & 0x7FFu),
+				static_cast<int>(r & 0xFFFu), static_cast<int>((r >> 32) & 0xFFFu));
+			g_lm.done += len;
+			if (g_lm.done >= g_lm.total)
+				g_lm.writing = false;
+		}
+
+		void ListCompare()
+		{
+			const kamite::tex::Memory* own = pcsx2gs::tex::Own();
+			if (!g_lm.mem || !own)
+			{
+				++g_lm.notOwn;
+				return;
+			}
+			++g_lm.compared;
+			u64 differ = 0;
+			for (u32 b = 0; b < kamite::tex::kBlocks; b++)
+			{
+				const bool ud = g_lm.mem->Unknown(b) != own->Unknown(b);
+				if (!ud && std::memcmp(g_lm.mem->Block(b), own->Block(b), 256) == 0)
+					continue;
+				++differ;
+				g_lm.unknownDiffer += ud;
+				if (g_lm.firstCount < 12)
+				{
+					++g_lm.firstCount;
+					char line[160];
+					std::snprintf(line, sizeof(line), "list memory differs: frame %llu, block 0x%x (unknown: list %d, own %d)\n",
+						static_cast<unsigned long long>(g_frame), b, g_lm.mem->Unknown(b) ? 1 : 0, own->Unknown(b) ? 1 : 0);
+					g_lm.first += line;
+				}
+			}
+			g_lm.blocks += differ;
+			g_lm.equal += differ == 0;
+		}
 
 		u32 CanonQ(u32 q)
 		{
@@ -413,10 +509,31 @@ namespace pcsx2gs::frame
 						break;
 					}
 					case K_TRANSFER:
+					{
 						if (static_cast<size_t>(end - p) < 25u) { whole = false; break; }
-						p += 25;
+						u64 blit, pos, reg;
+						u8 dir;
+						Read(p, end, blit), Read(p, end, pos), Read(p, end, reg), Read(p, end, dir);
+						ListTransfer(blit, pos, reg, dir);
 						++g_n.transfers;
 						break;
+					}
+					case K_IMAGE:
+					case K_MEMORY:
+					{
+						u32 bytes;
+						if (!Read(p, end, bytes) || static_cast<size_t>(end - p) < bytes) { whole = false; break; }
+						if (kind == K_IMAGE)
+							ListImage(p, bytes);
+						else if (g_lm.mem)
+						{
+							++g_lm.loads;
+							g_lm.writing = false;
+							g_lm.mem->Load(p, bytes);
+						}
+						p += bytes;
+						break;
+					}
 					case K_PALETTE:
 						if (static_cast<size_t>(end - p) < 9u) { whole = false; break; }
 						p += 9;
@@ -425,7 +542,9 @@ namespace pcsx2gs::frame
 					case K_SCREEN:
 					{
 						u32 k, value;
-						if (!Read(p, end, k) || !Read(p, end, value)) { whole = false; break; }
+						if (static_cast<size_t>(end - p) < kScreenOpBytes) { whole = false; break; }
+						Read(p, end, k), Read(p, end, value);
+						p += kScreenOpBytes - 8u;
 						Prim m;
 						m.cls = kMarker, m.kind = k, m.frame = g_frame;
 						g_ours.push_back(m);
@@ -438,6 +557,7 @@ namespace pcsx2gs::frame
 						break;
 					case K_RESET:
 						++g_n.resets;
+						g_lm.writing = false;
 						break;
 					default:
 						++g_n.malformed;
@@ -469,6 +589,9 @@ namespace pcsx2gs::frame
 		g_fallback = false;
 		g_fallbackPrims = 0;
 		g_lastKeptDraw = 0;
+		g_lm = ListMemory{};
+		if (on)
+			g_lm.mem = std::make_unique<kamite::tex::Memory>();
 	}
 	bool On() { return g_on; }
 
@@ -593,8 +716,10 @@ namespace pcsx2gs::frame
 
 	void GsVSync()
 	{
-		if (g_on)
-			++g_frame;
+		if (!g_on)
+			return;
+		ListCompare(); // every list record up to this vsync is in (the port takes the whole list before the vsync)
+		++g_frame;
 	}
 
 	std::string Report()
@@ -635,6 +760,16 @@ namespace pcsx2gs::frame
 		s += line;
 		s += "frame check differences by field: " + (fields.empty() ? std::string("none") : fields) + "\n";
 		s += g_first;
+		std::snprintf(line, sizeof(line),
+			"frame check, the list's GS memory (step 3): vsyncs compared %llu, equal %llu, blocks differing %llu (unknown marks %llu), "
+			"no own memory %llu; transfer data %llu pieces, %llu bytes (no transfer under way %llu), moves %llu, loads %llu\n",
+			static_cast<unsigned long long>(g_lm.compared), static_cast<unsigned long long>(g_lm.equal),
+			static_cast<unsigned long long>(g_lm.blocks), static_cast<unsigned long long>(g_lm.unknownDiffer),
+			static_cast<unsigned long long>(g_lm.notOwn), static_cast<unsigned long long>(g_lm.images),
+			static_cast<unsigned long long>(g_lm.imageBytes), static_cast<unsigned long long>(g_lm.ignored),
+			static_cast<unsigned long long>(g_lm.moves), static_cast<unsigned long long>(g_lm.loads));
+		s += line;
+		s += g_lm.first;
 		return s;
 	}
 }

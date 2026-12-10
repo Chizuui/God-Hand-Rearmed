@@ -163,6 +163,94 @@ namespace ps2x::gs::frame
                 std::memcpy(out.data() + at, &v, sizeof(T));
             }
 
+            // The step-3 census (Stats, Census): what in this draw lies outside the native model
+            void census(const State &s, uint32_t c, uint64_t prims)
+            {
+                uint32_t why = 0;
+                const auto mark = [&why](Census k) { why |= 1u << k; };
+                if (c == 0u)
+                    mark(C_POINT);
+                else if (c == 1u)
+                    mark(C_LINE);
+                else if (c == 3u)
+                    mark(C_SPRITE);
+                const bool tme = (s.prim >> 4) & 1u;
+                if (tme && ((s.prim >> 8) & 1u))
+                    mark(C_FST);
+                if ((s.prim >> 7) & 1u)
+                    mark(C_AA1);
+                // colour / depth written: current()'s rule
+                const uint64_t ate = s.test & 1u, atst = (s.test >> 1) & 7u, afail = (s.test >> 12) & 3u, date = (s.test >> 14) & 1u;
+                if (atst != 0u || !ate || (afail & 1u) || date)
+                {
+                    if (((s.frame >> 24) & 0x3Fu) != 0u)
+                        mark(C_FRAME_PSM);
+                    const uint32_t fbmsk = static_cast<uint32_t>(s.frame >> 32);
+                    if (fbmsk != 0u && fbmsk != 0xFF000000u && fbmsk != 0xFFFFFFFFu)
+                        mark(C_FBMSK);
+                    if (!(s.colclamp & 1u))
+                        mark(C_NO_COLCLAMP);
+                    if (s.fba & 1u)
+                        mark(C_FBA);
+                    if (date)
+                        mark(C_DATE);
+                }
+                if ((atst != 0u || !ate || afail == 2u) && ((s.zbuf >> 24) & 0xFu) != 0xAu)
+                    mark(C_ZBUF_PSM);
+                if (s.pabe & 1u)
+                    mark(C_PABE);
+                if (s.dthe & 1u)
+                    mark(C_DTHE);
+                if ((s.scanmsk & 3u) >= 2u)
+                    mark(C_SCANMSK);
+                if ((s.prim >> 6) & 1u) // ABE: the forms native_draw.glsl draws (N_BLEND): 0101 0201 1201 2101 1001 2001
+                {
+                    const uint32_t abcd = static_cast<uint32_t>(s.alpha & 0xFFu);
+                    if (abcd != 0x44u && abcd != 0x48u && abcd != 0x49u && abcd != 0x46u && abcd != 0x41u && abcd != 0x42u)
+                    {
+                        mark(C_BLEND);
+                        const uint32_t key = abcd | static_cast<uint32_t>((s.alpha >> 32) & 0xFFu) << 8 | 1u << 31;
+                        for (uint32_t i = 0; i < 8u; ++i)
+                            if (stats.blendSeen[i] == key || stats.blendSeen[i] == 0u)
+                            {
+                                stats.blendSeen[i] = key;
+                                ++stats.blendDraws[i];
+                                break;
+                            }
+                    }
+                }
+                if (tme)
+                {
+                    const uint32_t psm = static_cast<uint32_t>((s.tex0 >> 20) & 0x3Fu);
+                    if (psm != 0x00u && psm != 0x13u && psm != 0x14u)
+                        mark(C_TEX_PSM);
+                    else if (psm != 0x00u && (((s.tex0 >> 51) & 0xFu) != 0u || ((s.tex0 >> 55) & 1u)))
+                        mark(C_PAL_PSM);
+                    const uint64_t tfx = (s.tex0 >> 35) & 3u;
+                    if (tfx == 1u || tfx == 2u)
+                        mark(C_TFX);
+                    if (!((s.tex0 >> 34) & 1u))
+                        mark(C_TCC0);
+                    if ((s.clamp & 3u) >= 2u || ((s.clamp >> 2) & 3u) >= 2u)
+                        mark(C_REGION);
+                    if ((s.tex1 >> 2) & 7u)
+                        mark(C_MIPMAP);
+                }
+                if (ate && atst != 1u)
+                    ++stats.afail[afail];
+                if (!why)
+                {
+                    ++stats.inside;
+                    stats.insidePrims += prims;
+                    return;
+                }
+                ++stats.outside;
+                stats.outsidePrims += prims;
+                for (uint32_t k = 0; k < C_COUNT; ++k)
+                    if ((why >> k) & 1u)
+                        ++stats.census[k];
+            }
+
             void close(uint8_t why)
             {
                 if (!open)
@@ -170,6 +258,10 @@ namespace ps2x::gs::frame
                 open = false;
                 ++stats.draws;
                 ++stats.endedBy[why & 7u];
+                {
+                    static constexpr uint32_t per[4] = {1, 2, 3, 2};
+                    census(state, cls, indices.size() / per[cls & 3u]);
+                }
                 put<uint8_t>(K_DRAW);
                 put(state);
                 put<uint8_t>(static_cast<uint8_t>(cls));
@@ -372,9 +464,7 @@ namespace ps2x::gs::frame
             void transfer(uint8_t dir)
             {
                 const uint64_t blit = r[R_BITBLTBUF], pos = r[R_TRXPOS], reg = r[R_TRXREG];
-                if (dir == 3u)
-                    return;
-                if (open)
+                if (open && dir != 3u)
                 {
                     bool hit = dir == 1u; // a read back: everything drawn first
                     const uint32_t w = static_cast<uint32_t>(reg & 0xFFFu), h = static_cast<uint32_t>((reg >> 32) & 0xFFFu);
@@ -396,7 +486,7 @@ namespace ps2x::gs::frame
                         close(dir == 1u ? E_READ : E_TRANSFER);
                 }
                 // an upload or copy over the palette's next blocks: the next load reloads it (GSClut::InvalidateRange)
-                if (dir != 1u)
+                if (dir == 0u || dir == 2u)
                 {
                     const uint32_t w = static_cast<uint32_t>(reg & 0xFFFu), h = static_cast<uint32_t>((reg >> 32) & 0xFFFu);
                     const uint32_t dx = static_cast<uint32_t>((pos >> 32) & 0x7FFu), dy = static_cast<uint32_t>((pos >> 48) & 0x7FFu);
@@ -581,9 +671,14 @@ namespace ps2x::gs::frame
             std::memcpy(&kind, draw.vertices, 4);
             std::memcpy(&value, reinterpret_cast<const uint8_t *>(draw.vertices) + 4, 4);
         }
+        // step 3: the op whole (its tables, fans, haze puffs, movie columns)
+        NativeScreenOp op{};
+        if (draw.vertices)
+            std::memcpy(&op, draw.vertices, std::min<size_t>(sizeof(op), static_cast<size_t>(draw.count) * sizeof(NativeDrawVertex)));
+        op.kind = kind;
+        op.value = value;
         g.put<uint8_t>(K_SCREEN);
-        g.put(kind);
-        g.put(value);
+        g.put(op);
     }
 
     void vsync(const uint64_t *regset1, uint64_t csr)
@@ -614,6 +709,33 @@ namespace ps2x::gs::frame
         g.clutTex0 = g.clutTexclut = 0u;
         g.nextCbp = 0u;
         g.clutDirty = true;
+    }
+
+    // step 3: what the new renderer needs to keep its own GS memory (the transfers' data; a state load's memory)
+    void image(const uint8_t *data, uint32_t bytes)
+    {
+        if (!on() || !data || !bytes)
+            return;
+        Timer t;
+        ++g.stats.images;
+        g.stats.imageBytes += bytes;
+        g.put<uint8_t>(K_IMAGE);
+        g.put(bytes);
+        const size_t at = g.out.size();
+        g.out.resize(at + bytes);
+        std::memcpy(g.out.data() + at, data, bytes);
+    }
+
+    void memory(const uint8_t *data, uint32_t bytes)
+    {
+        if (!on() || !data || !bytes)
+            return;
+        ++g.stats.memories;
+        g.put<uint8_t>(K_MEMORY);
+        g.put(bytes);
+        const size_t at = g.out.size();
+        g.out.resize(at + bytes);
+        std::memcpy(g.out.data() + at, data, bytes);
     }
 
     bool take(std::vector<uint8_t> &out, bool whole)

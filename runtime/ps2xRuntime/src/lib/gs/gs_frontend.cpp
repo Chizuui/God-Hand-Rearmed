@@ -2193,6 +2193,7 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
             std::fprintf(trace, "%02x", data[i]);
         std::fputc(0x0A, trace);
     }
+    ps2x::gs::frame::image(data, sizeBytes); // the swap's step 3: the new renderer's own GS memory
     if (m_backend && !m_rawGif)
         m_backend->UploadImage(data, sizeBytes);
 }

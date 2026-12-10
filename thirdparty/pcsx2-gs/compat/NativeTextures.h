@@ -22,6 +22,11 @@ namespace pcsx2gs::native
 	struct SourceView; // NativeCapture.h
 }
 
+namespace kamite::tex
+{
+	class Memory; // kamite/render/textures/gs_memory.h
+}
+
 namespace pcsx2gs::tex
 {
 	extern std::atomic<int> g_mode;
@@ -51,4 +56,7 @@ namespace pcsx2gs::tex
 	void ReleaseDevice();    // GSDeviceVK::Destroy, before its texture pool goes: the cache's GPU textures back to it
 
 	std::string Report(); // render.txt's "own textures" lines (empty when never on)
+
+	// The swap's step 3: the memory these hooks keep (null when off), for the frame list's check (NativeFrame.cpp)
+	const kamite::tex::Memory* Own();
 } // namespace pcsx2gs::tex

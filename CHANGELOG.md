@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 10, 2026
 
+- Internal: the port's frame list also carries the GS memory's uploads and the screen effects whole (dev replays only): what the new renderer will draw from.
 - 60 FPS: at the start of a knock-down, an enemy moved up half as far as at 30 FPS, and its dust and wait began half a frame early.
 - Internal: the rest of the enemies' hit reactions now run as the port's own code (plays the same at 30 and 60 FPS).
 - Internal: two enemy classes' own update, their bust swing and some of their moves now run as the port's own code (plays the same at 30 and 60 FPS).

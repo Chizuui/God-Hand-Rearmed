@@ -274,6 +274,11 @@ void pcsx2gs::tex::Reset()
 	g_clut.Reset();
 }
 
+const kamite::tex::Memory* pcsx2gs::tex::Own()
+{
+	return Ready() ? g_mem.get() : nullptr;
+}
+
 void pcsx2gs::tex::Load(const u8* data, std::size_t size)
 {
 	if (!Ready())
