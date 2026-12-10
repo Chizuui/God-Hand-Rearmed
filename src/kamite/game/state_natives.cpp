@@ -45,6 +45,7 @@ namespace kamite::game
         void registerSteps0Natives();    // enemies/cEm00_steps0.cpp: mode 0's common sub-steps (idle chooser, approach, turns)
         void registerBigBNatives();      // enemies/big_b.cpp: two big mode 0 handlers from the decomp's C (family em_phases0)
         void registerPhasesANatives();   // enemies/cEm00_phases_a.cpp: mode 0 phase handlers 0x224090..0x22F698
+        void registerPhasesBNatives();   // enemies/cEm00_phases_b.cpp: mode 0 phase handlers 0x231300..0x248738
     }
     namespace events
     {
@@ -89,5 +90,6 @@ namespace kamite::game
         enemies::registerSteps0Natives();
         enemies::registerBigBNatives();
         enemies::registerPhasesANatives();
+        enemies::registerPhasesBNatives();
     }
 }

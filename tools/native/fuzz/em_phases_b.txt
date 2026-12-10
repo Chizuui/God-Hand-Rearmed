@@ -1,0 +1,643 @@
+#native src/kamite/game/enemies/cEm00_phases_b.cpp kamite::game::enemies::registerPhasesBNatives
+# Mode 0 phase handlers, part B (src/kamite/game/enemies/cEm00_phases_b.cpp): func_00231300, func_00234D30, func_0023E6B0, func_0023FA88,
+# func_00240548, func_00241908, func_00242B68, func_00245A18, func_00248058, func_00248738. Gene is object A (his position pointer a+F0 -> a+400,
+# his yaw a+104); the enemy's position pointer is its own +5D0; the pack is the buffer s, each record offset holding its own number range.
+
+# ---- func_00231300 (twelve steps: motions, the strike and the way out) ----
+# the attack record (+670) is in the buffer: s+8000, its hit (+34) nobody or object A
+fn func_00231300 0x231300 em
+f 2F6:1 0 0 1 1 2 2 3 3 3 4 4 5 5 5 6 6 7 7 8 8 9 9 A A B B C FF
+f 2F7:1 0 1 2 3 4 FF
+f 564:4 21A 21E 21F 225 226 22C 22F 230 248 249 24A 24C 252 25A 25B 200 FFFFFFFF 1000
+f 16D0 0 40400 FFFFFFFF
+f 3AC:2 0 1 10 11 FFFF
+f 16EC 0 1 FFFFFFFF 7FFFFFFF
+f 5A8 f0 f0.5 f1 f2
+f 600 f-1 f0 f0.25 f0.5 f1 f2 f3 f300
+f 618 f0 f1.43 f1.44 f1.45 f2.24 f2.25 f2.26 f224.9 f225 f225.1 f300
+f 5F0 0 1 2 3 7 FFFFFFFF
+f 5F4 0 1 FFFFFFFF
+f 5F8 0 1
+f 104 f-3.2..3.2 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+f 670 @s+8000
+G s+8034:4 0 @a
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 31CFE0 0 1 2 3 4 5 6 7 8 9 B 13 FFFFFFFF
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 2DA038 f0 f0.1 f-0.1 f0.5235987 f0.5235988 f0.5235989 f-0.5235987 f-0.5235988 f-0.5235989 f-3.2..3.2
+i 2A7498 1 16
+i 2609A8 0 16
+F 304 @s
+G s+73C:4 100..10F
+G s+740:4 110..11F
+G s+744:4 120..12F
+G s+748:4 130..13F
+G s+74C:4 140..14F
+G s+750:4 150..15F
+G s+754:4 160..16F
+G s+758:4 170..17F
+G s+75C:4 180..18F
+G s+760:4 190..19F
+G s+764:4 1A0..1AF
+G s+768:4 1B0..1BF
+G s+76C:4 1C0..1CF
+G s+770:4 1D0..1DF
+G s+1218:4 200..20F
+G s+121C:4 210..21F
+G s+1220:4 220..22F
+G s+1224:4 230..23F
+G s+1228:4 240..24F
+G s+122C:4 250..25F
+G s+1230:4 260..26F
+G s+1234:4 270..27F
+
+# ---- func_00234D30 (step 0 picks the record pair by the enemy number, step 1 moves and turns; then the end by the sequence's bits) ----
+fn func_00234D30 0x234D30 em
+f 2F4:1 0 1 FF
+f 2F6:1 0 0 0 1 1 1 2 3 FF
+f 2F7:1 0 0 1 2
+f 564:4 202 204 205 20A 20F 212 213 214 215 218 219 21A 21B 21C 21D 21E 220 221 222 223 225 226 227 22C 22D 22E 241 242 244 245 246 247 248 24B 24D 250 251 252 256 260 264 265 266 270 275 276 278 279 1FF 280 FFFFFFFF 200..27F
+f 618 f0 f3.9 f4 f4.1 f8.9 f9 f9.1 f1.69 f1.7 f20
+f 186B:1 0 3 4 5
+f 6F0 0 @a
+f 5F0 0 1 2 3 F 14 FFFFFFFF
+f 5F4 0 1 2 5
+f 5F8 0 1
+f 5FC 0 1
+f 3AC:2 0 1 2 3 10 11 13 FFFF
+f 16D0 0 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+f 338 f-1 f0 f1
+f 5A8 f0 f0.5 f1 f2
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 1FA010 0 1 2 3 4 5 5 6 7 FFFFFFFF
+r 31CFE0 0 1 2 3 4 5 6 7 8 9 B 13 FFFFFFFF
+r 31CEF8 0 1 2 3 FFFFFFFF
+r 270DB0 0 1 1
+r 26F1D8 0 1
+r 262AA8 0 1
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 1F7E28 f0 f0.1 f1 f2.2 f2.24 f2.25 f2.26 f9
+i 1F7E28 0 16
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 2 16
+i 2A7498 1 16
+F 304 @s
+G s+50C:4 100..10F
+G s+510:4 110..11F
+G s+514:4 120..12F
+G s+7CC:4 130..13F
+G s+7D0:4 140..14F
+G s+7D4:4 150..15F
+G s+2BD8:4 160..16F
+G s+2BDC:4 170..17F
+G s+2BE0:4 180..18F
+G s+36C4:4 190..19F
+G s+36C8:4 1A0..1AF
+G s+36CC:4 1B0..1BF
+G s+C5C:4 1C0..1CF
+G s+C60:4 1D0..1DF
+G s+C64:4 1E0..1EF
+G s+210C:4 1F0..1FF
+G s+2110:4 200..20F
+G s+2114:4 210..21F
+G s+20CC:4 220..22F
+G s+20D0:4 230..23F
+G s+20D4:4 240..24F
+G s+20F0:4 250..25F
+G s+20F4:4 260..26F
+G s+20F8:4 270..27F
+G s+1A58:4 280..28F
+G s+1A5C:4 290..29F
+G s+1A60:4 2A0..2AF
+G s+30F0:4 2B0..2BF
+G s+30F4:4 2C0..2CF
+G s+33C0:4 2D0..2DF
+G s+33C4:4 2E0..2EF
+G s+33C8:4 2F0..2FF
+G s+39D0:4 300..30F
+G s+39D4:4 310..31F
+G s+39D8:4 320..32F
+G s+FEC:4 330..33F
+G s+FF0:4 340..34F
+G s+1D90:4 350..35F
+G s+1D94:4 360..36F
+G s+2EEC:4 370..37F
+G s+2EF0:4 380..38F
+G s+2EF4:4 390..39F
+G s+2400:4 3A0..3AF
+G s+2404:4 3B0..3BF
+G s+2408:4 3C0..3CF
+G s+2414:4 3D0..3DF
+G s+2418:4 3E0..3EF
+G s+241C:4 3F0..3FF
+G s+1B4C:4 400..40F
+G s+1B50:4 410..41F
+G s+1B54:4 420..42F
+G s+1544:4 430..43F
+G s+1548:4 440..44F
+G s+154C:4 450..45F
+G s+1460:4 460..46F
+G s+1464:4 470..47F
+G s+1468:4 480..48F
+G s+1494:4 490..49F
+G s+1498:4 4A0..4AF
+G s+149C:4 4B0..4BF
+G s+3BCC:4 4C0..4CF
+G s+3BD0:4 4D0..4DF
+G s+3BD4:4 4E0..4EF
+G s+3B2C:4 4F0..4FF
+G s+3B30:4 500..50F
+G s+3B34:4 510..51F
+
+# ---- func_0023E6B0 (a motion picked by the enemy number, then the turn and the way out) ----
+# the attack record (+698) is in the buffer: s+8000, its hit (+34) nobody, object A or B (B's position pointer sometimes the enemy's own +5D0)
+fn func_0023E6B0 0x23E6B0 em
+f 2F4:1 0 1 FF
+f 2F6:1 0 0 0 1 1 1 2 FF
+f 2F7:1 0 1 FF
+f 564:4 202 204 205 20C 213 216 21F 242 250 256 25B 260 275 278 27E 27F 200 FFFFFFFF 200..27F
+f 6EC 0 1 5
+f 3AC:2 0 10 11 1 FFFF
+f 17C3:1 0 1
+f 16D0 0 400 FFFFFFFF
+f 16D4 0 40000 10000 10380 80 100 200 FFFFFFFF
+f 5F0 0 1 2 FFFFFFFF
+f 54C f0 f1 f5 f10
+f 5A8 f0 f0.5 f1 f2
+f 704 0 100
+f 6F0 0 @b
+f 708 0 @b
+f 698 0 @s+8000
+G s+8034:4 0 @a @b
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1 3
+r 31CFE0 0 1 2 3 4 5 6 7 8 9 B 13 FFFFFFFF
+r 1FA010 0 1 2 3 4 5 6 7 FFFFFFFF
+G a+F0:4 @a+400
+G b+F0:4 @b+400 @self+5D0
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+g b+400:4 f-5..5 f0 f1
+g b+404:4 f-5..5 f0 f1
+g b+408:4 f-5..5 f0 f1
+i 2A7498 1 16
+F 304 @s
+G s+3AC:4 1000..100F
+G s+3B0:4 1010..101F
+G s+3B4:4 1020..102F
+G s+3B8:4 1030..103F
+G s+15C:4 1040..104F
+G s+160:4 1050..105F
+G s+29C:4 1060..106F
+G s+2A0:4 1070..107F
+G s+2A4:4 1080..108F
+G s+2A8:4 1090..109F
+G s+2AC:4 10A0..10AF
+G s+2B0:4 10B0..10BF
+G s+2D0C:4 10C0..10CF
+G s+2D10:4 10D0..10DF
+G s+2D18:4 10E0..10EF
+G s+2D1C:4 10F0..10FF
+G s+3690:4 1100..110F
+G s+3694:4 1110..111F
+G s+1A10:4 1120..112F
+G s+1A14:4 1130..113F
+G s+2AC8:4 1140..114F
+G s+2ACC:4 1150..115F
+G s+27D8:4 1160..116F
+G s+27DC:4 1170..117F
+G s+27E0:4 1180..118F
+G s+27E4:4 1190..119F
+G s+27E8:4 11A0..11AF
+G s+27EC:4 11B0..11BF
+G s+2B50:4 11C0..11CF
+G s+2B54:4 11D0..11DF
+G s+35B8:4 11E0..11EF
+G s+35BC:4 11F0..11FF
+G s+20C4:4 1200..120F
+G s+20C8:4 1210..121F
+
+# ---- func_0023FA88 (twelve steps: a motion pair picked by the enemy number, a vector toward the spot, a ground line, two sounds) ----
+fn func_0023FA88 0x23FA88 em
+f 2F4:1 0 1 FF
+f 2F6:1 0 0 0 1 1 2 2 3 3 3 4 4 5 5 6 6 7 8 8 9 9 A B B C FF
+f 2F7:1 0 0 1 2
+f 564:4 205 209 20A 20F 212 218 21A 21F 220 221 222 223 250 260 1FF 27A FFFFFFFF 200..27F
+f 54C f0 f1
+f 1650:1 0 B C D
+f 617:1 0 1
+f 16D0 0 400 FFFFFFFF
+f 24C f0 f0.5 f0.9 f0.95 f1 f1.5
+f 250 0 10 FFFFFFFF
+f 5A8 f0 f0.5 f1 f2
+f 600 f-1 f0 f0.25 f0.5 f1 f2 f3 f30
+f 604 f-1 f0 f0.5 f1 f2 f30
+f 594 f-1 f-0.5 f0 f0.5 f1 f5
+f 104 f-3.2..3.2 f0 f1
+f 6E0 f-3.2..3.2 f0 f1
+f 6D0 f-5..5 f0 f1
+f 6D4 f-5..5 f0 f1
+f 6D8 f-5..5 f0 f1
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 590 f-5..5 f0 f1
+f 598 f-5..5 f0 f1
+f 490 f-5..5 f0 f1
+f 494 f-5..5 f0 f1
+f 498 f-5..5 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 1595F0 0 5 100 FFFF8000
+r 131E10 0 1 1 1 2
+w 131E10 2 16
+i 131E10 0 16
+i 131E10 1 16
+w 147988 0 64
+i 147988 0 64
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+i 30A2B0 2 16
+F 304 @s
+G s+F4:4 100..10F
+G s+F8:4 110..11F
+G s+874:4 120..12F
+G s+878:4 130..13F
+G s+1954:4 140..14F
+G s+1958:4 150..15F
+G s+D50:4 160..16F
+G s+D54:4 170..17F
+G s+15AC:4 180..18F
+G s+15B0:4 190..19F
+G s+10FC:4 1A0..1AF
+G s+1100:4 1B0..1BF
+G s+2E14:4 1C0..1CF
+G s+2E18:4 1D0..1DF
+G s+FC:4 1E0..1EF
+G s+100:4 1F0..1FF
+G s+87C:4 200..20F
+G s+880:4 210..21F
+G s+195C:4 220..22F
+G s+1960:4 230..23F
+G s+D58:4 240..24F
+G s+D5C:4 250..25F
+G s+15B4:4 260..26F
+G s+15B8:4 270..27F
+G s+1104:4 280..28F
+G s+1108:4 290..29F
+G s+2E1C:4 2A0..2AF
+G s+2E20:4 2B0..2BF
+G s+10C:4 2C0..2CF
+G s+110:4 2D0..2DF
+G s+88C:4 2E0..2EF
+G s+890:4 2F0..2FF
+G s+196C:4 300..30F
+G s+1970:4 310..31F
+G s+D68:4 320..32F
+G s+D6C:4 330..33F
+G s+15C4:4 340..34F
+G s+15C8:4 350..35F
+G s+1114:4 360..36F
+G s+1118:4 370..37F
+G s+2E24:4 380..38F
+G s+2E28:4 390..39F
+G s+1BE8:4 3A0..3AF
+G s+1BEC:4 3B0..3BF
+G s+1BF0:4 3C0..3CF
+G s+1BF4:4 3D0..3DF
+
+# ---- func_00240548 (ten steps: a motion pair picked by the enemy number, a vector toward the spot, two ground lines, two sounds) ----
+fn func_00240548 0x240548 em
+f 2F6:1 0 0 1 1 2 2 3 3 4 4 5 5 6 7 7 8 9 9 A FF
+f 2F7:1 0 0 1 2
+f 564:4 205 209 20A 20F 212 218 21A 21F 220 221 222 223 250 260 1FF 27A FFFFFFFF 200..27F
+f 3AC:2 0 1 10 11 FFFF
+f 1650:1 0 B C D
+f 617:1 0 1
+f 16D0 0 400 FFFFFFFF
+f 16E4 f0 f100
+f 24C f0 f0.5 f0.9 f0.95 f1 f1.5
+f 250 0 10 FFFFFFFF
+f 5A8 f0 f0.5 f1 f2
+f 600 f-1 f0 f0.25 f0.5 f1 f2 f3 f30
+f 104 f-3.2..3.2 f0 f1
+f 6E0 f-3.2..3.2 f0 f1
+f 6D0 f-5..5 f0 f1
+f 6D4 f-5..5 f0 f1
+f 6D8 f-5..5 f0 f1
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 490 f-5..5 f0 f1
+f 494 f-5..5 f0 f1
+f 498 f-5..5 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 1595F0 0 5 100 FFFF8000
+r 131E10 0 1 1 1 2
+q 31D000 f0 f0.5 f0.99 f1 f0.2
+w 131E10 2 16
+i 131E10 0 16
+i 131E10 1 16
+w 147988 0 64
+i 147988 0 64
+i 147C40 0 64
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+i 30A2B0 2 16
+F 304 @s
+G s+104:4 100..10F
+G s+108:4 110..11F
+G s+884:4 120..12F
+G s+888:4 130..13F
+G s+1964:4 140..14F
+G s+1968:4 150..15F
+G s+D60:4 160..16F
+G s+D64:4 170..17F
+G s+15BC:4 180..18F
+G s+15C0:4 190..19F
+G s+110C:4 1A0..1AF
+G s+1110:4 1B0..1BF
+G s+2E2C:4 1C0..1CF
+G s+2E30:4 1D0..1DF
+G s+10C:4 1E0..1EF
+G s+110:4 1F0..1FF
+G s+88C:4 200..20F
+G s+890:4 210..21F
+G s+196C:4 220..22F
+G s+1970:4 230..23F
+G s+D68:4 240..24F
+G s+D6C:4 250..25F
+G s+15C4:4 260..26F
+G s+15C8:4 270..27F
+G s+1114:4 280..28F
+G s+1118:4 290..29F
+G s+2E24:4 2A0..2AF
+G s+2E28:4 2B0..2BF
+G s+1BE8:4 2C0..2CF
+G s+1BEC:4 2D0..2DF
+G s+1BF0:4 2E0..2EF
+G s+1BF4:4 2F0..2FF
+
+# ---- func_00241908 (the wait that hands on to phase 0x75) ----
+fn func_00241908 0x241908 em
+f 2F4:1 0 1 FF
+f 2F6:1 0 0 1 1 2 2 3 3 4 FF
+f 16D0 0 20000000 10000 FFFFFFFF
+f 5A8 f0 f0.5 f1 f2
+f 600 f-1 f0 f0.25 f0.5 f1 f2 f2.5 f3 f60 f61 f750
+f 104 f-3.2..3.2 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 1FA010 0 1 2 3 4 5 6 7 FFFFFFFF
+q 2DA1F8 f0 f0.1 f-0.1 f-3.2..3.2 f3.14159 f-3.14159
+q 1F7D48 f0 f0.5 f-3.2..3.2 f3.14159 f-3.14159 f6.3
+g 586A5C:4 @a @b 0 @a @b
+g 586A58:4 @a @b 0 @a @b
+g a+54A:2 0 1 FFFF 7FFF 8000 5
+g b+54A:2 0 1 FFFF 7FFF 8000 5
+F 304 @s
+G s+10A8:4 100..10F
+G s+10AC:4 110..11F
+
+# ---- func_00242B68 (a flight between seven spots) ----
+fn func_00242B68 0x242B68 em
+f 2F4:1 0 1 FF
+f 2F6:1 0 0 1 1 2 2 3 3 3 4 4 5 5 5 6 FF
+f 2F7:1 0 1 2 FF
+f 16D0 0 10000 FFFFFFFF
+f 56E:2 0 1 2 3 4 5 6 6 7 8 FFFF 8000
+f 56C:2 0 1 6 7 FFFF
+f 172C f-1 f0 f1
+f 1738 f-5..5 f0 f1
+f 5A8 f0 f0.5 f1 f2
+f 600 f-1 f0 f0.25 f0.5 f1 f2 f15 f90
+f 60C f-3.2..3.2 f0 f1
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 590 f-5..5 f0 f1
+f 594 f-5..5 f0 f1
+f 598 f-5..5 f0 f1
+f 59C f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 31CFE0 0 1 2 3 4 5 6 7 8 9 B 13 FFFFFFFF
+r 26F328 0 1
+r 293120 0 0 1
+r 293100 0 0 1
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+g a+54A:2 0 1 FFFF 7FFF 8000 5
+q 1F7EB0 f0 f1 f4 f8.99 f9 f9.01 f20 f2000000000000 f1000000000000 f999999733760 f0..200
+q 1F7E28 f0 f0.0003 f0.00039999996 f0.00039999999 f0.0004 f0.00040000002 f0.0005 f1
+q 1F7EF0 f-1..1 f0
+q 1F7D48 f0 f0.5 f-3.2..3.2 f3.14159 f-3.14159 f6.3
+q 101E28 f0 f-1 f0.5 f1 f3 f0..9
+i 2A7498 1 16
+i 2CBA48 0 16
+F 304 @s
+G s+2464:4 100..10F
+G s+2468:4 110..11F
+g 585040:4 f-5..5 f0 f1
+g 585044:4 f-5..5 f0 f1
+g 585048:4 f-5..5 f0 f1
+g 58504C:4 f-5..5 f0 f1
+g 585050:4 f-5..5 f0 f1
+g 585054:4 f-5..5 f0 f1
+g 585058:4 f-5..5 f0 f1
+g 58505C:4 f-5..5 f0 f1
+g 585060:4 f-5..5 f0 f1
+g 585064:4 f-5..5 f0 f1
+g 585068:4 f-5..5 f0 f1
+g 58506C:4 f-5..5 f0 f1
+g 585070:4 f-5..5 f0 f1
+g 585074:4 f-5..5 f0 f1
+g 585078:4 f-5..5 f0 f1
+g 58507C:4 f-5..5 f0 f1
+g 585080:4 f-5..5 f0 f1
+g 585084:4 f-5..5 f0 f1
+g 585088:4 f-5..5 f0 f1
+g 58508C:4 f-5..5 f0 f1
+g 585090:4 f-5..5 f0 f1
+g 585094:4 f-5..5 f0 f1
+g 585098:4 f-5..5 f0 f1
+g 58509C:4 f-5..5 f0 f1
+g 5850A0:4 f-5..5 f0 f1
+g 5850A4:4 f-5..5 f0 f1
+g 5850A8:4 f-5..5 f0 f1
+g 5850AC:4 f-5..5 f0 f1
+
+# ---- func_00245A18 (a six-step phase: turn, sway, play, then the last motion and a turn) ----
+fn func_00245A18 0x245A18 em
+f 2F6:1 0 0 1 1 2 3 3 4 4 5 5 6 FF
+f 2F7:1 0 1 2 3 4 5 FF
+f 1864:1 0 1
+f 16D4 0 100000 400 100400 FFFFFFFF
+f 3AC:2 0 1 2 3 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 5F0 0 1 2 3 F FFFFFFFF
+f 5FC 0 1 FFFFFFFF
+f 600 f-1 f0 f0.5 f1 f3
+f 604 f-1 f0 f0.5 f1 f2 f30
+f 618 f0 f15.99 f16 f16.01 f25
+f 704 0 100 @s+5000
+f 104 f-3.2..3.2 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 31CFE0 0 1 2 3 4 5 6 7 8 9 B 13 FFFFFFFF
+r 1FA010 0 1 2 3 4 5 5 6 7 FFFFFFFF
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 2DA038 f0 f0.1 f-0.1 f-3.2..3.2 f3.14159 f-3.14159
+q 1F7D48 f0 f0.5 f-3.2..3.2 f3.14159 f-3.14159 f6.3
+F 304 @s
+G s+3538:4 100..10F
+G s+353C:4 110..11F
+G s+3418:4 120..12F
+G s+341C:4 130..13F
+G s+3544:4 140..14F
+G s+3548:4 150..15F
+G s+354C:4 160..16F
+
+# ---- func_00248058 (a wait, then the dash) ----
+fn func_00248058 0x248058 em
+f 2F4:1 0 1 FF
+f 2F6:1 0 0 1 1 2 2 3 3 4 4 5 5 6 FF
+f 2F7:1 0 1 5 FF
+f 16D4 0 1 FFFFFFFF
+f 1768 f-1 f0 f1
+f 760 f0 f1.5707 f1.5707964 f1.5707965 f1.6 f3
+f 16D0 0 400 FFFFFFFF
+f 250 0 40000 FFFFFFFF
+f 5A8 f0 f0.5 f1 f2
+f 600 f-1 f0 f0.25 f0.5 f1 f2 f5 f10 f60
+f 618 f0 f12.24 f12.25 f12.26 f15.9 f16 f16.1 f35.9 f36 f36.1 f100
+f 104 f-3.2..3.2 f0 f1
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 58C f0 f1 f2
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 31CFE0 0 1 2 3 4 5 6 7 8 9 B 13 FFFFFFFF
+r 262AA8 0 1
+r 1FA010 0 1 2 3 4 5 6 7 FFFFFFFF
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 1F7EB0 f0 f4 f9 f63.99 f64 f64.01 f100 f400 f0..200
+q 1F7D48 f0 f0.5 f-3.2..3.2 f3.14159 f-3.14159 f6.3
+q 31D020 f0 f0.5 f0.999 f-1..1 f-0.5 f5
+q 101E28 f0 f-1 f0.5 f1 f3 f0..9
+w 147988 0 64
+i 147988 0 64
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+i 30A2B0 2 16
+i 2A7498 1 16
+F 304 @s
+G s+38B8:4 100..10F
+G s+38BC:4 110..11F
+
+# ---- func_00248738 (a dash along a kept vector, then the brake and the slow-down) ----
+fn func_00248738 0x248738 em
+f 2F4:1 0 1 FF
+f 2F6:1 0 0 1 1 2 2 3 3 4 FF
+f 2F7:1 0 1 5 FF
+f 16D0 0 400 FFFFFFFF
+f 250 0 40000 FFFFFFFF
+f 5A8 f0 f0.5 f1 f2
+f 600 f-1 f0 f0.25 f0.5 f1 f2 f5 f10
+f 618 f0 f12.24 f12.25 f12.26 f35.9 f36 f36.1 f100
+f 104 f-3.2..3.2 f0 f1
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 58C f0 f1 f2
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 31CFE0 0 1 2 3 4 5 6 7 8 9 B 13 FFFFFFFF
+r 262AA8 0 1
+r 1FA010 0 1 2 3 4 5 6 7 FFFFFFFF
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 1F7EB0 f0 f4 f9 f63.99 f64 f64.01 f100 f400 f0..200
+q 1F7D48 f0 f0.5 f-3.2..3.2 f3.14159 f-3.14159 f6.3
+q 31D020 f0 f0.5 f0.999 f-1..1 f-0.5 f5
+q 101E28 f0 f-1 f0.5 f1 f3 f0..9
+w 147988 0 64
+i 147988 0 64
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+i 30A2B0 2 16
+i 2A7498 1 16
+F 304 @s
+G s+38B8:4 100..10F
+G s+38BC:4 110..11F
