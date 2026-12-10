@@ -2,6 +2,10 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 10, 2026
+
+- Internal: more of the enemies' attacks now run as the port's own code (plays the same at 30 and 60 FPS).
+
 ## December 9, 2026
 
 - Internal: more of the enemies' states (idling, approaching, turning and many of their attacks) now run as the port's own code (plays the same at 30 and 60 FPS).
