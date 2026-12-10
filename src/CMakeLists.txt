@@ -396,17 +396,14 @@ file(WRITE "${KAMITE_MODULE_INDEX}.tmp"
 file(COPY_FILE "${KAMITE_MODULE_INDEX}.tmp" "${KAMITE_MODULE_INDEX}" ONLY_IF_DIFFERENT)
 
 if(ANDROID)
-    # Android: GHR is libGHR.so in the APK (tools/android/build_apk.py), started by raylib's NativeActivity glue, whose
-    # android_main calls main(). --undefined keeps the glue's entry point; --wrap gives every thread GHR.exe's 16 MB
-    # stack (kamite/android_platform.cpp).
+    # Android: GHR is libGHR.so in the APK (tools/android/build_apk.py), started by SDLActivity, which calls GHR_main
+    # (kamite/android_platform.cpp) on its SDLThread. --wrap gives every thread GHR.exe's 16 MB stack (the same file).
     add_library(kamite SHARED ${KAMITE_HOST_SOURCES} "${KAMITE_MODULE_INDEX}" kamite/android_platform.cpp
                 kamite/mod_zip.cpp) # mod_zip: the GPU driver packs (GRAPHICS > Custom GPU Driver)
-    target_include_directories(kamite PRIVATE "${ANDROID_NDK}/sources/android/native_app_glue")
     # -Bsymbolic-functions: calls between the library's own functions go straight to them, not through the PLT (3-4% of
     # the EE and IOP threads on the Redmi 13C, Dec 10). No other library defines functions of the same names.
-    target_link_options(kamite PRIVATE "-Wl,--undefined=ANativeActivity_onCreate" "-Wl,--wrap=pthread_create"
-                        "-Wl,-Bsymbolic-functions")
-    target_link_libraries(kamite PRIVATE android log)
+    target_link_options(kamite PRIVATE "-Wl,--wrap=pthread_create" "-Wl,-Bsymbolic-functions")
+    target_link_libraries(kamite PRIVATE android log SDL3::SDL3-shared)
     set_target_properties(kamite PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 else()
     add_executable(kamite ${KAMITE_HOST_SOURCES} "${KAMITE_MODULE_INDEX}")

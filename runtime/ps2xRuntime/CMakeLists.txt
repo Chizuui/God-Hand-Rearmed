@@ -72,8 +72,57 @@ else()
     set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
 
+    # SDL3. Desktop: for the controllers only (ps2_host_gamepads.cpp: PCSX2's "SDL-<n>" numbering, vibration,
+    # PlayStation controllers without Steam/DS4Windows); the window stays raylib's GLFW one. Built as SDL3.dll next to
+    # the executable, which a launcher can also load to list the controllers. PS2X_SDL_INPUT=0 at run time reads GLFW's
+    # gamepads instead. Android: the platform layer as well: SDLActivity (tools/android/build_apk.py) owns the window
+    # and its comings and goings, the touch screen, the keys and the controllers, and raylib runs on its SDL platform.
+    option(PS2X_ENABLE_SDL_INPUT "Read controllers through SDL3" ON)
+    # Linux desktop too (the Steam Deck included): libSDL3.so.0 next to GHR (its RPATH is $ORIGIN, src/CMakeLists.txt).
+    # SDL3 opens udev, hidapi's hidraw and evdev itself at run time, so nothing more is linked.
+    if(PS2X_IS_ANDROID OR (PS2X_ENABLE_SDL_INPUT AND (WIN32 OR (UNIX AND NOT APPLE))))
+        set(SDL_SHARED ON CACHE BOOL "" FORCE)
+        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+        if(NOT PS2X_IS_ANDROID) # Android keeps SDL's defaults: its Java glue reaches into most of SDL
+            foreach(subsystem AUDIO GPU RENDER CAMERA DIALOG TRAY POWER)
+                set(SDL_${subsystem} OFF CACHE BOOL "" FORCE)
+            endforeach()
+        endif()
+        if(NOT WIN32 AND NOT PS2X_IS_ANDROID)
+            # Only SDL_INIT_GAMEPAD is used (ps2_host_gamepads.cpp); the window is raylib's. Without its video
+            # subsystem SDL3 needs none of X11 / Wayland, and it keeps the joystick, gamepad, haptic, hidapi and
+            # events pieces the controllers use. Windows keeps its video subsystem as before.
+            set(SDL_VIDEO OFF CACHE BOOL "" FORCE)
+            set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
+        endif()
+        FetchContent_Declare(
+            SDL3
+            URL "https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.tar.gz"
+            URL_HASH SHA256=12b34280415ec8418c864408b93d008a20a6530687ee613d60bfbd20411f2785
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+        FetchContent_MakeAvailable(SDL3)
+        set_target_properties(SDL3-shared PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        if(NOT WIN32)
+            set_target_properties(SDL3-shared PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin") # a .so is a LIBRARY output
+        endif()
+    endif()
+
     if(PS2X_IS_ANDROID)
-        set(PLATFORM "Android" CACHE STRING "" FORCE)
+        # raylib's SDL platform (rcore_desktop_sdl.c, which builds against SDL3 too) drawing through OpenGL ES 2, its GL
+        # functions loaded through SDL. raylib 5.5's CMake asks for SDL2 by name (find_package(SDL2)): SDL2::SDL2 here is
+        # SDL3, with its SDL3/ folder on the include path for raylib's #include "SDL.h".
+        set(PLATFORM "SDL" CACHE STRING "" FORCE)
+        set(OPENGL_VERSION "ES 2.0" CACHE STRING "" FORCE)
+        add_library(SDL2::SDL2 INTERFACE IMPORTED GLOBAL)
+        target_link_libraries(SDL2::SDL2 INTERFACE SDL3::SDL3-shared)
+        target_include_directories(SDL2::SDL2 INTERFACE "${sdl3_SOURCE_DIR}/include/SDL3")
+        file(WRITE "${CMAKE_BINARY_DIR}/sdl2-is-sdl3/SDL2Config.cmake" "# SDL2::SDL2 is made in runtime/ps2xRuntime/CMakeLists.txt\n")
+        set(SDL2_DIR "${CMAKE_BINARY_DIR}/sdl2-is-sdl3")
     endif()
 
     FetchContent_Declare(
@@ -98,42 +147,6 @@ else()
         if(PS2X_RAYLIB_PRIVATE)
             list(FILTER PS2X_RAYLIB_PRIVATE EXCLUDE REGEX "(^|[/:])(lib)?(OpenGL|GLX|GL)(\\.so[.0-9]*)?>?$|OpenGL::")
             set_target_properties(raylib PROPERTIES LINK_LIBRARIES "${PS2X_RAYLIB_PRIVATE}")
-        endif()
-    endif()
-
-    # SDL3 for the controllers only (ps2_host_gamepads.cpp: PCSX2's "SDL-<n>" numbering, vibration, PlayStation
-    # controllers without Steam/DS4Windows); the window stays raylib's. Built as SDL3.dll next to the executable, which
-    # a launcher can also load to list the controllers. PS2X_SDL_INPUT=0 at run time reads GLFW's gamepads instead.
-    option(PS2X_ENABLE_SDL_INPUT "Read controllers through SDL3" ON)
-    # Linux desktop too (the Steam Deck included): libSDL3.so.0 next to GHR (its RPATH is $ORIGIN, src/CMakeLists.txt).
-    # SDL3 opens udev, hidapi's hidraw and evdev itself at run time, so nothing more is linked.
-    if(PS2X_ENABLE_SDL_INPUT AND (WIN32 OR (UNIX AND NOT APPLE AND NOT PS2X_IS_ANDROID)))
-        set(SDL_SHARED ON CACHE BOOL "" FORCE)
-        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-        foreach(subsystem AUDIO GPU RENDER CAMERA DIALOG TRAY POWER)
-            set(SDL_${subsystem} OFF CACHE BOOL "" FORCE)
-        endforeach()
-        if(NOT WIN32)
-            # Only SDL_INIT_GAMEPAD is used (ps2_host_gamepads.cpp); the window is raylib's. Without its video
-            # subsystem SDL3 needs none of X11 / Wayland, and it keeps the joystick, gamepad, haptic, hidapi and
-            # events pieces the controllers use. Windows keeps its video subsystem as before.
-            set(SDL_VIDEO OFF CACHE BOOL "" FORCE)
-            set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
-        endif()
-        FetchContent_Declare(
-            SDL3
-            URL "https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.tar.gz"
-            URL_HASH SHA256=12b34280415ec8418c864408b93d008a20a6530687ee613d60bfbd20411f2785
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        )
-        FetchContent_MakeAvailable(SDL3)
-        set_target_properties(SDL3-shared PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-        if(NOT WIN32)
-            set_target_properties(SDL3-shared PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin") # a .so is a LIBRARY output
         endif()
     endif()
 
@@ -530,8 +543,6 @@ if(PS2X_IS_ANDROID)
     add_library(ps2EntryRunner SHARED
         ${RUNNER_SRC_FILES}
     )
-
-    target_link_options(ps2EntryRunner PRIVATE "-Wl,--undefined=ANativeActivity_onCreate")
 else()
     add_executable(ps2EntryRunner
         ${RUNNER_SRC_FILES}

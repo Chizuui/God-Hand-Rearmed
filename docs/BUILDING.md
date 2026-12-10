@@ -138,8 +138,9 @@ adb push "D:\path\to\your-disc.iso" /sdcard/Android/data/io.github.god_hand_rear
 - The play folder is `/sdcard/Android/data/io.github.god_hand_rearmed.ghr/files` (GHR.ini, saves, `logs/`; `adb pull`
   reaches it). The APK's `resources/` is unpacked there on the first start and after an update.
 - What differs from the PC: the x86 SSE code runs through [sse2neon](../thirdparty/README.md) with no FMA contraction;
-  the picture comes from the built-in CPU GS (PCSX2's renderer is desktop only for now); no launcher (the disc is
-  found in `game/`); controllers through raylib, no touch controls yet.
+  SDL3 is the platform layer (SDLActivity: the window, leaving and coming back, touch, keys, controllers with
+  vibration), with raylib on its SDL platform; the picture comes from PCSX2's GS through Vulkan; no launcher (the
+  disc is found in `game/`); touch controls drawn over the picture.
 - A crash's native stack is in `adb logcat` and the tombstone; GHR's own log is `logs/kamite.log` in the play folder.
 - `-DKAMITE_GENERATED_DIR=<folder>` written by `tools/linux/stub_game_code.py` builds it without a disc (an APK named
   `-stub` that cannot play).

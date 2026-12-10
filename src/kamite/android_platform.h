@@ -1,16 +1,19 @@
 #pragma once
 
-// Android (libGHR.so in the APK, started by raylib's NativeActivity glue). Built only there (src/CMakeLists.txt).
+// Android (libGHR.so in the APK, started by SDLActivity at GHR_main). Built only there (src/CMakeLists.txt).
 #include <filesystem>
 #include <string>
 #include <vector>
 
+// main() of the desktop builds (src/main.cpp), under this name on Android: GHR_main runs it on a 16 MB thread.
+int kamite_main(int argc, char *argv[]);
+
 namespace kamite::android_platform
 {
-    // First thing in main(): the play folder is the app's external files folder
+    // First thing in main(), before raylib makes SDL's window: the play folder is the app's external files folder
     // (/storage/emulated/0/Android/data/<package>/files: adb push reaches it, no permission needed) through KAMITE_HOME,
-    // its game/ folder made for the disc image, the APK's resources unpacked into it when they changed, and raylib's
-    // file loading pointed at the real file system.
+    // its game/ folder made for the disc image, the APK's resources unpacked into it when they changed; SDL's window
+    // hints set, and the sound muted while the window is out of focus.
     void prepare();
 
     // Whether the APK's resources must be unpacked again into `resources` (<play folder>/resources). `installed` is the

@@ -902,7 +902,11 @@ namespace kamite
     }
 }
 
+#if defined(__ANDROID__)
+int kamite_main(int argc, char *argv[]) // SDLActivity enters at GHR_main (kamite/android_platform.cpp), which runs this
+#else
 int main(int argc, char *argv[])
+#endif
 {
 #if defined(__ANDROID__)
     // Before anything reads KAMITE_HOME or the resources (android_platform.h). Thread stacks: its pthread_create wrap.

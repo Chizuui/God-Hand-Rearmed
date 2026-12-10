@@ -7,9 +7,10 @@ modules and vu first; docs/BUILDING.md); a -DKAMITE_GENERATED_DIR=<folder> writt
 builds without a disc, as CI does (the APK is then named -stub and cannot play).
 
 Needs the Android SDK (ANDROID_HOME) with an NDK, build-tools and a platform, a JDK (JAVA_HOME, or one in the usual
-Windows folders: apksigner and keytool run on it), CMake and Ninja. NativeActivity has no Java code, so no Gradle:
-aapt2 links the manifest and the assets, zipalign and apksigner finish the APK. The debug key the APK is signed with is
-made once in build/android/ and never leaves it.
+Windows folders: javac, d8, apksigner and keytool run on it), CMake and Ninja. SDL3 is the platform layer: its Java
+(SDLActivity, from the SDL3 checkout) and tools/android/java are compiled by javac and dexed by d8, no Gradle; aapt2
+links the manifest and the assets, zipalign and apksigner finish the APK. The debug key the APK is signed with is made
+once in build/android/ and never leaves it.
 
 Output: build/android/GHR-v<version>-Android-arm64.apk. Install with `adb install -r <apk>`, then put the disc image
 in /sdcard/Android/data/io.github.god_hand_rearmed.ghr/files/game/ (`adb push <iso> <that folder>`).
@@ -36,13 +37,15 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
-    <application android:label="God Hand: Rearmed" android:hasCode="false" android:isGame="true"
+    <!-- controller rumble (SDL drives a controller's motors through its InputDevice vibrator) -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <application android:label="God Hand: Rearmed" android:hasCode="true" android:isGame="true"
                  android:appCategory="game" android:extractNativeLibs="true" android:allowBackup="false">
-        <activity android:name="android.app.NativeActivity" android:exported="true" android:launchMode="singleTask"
+        <activity android:name=".GHRActivity" android:exported="true" android:launchMode="singleTask"
                   android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
+                  android:preferMinimalPostProcessing="true"
                   android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-                  android:configChanges="orientation|keyboardHidden|keyboard|navigation|screenSize|screenLayout|smallestScreenSize|uiMode|density">
-            <meta-data android:name="android.app.lib_name" android:value="GHR" />
+                  android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -122,12 +125,12 @@ def configure(extra):
             # the build and its link stay within a laptop's memory. bin/libGHR.so keeps its symbol table: crash
             # addresses still read as function names (llvm-symbolizer, ndk-stack), without line numbers.
             "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG", "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
-            # A player's build (no hidden-run defaults); no launcher (Dear ImGui is off on Android), no SDL3: raylib
-            # reads the controllers. PCSX2's GS draws through Vulkan (libpcsx2gs.so, libshaderc_shared.so).
-            "-DKAMITE_RELEASE=ON", "-DKAMITE_DEBUG_UI=OFF", "-DKAMITE_SDL_INPUT=OFF", "-DKAMITE_PCSX2_GS=ON"]
-    # The desktop build's checkouts (raylib, shaderc and its three sources), when there are: no second download.
+            # A player's build (no hidden-run defaults); no launcher (Dear ImGui is off on Android); SDL3 is always in
+            # (libSDL3.so: the platform layer). PCSX2's GS draws through Vulkan (libpcsx2gs.so, libshaderc_shared.so).
+            "-DKAMITE_RELEASE=ON", "-DKAMITE_DEBUG_UI=OFF", "-DKAMITE_PCSX2_GS=ON"]
+    # The desktop build's checkouts (raylib, SDL3, shaderc and its three sources), when there are: no second download.
     deps = ROOT / "build" / "port" / "_deps"
-    for name, folder in (("RAYLIB", "raylib"), ("KAMITE_SHADERC", "kamite_shaderc"), ("KAMITE_GLSLANG", "kamite_glslang"),
+    for name, folder in (("RAYLIB", "raylib"), ("SDL3", "sdl3"), ("KAMITE_SHADERC", "kamite_shaderc"), ("KAMITE_GLSLANG", "kamite_glslang"),
                          ("KAMITE_SPIRV_HEADERS", "kamite_spirv_headers"), ("KAMITE_SPIRV_TOOLS", "kamite_spirv_tools")):
         source = deps / f"{folder}-src"
         if (source / "CMakeLists.txt").exists() and not any(f"FETCHCONTENT_SOURCE_DIR_{name}=" in a for a in extra):
@@ -158,6 +161,27 @@ def stage_assets(assets):
     return len(files)
 
 
+def sdl_source():
+    """The SDL3 checkout the build used: the desktop build's when configure pointed at it, else the build's own."""
+    cache = (BUILD / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+    found = re.search(r"^FETCHCONTENT_SOURCE_DIR_SDL3:\w+=(.+)$", cache, re.M)
+    return Path(found.group(1).strip()) if found else BUILD / "_deps" / "sdl3-src"
+
+
+def dex(work, platform, tools, env):
+    """classes.dex: SDL's Java (SDLActivity and its helpers) and GHR's activity (tools/android/java)."""
+    sources = sorted((sdl_source() / "android-project" / "app" / "src" / "main" / "java").rglob("*.java"))
+    if not sources:
+        fail(f"No SDL Java sources under {sdl_source()}: build first.")
+    sources += sorted((ROOT / "tools" / "android" / "java").rglob("*.java"))
+    classes = work / "classes"
+    run([java_home() / "bin" / "javac", "--release", "8", "-Xlint:-options", "-encoding", "UTF-8",
+         "-classpath", platform, "-d", classes] + sources, env=env)
+    run([tool(tools, "d8"), "--release", "--min-api", MIN_SDK, "--lib", platform, "--output", work]
+        + sorted(classes.rglob("*.class")), env=env)
+    return work / "classes.dex"
+
+
 def package():
     library = BIN / "libGHR.so"
     if not library.exists():
@@ -181,12 +205,17 @@ def package():
          "-A", work / "assets", "--min-sdk-version", MIN_SDK, "--target-sdk-version", TARGET_SDK,
          "--version-code", code, "--version-name", name])
 
+    classes = dex(work, platform, tools, env)
+
     # The shipped libraries without their debug info (the unstripped ones stay in bin/ for reading crash addresses):
-    # the game, and PCSX2's GS with its shader compiler and libadrenotools' hooks (GRAPHICS > GPU Driver) when the build
-    # has them (KAMITE_PCSX2_GS).
+    # the game and SDL3, and PCSX2's GS with its shader compiler and libadrenotools' hooks (GRAPHICS > GPU Driver) when
+    # the build has them (KAMITE_PCSX2_GS).
     strip = tool(ndk() / "toolchains" / "llvm" / "prebuilt" / ("windows-x86_64" if os.name == "nt" else "linux-x86_64") / "bin", "llvm-strip")
     with zipfile.ZipFile(unaligned, "a", zipfile.ZIP_DEFLATED) as apk:
-        for lib in ("libGHR.so", "libpcsx2gs.so", "libshaderc_shared.so", "libhook_impl.so", "libmain_hook.so"):
+        apk.write(classes, "classes.dex")
+        if not (BIN / "libSDL3.so").exists():
+            fail(f"{BIN / 'libSDL3.so'} is missing: build first.")
+        for lib in ("libGHR.so", "libSDL3.so", "libpcsx2gs.so", "libshaderc_shared.so", "libhook_impl.so", "libmain_hook.so"):
             if not (BIN / lib).exists():
                 continue
             run([strip, "--strip-unneeded", "-o", work / lib, BIN / lib])

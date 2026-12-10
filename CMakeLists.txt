@@ -109,9 +109,8 @@ if(KAMITE_PCSX2_GS AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID))
     endif()
     target_link_libraries(ps2_runtime PRIVATE pcsx2gs_api)
     if(ANDROID)
-        # gs_pcsx2_backend.cpp hands the activity's window (android_native_app_glue's app->window) to the GS and lets
-        # go of raylib's EGL surface on it.
-        target_include_directories(ps2_runtime PRIVATE "${ANDROID_NDK}/sources/android/native_app_glue")
+        # gs_pcsx2_backend.cpp hands SDL's window (its ANativeWindow) to the GS and lets go of the EGL surface raylib
+        # draws on there.
         target_link_libraries(ps2_runtime PRIVATE EGL android)
     endif()
 endif()
@@ -159,16 +158,20 @@ if(MSVC AND KAMITE_LTO AND TARGET kamite)
     set_property(TARGET ps2_runtime ps2_iop APPEND PROPERTY STATIC_LIBRARY_OPTIONS $<$<CONFIG:RelWithDebInfo,Release>:/LTCG>)
     target_link_options(kamite PRIVATE $<$<CONFIG:RelWithDebInfo,Release>:/LTCG>)
 endif()
-# KAMITE_LINUX_LTO: the same on Linux with the portable (zig / clang) toolchain, as ThinLTO: the runtime, the IOP, the
-# port sources and PCSX2's GS (pcsx2gs.so; PCSX2's own release builds use LTO too). The generated code stays out, as on
-# Windows. Float results don't change: no fast-math, and the native files' -ffp-contract=off lives in their IR.
-option(KAMITE_LINUX_LTO "ThinLTO of the runtime, the IOP, the port and the GS on Linux (not the generated code)" ON)
-if(KAMITE_LINUX_PORTABLE AND KAMITE_LINUX_LTO AND TARGET kamite)
+# KAMITE_LINUX_LTO: the same on Linux with the portable (zig / clang) toolchain and on Android (the NDK's clang), as
+# ThinLTO: the runtime, the IOP, the port sources and PCSX2's GS (pcsx2gs.so; PCSX2's own release builds use LTO too).
+# The generated code stays out, as on Windows. Float results don't change: no fast-math, and the native files'
+# -ffp-contract=off lives in their IR.
+option(KAMITE_LINUX_LTO "ThinLTO of the runtime, the IOP, the port and the GS on Linux and Android (not the generated code)" ON)
+if((KAMITE_LINUX_PORTABLE OR ANDROID) AND KAMITE_LINUX_LTO AND TARGET kamite)
     set(KAMITE_THIN_LTO $<$<CONFIG:RelWithDebInfo,Release>:-flto=thin>)
     foreach(target ps2_runtime ps2_iop kamite)
         target_compile_options(${target} PRIVATE ${KAMITE_THIN_LTO})
     endforeach()
     target_link_options(kamite PRIVATE ${KAMITE_THIN_LTO})
+    if(ANDROID) # lld: a relink after a small change re-optimizes only the modules it touched
+        target_link_options(kamite PRIVATE "-Wl,--thinlto-cache-dir=${CMAKE_BINARY_DIR}/thinlto-cache")
+    endif()
     if(TARGET pcsx2_flags AND TARGET pcsx2gs)
         target_compile_options(pcsx2_flags INTERFACE ${KAMITE_THIN_LTO})
         target_link_options(pcsx2gs PRIVATE ${KAMITE_THIN_LTO})

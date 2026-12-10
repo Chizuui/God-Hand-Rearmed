@@ -6,9 +6,9 @@
 #include "kamite/steam_deck.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
 
-#include <android/asset_manager.h>
+#include <SDL3/SDL.h>
 #include <android/log.h>
-#include <android_native_app_glue.h>
+#include <jni.h>
 #include <pthread.h>
 #include <algorithm>
 #include <cctype>
@@ -25,16 +25,12 @@
 #include <thread>
 #include <vector>
 
-#include "raylib.h"
 #include "runtime/ps2_time_control.h"
-
-// raylib's (platforms/rcore_android.c); its header leaves it out.
-extern "C" struct android_app *GetAndroidApp(void);
 
 // Every thread gets GHR.exe's 16 MB stack (/STACK:16777216; the Linux build's pthread_setattr_default_np, which bionic
 // lacks): guest code runs deep call chains on the runtime's threads, and bionic's default is about 1 MB. The link wraps
-// pthread_create (-Wl,--wrap, src/CMakeLists.txt), so the runtime's many std::threads and raylib's glue thread, which
-// main() itself runs on, are all covered without touching them. A thread given its own, larger stack keeps it.
+// pthread_create (-Wl,--wrap, src/CMakeLists.txt), so the runtime's many std::threads and the thread GHR_main runs
+// main() on are all covered without touching them. A thread given its own, larger stack keeps it.
 extern "C" int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
 extern "C" int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)(void *), void *arg)
 {
@@ -55,6 +51,17 @@ extern "C" int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *at
     return result;
 }
 
+// SDLActivity's entry (GHRActivity.getMainFunction, tools/android/java), on SDL's SDLThread. Java made that thread, so
+// its stack is ART's 1 MB and out of the wrap's reach: main() runs on a thread of this library's instead, with the
+// 16 MB every other thread has. SDL takes the thread that starts its video (raylib's InitWindow, inside main) as its
+// main thread, so the window, its events and its comings and goings all belong to that one.
+extern "C" __attribute__((visibility("default"))) int GHR_main(int argc, char *argv[])
+{
+    int result = 0;
+    std::thread([&] { result = kamite_main(argc, argv); }).join();
+    return result;
+}
+
 namespace kamite::android_platform
 {
     namespace fs = std::filesystem;
@@ -63,17 +70,16 @@ namespace kamite::android_platform
     {
         void log(const std::string &text) { __android_log_write(ANDROID_LOG_INFO, "GHR", text.c_str()); }
 
-        std::string readAsset(AAssetManager *assets, const std::string &name, bool &found)
+        // On Android SDL reads a relative name from the app's internal folder or, missing there, the APK's assets.
+        std::string readAsset(const std::string &name, bool &found)
         {
-            AAsset *asset = AAssetManager_open(assets, name.c_str(), AASSET_MODE_STREAMING);
-            found = asset != nullptr;
-            if (!asset)
+            size_t size = 0;
+            void *data = SDL_LoadFile(name.c_str(), &size);
+            found = data != nullptr;
+            if (!data)
                 return {};
-            std::string out(static_cast<size_t>(AAsset_getLength64(asset)), '\0');
-            const int read = AAsset_read(asset, out.data(), out.size());
-            AAsset_close(asset);
-            if (read < 0 || static_cast<size_t>(read) != out.size())
-                found = false;
+            std::string out(static_cast<const char *>(data), size);
+            SDL_free(data);
             return out;
         }
 
@@ -88,10 +94,10 @@ namespace kamite::android_platform
 
         // The APK's assets/resources/ (the desktop builds' resources/ folder, listed in assets/resources.list because
         // AAssetDir lists no subfolders) into <home>/resources, the stamp written last so a cut-short unpack is redone.
-        void unpackResources(AAssetManager *assets, const fs::path &home)
+        void unpackResources(const fs::path &home)
         {
             bool found = false;
-            const std::string packaged = readAsset(assets, "resources.stamp", found);
+            const std::string packaged = readAsset("resources.stamp", found);
             if (!found)
             {
                 log("the APK carries no resources.stamp: resources not unpacked");
@@ -104,7 +110,7 @@ namespace kamite::android_platform
                 installed.assign(std::istreambuf_iterator<char>(in), {});
             if (!needsUnpack(installed, packaged, resources))
                 return;
-            const std::string list = readAsset(assets, "resources.list", found);
+            const std::string list = readAsset("resources.list", found);
             std::istringstream lines(list);
             size_t count = 0;
             std::error_code error;
@@ -113,7 +119,7 @@ namespace kamite::android_platform
             {
                 if (line.empty())
                     continue;
-                const std::string bytes = readAsset(assets, "resources/" + line, found);
+                const std::string bytes = readAsset("resources/" + line, found);
                 if (!found || !writeFile(resources / fs::path(line), bytes))
                 {
                     log("could not unpack resources/" + line);
@@ -125,110 +131,33 @@ namespace kamite::android_platform
             log("unpacked " + std::to_string(count) + " resource files into " + resources.string());
         }
 
-        // raylib's own fopen on Android (utils.c android_fopen) reads APK assets and puts every other name under the
-        // app's internal folder, absolute names included, so LoadImage / LoadWave / ExportImage on a path under the
-        // play folder would fail. Its file callbacks take over every such load and save; here they are plain stdio.
-        unsigned char *loadFileData(const char *name, int *size)
+        // The window's focus, on Android's UI thread as SDL hears of it: the sound stops at once when the app goes out
+        // of sight (Home, the recent apps), not seconds later when the game's threads stall on the stopped drawing.
+        bool onFocusEvent(void *, SDL_Event *event)
         {
-            *size = 0;
-            FILE *file = std::fopen(name, "rb");
-            if (!file)
-                return nullptr;
-            std::fseek(file, 0, SEEK_END);
-            const long length = std::ftell(file);
-            std::fseek(file, 0, SEEK_SET);
-            auto *data = static_cast<unsigned char *>(std::malloc(length > 0 ? static_cast<size_t>(length) : 1u)); // freed by raylib (RL_FREE)
-            if (data && length > 0 && std::fread(data, 1, static_cast<size_t>(length), file) == static_cast<size_t>(length))
-                *size = static_cast<int>(length);
-            std::fclose(file);
-            return data;
-        }
-
-        bool saveFileData(const char *name, void *data, int size)
-        {
-            FILE *file = std::fopen(name, "wb");
-            if (!file)
-                return false;
-            const bool ok = std::fwrite(data, 1, static_cast<size_t>(size), file) == static_cast<size_t>(size);
-            return std::fclose(file) == 0 && ok;
-        }
-
-        char *loadFileText(const char *name)
-        {
-            int size = 0;
-            unsigned char *data = loadFileData(name, &size);
-            if (!data)
-                return nullptr;
-            auto *text = static_cast<char *>(std::realloc(data, static_cast<size_t>(size) + 1u));
-            if (!text)
-            {
-                std::free(data);
-                return nullptr;
-            }
-            text[size] = '\0';
-            return text;
-        }
-
-        bool saveFileText(const char *name, char *text) { return saveFileData(name, text, static_cast<int>(std::strlen(text))); }
-
-        // Immersive fullscreen: the status bar and the navigation bar (or gesture handle) hidden; a swipe in from the
-        // edge shows them for a moment. A view's calls belong to the UI thread, and the only native code that runs
-        // there is the activity's callbacks (the APK has no Java), so it goes in each time the window gains focus,
-        // which is when Android wants it set again anyway (after a dialog, a notification shade, coming back).
-        void (*g_glueFocusChanged)(ANativeActivity *, int) = nullptr;
-
-        void onWindowFocusChanged(ANativeActivity *activity, int focused)
-        {
-            if (g_glueFocusChanged)
-                g_glueFocusChanged(activity, focused);
-            ps2x::timecontrol::setBackground(!focused);
-            if (!focused)
-                return;
-            JNIEnv *env = activity->env;
-            constexpr jint kImmersive = 0x1000 /* IMMERSIVE_STICKY */ | 0x4 /* FULLSCREEN */ | 0x2 /* HIDE_NAVIGATION */ |
-                                        0x400 /* LAYOUT_FULLSCREEN */ | 0x200 /* LAYOUT_HIDE_NAVIGATION */ | 0x100 /* LAYOUT_STABLE */;
-            jclass activityClass = env->GetObjectClass(activity->clazz);
-            jobject window = env->CallObjectMethod(activity->clazz, env->GetMethodID(activityClass, "getWindow", "()Landroid/view/Window;"));
-            jclass windowClass = window ? env->GetObjectClass(window) : nullptr;
-            jobject decor = windowClass ? env->CallObjectMethod(window, env->GetMethodID(windowClass, "getDecorView", "()Landroid/view/View;"))
-                                        : nullptr;
-            jclass viewClass = decor ? env->GetObjectClass(decor) : nullptr;
-            if (viewClass)
-                env->CallVoidMethod(decor, env->GetMethodID(viewClass, "setSystemUiVisibility", "(I)V"), kImmersive);
-            if (env->ExceptionCheck())
-            {
-                env->ExceptionClear();
-                log("immersive mode could not be set");
-            }
-            for (jobject ref : {static_cast<jobject>(activityClass), window, static_cast<jobject>(windowClass), decor,
-                                static_cast<jobject>(viewClass)})
-                if (ref)
-                    env->DeleteLocalRef(ref);
+            if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST || event->type == SDL_EVENT_WINDOW_FOCUS_GAINED)
+                ps2x::timecontrol::setBackground(event->type == SDL_EVENT_WINDOW_FOCUS_LOST);
+            return true;
         }
     }
 
     void prepare()
     {
-        android_app *app = GetAndroidApp();
-        // Before the window's first focus (it comes after the window is shown, well after main() starts).
-        if (app && app->activity && !g_glueFocusChanged)
-        {
-            g_glueFocusChanged = app->activity->callbacks->onWindowFocusChanged;
-            app->activity->callbacks->onWindowFocusChanged = onWindowFocusChanged;
-        }
-        const char *external = app && app->activity ? app->activity->externalDataPath : nullptr;
-        const char *internal = app && app->activity ? app->activity->internalDataPath : nullptr;
+        // Before raylib makes SDL's window (InitWindow), which reads both: landscape either way round, as the manifest
+        // says (SDL would otherwise let a resizable window turn upright), and Back kept from closing the activity, as
+        // under NativeActivity, where raylib took it.
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+        SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+        // SDL keeps a watch added before SDL_Init (it only makes the list's lock then).
+        SDL_AddEventWatch(onFocusEvent, nullptr);
+        const char *external = SDL_GetAndroidExternalStoragePath();
+        const char *internal = SDL_GetAndroidInternalStoragePath();
         const fs::path home = external && *external ? fs::path(external) : fs::path(internal ? internal : ".");
         std::error_code error;
         fs::create_directories(home / "game", error); // where the disc image goes (main.cpp looks in <home>/game)
         setenv("KAMITE_HOME", home.c_str(), 1);
         log("play folder: " + home.string() + " (put the disc image in its game/ folder)");
-        if (app && app->activity && app->activity->assetManager)
-            unpackResources(app->activity->assetManager, home);
-        SetLoadFileDataCallback(loadFileData);
-        SetSaveFileDataCallback(saveFileData);
-        SetLoadFileTextCallback(loadFileText);
-        SetSaveFileTextCallback(saveFileText);
+        unpackResources(home);
     }
 
     float screenAspect()
@@ -237,17 +166,13 @@ namespace kamite::android_platform
         if (cached >= 0.0f)
             return cached;
         cached = 0.0f;
-        android_app *app = GetAndroidApp();
-        if (!app || !app->activity || !app->activity->vm)
-            return cached;
-        // activity.getWindowManager().getDefaultDisplay().getRealMetrics(metrics), from this thread attached to the VM.
-        JavaVM *vm = app->activity->vm;
-        JNIEnv *env = nullptr;
-        const bool attach = vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_EDETACHED;
-        if (attach && vm->AttachCurrentThread(&env, nullptr) != JNI_OK)
+        // activity.getWindowManager().getDefaultDisplay().getRealMetrics(metrics). SDL attaches this thread to the VM
+        // if it is not yet (and lets it go when the thread ends).
+        auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+        auto activity = static_cast<jobject>(SDL_GetAndroidActivity()); // a local reference
+        if (!env || !activity)
             return cached;
         const auto ok = [&] { return !env->ExceptionCheck(); };
-        jobject activity = app->activity->clazz;
         jclass activityClass = env->GetObjectClass(activity);
         jobject manager = env->CallObjectMethod(activity, env->GetMethodID(activityClass, "getWindowManager", "()Landroid/view/WindowManager;"));
         jclass managerClass = ok() && manager ? env->GetObjectClass(manager) : nullptr;
@@ -269,12 +194,10 @@ namespace kamite::android_platform
         }
         if (env->ExceptionCheck())
             env->ExceptionClear();
-        for (jobject ref : {static_cast<jobject>(activityClass), manager, static_cast<jobject>(managerClass), display,
+        for (jobject ref : {activity, static_cast<jobject>(activityClass), manager, static_cast<jobject>(managerClass), display,
                             static_cast<jobject>(displayClass), static_cast<jobject>(metricsClass), metrics})
             if (ref)
                 env->DeleteLocalRef(ref);
-        if (attach)
-            vm->DetachCurrentThread();
         log("screen aspect " + std::to_string(cached));
         return cached;
     }
@@ -305,8 +228,7 @@ namespace kamite::android_platform
     std::vector<std::string> prepareGpuDriver(const fs::path &iniPath)
     {
         std::vector<std::string> notes;
-        android_app *app = GetAndroidApp();
-        const char *internal = app && app->activity ? app->activity->internalDataPath : nullptr;
+        const char *internal = SDL_GetAndroidInternalStoragePath();
         if (!internal || !*internal)
             return notes;
         const fs::path root = fs::path(internal) / "gpu_driver";

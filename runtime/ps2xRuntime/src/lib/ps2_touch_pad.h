@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <string>
 
+union SDL_Event;
+
 namespace ps2_host_input::prompts
 {
     struct Snapshot;
@@ -188,6 +190,9 @@ namespace ps2_touch_pad
 
     // Main thread, each host frame (ps2_host_input sample()): the fingers read and the pad drawn. Nothing off Android.
     void update();
+    // Android, from SDL's event filter (ps2_runtime.cpp; Android's UI thread): one finger event, SDL_EVENT_FINGER_DOWN
+    // to _CANCELED.
+    void onFinger(const SDL_Event &event);
     // Whether this build has the touch pad (Android), and the pad as the fingers hold it now (nothing while editing).
     bool present();
     const Pad &pad();

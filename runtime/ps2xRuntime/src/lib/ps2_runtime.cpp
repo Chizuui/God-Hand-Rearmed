@@ -28,6 +28,10 @@
 #include "ps2_iop_host.h"
 #include "ps2_host_input.h"
 #include "ps2_host_cursor.h"
+#if defined(__ANDROID__)
+#include "ps2_touch_pad.h"
+#include <SDL3/SDL.h>
+#endif
 void ps2xSetLocalToHostGs(GS *gs); // ps2_memory.cpp: VIF1 FIFO image downloads
 void ps2xRequestVu1Trace(uint32_t fields); // vu/ps2_vu1_core.cpp: F8 debug capture
 void ps2xRequestGifDump(uint32_t fields, const char *path); // gs/gs_pcsx2_backend.cpp: F10 GIF dump (PCSX2 renderer)
@@ -1352,7 +1356,12 @@ void ps2_host_display::openHostWindow(const char *title)
     // monitor's refresh, so presents landed at a drifting phase and frames were shown for 1 or 3 refreshes.
     if (!IsWindowReady())
     {
+#if defined(__ANDROID__)
+        // SDL's window on a phone is the whole screen; full screen there also hides the system bars (immersive mode).
+        SetConfigFlags(FLAG_FULLSCREEN_MODE | FLAG_WINDOW_ALWAYS_RUN | (ps2_host_display::vsyncEnabled() ? FLAG_VSYNC_HINT : 0u));
+#else
         SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_ALWAYS_RUN | (ps2_host_display::vsyncEnabled() ? FLAG_VSYNC_HINT : 0u));
+#endif
 #if !defined(_WIN32)
         GSPcsx2Backend::BeforeHostWindow(); // Linux: GLFW on X11 for PCSX2's GS (its child window is an X11 one)
 #endif
@@ -1403,7 +1412,34 @@ void ps2_host_display::openHostWindow(const char *title)
     }
     else if (!showWhenShaped)
         SetWindowTitle(title);
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(__ANDROID__)
+    // The window is the screen (above): no size, position or borderless state of its own to give it.
+    (void)showWhenShaped;
+    // raylib is only the window here; what it reads from SDL's queue is cut down to the window's events (SDL has one
+    // filter, run before its watches; a rejected event reaches neither).
+    // - Fingers are the touch pad's alone: raylib would count fingers 1, 2 and 3 as the left, right and middle mouse
+    //   buttons (bound to game actions, and they flip the button prompts to the keyboard's).
+    // - Keyboard and mouse: off on Android.
+    // - Controllers: raylib keeps 4 indexed by the SDL3 instance id an event names, and its gamepad button and axis
+    //   events write past them once a controller has come and gone a few times. Their arrivals go too
+    //   (ps2_host_gamepads finds them in SDL's list); SDL's own gamepad state runs on the joystick input events, which
+    //   stay.
+    SDL_SetEventFilter(
+        [](void *, SDL_Event *event)
+        {
+            const Uint32 type = event->type;
+            if (type >= SDL_EVENT_FINGER_DOWN && type <= SDL_EVENT_FINGER_CANCELED)
+            {
+                ps2_touch_pad::onFinger(*event);
+                return false;
+            }
+            return !((type >= SDL_EVENT_KEY_DOWN && type < SDL_EVENT_JOYSTICK_AXIS_MOTION) ||
+                     (type >= SDL_EVENT_GAMEPAD_AXIS_MOTION && type < SDL_EVENT_FINGER_DOWN) ||
+                     type == SDL_EVENT_JOYSTICK_ADDED || type == SDL_EVENT_JOYSTICK_REMOVED);
+        },
+        nullptr);
+#else
+#if defined(_WIN32) || defined(__linux__)
     ps2xHostKeepDisplayAwake(); // the screen timeout ignores controllers (issue #12)
 #endif
     // Window size (PS2X_WINDOW_SIZE): "auto" (default) = the internal resolution's height (448 x PS2X_GS_SCALE, at most
@@ -1460,6 +1496,7 @@ void ps2_host_display::openHostWindow(const char *title)
         SetWindowFocused();
     }
 #endif
+#endif // !__ANDROID__
     SetExitKey(KEY_NULL);
 #endif
 }

@@ -356,15 +356,13 @@ namespace ps2_touch_pad
 #include "raylib.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
 
-#include <android/input.h>
-#include <android_native_app_glue.h>
+#include <SDL3/SDL.h>
 
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <vector>
-
-extern "C" struct android_app *GetAndroidApp(void); // raylib
 
 namespace ps2_touch_pad
 {
@@ -372,10 +370,12 @@ namespace ps2_touch_pad
     {
         struct Touch
         {
-            Finger finger;
-            bool seen; // by update() at least once
+            Finger finger; // x and y as SDL gives them: 0..1 of the view (update() makes them its pixels)
+            bool seen;     // by update() at least once
         };
-        // Main thread only: the touch events arrive in raylib's event polling, update() runs in the same host frame.
+        // The fingers arrive on Android's UI thread (SDL's event watch), update() reads them on the main thread: the
+        // four below are g_touchMutex's.
+        std::mutex g_touchMutex;
         std::array<Touch, 10> g_down{};
         int g_downCount = 0;
         // ponytail: a tap lifted before any frame saw it presses for one host frame; hold it two if the game turns
@@ -386,8 +386,6 @@ namespace ps2_touch_pad
         // the tap on DONE).
         std::array<int32_t, 10> g_ignored{};
         int g_ignoredCount = 0;
-        int32_t (*g_raylibInput)(android_app *, AInputEvent *) = nullptr;
-        bool g_hooked = false;
         bool g_loaded = false;
         Layout g_layout;
         Tracker g_tracker;
@@ -401,44 +399,44 @@ namespace ps2_touch_pad
             return std::string(home && *home ? home : ".") + "/touch_layout.ini";
         }
 
-        // Ahead of raylib's own handler: the touchscreen is this pad's alone. raylib would make the first finger the
-        // mouse (its left button is square in the default bindings); every other event stays raylib's: keys,
-        // controllers, a real mouse. Positions are the view's pixels (the content rect's space), whatever size the
-        // rendering buffers are.
-        int32_t onInput(android_app *app, AInputEvent *event)
+        // Android's UI thread, for each finger SDL hears of (onFinger). The touch screen is this pad's alone: SDL makes no
+        // mouse of it (raylib's SDL platform turns that off) and raylib never sees it (the filter); a real mouse or a
+        // pen come as their own touch devices and are left out.
+        void fingerEvent(const SDL_Event &event)
         {
-            if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION ||
-                (AInputEvent_getSource(event) & AINPUT_SOURCE_TOUCHSCREEN) != AINPUT_SOURCE_TOUCHSCREEN)
-                return g_raylibInput ? g_raylibInput(app, event) : 0;
-            const int32_t action = AMotionEvent_getAction(event);
-            const int32_t kind = action & AMOTION_EVENT_ACTION_MASK;
-            const bool lift = kind == AMOTION_EVENT_ACTION_UP || kind == AMOTION_EVENT_ACTION_POINTER_UP;
-            const size_t lifting = lift ? static_cast<size_t>((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
-                                                              AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT)
-                                        : SIZE_MAX;
-            const float left = static_cast<float>(app->contentRect.left), top = static_cast<float>(app->contentRect.top);
-            std::array<Touch, 10> down{};
-            int count = 0;
-            for (size_t i = 0; i < AMotionEvent_getPointerCount(event) && kind != AMOTION_EVENT_ACTION_CANCEL; ++i)
+            const SDL_TouchFingerEvent &touch = event.tfinger;
+            if (touch.touchID == SDL_MOUSE_TOUCHID || touch.touchID == SDL_PEN_TOUCHID)
+                return;
+            const Finger finger{static_cast<int32_t>(touch.fingerID), touch.x, touch.y};
+            std::lock_guard<std::mutex> lock(g_touchMutex);
+            int at = -1; // this finger's place in g_down, -1 if it is not there
+            for (int k = 0; k < g_downCount; ++k)
+                if (g_down[static_cast<size_t>(k)].finger.id == finger.id)
+                    at = k;
+            switch (event.type)
             {
-                const Finger finger{AMotionEvent_getPointerId(event, i), AMotionEvent_getX(event, i) - left,
-                                    AMotionEvent_getY(event, i) - top};
-                bool seen = false;
-                for (int k = 0; k < g_downCount; ++k)
-                    if (g_down[static_cast<size_t>(k)].finger.id == finger.id)
-                        seen = g_down[static_cast<size_t>(k)].seen;
-                if (i == lifting)
-                {
-                    if (!seen && g_liftedCount < static_cast<int>(g_lifted.size()))
-                        g_lifted[static_cast<size_t>(g_liftedCount++)] = finger;
-                    continue;
-                }
-                if (count < static_cast<int>(down.size()))
-                    down[static_cast<size_t>(count++)] = {finger, seen};
+            case SDL_EVENT_FINGER_DOWN:
+                if (at < 0 && g_downCount < static_cast<int>(g_down.size()))
+                    g_down[static_cast<size_t>(g_downCount++)] = {finger, false};
+                else if (at >= 0)
+                    g_down[static_cast<size_t>(at)].finger = finger;
+                break;
+            case SDL_EVENT_FINGER_MOTION:
+                if (at >= 0)
+                    g_down[static_cast<size_t>(at)].finger = finger;
+                break;
+            default: // up, or cancelled (Android took the touch away, e.g. Home mid-press: no press at all)
+                if (at < 0)
+                    break;
+                // Lifted before any frame saw it: a tap, still pressed for one frame.
+                if (event.type == SDL_EVENT_FINGER_UP && !g_down[static_cast<size_t>(at)].seen &&
+                    g_liftedCount < static_cast<int>(g_lifted.size()))
+                    g_lifted[static_cast<size_t>(g_liftedCount++)] = finger;
+                // Shifted down, not swapped: of two fingers on one stick, the one down first keeps it (Tracker).
+                std::copy(g_down.begin() + at + 1, g_down.begin() + g_downCount, g_down.begin() + at);
+                --g_downCount;
+                break;
             }
-            g_down = down;
-            g_downCount = count;
-            return 1;
         }
 
         void ignoreFingersDown()
@@ -464,7 +462,7 @@ namespace ps2_touch_pad
         // controller is there and nobody is editing (the fingers still work).
         void draw(float width, float height, bool editing)
         {
-            if (IsGamepadAvailable(0) && !editing)
+            if (SDL_HasGamepad() && !editing)
             {
                 GSPcsx2Backend::SetTouchScreen(nullptr, 0u, nullptr, 0u);
                 return;
@@ -658,54 +656,59 @@ namespace ps2_touch_pad
         }
     }
 
+    void onFinger(const SDL_Event &event)
+    {
+        fingerEvent(event);
+    }
+
     void update()
     {
-        android_app *app = GetAndroidApp();
-        if (!app)
+        auto *window = static_cast<SDL_Window *>(GetWindowHandle()); // raylib's, on its SDL platform
+        if (!window)
             return;
-        if (!g_hooked)
-        {
-            g_raylibInput = app->onInputEvent;
-            app->onInputEvent = onInput;
-            g_hooked = true;
-        }
         if (!g_loaded)
         {
             g_loaded = true;
             if (std::ifstream in{layoutPath(), std::ios::binary}; in)
                 g_layout = parseLayout(std::string(std::istreambuf_iterator<char>(in), {}));
         }
-        // The view's size in the touches' pixels (not the window's buffers: raylib makes them its render size).
-        const ARect view = app->contentRect;
-        const float width = static_cast<float>(view.right - view.left), height = static_cast<float>(view.bottom - view.top);
-        if (!app->window || width < 1.0f || height < 1.0f)
+        // The view's size in pixels (SDL's surface: not raylib's render size), which SDL's fingers are fractions of.
+        int pixelsWide = 0, pixelsHigh = 0;
+        SDL_GetWindowSizeInPixels(window, &pixelsWide, &pixelsHigh);
+        const float width = static_cast<float>(pixelsWide), height = static_cast<float>(pixelsHigh);
+        if (width < 1.0f || height < 1.0f)
         {
-            g_pad = Pad{}; // away, or no layout yet: nothing held
+            g_pad = Pad{}; // no window size yet: nothing held
             return;
         }
-        if (g_editRequest.exchange(false) && !g_editing.load())
-        {
-            ignoreFingersDown();
-            g_editor = Editor{};
-            g_editing = true;
-        }
-        // The fingers down and the taps lifted since the last frame, less the ignored ones (forgotten once lifted).
+        // The fingers down and the taps lifted since the last frame, less the ignored ones (forgotten once lifted), in
+        // the view's pixels.
         std::array<Finger, 20> fingers{};
         int count = 0;
-        int stillIgnored = 0;
-        for (int i = 0; i < g_downCount; ++i)
         {
-            Touch &touch = g_down[static_cast<size_t>(i)];
-            touch.seen = true;
-            if (ignored(touch.finger.id))
-                g_ignored[static_cast<size_t>(stillIgnored++)] = touch.finger.id;
-            else
-                fingers[static_cast<size_t>(count++)] = touch.finger;
+            std::lock_guard<std::mutex> lock(g_touchMutex);
+            if (g_editRequest.exchange(false) && !g_editing.load())
+            {
+                ignoreFingersDown();
+                g_editor = Editor{};
+                g_editing = true;
+            }
+            const auto pixels = [&](Finger f) { return Finger{f.id, f.x * width, f.y * height}; };
+            int stillIgnored = 0;
+            for (int i = 0; i < g_downCount; ++i)
+            {
+                Touch &touch = g_down[static_cast<size_t>(i)];
+                touch.seen = true;
+                if (ignored(touch.finger.id))
+                    g_ignored[static_cast<size_t>(stillIgnored++)] = touch.finger.id;
+                else
+                    fingers[static_cast<size_t>(count++)] = pixels(touch.finger);
+            }
+            g_ignoredCount = stillIgnored;
+            for (int i = 0; i < g_liftedCount; ++i)
+                fingers[static_cast<size_t>(count++)] = pixels(g_lifted[static_cast<size_t>(i)]);
+            g_liftedCount = 0;
         }
-        g_ignoredCount = stillIgnored;
-        for (int i = 0; i < g_liftedCount; ++i)
-            fingers[static_cast<size_t>(count++)] = g_lifted[static_cast<size_t>(i)];
-        g_liftedCount = 0;
 
         if (g_editing.load())
         {
@@ -714,6 +717,7 @@ namespace ps2_touch_pad
             if (g_editor.update(fingers.data(), count, width, height, g_layout))
             {
                 std::ofstream(layoutPath(), std::ios::binary | std::ios::trunc) << layoutText(g_layout);
+                std::lock_guard<std::mutex> lock(g_touchMutex);
                 ignoreFingersDown();
                 g_editing = false;
             }

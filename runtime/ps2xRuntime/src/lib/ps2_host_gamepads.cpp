@@ -13,7 +13,6 @@
 #endif
 #if defined(__ANDROID__)
 #include "ps2_touch_pad.h"
-#include "raylib.h"
 
 #include <cmath>
 #endif
@@ -23,65 +22,17 @@ namespace ps2_host_gamepads
     namespace
     {
 #if defined(__ANDROID__)
-        // Android has no GLFW: raylib's gamepad (its NativeActivity input: one controller, there from its first stick or
-        // trigger event) answers the three GLFW calls below in GLFW's shape, so the rest of this file stays as it is.
-        // The touch pad (ps2_touch_pad.h) is controller 0 too: alone when no real one is there, merged into it when one
-        // is. Its name says PlayStation, so the prompts show the buttons drawn on the screen.
+        // Android reads its controllers through SDL, its platform layer (runtime/ps2xRuntime/CMakeLists.txt): there is
+        // no GLFW to fall back on. raylib's own SDL gamepads are not used either: raylib 5.5 indexes them by SDL3's
+        // instance ids, which start at 1 and grow with every reconnection (see openSdl's event filter).
         struct GlfwGamepadState
         {
             unsigned char buttons[15];
-            float axes[6]; // raylib's axis order and ranges are GLFW's: sticks -1..1, triggers -1 (out) .. 1 (in)
+            float axes[6];
         };
-        int glfwJoystickIsGamepad(int jid) { return IsGamepadAvailable(jid) || (jid == 0 && ps2_touch_pad::present()) ? 1 : 0; }
-        const char *glfwGetGamepadName(int jid)
-        {
-            if (!IsGamepadAvailable(jid))
-                return "Touch controls (PlayStation)";
-            const char *name = GetGamepadName(jid);
-            return name && *name ? name : "Android controller";
-        }
-        void mergeTouchPad(GlfwGamepadState *state)
-        {
-            const ps2_touch_pad::Pad &touch = ps2_touch_pad::pad();
-            for (int i = 0; i < 15; ++i)
-                state->buttons[i] |= touch.buttons[static_cast<size_t>(i)];
-            for (int i = 0; i < 4; ++i) // sticks: whichever is pushed further
-                if (std::fabs(touch.axes[static_cast<size_t>(i)]) > std::fabs(state->axes[i]))
-                    state->axes[i] = touch.axes[static_cast<size_t>(i)];
-            for (int i = 4; i < 6; ++i)
-                state->axes[i] = std::max(state->axes[i], touch.axes[static_cast<size_t>(i)]);
-        }
-        int glfwGetGamepadState(int jid, GlfwGamepadState *state)
-        {
-            if (!IsGamepadAvailable(jid))
-            {
-                if (jid != 0 || !ps2_touch_pad::present())
-                    return 0;
-                *state = {};
-                state->axes[4] = state->axes[5] = -1.0f;
-                mergeTouchPad(state);
-                return 1;
-            }
-            // GLFW's button order: A B X Y, LB RB, Back Start Guide, LS RS, d-pad up right down left.
-            static constexpr GamepadButton kRaylib[15] = {
-                GAMEPAD_BUTTON_RIGHT_FACE_DOWN, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, GAMEPAD_BUTTON_RIGHT_FACE_LEFT,
-                GAMEPAD_BUTTON_RIGHT_FACE_UP, GAMEPAD_BUTTON_LEFT_TRIGGER_1, GAMEPAD_BUTTON_RIGHT_TRIGGER_1,
-                GAMEPAD_BUTTON_MIDDLE_LEFT, GAMEPAD_BUTTON_MIDDLE_RIGHT, GAMEPAD_BUTTON_MIDDLE, GAMEPAD_BUTTON_LEFT_THUMB,
-                GAMEPAD_BUTTON_RIGHT_THUMB, GAMEPAD_BUTTON_LEFT_FACE_UP, GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
-                GAMEPAD_BUTTON_LEFT_FACE_DOWN, GAMEPAD_BUTTON_LEFT_FACE_LEFT};
-            for (int i = 0; i < 15; ++i)
-                state->buttons[i] = IsGamepadButtonDown(jid, kRaylib[i]) ? 1u : 0u;
-            for (int i = 0; i < 6; ++i)
-                state->axes[i] = GetGamepadAxisMovement(jid, i);
-            // Some controllers send their triggers only as L2 / R2 keys, no brake / gas axis.
-            if (IsGamepadButtonDown(jid, GAMEPAD_BUTTON_LEFT_TRIGGER_2))
-                state->axes[4] = 1.0f;
-            if (IsGamepadButtonDown(jid, GAMEPAD_BUTTON_RIGHT_TRIGGER_2))
-                state->axes[5] = 1.0f;
-            if (jid == 0)
-                mergeTouchPad(state);
-            return 1;
-        }
+        int glfwJoystickIsGamepad(int) { return 0; }
+        int glfwGetGamepadState(int, GlfwGamepadState *) { return 0; }
+        const char *glfwGetGamepadName(int) { return nullptr; }
 #else
         extern "C"
         {
@@ -129,6 +80,13 @@ namespace ps2_host_gamepads
 
         std::array<Device, kMaxDevices> g_devices;
         bool g_sdl = false; // SDL is open and owns the devices; false = GLFW's gamepads
+#if defined(__ANDROID__)
+        // The touch pad (ps2_touch_pad.h) is controller 0 too: alone when no real one is there, merged into it when
+        // one is. Its name says PlayStation, so the prompts show the buttons drawn on the screen.
+        bool touchPad(int device) { return device == 0 && ps2_touch_pad::present(); }
+        bool touchOnly(int device) { return touchPad(device) && g_devices[0].name.empty(); }
+        constexpr const char *kTouchName = "Touch controls (PlayStation)";
+#endif
 
         // GLFW's names come from SDL_GameControllerDB ("PS4 Controller", "PS5 Controller", "Xbox Controller",
         // "XInput Gamepad (GLFW)"); SDL3's SDL_GetGamepadName gives the same kind of names.
@@ -326,6 +284,8 @@ namespace ps2_host_gamepads
                 std::cerr << "[input] SDL could not start (" << SDL_GetError() << "); using GLFW's gamepads" << std::endl;
                 return false;
             }
+            // Android: raylib sees no controller events (ps2_runtime.cpp's SDL event filter); update() finds the
+            // controllers in SDL's list.
             std::cerr << "[input] controllers through SDL " << SDL_MAJOR_VERSION << "." << SDL_MINOR_VERSION << "."
                       << SDL_MICRO_VERSION << std::endl;
             return true;
@@ -392,6 +352,24 @@ namespace ps2_host_gamepads
 #if defined(PS2X_HAS_SDL3)
         if (g_sdl)
         {
+#if defined(__ANDROID__)
+            // No device events there (openSdl): SDL's list of joysticks, once a second, says what came and went.
+            static auto lastList = std::chrono::steady_clock::time_point{};
+            if (const auto now = std::chrono::steady_clock::now(); now - lastList >= std::chrono::seconds(1))
+            {
+                lastList = now;
+                int count = 0;
+                if (SDL_JoystickID *ids = SDL_GetJoysticks(&count))
+                {
+                    for (const Device &device : g_devices)
+                        if ((device.gamepad || device.joystick) && std::find(ids, ids + count, device.id) == ids + count)
+                            removeGamepad(device.id);
+                    for (int i = 0; i < count; ++i)
+                        addJoystick(ids[i]); // nothing for one already open; a joystick that became a gamepad moves up
+                    SDL_free(ids);
+                }
+            }
+#else
             SDL_Event event;
             while (SDL_PollEvent(&event))
             {
@@ -404,6 +382,7 @@ namespace ps2_host_gamepads
                 else if (event.type == SDL_EVENT_JOYSTICK_REMOVED)
                     removeGamepad(event.jdevice.which);
             }
+#endif
             updateRumble();
             return;
         }
@@ -421,6 +400,10 @@ namespace ps2_host_gamepads
     {
         if (device < 0 || device >= kMaxDevices)
             return false;
+#if defined(__ANDROID__)
+        if (touchPad(device))
+            return true;
+#endif
 #if defined(PS2X_HAS_SDL3)
         if (g_sdl)
             return g_devices[static_cast<size_t>(device)].gamepad != nullptr ||
@@ -433,6 +416,11 @@ namespace ps2_host_gamepads
     {
         if (device < 0 || device >= kMaxDevices || button < 0 || button >= ButtonCount)
             return false;
+#if defined(__ANDROID__)
+        if (const int glfw = kGlfwButtons[static_cast<size_t>(button)];
+            touchPad(device) && glfw >= 0 && ps2_touch_pad::pad().buttons[static_cast<size_t>(glfw)])
+            return true;
+#endif
 #if defined(PS2X_HAS_SDL3)
         if (g_sdl)
         {
@@ -449,6 +437,10 @@ namespace ps2_host_gamepads
     {
         if (device < 0 || device >= kMaxDevices || button < 0 || button >= ButtonCount)
             return false;
+#if defined(__ANDROID__)
+        if (touchPad(device) && kGlfwButtons[static_cast<size_t>(button)] >= 0)
+            return true;
+#endif
 #if defined(PS2X_HAS_SDL3)
         if (g_sdl)
         {
@@ -563,26 +555,44 @@ namespace ps2_host_gamepads
         return false;
     }
 
+    namespace
+    {
+        float deviceAxis(int device, Axis axis)
+        {
+            const bool trigger = axis == LeftTrigger || axis == RightTrigger;
+#if defined(PS2X_HAS_SDL3)
+            if (g_sdl)
+            {
+                SDL_Gamepad *gamepad = g_devices[static_cast<size_t>(device)].gamepad;
+                if (!gamepad)
+                    return 0.0f;
+                const float value = static_cast<float>(SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(axis))) / 32767.0f;
+                return std::clamp(value, trigger ? 0.0f : -1.0f, 1.0f);
+            }
+#endif
+            GlfwGamepadState state{};
+            if (!glfwGetGamepadState(device, &state))
+                return 0.0f;
+            const float value = state.axes[axis];
+            return trigger ? std::clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f) : std::clamp(value, -1.0f, 1.0f);
+        }
+    }
+
     float axis(int device, Axis axis)
     {
         if (device < 0 || device >= kMaxDevices || axis < 0 || axis >= AxisCount)
             return 0.0f;
-        const bool trigger = axis == LeftTrigger || axis == RightTrigger;
-#if defined(PS2X_HAS_SDL3)
-        if (g_sdl)
+        const float value = deviceAxis(device, axis);
+#if defined(__ANDROID__)
+        if (touchPad(device)) // the touch pad's axes are GLFW's (Axis order): sticks the one pushed further, triggers the deeper
         {
-            SDL_Gamepad *gamepad = g_devices[static_cast<size_t>(device)].gamepad;
-            if (!gamepad)
-                return 0.0f;
-            const float value = static_cast<float>(SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(axis))) / 32767.0f;
-            return std::clamp(value, trigger ? 0.0f : -1.0f, 1.0f);
+            const float touch = ps2_touch_pad::pad().axes[static_cast<size_t>(axis)];
+            if (axis == LeftTrigger || axis == RightTrigger)
+                return std::max(value, std::clamp((touch + 1.0f) * 0.5f, 0.0f, 1.0f));
+            return std::fabs(touch) > std::fabs(value) ? touch : value;
         }
 #endif
-        GlfwGamepadState state{};
-        if (!glfwGetGamepadState(device, &state))
-            return 0.0f;
-        const float value = state.axes[axis];
-        return trigger ? std::clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f) : std::clamp(value, -1.0f, 1.0f);
+        return value;
     }
 
     void setRumble(int device, float large, float small)
@@ -599,7 +609,16 @@ namespace ps2_host_gamepads
         std::vector<DeviceInfo> list;
         for (int i = 0; i < kMaxDevices; ++i)
             if (connected(i))
+            {
+#if defined(__ANDROID__)
+                if (touchOnly(i))
+                {
+                    list.push_back({i, kTouchName});
+                    continue;
+                }
+#endif
                 list.push_back({i, g_devices[static_cast<size_t>(i)].name});
+            }
         return list;
     }
 
@@ -608,6 +627,10 @@ namespace ps2_host_gamepads
         // Cleared when the controller goes (SDL at once, GLFW within the 1-s name scan): no extra poll per call.
         if (device < 0 || device >= kMaxDevices)
             return Style::Unknown;
+#if defined(__ANDROID__)
+        if (touchOnly(device))
+            return Style::PlayStation;
+#endif
         return g_devices[static_cast<size_t>(device)].style;
     }
 }

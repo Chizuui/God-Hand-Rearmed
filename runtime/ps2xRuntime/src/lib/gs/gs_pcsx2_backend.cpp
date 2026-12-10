@@ -43,11 +43,10 @@
 static_assert(sizeof(GSVSyncRegs) == sizeof(Pcsx2GsPrivRegs), "GSVSyncRegs must match Pcsx2GsPrivRegs");
 
 #if defined(__ANDROID__)
-// Android: no GLFW and no child windows. The GS presents into the activity's own window (raylib's GetAndroidApp).
+// Android: no GLFW and no child windows. The GS presents into SDL's window itself (raylib's, on its SDL platform).
 #include <EGL/egl.h>
+#include <SDL3/SDL.h>
 #include <android/native_window.h>
-#include <android_native_app_glue.h>
-extern "C" struct android_app *GetAndroidApp(void); // raylib
 #elif !defined(_WIN32)
 // The game window is raylib's GLFW window, built into raylib (no GLFW headers on the include path): the few functions
 // used here, declared as GLFW does. glfwGetX11Window is weak: a GLFW built without X11 leaves it null.
@@ -624,10 +623,17 @@ bool GSPcsx2Backend::Requested()
 namespace
 {
 #if defined(__ANDROID__)
+    // Main thread: from the app's leaving (onLifecycle) until it is back. SDL lets the main thread run a frame more
+    // after the leaving before it blocks, and the window it names may be gone by then (SDL does not clear its name).
+    bool g_away = false;
+
+    // SDL's window's ANativeWindow (g_parent: raylib's SDL_Window), none while the app is away.
     ANativeWindow *activityWindow()
     {
-        android_app *app = GetAndroidApp();
-        return app ? app->window : nullptr;
+        if (g_away || !g_parent)
+            return nullptr;
+        return static_cast<ANativeWindow *>(SDL_GetPointerProperty(SDL_GetWindowProperties(static_cast<SDL_Window *>(g_parent)),
+                                                                   SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr));
     }
 
     // The activity window's size in pixels.
@@ -638,10 +644,11 @@ namespace
         height = static_cast<uint32_t>(std::max(1, window ? ANativeWindow_getHeight(window) : 1));
     }
 
-    // Main thread: Android has no child windows, so the GS presents into the activity's window itself. raylib's EGL
-    // surface holds that window, and a window takes one producer at a time: the surface goes, its context staying
-    // current with none (EGL_KHR_surfaceless_context), so Vulkan can connect. raylib's frames then go nowhere (its
-    // swaps fail with EGL_BAD_SURFACE); every picture on screen is the GS's.
+    // Main thread: Android has no child windows, so the GS presents into SDL's window itself. The EGL surface SDL made
+    // there for raylib holds that window, and a window takes one producer at a time: the surface goes, its context
+    // staying current with none (EGL_KHR_surfaceless_context), so Vulkan can connect. raylib's frames then go nowhere
+    // (its swaps fail with EGL_BAD_SURFACE); every picture on screen is the GS's. SDL keeps the surface's handle and
+    // destroys it again when the app leaves (EGL_BAD_SURFACE, harmless), then makes a new one on the next window.
     NativeWindow makeChild(uint32_t &width, uint32_t &height)
     {
         ANativeWindow *window = activityWindow();
@@ -656,7 +663,7 @@ namespace
         {
             if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, eglGetCurrentContext()))
             {
-                std::fprintf(stderr, "[gs] PCSX2 GS: raylib's EGL surface could not be let go (EGL error 0x%x)\n",
+                std::fprintf(stderr, "[gs] PCSX2 GS: SDL's EGL surface could not be let go (EGL error 0x%x)\n",
                              eglGetError());
                 return nullptr;
             }
@@ -666,23 +673,24 @@ namespace
         return window;
     }
 
-    void (*g_raylibOnAppCmd)(android_app *, int32_t) = nullptr;
-
-    // Main thread, ahead of raylib's own handler: leaving the app destroys the activity's window and coming back makes
-    // a new one, which raylib puts an EGL surface on again (its context back). The GS's swap chain lets go of the old
-    // window before it goes and moves to the new one, raylib's surface taken off it as at the start (makeChild).
-    void onAppCmd(android_app *app, int32_t cmd)
+    // Main thread, inside SDL's event pumping (SDL's Android lifecycle runs there). Leaving the app: Android destroys
+    // the window once SDL has taken its EGL context off it, which SDL does right after this event's watchers return
+    // (its surfaceDestroyed waits up to 500 ms for that), so the GS's swap chain lets go of the window here first.
+    // Coming back: SDL has put a new EGL surface on the new window and made it current again before this event; the
+    // GS moves to that window, the surface taken off it as at the start (makeChild).
+    bool onLifecycle(void *, SDL_Event *event)
     {
-        if (cmd == APP_CMD_TERM_WINDOW)
+        if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND && !g_away)
         {
+            g_away = true;
             // Done on the GS thread at its next field; a stalled game would hold Android up, so not waited for long.
             g_windowRequest.store(1u, std::memory_order_release);
             for (int i = 0; i < 500 && g_windowRequest.load(std::memory_order_acquire) == 1u; i++)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        g_raylibOnAppCmd(app, cmd);
-        if (cmd == APP_CMD_INIT_WINDOW && app->window)
+        else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND && g_away)
         {
+            g_away = false;
             uint32_t width = 0u, height = 0u;
             if (NativeWindow window = makeChild(width, height))
             {
@@ -693,6 +701,7 @@ namespace
                 g_windowRequest.store(2u, std::memory_order_release);
             }
         }
+        return true;
     }
 #elif !defined(_WIN32)
     // The game window's size in pixels (its framebuffer: what the child covers).
@@ -759,15 +768,10 @@ namespace
 
 void GSPcsx2Backend::AttachHostWindow(void *parentHwnd)
 {
-#if defined(__ANDROID__)
-    (void)parentHwnd; // raylib has no window handle there: the activity's window is the GS's (makeChild)
-    if (!Requested() || g_child)
-        return;
-#else
     if (!Requested() || !parentHwnd || g_child)
         return;
-#endif
 #if defined(__ANDROID__)
+    g_parent = parentHwnd; // raylib's SDL_Window: its ANativeWindow is the GS's (makeChild)
 #elif defined(_WIN32)
     g_parent = static_cast<HWND>(parentHwnd);
     // The game window must not paint over its child (GLFW already sets WS_CLIPCHILDREN; made sure here).
@@ -790,11 +794,8 @@ void GSPcsx2Backend::AttachHostWindow(void *parentHwnd)
     g_clientWidth.store(width);
     g_clientHeight.store(height);
 #if defined(__ANDROID__)
-    if (android_app *app = GetAndroidApp(); app && g_setWindow && !g_raylibOnAppCmd)
-    {
-        g_raylibOnAppCmd = app->onAppCmd;
-        app->onAppCmd = onAppCmd;
-    }
+    if (g_setWindow)
+        SDL_AddEventWatch(onLifecycle, nullptr); // once: g_child is set from here on
 #endif
 }
 

@@ -23,7 +23,8 @@ public:
     // when the PCSX2 GS is wanted and an X11 display exists. Nothing elsewhere.
     static void BeforeHostWindow();
     // Main thread, after the game window exists: creates the child window the GS renders into. parentHwnd is what
-    // raylib's GetWindowHandle returns: an HWND on Windows, the GLFWwindow on Linux.
+    // raylib's GetWindowHandle returns: an HWND on Windows, the GLFWwindow on Linux, the SDL_Window on Android (where
+    // the GS presents into that window itself, following it as the app leaves and comes back).
     static void AttachHostWindow(void *parentHwnd);
     // Main thread, once per host frame: keeps the child window over the parent's client area.
     static void HostTick();
