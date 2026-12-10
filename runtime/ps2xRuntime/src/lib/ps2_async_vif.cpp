@@ -583,6 +583,10 @@ namespace ps2x::asyncvif
         return enabled;
     }
 
+    std::atomic<unsigned> s_catchUpFields{0u};
+    void setVblankCatchUpFields(unsigned fields) { s_catchUpFields.store(fields, std::memory_order_relaxed); }
+    unsigned vblankCatchUpFields() { return s_catchUpFields.load(std::memory_order_relaxed); }
+
     bool pipelineBusy(PS2Memory &memory)
     {
         Worker *worker = s_worker;

@@ -2848,9 +2848,13 @@ void EeScheduler::processDueDeadlines()
                 // While the IPU decodes an FMV its commands run inside the EE's register writes (a full-picture CSC
                 // takes ~3 ms) and push vblanks past the 2 ms: the movie ran at ~82% speed. Then late vblanks catch up
                 // as in the synchronous mode (ps2_memory.cpp ps2xIpuActiveRecently, PS2X_IPU_CATCHUP=0 turns it off).
+                // A game that swaps every 2 fields (the port's 30 FPS frames) absorbs a field of it instead: the field
+                // after a late one has idle time to catch up in (ps2_async_vif.h setVblankCatchUpFields).
+                const unsigned catchUpFields = ps2x::asyncvif::vblankCatchUpFields();
                 const auto catchUp = ps2x::asyncvif::vblankWaitEnabled() && ps2x::asyncvif::active(m_runtime.memory()) &&
                                              !ps2xIpuActiveRecently()
-                                         ? std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(2))
+                                         ? std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                               catchUpFields ? catchUpFields * vblankPeriod() : std::chrono::microseconds(2000))
                                          : std::chrono::duration_cast<std::chrono::steady_clock::duration>(kMaxVBlankCatchUpFields * vblankPeriod());
                 const auto hostStart = std::max(scheduled.hostDeadline, std::chrono::steady_clock::now() - catchUp);
                 // PS2X_PACING_STATS=1 (round 10): every 2 s, how late the vblanks fired against their host deadline, the

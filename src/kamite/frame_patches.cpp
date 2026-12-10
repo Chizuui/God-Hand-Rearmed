@@ -363,6 +363,7 @@ namespace kamite
             game::rate::setFps60(on);
             ps2xSetPatchFlag("fps60", on);
             ps2x::asyncvif::setVu1TimingScale(on ? 0.5 : 1.0);
+            ps2x::asyncvif::setVblankCatchUpFields(on ? 0u : 1u); // a 30 FPS frame's second field catches up a late first
             applyRoulettePeriod();
             for (int axis = 0; axis < 4; ++axis)
             {
@@ -2847,6 +2848,7 @@ namespace kamite
         // PS2 itself draws in two fields still fits one.
         if (g_fps60)
             ps2x::asyncvif::setVu1TimingScale(0.5);
+        ps2x::asyncvif::setVblankCatchUpFields(g_fps60 ? 0u : 1u);
         g_l3Dash = envOn("KAMITE_L3_DASH");
         g_rouletteRatchet = envOn("KAMITE_ROULETTE_RATCHET");
         g_rouletteInvert = envOn("KAMITE_ROULETTE_INVERT");

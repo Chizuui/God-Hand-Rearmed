@@ -84,6 +84,12 @@ namespace ps2x::asyncvif
     // the EE and does not count), as in PCSX2: a slow VU1 slows the game down instead of making a frame miss the field.
     // With it on, the host pacing of vu1Busy and the EE scheduler's catch-up are off.
     bool vblankWaitEnabled();
+    // How late a vblank may fire and still keep its schedule, in fields (0 = 2 ms of jitter); later ones re-anchor and
+    // that time is lost (EeScheduler, VBlankStart). A game that swaps its image every n fields can absorb n - 1: the
+    // field after a late one catches up in its idle time. The port's 30 FPS frames use 1 (Redmi 13C, 30 FPS fight:
+    // Speed 85.6 -> ~95%, worst frame 45 -> 37 ms); at 60 the swap is every field and 0 stays.
+    void setVblankCatchUpFields(unsigned fields);
+    unsigned vblankCatchUpFields();
     // True while the VU worker or the GIF stage has queued or running work.
     bool pipelineBusy(PS2Memory &memory);
     // Waits up to `timeout` for the workers to go idle; returns pipelineBusy() afterwards.
