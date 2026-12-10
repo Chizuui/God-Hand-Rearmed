@@ -3,7 +3,7 @@
 # func_00268788, func_0026F478, func_00270338.
 
 # the camera: D_005CAFF0 points at a camera in the buffer (target +0x200, eye +0x210); the enemy's position is its +0x5D0
-fn cEm00_ckInView 0x26EF60 em
+fn func_0026EF60 0x26EF60 em
 f 2F4:1 0 1 2 3 5 FF
 F F0:4 @self+5D0
 f 5D0 f-20..20 f-20..20 f-20..20 f0 f1 f-1

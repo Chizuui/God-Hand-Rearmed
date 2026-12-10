@@ -1321,7 +1321,7 @@ namespace kamite::game::enemies
             fn.returns = returns ? NativeFunction::kReturnsV0 : 0u;
             kamite::native::registerFunction(fn);
         };
-        add("cEm00_ckInView", 0x26EF60u, 0x180u, true, &guest::onFiber<&native<InView, RealEnv>>, &native<InView, ShadowEnv>);
+        add("func_0026EF60", 0x26EF60u, 0x180u, true, &guest::onFiber<&native<InView, RealEnv>>, &native<InView, ShadowEnv>);
         add("func_00268788", 0x268788u, 0x640u, false, &guest::onFiber<&native<AngerLook, RealEnv>>, &native<AngerLook, ShadowEnv>);
         add("func_0026F478", 0x26F478u, 0xCE8u, false, &guest::onFiber<&native<PartSwing, RealEnv>>, &native<PartSwing, ShadowEnv>);
         add("func_00270338", 0x270338u, 0x2A0u, false, &guest::onFiber<&native<BustSwing, RealEnv>>, &native<BustSwing, ShadowEnv>);
