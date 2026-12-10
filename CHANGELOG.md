@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 9, 2026
 
+- Internal: more of the enemies' states (idling, approaching, turning and many of their attacks) now run as the port's own code (plays the same at 30 and 60 FPS).
 - Internal: the enemies' common update, their state dispatch, the wall test of knock-backs and the jump checks now run as the port's own code too (plays the same at 30 and 60 FPS).
 - Internal: the enemies' attack decision now runs as the port's own code (plays the same at 30 and 60 FPS).
 - Internal: the port builds its own list of each frame's draws (dev replays only), checked against the GS's: the next step toward the new renderer.
