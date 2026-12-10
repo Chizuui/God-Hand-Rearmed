@@ -4,6 +4,8 @@ Newest first, one line per change; the code comments say how.
 
 ## December 10, 2026
 
+- Internal: the rest of the enemies' hit reactions now run as the port's own code (plays the same at 30 and 60 FPS).
+- Internal: two enemy classes' own update, their bust swing and some of their moves now run as the port's own code (plays the same at 30 and 60 FPS).
 - 60 FPS: the stage 2 crane's claw could hit for a frame less than at 30 FPS.
 - Internal: more of the enemies' attacks now run as the port's own code (plays the same at 30 and 60 FPS).
 
