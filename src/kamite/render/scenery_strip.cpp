@@ -216,7 +216,7 @@ namespace kamite::render
             VU1State &st = *r.state;
             const Memory mem{r.data};
             if (r.dataSize != 0x4000u)
-                return false;
+                return vu1Decline(r, kVu1DeclineDataSize);
 
             // decode: the batch at TOP
             const int32_t top = static_cast<int32_t>(st.top & 0x3FFu);
@@ -228,7 +228,7 @@ namespace kamite::render
             // Declined (the AOT runs it): an empty batch (the VU would loop 65536 times), a batch or packet that wraps
             // round data memory or overlaps the other or the fixed qwords (the order of reads and writes would matter).
             if (count <= 0 || base + 3 * count + 6 > out || out + 1 + 3 * count > 0x400 || top <= kHeaderQword)
-                return false;
+                return vu1Decline(r, kVu1DeclineBatchRange);
 
             Constants k;
             for (int i = 0; i < 4; ++i)
@@ -248,7 +248,7 @@ namespace kamite::render
             k.countMask = st.vi[8];
             std::memcpy(&k.clipMask, r.code + kFcandPc, 4);
             if ((k.clipMask & 0xFF000000u) != 0x24000000u) // FCAND vi01 (the code hash leaves this word out)
-                return false;
+                return vu1Decline(r, kVu1DeclineClipMask);
             k.clipMask &= 0xFFFFFFu;
 
             // Declined: constants large enough that a product could saturate (the VU's multiply-add then differs
@@ -263,7 +263,7 @@ namespace kamite::render
                                               std::fabs(lane<2>(k.positionScale)));
                 const double bound = static_cast<double>(big) * scale * 2147483648.0 * 4.0 + big;
                 if (!(bound < 1e37) || !(std::fabs(lane<3>(k.fogScale)) * bound < 1e37))
-                    return false;
+                    return vu1Decline(r, kVu1DeclineSaturation);
             }
 
             // The VU cycles (the runtime's count, XGKICK transfer included; measured on every traced run, exact):
@@ -271,7 +271,7 @@ namespace kamite::render
             // 2 more when entered by MSCNT (the "b 0x20C0" at 0x2338 / 0x2378).
             const uint32_t entryPc = st.pc;
             if (cyclesFor(entryPc, count, 0, count) > r.budget)
-                return false;
+                return vu1Decline(r, kVu1DeclineBudget);
             const VuFloatEnv env;
 
             // The carried state: the clip flags of the last vertices, the last two screen positions.

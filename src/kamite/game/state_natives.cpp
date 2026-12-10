@@ -37,6 +37,17 @@ namespace kamite::game
         void registerActENatives(); // enemies/act_e.cpp: idling, circling and other states of mode 0
         void registerActFNatives(); // enemies/act_f.cpp: waiting, walking and turning in mode 0
         void registerBigANatives(); // enemies/big_a.cpp: the big handlers (standing and walking, two knock-backs)
+        void registerDecisionNatives(); // enemies/attack_decision.cpp: the attack decision's small callees
+        void registerDecideNatives();   // enemies/cEm00_decide.cpp: the attack decision func_00262AA8
+        void registerChecksNatives();   // enemies/cEm00_checks.cpp: the jump chances, the knock-backs' wall test
+        void registerDispatch0Natives(); // enemies/cEm00_dispatch0.cpp: mode 0's dispatcher (family em_core)
+        void registerUpdateNatives();    // enemies/cEm00_update.cpp: the enemies' common update and its callees
+        void registerSteps0Natives();    // enemies/cEm00_steps0.cpp: mode 0's common sub-steps (idle chooser, approach, turns)
+        void registerBigBNatives();      // enemies/big_b.cpp: two big mode 0 handlers from the decomp's C (family em_phases0)
+        void registerPhasesANatives();   // enemies/cEm00_phases_a.cpp: mode 0 phase handlers 0x224090..0x22F698
+        void registerPhasesBNatives();   // enemies/cEm00_phases_b.cpp: mode 0 phase handlers 0x231300..0x248738
+        void registerHitsFNatives();     // enemies/cEm00_hits_f.cpp: the hit reactions' handlers left (mode 1) and 0x24A0B0
+        void registerKindsNatives();     // enemies/cEm00_kinds.cpp: enemy kinds' own code (class updates, swings, 0x2873B8)
     }
     namespace events
     {
@@ -73,5 +84,16 @@ namespace kamite::game
         gene::registerStatesCNatives();
         events::registerCockpitNatives();
         objects::registerOmMoreNatives();
+        enemies::registerDecisionNatives();
+        enemies::registerDecideNatives();
+        enemies::registerChecksNatives();
+        enemies::registerDispatch0Natives();
+        enemies::registerUpdateNatives();
+        enemies::registerSteps0Natives();
+        enemies::registerBigBNatives();
+        enemies::registerPhasesANatives();
+        enemies::registerPhasesBNatives();
+        enemies::registerHitsFNatives();
+        enemies::registerKindsNatives();
     }
 }

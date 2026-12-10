@@ -4,6 +4,7 @@
 #include "kamite/native/hud_draws.h"
 #include "kamite/native/screen_draws.h"
 
+#include "runtime/gs/gs_frame_list.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/ps2_vu1_hooks.h"
 
@@ -46,6 +47,11 @@ namespace kamite::render::native_render
         // Step 6 (rung5-map.md "6a map", "6b built"; K's AB of af69ba8 proved it, Dec 6): the side packets go alone and the
         // GS side applies each record itself
         ps2x::vu1hooks::setNativeDrawOmit(g_live && GSPcsx2Backend::Requested());
+        // The swap's step 2 (the tech deck's swap-plan.md "Step 2 built"): the AOT's PATH1 packets read into records too,
+        // so the GS draws none itself. Off until the native draw of the batches it hands over matches the GS's (the
+        // crates in Conchita / Demon Shannon: 1 off in a few pixels); KAMITE_NATIVE_READ=1 turns it on (dev)
+        const char *read = std::getenv("KAMITE_NATIVE_READ");
+        ps2x::vu1hooks::setNativeDrawRead(g_live && read && *read == '1');
         native::effect_draws::enable((g_shadow || g_live) && GSPcsx2Backend::Requested(), g_live); // the effects rung
         (void)devReplay; // the same in play and dev replays
         // the 2D / HUD rung (K's runs of 621c5a2, eccd961 and 5df29e4 proved it, Dec 7)
@@ -91,6 +97,14 @@ namespace kamite::render::native_render
                 const char *checks = std::getenv("KAMITE_NATIVE_CHECKS");
                 const bool checks_off = checks && *checks == '0';
                 GSPcsx2Backend::SetOption("native_checks", g_live && !checks_off ? "1" : "0");
+                // The swap's step 2 (the tech deck's claude/swap-plan.md "Step 2"): the frame of our own, built by the
+                // GS front end and checked against every primitive the GS draws (render.txt "frame list"); dev replays
+                // with live's checks only. KAMITE_FRAME_LIST=0 turns it off.
+                const char *frameList = std::getenv("KAMITE_FRAME_LIST");
+                const bool frameOn = g_live && !checks_off && !(frameList && *frameList == '0');
+                GSPcsx2Backend::SetOption("frame_check", frameOn ? "1" : "0");
+                ps2x::gs::frame::enable(frameOn);
+                std::fprintf(stderr, "[native] frame list: %s\n", frameOn ? "built + checked" : "off");
                 // The swap's step 1 (the tech deck's claude/swap-plan.md "Step 1 built"): the live native draws' textures
                 // from the port's own cache (render.txt "own textures", timed here only); KAMITE_NATIVE_TEXTURES=0 off, 1 the
                 // check against the GS cache's answers, 2 live (the default wherever live draws are, play too: begin())
@@ -149,6 +163,52 @@ namespace kamite::render::native_render
                      static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawCharacterSpecular)),
                      static_cast<unsigned long long>(nativeDrawsCutBy(kNativeDrawClipScenery)));
         std::fprintf(file, "packets omitted (step 6b: the record alone) %llu\n", static_cast<unsigned long long>(nativeDrawsOmitted()));
+        std::fputs(nativeDrawsReport().c_str(), file);
+        if (ps2x::gs::frame::on())
+        {
+            const ps2x::gs::frame::Stats f = ps2x::gs::frame::stats();
+            std::fprintf(file, "frame list (step 2): %llu frames, draws %llu (ended by state %llu, transfer %llu, palette %llu, "
+                               "screen op %llu, vsync %llu, reset %llu, read back %llu), primitives %llu (from records %llu, "
+                               "packets %llu), vertices %llu; transfers %llu, palette loads %llu, screen ops %llu, resets %llu; "
+                               "%llu bytes in %llu chunks; built in %.3f ms a frame\n",
+                         static_cast<unsigned long long>(f.frames), static_cast<unsigned long long>(f.draws),
+                         static_cast<unsigned long long>(f.endedBy[0]), static_cast<unsigned long long>(f.endedBy[1]),
+                         static_cast<unsigned long long>(f.endedBy[2]), static_cast<unsigned long long>(f.endedBy[3]),
+                         static_cast<unsigned long long>(f.endedBy[4]), static_cast<unsigned long long>(f.endedBy[5]),
+                         static_cast<unsigned long long>(f.endedBy[6]), static_cast<unsigned long long>(f.primitives),
+                         static_cast<unsigned long long>(f.fromRecords), static_cast<unsigned long long>(f.fromPackets),
+                         static_cast<unsigned long long>(f.vertices), static_cast<unsigned long long>(f.transfers),
+                         static_cast<unsigned long long>(f.palettes), static_cast<unsigned long long>(f.screens),
+                         static_cast<unsigned long long>(f.resets), static_cast<unsigned long long>(f.bytes),
+                         static_cast<unsigned long long>(f.chunks),
+                         f.frames ? static_cast<double>(f.nanoseconds) / 1e6 / static_cast<double>(f.frames) : 0.0);
+            std::fprintf(file, "frame list: draws textured from a buffer drawn to before (render to texture) %llu",
+                         static_cast<unsigned long long>(f.fromTarget));
+            for (uint64_t i = 0; i < f.fromTarget && i < 8u; ++i)
+                std::fprintf(file, "%s TEX0 %016llx on %s %016llx, drawing to FRAME %016llx", i ? ";" : ":",
+                             static_cast<unsigned long long>(f.fromTargetSeen[i][0]),
+                             (f.fromTargetSeen[i][1] >> 63) ? "ZBUF" : "FRAME",
+                             static_cast<unsigned long long>(f.fromTargetSeen[i][1] & ~(1ull << 63)),
+                             static_cast<unsigned long long>(f.fromTargetSeen[i][2]));
+            std::fputc('\n', file);
+            // step 3: the transfers' data and state loads the list carries; the census against the native model
+            std::fprintf(file, "frame list (step 3): transfer data %llu pieces, %llu bytes; GS memory loads %llu\n",
+                         static_cast<unsigned long long>(f.images), static_cast<unsigned long long>(f.imageBytes),
+                         static_cast<unsigned long long>(f.memories));
+            std::fprintf(file, "frame list census (step 3): draws inside the native model %llu (%llu primitives), outside %llu (%llu primitives)",
+                         static_cast<unsigned long long>(f.inside), static_cast<unsigned long long>(f.insidePrims),
+                         static_cast<unsigned long long>(f.outside), static_cast<unsigned long long>(f.outsidePrims));
+            for (uint32_t k = 0; k < ps2x::gs::frame::C_COUNT; ++k)
+                if (f.census[k])
+                    std::fprintf(file, ", %s %llu", ps2x::gs::frame::kCensusNames[k], static_cast<unsigned long long>(f.census[k]));
+            for (uint32_t i = 0; i < 8u && f.blendSeen[i]; ++i)
+                std::fprintf(file, "%s ALPHA %u%u%u%u FIX %u: %llu", i ? ";" : "; blends outside:", f.blendSeen[i] & 3u,
+                             (f.blendSeen[i] >> 2) & 3u, (f.blendSeen[i] >> 4) & 3u, (f.blendSeen[i] >> 6) & 3u,
+                             (f.blendSeen[i] >> 8) & 0xFFu, static_cast<unsigned long long>(f.blendDraws[i]));
+            std::fprintf(file, "; alpha-tested draws by AFAIL: keep %llu, frame only %llu, depth only %llu, RGB only %llu\n",
+                         static_cast<unsigned long long>(f.afail[0]), static_cast<unsigned long long>(f.afail[1]),
+                         static_cast<unsigned long long>(f.afail[2]), static_cast<unsigned long long>(f.afail[3]));
+        }
         native::effect_draws::report(file);
         native::hud_draws::report(file);
         native::screen_draws::report(file);

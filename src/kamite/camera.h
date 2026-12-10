@@ -25,3 +25,4 @@ namespace kamite
     void setCameraIniPath(const std::filesystem::path &path);
     [[nodiscard]] const std::filesystem::path &cameraIniPath();
 }
+

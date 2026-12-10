@@ -166,7 +166,12 @@ namespace kamite::game::rate
 
     uint32_t frame30(const uint8_t *rdram)
     {
-        return g_frame30Base + (counter(rdram) - g_counterBase) / gridK();
+        return frame30At(counter(rdram));
+    }
+
+    uint32_t frame30At(uint32_t counter)
+    {
+        return g_frame30Base + (counter - g_counterBase) / gridK();
     }
 
     uint32_t counterBase()

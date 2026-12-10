@@ -10,11 +10,19 @@
 //     w <callee> <arg> <bytes>                       the callee fills the memory its argument points at with floats
 //     i <callee> <arg> <bytes>                       the memory its argument points at is compared (a pointer into the
 //                                                    caller's frame: 12 bytes unless said)
+//     ra <values>                                    the entry's return address (default 0x100008): for code that tells
+//                                                    its callers apart
+//     inner                                          the original is the function a C++ replace() wraps at the address
+//                                                    (its native goes under the wrapper: native.cpp kUnderHooks)
+// The options run (KAMITE_FUZZ_OPTIONS) also puts the Modern camera's enemy view on, with the free camera's yaw drawn
+// for every call (kamite::enemy_view).
 // values: hex numbers and ranges (0 1 5..9), floats (f0.5, f-1..1), @self @a @b @s @gene, @a+10 ..., one drawn evenly.
 #include "kamite/native_fuzz.h"
 
 #ifdef KAMITE_RATE_LAB
+#include "kamite/enemy_view.h"
 #include "kamite/frame_patches.h"
+#include "kamite/function_hooks.h"
 #include "kamite/game/countdown_notes.h"
 #include "kamite/game/frame_rate.h"
 #include "kamite/game/guest_call.h"
@@ -90,11 +98,14 @@ namespace kamite::native_fuzz
             bool gene = true;
             std::vector<Field> fields;
             std::vector<std::pair<int, std::vector<Value>>> args;
+            std::vector<Value> ra;
+            bool inner = false;
             std::unordered_map<uint32_t, Callee> callees;
         };
 
         std::FILE *g_report = stdout; // KAMITE_FUZZ_OUT (GHR keeps its own stdout)
         uint32_t g_geneObj = 0;
+        bool g_options = false; // KAMITE_FUZZ_OPTIONS
         uint64_t g_state = 1;
         uint32_t rnd()
         {
@@ -173,6 +184,16 @@ namespace kamite::native_fuzz
                     f.address = static_cast<uint32_t>(std::strtoul(address.c_str(), nullptr, 16));
                     f.gene = who != "em";
                     out.push_back(f);
+                    continue;
+                }
+                if (k == "inner" && !out.empty())
+                {
+                    out.back().inner = true;
+                    continue;
+                }
+                if (k == "ra" && !out.empty())
+                {
+                    out.back().ra = parseValues(s);
                     continue;
                 }
                 if (out.empty() || !(s >> t))
@@ -429,6 +450,8 @@ namespace kamite::native_fuzz
             cd::state() = cd::State{};
             kamite::game::rate::toggle::state() = {};
             mash_assist::forgetPresses();
+            if (g_options)
+                kamite::enemy_view::setForTests(true, rnd() % 4u != 0u, rndFloat(-3.2f, 3.2f));
             for (const Field &f : spec.fields)
                 if (const uint32_t v = draw(f.values); rnd() % 8u != 0u || f.values.empty() || f.values[0].kind == Value::Pointer)
                     write(f.address, v, f.bytes);
@@ -437,6 +460,7 @@ namespace kamite::native_fuzz
             std::vector<uint32_t> args;
             for (const auto &a : spec.args)
                 args.push_back(draw(a.second));
+            const uint32_t ra = spec.ra.empty() ? kReturn : draw(spec.ra);
             g_callSeed = c.seed * 31u + 7u;
             static R5900Context base{};
             for (int half = first; half <= last; ++half)
@@ -458,7 +482,7 @@ namespace kamite::native_fuzz
                     ee::setS32(&ctx, ee::a0 + spec.args[i].first, args[i]);
                 g_entrySp = kStackTop;
                 ee::setS32(&ctx, ee::sp, kStackTop);
-                ee::setS32(&ctx, ee::ra, kReturn);
+                ee::setS32(&ctx, ee::ra, ra);
                 ctx.pc = spec.address;
                 // The loop: a checkpoint only adds up (no interrupt, no thread switch).
                 const uint64_t before = g_ps2xEeDeferred;
@@ -468,6 +492,8 @@ namespace kamite::native_fuzz
                     kamite::native::RealEnv env{g_ram, &runtime};
                     o.ran = kamite::native::runNative(*native, native->runReal, env, &ctx) && o.ran;
                 }
+                else if (const auto wrapped = spec.inner ? FunctionHooks::instance().original(spec.address) : nullptr)
+                    wrapped(g_ram, &ctx, &runtime);
                 else
                     g_table[(spec.address - g_ps2RecompiledFunctionTableBase) >> 2](g_ram, &ctx, &runtime);
                 o.cycles += g_ps2xEeDeferred - before;
@@ -607,6 +633,9 @@ namespace kamite::native_fuzz
         const bool fast = kamite::fps60();
         // The game options with hooks of their own in converted functions, all on or all off.
         const bool options = env("KAMITE_FUZZ_OPTIONS") != nullptr;
+        g_options = options;
+        if (!options)
+            kamite::enemy_view::setForTests(false, false, 0.0f);
         mash_assist::setEnabled(options);
         ps2xSetPatchFlag("ball_buster_women", options);
 

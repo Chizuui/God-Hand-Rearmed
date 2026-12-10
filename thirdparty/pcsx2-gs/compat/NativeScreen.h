@@ -17,5 +17,8 @@ namespace pcsx2gs::screen
 	bool Run(const Pcsx2GsScreenOp& op);                // GS thread, Vulkan, the GS's pending draw flushed
 	void Movie(const Pcsx2GsScreenOp& op, const uint8_t* pixels, size_t size); // a part of a movie's frame; the last one draws it
 	std::string Report();                               // render.txt's line
+	// The swap's step 3 probe (strip-list.md: goes once part 2 has its sizes): the GS cache's targets and the output, at a vsync
+	void NoteTargets();
+	std::string TargetsReport();
 	void ReleaseDevice(GSDeviceVK* dev, bool gpu_idle); // as native::ReleaseDevice
 }

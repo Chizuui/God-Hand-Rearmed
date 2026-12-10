@@ -54,6 +54,26 @@ namespace kamite::game::enemies
         // the turn toward a point, `step` radians a 30 FPS frame x the speed rate
         void turnTo(uint32_t ra, uint32_t pos, float step) { this->call(fn::kSetTgtTurn, ra, {this->s(), word(pos)}, {fmul(em().speedRate(), step)}); }
 
+        // lw v,0x34(record): what an attack's collision record has hit, as the 30 FPS game sees it (between ticks a touch
+        // shows on the next 30 FPS frame) [fr] km_rate_em_attack_hit (step_hold's frameContact; a shadow run only decides)
+        uint32_t contact(uint32_t record)
+        {
+            const uint32_t hit = static_cast<uint32_t>(this->template mem<uint32_t>(record + 0x34u));
+            if (rate::k() == 1u)
+                return hit;
+            if constexpr (H::kReal)
+                return rate::hold::frameContact(this->env.ram, record, hit);
+            else
+            {
+                const uint32_t counter = frameCounter(this->env);
+                if (rate::subStepAt(counter) != 0u)
+                    return 0u;
+                const auto &seen = rate::hold::state().contact;
+                const auto it = seen.find(record);
+                return hit != 0u || it == seen.end() || counter - it->second.counter >= rate::k() ? hit : it->second.state;
+            }
+        }
+
         // ---- [fr] the steps with no speed rate in them (at k = 1 the game's own operation) ----
         // Plain * and +, as the hooks have them (not fmul / fadd, which treat huge values apart).
         static float addShare(float x, float c) { return rate::k() == 1u ? fadd(x, c) : x + c * rate::perUpdate(); } // km_rate_em_add

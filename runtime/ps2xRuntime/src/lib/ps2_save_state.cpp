@@ -1,3 +1,4 @@
+#include "runtime/gs/gs_frame_list.h"
 #include "runtime/ps2_save_state.h"
 
 #include "ps2_runtime.h"
@@ -270,6 +271,8 @@ struct GSStateAccess
             std::memcpy(gs.m_localMemoryStorage, vram.data(), vram.size());
             if (gs.m_backend)
             {
+                ps2x::gs::frame::reset(); // the swap's step 2: the GS starts over (runtime/gs/gs_frame_list.h)
+                ps2x::gs::frame::memory(vram.data(), static_cast<uint32_t>(vram.size())); // step 3: and its memory
                 gs.m_backend->Initialize(gs.m_localMemoryStorage, gs.m_localMemorySize);
                 if (access)
                     access->ImportState(backendState);

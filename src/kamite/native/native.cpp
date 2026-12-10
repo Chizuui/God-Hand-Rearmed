@@ -10,6 +10,7 @@
 
 #include "kamite/frame_patches.h"
 #include "kamite/function_hooks.h"
+#include "ps2_iop_transport.h"
 #include "kamite/git_commit.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_address.h"
@@ -247,8 +248,10 @@ namespace kamite::native
     {
         // Natives that run under the features' hooks at their address (rung 4 M4, K's round 1: the pose under
         // frame_patches', game_options' and style_pose's wrappers): the slot keeps FunctionHooks' trampoline from boot.
-        // 0x23D7D0: the enemies' idle under npc_tools' AI off (tools/native/hook_clash.py lists such addresses).
-        constexpr uint32_t kUnderHooks[] = {0x158328u, 0x23D7D0u};
+        // 0x23D7D0 / 0x211C08: the enemies' idle choosers and 0x262AA8 their attack decision under npc_tools' AI off; 0x271EB0
+        // the knock-backs' wall test under enemy_steps' once-a-30-FPS-frame wrapper (tools/native/hook_clash.py lists such
+        // addresses).
+        constexpr uint32_t kUnderHooks[] = {0x158328u, 0x23D7D0u, 0x262AA8u, 0x271EB0u, 0x211C08u};
         template <size_t I>
         void underHooksEntry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
@@ -263,6 +266,12 @@ namespace kamite::native
             std::fprintf(stderr, "[native] func_00158328: its natives can't go under its hooks\n");
         if (!FunctionHooks::instance().keepUnderHooks(kUnderHooks[1], "cEm00_idleChooseNext", &underHooksEntry<1>))
             std::fprintf(stderr, "[native] func_0023D7D0: its native can't go under its hooks\n");
+        if (!FunctionHooks::instance().keepUnderHooks(kUnderHooks[2], "func_00262AA8 (attack decision)", &underHooksEntry<2>))
+            std::fprintf(stderr, "[native] func_00262AA8: its native can't go under its hooks\n");
+        if (!FunctionHooks::instance().keepUnderHooks(kUnderHooks[3], "func_00271EB0 (wall test)", &underHooksEntry<3>))
+            std::fprintf(stderr, "[native] func_00271EB0: its native can't go under its hooks\n");
+        if (!FunctionHooks::instance().keepUnderHooks(kUnderHooks[4], "func_00211C08 (idle chooser)", &underHooksEntry<4>))
+            std::fprintf(stderr, "[native] func_00211C08: its native can't go under its hooks\n");
     }
 
     void registerFunction(const NativeFunction &function)
@@ -297,12 +306,28 @@ namespace kamite::native
 #else
         render::native_render::begin(false);
 #endif
-        // Native audio step 1a (kamite/audio/cri_native.h): KAMITE_NATIVE_AUDIO; IOP natives, registered before the IOP boots.
+        // Native audio steps 1a / 1b (kamite/audio/cri_native.h): KAMITE_NATIVE_AUDIO, KAMITE_NATIVE_AUDIO_TICK; IOP natives,
+        // registered before the IOP boots.
 #if !defined(KAMITE_RELEASE)
-        audio::cri_native::install(shadowOutput().c_str(), shadowHeader().c_str());
+        const bool audioReplay = replayCase() != nullptr;
+        audio::cri_native::install(shadowOutput().c_str(), shadowHeader().c_str(), audioReplay);
 #else
-        audio::cri_native::install(nullptr, nullptr);
+        const bool audioReplay = false;
+        audio::cri_native::install(nullptr, nullptr, false);
 #endif
+        // Native audio step 1b (audio-map.md "Grilled (K, Dec 10): step 1b": the DTX replies reach the EE at a fixed game
+        // time): the IOP is brought up to the EE's time as each EE DTX pass starts (func_00332778, at the end of
+        // PS2RNA_ExecServer's DTR pass), so the EE reads exactly the replies the IOP made before that moment, whatever the IOP
+        // thread's timing. KAMITE_DTX_SYNC: unset = on in dev replays, off in play until K's go; 1 = on, 0 = off.
+        {
+            const char *value = std::getenv("KAMITE_DTX_SYNC");
+            if (value && *value ? *value != '0' : audioReplay)
+            {
+                FunctionHooks::instance().observeEntry(0x00332778u, "dtx_sync",
+                                                       [](uint8_t *, R5900Context *, PS2Runtime *rt) { PS2IopTransport::synchronize(rt); });
+                std::fprintf(stderr, "[native-audio] DTX sync: on (KAMITE_DTX_SYNC=%s)\n", value && *value ? value : "unset");
+            }
+        }
 
 #if !defined(KAMITE_RELEASE)
         const bool replaying = replayCase() != nullptr;

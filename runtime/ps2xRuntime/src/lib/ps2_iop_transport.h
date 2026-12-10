@@ -28,6 +28,14 @@ public:
                    : ps2x::iop::RpcResult{};
     }
 
+    // Brings the IOP up to the EE's time now (the threaded IOP's running batch and pending cycles) and applies its effects
+    // on the EE side: what the IOP did before this moment is what the EE sees (native audio step 1b: the DTX replies).
+    static void synchronize(PS2Runtime *runtime)
+    {
+        if (runtime && runtime->m_iopSubsystem)
+            runtime->m_iopSubsystem->flushPendingWork();
+    }
+
     [[nodiscard]] static bool canBindRpc(const PS2Runtime *runtime, uint32_t sid)
     {
         return !runtime || runtime->canBindIopRpc(sid);

@@ -127,6 +127,15 @@ namespace ps2x::iop::detail
                 m_eeRpcInFlight = 0u; // never saved with one in flight (save blocker)
         }
 
+        // IOP natives (iop_native.h NativeServices): sceSifSetDma for a native, its next id, and its checks alone
+        [[nodiscard]] uint32_t nativeSetDma(uint32_t descriptorAddress, uint32_t descriptorCount)
+        {
+            uint32_t bytes = 0u;
+            return setDma(descriptorAddress, descriptorCount, bytes);
+        }
+        [[nodiscard]] uint32_t nextDmaId() const noexcept { return m_nextDmaId; }
+        [[nodiscard]] bool dmaAccepts(uint32_t descriptorAddress, uint32_t descriptorCount) const;
+
     private:
         [[nodiscard]] uint32_t setDma(uint32_t descriptorAddress, uint32_t descriptorCount, uint32_t &bytes);
 

@@ -967,6 +967,61 @@ inline std::atomic<bool> g_nativeDrawOmit{false}; // step 6b: the record alone, 
 inline std::atomic<uint64_t> g_nativeDrawsOmitted{0};
 inline std::atomic<uint64_t> g_nativeDrawsSent{0}, g_nativeDrawsCut{0};
 inline std::atomic<uint64_t> g_nativeDrawsSentBy[8], g_nativeDrawsCutBy[8]; // by program (NativeDraw::program & 7)
+// The swap's step 2 (the tech deck's swap-plan.md "Step 2"): the reader. A PATH1 packet no native program made a record
+// for (the AOT's: a hand-back, a program nobody ported) becomes one here when it is a single PACKED tag of ST, RGBAQ,
+// XYZF2 (NLOOP = its vertices), so the GS side draws it natively too; the packet still follows its record (the GS-input
+// digest stays the packet's). NativeDraw::program 0.
+constexpr uint32_t kNativeDrawRead = 0u;
+constexpr uint32_t kNativeReadPcs = 0x4000u / 8u; // micro memory instructions: the counts by XGKICK address
+inline std::atomic<uint64_t> g_nativeReads{0}, g_nativeReadOther{0};
+inline std::atomic<uint64_t> g_nativeReadsByPc[kNativeReadPcs];
+inline std::atomic<bool> g_nativeDrawRead{false}; // setNativeDrawRead (native_render.cpp: dev replays; KAMITE_NATIVE_READ)
+
+// A record of the packet as the GS reads it (runtime/ps2_native_draw.h appendNativeDrawRebuiltPacket's inverse: ST, Q,
+// RGBA's four low bytes, X, Y, Z (bits 68-91), F (100-107), ADC (111)); false: not that shape.
+inline bool readNativeDraw(const uint8_t *packet, uint32_t bytes, uint32_t kickPc, PendingNativeDraw &out)
+{
+    if (bytes < 16u + 48u)
+        return false;
+    uint64_t tag, regs;
+    std::memcpy(&tag, packet, 8);
+    std::memcpy(&regs, packet + 8, 8);
+    const uint32_t count = static_cast<uint32_t>(tag & 0x7FFFu);
+    if (count == 0u || bytes != 16u + 48u * count || ((tag >> 58) & 3u) != 0u || ((tag >> 60) & 0xFu) != 3u ||
+        (regs & 0xFFFu) != 0x412u)
+        return false;
+    out.vertices.resize(count);
+    const uint8_t *p = packet + 16;
+    for (uint32_t i = 0; i < count; ++i, p += 48)
+    {
+        uint64_t w[6];
+        std::memcpy(w, p, 48);
+        NativeDrawVertex &v = out.vertices[i];
+        const uint32_t sb = static_cast<uint32_t>(w[0]), tb = static_cast<uint32_t>(w[0] >> 32), qb = static_cast<uint32_t>(w[1]);
+        std::memcpy(&v.s, &sb, 4);
+        std::memcpy(&v.t, &tb, 4);
+        std::memcpy(&v.q, &qb, 4);
+        v.rgba = static_cast<uint32_t>(w[2] & 0xFFu) | static_cast<uint32_t>((w[2] >> 32) & 0xFFu) << 8 |
+                 static_cast<uint32_t>(w[3] & 0xFFu) << 16 | static_cast<uint32_t>((w[3] >> 32) & 0xFFu) << 24;
+        v.x = static_cast<uint16_t>(w[4]);
+        v.y = static_cast<uint16_t>(w[4] >> 32);
+        v.z = static_cast<uint32_t>((w[5] >> 4) & 0xFFFFFFu);
+        v.fog = static_cast<uint8_t>(w[5] >> 36);
+        v.adc = static_cast<uint8_t>((w[5] >> 47) & 1u);
+        v.pad = 0u;
+    }
+    out.draw = NativeDraw{};
+    out.draw.program = kNativeDrawRead;
+    out.draw.kickPc = kickPc;
+    out.draw.hasPrim = ((tag >> 46) & 1u) != 0u;
+    out.draw.prim = (tag >> 47) & 0x7FFu;
+    out.draw.count = count;
+    out.draw.tag[0] = tag;
+    out.draw.tag[1] = regs;
+    out.draw.vertices = out.vertices.data();
+    out.valid = false; // used by this kick only (valid marks a native program's record for its coming kick)
+    return true;
+}
 
 inline void VU1Interpreter::finishXgkick()
 {
@@ -1001,13 +1056,27 @@ inline void VU1Interpreter::finishXgkick()
             return;
         }
     }
+    // The swap's step 2: the reader (no record, no filter: the packet as the AOT made it)
+    bool read = false;
+    if (!native && !filter && g_nativeDrawTransport.load(std::memory_order_relaxed) &&
+        g_nativeDrawRead.load(std::memory_order_relaxed))
+    {
+        read = readNativeDraw(m_xgkick.packet.data(), m_xgkick.totalBytes, m_xgkick.kickPc, t_pendingNativeDraw);
+        if (read)
+        {
+            g_nativeReads.fetch_add(1u, std::memory_order_relaxed);
+            g_nativeReadsByPc[(m_xgkick.kickPc / 8u) % kNativeReadPcs].fetch_add(1u, std::memory_order_relaxed);
+        }
+        else
+            g_nativeReadOther.fetch_add(1u, std::memory_order_relaxed);
+    }
     thread_local std::vector<uint8_t> before, extra;
     before.clear();
     extra.clear();
     if (filter)
         filter(m_xgkick.packet.data(), m_xgkick.totalBytes, m_xgkick.sourceAddress, m_activeVuData, m_activeVuDataSize,
                m_xgkick.kickPc, before, extra);
-    if (native)
+    if (native || read)
     {
         if (!filter || (before.empty() && extra.empty() &&
                         std::memcmp(original.data(), m_xgkick.packet.data(), m_xgkick.totalBytes) == 0))
@@ -1015,7 +1084,7 @@ inline void VU1Interpreter::finishXgkick()
             // The side packet and the packet as one submit: nothing can come between them. Step 6b: the side packet
             // alone, marked, when the GS side applies records itself (setNativeDrawOmit; the tag shape the record
             // already guarantees, and the record's tag being this packet's).
-            const bool omit = g_nativeDrawOmit.load(std::memory_order_relaxed) &&
+            const bool omit = !read && g_nativeDrawOmit.load(std::memory_order_relaxed) &&
                               m_xgkick.totalBytes == 16u + 48u * t_pendingNativeDraw.draw.count &&
                               std::memcmp(m_xgkick.packet.data(), t_pendingNativeDraw.draw.tag, 16) == 0;
             thread_local std::vector<uint8_t> joined;

@@ -2,8 +2,23 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 10, 2026
+
+- Internal: the port's frame list also carries the GS memory's uploads and the screen effects whole (dev replays only): what the new renderer will draw from.
+- 60 FPS: at the start of a knock-down, an enemy moved up half as far as at 30 FPS, and its dust and wait began half a frame early.
+- Internal: the rest of the enemies' hit reactions now run as the port's own code (plays the same at 30 and 60 FPS).
+- Internal: two enemy classes' own update, their bust swing and some of their moves now run as the port's own code (plays the same at 30 and 60 FPS).
+- 60 FPS: the stage 2 crane's claw could hit for a frame less than at 30 FPS.
+- Internal: more of the enemies' attacks now run as the port's own code (plays the same at 30 and 60 FPS).
+
 ## December 9, 2026
 
+- Internal: more of the enemies' states (idling, approaching, turning and many of their attacks) now run as the port's own code (plays the same at 30 and 60 FPS).
+- Internal: the enemies' common update, their state dispatch, the wall test of knock-backs and the jump checks now run as the port's own code too (plays the same at 30 and 60 FPS).
+- Internal: the enemies' attack decision now runs as the port's own code (plays the same at 30 and 60 FPS).
+- Internal: the port builds its own list of each frame's draws (dev replays only), checked against the GS's: the next step toward the new renderer.
+- Strafing Tiger: a carried object stays in Gene's hands and in time with them while he strafes (it rocked out of step).
+- Strafing Tiger: carrying a crate, barrel or chair, Gene keeps his arms and upper body on it; only his legs strafe.
 - The port's own renderer now keeps its own copy of the PS2's graphics memory and makes the game's textures itself (Vulkan); textures look the same, texture packs keep working, and it costs no measurable time.
 - 60 FPS: the item shown when Gene picks one up rises its full time (it stopped a sixtieth of a second early and a little low before).
 - 60 FPS: the sideways scrolling arrow of a button prompt cycles in 4 frames, as at 30 (3.5 before).

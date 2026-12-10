@@ -31,7 +31,33 @@ struct Vu1NativeRun
     // NativeDraw before each kick. Null: no record (the kick alone, as before rung 5).
     NativeDrawSink draw = nullptr;
     void *drawUser = nullptr;
+    uint32_t decline = 0; // out, on false: why (Vu1Decline; render.txt "hand-backs", the swap's step 2)
 };
+
+// Why a native program handed a run back to the AOT (render.txt "hand-backs"; the tech deck's swap-plan.md "Step 2").
+enum Vu1Decline : uint32_t
+{
+    kVu1DeclineNone,
+    kVu1DeclineDataSize,   // data memory not 16 KB
+    kVu1DeclineBatchRange, // an empty batch, or batch / packet wrapping round data memory or overlapping (or no EOP)
+    kVu1DeclinePower,      // specular power <= 0
+    kVu1DeclineClipMask,   // the FCAND word not the program's
+    kVu1DeclineBones,      // a bone matrix the run would read after writing it
+    kVu1DeclineSaturation, // constants large enough for a product to saturate
+    kVu1DeclineBudget,     // more VU cycles than the slice allows
+    kVu1DeclineHeaderTag,  // clip scenery: the header's tag FLG 3
+    kVu1DeclineTransform,  // clip scenery: vf01-vf04 not data qwords 0..3
+    kVu1DeclineMidProgram, // the run starts mid-program (pipelines, a branch or the E-bit pending)
+    kVu1DeclineCount
+};
+inline constexpr const char *kVu1DeclineNames[kVu1DeclineCount] = {
+    "none", "data size", "batch range", "power", "clip mask", "bones", "saturation", "budget", "header tag", "transform",
+    "mid-program"};
+inline bool vu1Decline(Vu1NativeRun &run, uint32_t why)
+{
+    run.decline = why;
+    return false;
+}
 
 // false: declined before changing anything (the AOT runs the program instead).
 using Vu1NativeProgram = bool (*)(Vu1NativeRun &run);

@@ -51,6 +51,57 @@ struct pcsx2gs::screen::Targets
 		return nullptr;
 	}
 
+	// The swap's step 3 probe: every target the cache holds (type, base, width, format) with its largest unscaled and texture
+	// sizes and scale, and the output's sizes
+	struct Seen
+	{
+		u32 type, tbp0, tbw, psm;
+		int uw, uh, tw, th;
+		float scale;
+		u64 vsyncs;
+	};
+	static std::vector<Seen>& Seens() { static std::vector<Seen> v; return v; }
+	static void Note()
+	{
+		std::vector<Seen>& v = Seens();
+		for (int type = 0; type < 2; type++)
+			for (GSTextureCache::Target* t : g_texture_cache->m_dst[type])
+			{
+				if (!t->m_texture)
+					continue;
+				Seen* f = nullptr;
+				for (Seen& x : v)
+					if (x.type == static_cast<u32>(type) && x.tbp0 == t->m_TEX0.TBP0 && x.tbw == t->m_TEX0.TBW && x.psm == t->m_TEX0.PSM)
+						f = &x;
+				if (!f)
+				{
+					if (v.size() >= 24)
+						continue;
+					v.push_back(Seen{static_cast<u32>(type), t->m_TEX0.TBP0, t->m_TEX0.TBW, t->m_TEX0.PSM, 0, 0, 0, 0, 0.0f, 0});
+					f = &v.back();
+				}
+				f->uw = std::max(f->uw, t->GetUnscaledWidth()), f->uh = std::max(f->uh, t->GetUnscaledHeight());
+				f->tw = std::max(f->tw, t->m_texture->GetWidth()), f->th = std::max(f->th, t->m_texture->GetHeight());
+				f->scale = t->m_scale;
+				++f->vsyncs;
+			}
+		if (GSTexture* cur = g_gs_device->GetCurrent())
+		{
+			const u32 key = 0xFFFFFFFFu;
+			Seen* f = nullptr;
+			for (Seen& x : v)
+				if (x.type == 9 && x.tbp0 == key && x.tw == cur->GetWidth() && x.th == cur->GetHeight())
+					f = &x;
+			if (!f && v.size() < 32)
+			{
+				v.push_back(Seen{9, key, 0, 0, 0, 0, cur->GetWidth(), cur->GetHeight(), 0.0f, 0});
+				f = &v.back();
+			}
+			if (f)
+				++f->vsyncs;
+		}
+	}
+
 	// What a draw of the GS's leaves noted.
 	static void Drawn(GSTextureCache::Target* t)
 	{
@@ -704,4 +755,26 @@ void pcsx2gs::screen::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 	s.dsl = VK_NULL_HANDLE;
 	s.dev = nullptr;
 	s.failed = false;
+}
+
+void pcsx2gs::screen::NoteTargets()
+{
+	if (g_texture_cache && g_gs_device)
+		Targets::Note();
+}
+
+std::string pcsx2gs::screen::TargetsReport()
+{
+	std::string s;
+	char line[256];
+	for (const Targets::Seen& x : Targets::Seens())
+	{
+		if (x.type == 9)
+			std::snprintf(line, sizeof(line), "probe (step 3): the output %dx%d at %llu vsyncs\n", x.tw, x.th, static_cast<unsigned long long>(x.vsyncs));
+		else
+			std::snprintf(line, sizeof(line), "probe (step 3): %s TBP0 0x%x TBW %u PSM 0x%x: unscaled up to %dx%d, texture up to %dx%d, scale %.2f, at %llu vsyncs\n",
+				x.type ? "depth" : "colour", x.tbp0, x.tbw, x.psm, x.uw, x.uh, x.tw, x.th, x.scale, static_cast<unsigned long long>(x.vsyncs));
+		s += line;
+	}
+	return s;
 }

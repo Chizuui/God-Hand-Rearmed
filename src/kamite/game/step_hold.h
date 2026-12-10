@@ -289,6 +289,7 @@ namespace kamite::game::rate::hold
     void askLater(uint8_t *rdram, uint32_t obj, uint32_t fn);
     // The tick's record of such a test, for the frame's later updates (null: it was not asked on the tick).
     const HandlerMoves *askedOnTick(const uint8_t *rdram, uint32_t obj, uint32_t fn);
+    const HandlerMoves *askedOnTickAt(uint32_t counter, uint32_t obj, uint32_t fn); // a native: the counter read through its env
     // What an enemy's attack has hit (record: its volume's, hit: the object or 0), as the 30 FPS game's handlers see it: once a
     // frame, on the tick. A hit made out between ticks is kept for the next one.
     uint32_t frameContact(const uint8_t *rdram, uint32_t record, uint32_t hit);

@@ -672,7 +672,10 @@ namespace kamite
         // undone at its start, frameStart), and the next tick sees what the tick's step left (the second half's
         // moveMotion changes undone: a span ending on the tick's frame still shows, as at 30). Code after moveMotion
         // in the same frame sees the fresh words, as at 30. For k: hidden on all k - 1 updates after the tick, and the next
-        // tick also sees an event a later update raised.
+        // tick also sees an event a later update raised. The tick's record is kept even when its own step changed nothing
+        // (issue #57, Dec 10: a span [S, E] goes off at the step from E + 1 / k, after the tick's; with no record the next
+        // tick saw it gone and a handler reading it lost the span's last 30 FPS frame: room 0x201's claw hit 3 frames, not 4;
+        // in the cloud lab the claw's window was the only change across 9 cases, everything else identical at both rates).
         struct SeqWords
         {
             uint16_t w[4] = {}; // +0x3AC, +0x3A0, +0x3A2, +0x3A4
@@ -727,8 +730,6 @@ namespace kamite
                     t = SeqTick{counter, motion, g_seqPre, now, now};
                 else
                     t.post = now;
-                if (t.pre == t.post && game::rate::k() <= 2u) // k > 2: a later update's change is hidden too
-                    g_seqTick.erase(obj);
                 return;
             }
             auto it = g_seqTick.find(obj);
@@ -2490,6 +2491,18 @@ namespace kamite
             if (inEnemyList(rdram, GPR_U32(ctx, ObjReg)))
                 ctx->f[FReg] *= updatesF();
         }
+        // func_00256898 step 1 (a flung enemy's knock-down start, 0x257238 / 0x257260): the step leaves once the enemy is
+        // not slowed (1.0 <= rate), after one 30 FPS frame of fall at the PS2's speed. Read on the frame's first update, it
+        // left half a frame early at 60 with half the fall (lab em0_1_11: 0.16 m up against 0.33 m at 30, kept through the
+        // knock-down's wait) and the dust and the wait began on a second half. As enemyRate30, and a listed enemy leaves on
+        // its 30 FPS frame's last update only (Dec 10: two halves of fall = the 30 FPS frame's, storeVy's arc included).
+        template <int ObjReg, int FReg>
+        void enemyRate30Last(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            enemyRate30<ObjReg, FReg>(rdram, ctx, runtime);
+            if (inEnemyList(rdram, GPR_U32(ctx, ObjReg)) && !lastUpdate(rdram))
+                ctx->f[FReg] = 0.0f;
+        }
         // addiu v0,v0,1 on a counter that counts game frames up (the mash states' +0x15B0: frames since the last
         // press): every other frame at 60, the mirror of km_fps60_countdown.
         void countupSelf(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
@@ -3103,7 +3116,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_stick_turn_half", &stickTurnHalfF1);
         ps2xRegisterHostHook("km_fps60_em_rate_f1_s0", &enemyRate30<16, 1>);
         ps2xRegisterHostHook("km_fps60_em_rate_f1_s1", &enemyRate30<17, 1>);
-        ps2xRegisterHostHook("km_fps60_em_rate_f0_s2", &enemyRate30<18, 0>);
+        ps2xRegisterHostHook("km_fps60_em_rate_f0_s2", &enemyRate30Last<18, 0>); // its two sites: func_00256898's step 1
         ps2xRegisterHostHook("km_fps60_em_rate_f1_v0", &enemyRate30<2, 1>);
         ps2xRegisterHostHook("km_fps60_effect_world_slow", &effectWorldSlow);
         ps2xRegisterHostHook("km_fps60_effect_slow_rate", &effectSlowRate);

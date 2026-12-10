@@ -9,6 +9,17 @@ namespace ps2x::iop
             static std::vector<NativeModule> modules;
             return modules;
         }
+        SifDmaObserver g_sifDmaObserver = nullptr; // set before the guest boots (the shadow's switch)
+    }
+
+    void setSifDmaObserver(SifDmaObserver observer)
+    {
+        g_sifDmaObserver = observer;
+    }
+
+    SifDmaObserver sifDmaObserver()
+    {
+        return g_sifDmaObserver;
     }
 
     void registerNativeModule(NativeModule module)

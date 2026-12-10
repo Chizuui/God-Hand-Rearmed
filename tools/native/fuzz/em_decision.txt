@@ -1,0 +1,20 @@
+#native src/kamite/game/enemies/attack_decision.cpp kamite::game::enemies::registerDecisionNatives
+# The enemies' attack decision and its small shared callees (src/kamite/game/enemies/attack_decision.cpp)
+
+# the four attack records in the buffer; each one's hit (+0x34): nobody, object A or B; their +0x2FE: Gene hit (0x100) or not
+fn CheckSlotsShort2FEAndSetByte1864_262A10 0x262A10 em
+F 670 @s @s+100
+F 678 @s+100 @s+200
+F 680 @s+200 @s+300
+F 688 @s+300 @s
+G s+34:4 0 @a @b
+G s+134:4 0 @a @b
+G s+234:4 0 @a @b
+G s+334:4 0 @a @b
+G a+2FE:2 100 0 101 1100 FF00
+G b+2FE:2 100 0 1
+F 1864:1 0 1 2
+
+# called by Gene's states (0x108000..0x128000) and others; f12 = the rate (any)
+fn cEmManage_SetSpeedRate 0x292F38 em
+ra 100008 107FFC 108000 10B6C0 116A90 127FFC 128000 2905B0

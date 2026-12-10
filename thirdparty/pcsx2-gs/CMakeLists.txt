@@ -191,7 +191,7 @@ if(NOT WIN32 AND NOT ANDROID)
     # Bridge.cpp holds the globals the port's GS changes read (draw dump, crunchy, see-through...). The GS is linked in
     # statically here, so the executable's own search path ($ORIGIN) finds libshaderc_shared.so.1 next to it.
     find_package(X11 REQUIRED)
-    target_sources(pcsx2_gs_test PRIVATE compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp compat/NativeScreen.cpp
+    target_sources(pcsx2_gs_test PRIVATE compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp compat/NativeScreen.cpp compat/NativeFrame.cpp
         compat/NativeTextures.cpp "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/gs_memory.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/gs_clut.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/texture.cpp")
@@ -210,7 +210,7 @@ set(KAMITE_TEXTURE_SOURCES compat/NativeTextures.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/gs_memory.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/gs_clut.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/kamite/render/textures/texture.cpp")
-add_library(pcsx2gs SHARED compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp compat/NativeScreen.cpp ${KAMITE_TEXTURE_SOURCES})
+add_library(pcsx2gs SHARED compat/Bridge.cpp compat/NativeRenderVK.cpp compat/NativeRender.cpp compat/NativeScreen.cpp compat/NativeFrame.cpp ${KAMITE_TEXTURE_SOURCES})
 target_include_directories(pcsx2gs PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 target_link_libraries(pcsx2gs PRIVATE pcsx2_flags pcsx2gs_api pcsx2_gs pcsx2_gs_host)
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

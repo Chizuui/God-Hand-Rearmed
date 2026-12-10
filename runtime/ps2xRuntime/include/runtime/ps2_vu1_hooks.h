@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "runtime/ps2_native_draw.h"
@@ -42,4 +43,8 @@ namespace ps2x::vu1hooks
     [[nodiscard]] uint64_t nativeDrawsCut();
     [[nodiscard]] uint64_t nativeDrawsSentBy(uint32_t program); // the same by NativeDraw::program (kNativeDrawScenery, ...)
     [[nodiscard]] uint64_t nativeDrawsCutBy(uint32_t program);
+    // The swap's step 2 (the tech deck's swap-plan.md "Step 2"): the reader (records of the AOT's PATH1 packets, with
+    // the transport on; KAMITE_NATIVE_READ=0 turns it off) and the native programs' hand-backs, as render.txt lines.
+    void setNativeDrawRead(bool on);
+    [[nodiscard]] std::string nativeDrawsReport();
 }
