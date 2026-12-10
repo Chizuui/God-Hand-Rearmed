@@ -637,9 +637,11 @@ namespace kamite::game::objects
                 obj.phase() = uint8_t{1};
                 [[fallthrough]];
             case 1:
-                if (left != 0u)
+                // [fr] the end on the tick after the count's last step (km_fps60_cd_guard_a0_63c; half a 30 FPS frame early before,
+                // Dec 10): the guarded count also gives the frame's yaw, as the original's andi in the beqz's delay slot
+                if (const uint32_t seen = static_cast<uint32_t>(h.guardLoad(static_cast<int32_t>(static_cast<uint32_t>(left)), 1, 0x63Cu)); seen != 0u)
                 {
-                    rotY = fadd(baseRotY, fmul((left & 1u) != 0u ? 1.0f : 0.0f, 0.06981317f));
+                    rotY = fadd(baseRotY, fmul((seen & 1u) != 0u ? 1.0f : 0.0f, 0.06981317f));
                     h.countDown(left); // [fr]
                 }
                 else

@@ -2694,7 +2694,7 @@ namespace kamite
             std::memcpy(&value, rdram + addr, Bytes);
             SET_GPR_U32(ctx, Dst, game::rate::countdown::load(value, addr, gameFrames(rdram), skipFrame(rdram), true));
         }
-        // A signed load (lh / lb) that only tests a countdown whose decrement is hooked separately (`lh v0; beqz v0;
+        // A signed load (lw / lh / lb) that only tests a countdown whose decrement is hooked separately (`lh v0; beqz v0;
         // lhu v1; addiu v0,v1,-1`): Threshold 1 for beqz / blez / bgtz guards, 0 for bgez (`if (n < 0) act; n--`).
         // On the second half after the tick stepped it from the threshold, the guard sees the threshold again.
         template <int Base, uint32_t Offset, int Dst, int Bytes, int Threshold>
@@ -2702,7 +2702,9 @@ namespace kamite
         {
             const uint32_t addr = (GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK;
             int32_t value = 0;
-            if constexpr (Bytes == 2)
+            if constexpr (Bytes == 4)
+                std::memcpy(&value, rdram + addr, 4);
+            else if constexpr (Bytes == 2)
             {
                 int16_t v = 0;
                 std::memcpy(&v, rdram + addr, 2);
@@ -3130,6 +3132,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_cd_guard_s1_56a", &countdownGuard<17, 0x56Au, 2, 2, 1>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s0_56a", &countdownGuard<16, 0x56Au, 2, 2, 1>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s0_644", &countdownGuard<16, 0x644u, 2, 2, 1>); // the blade machine's hit jitter (0x1B550C)
+        ps2xRegisterHostHook("km_fps60_cd_guard_a0_63c", &countdownGuard<4, 0x63Cu, 2, 4, 1>); // the blade machine's yaw shake (lw 0x1B44A8)
         ps2xRegisterHostHook("km_fps60_cd_guard_s2_186c_b", &countdownGuard<18, 0x186Cu, 2, 1, 1>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s1_616", &countdownGuard<17, 0x616u, 2, 2, 1>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s0_984_v1", &countdownGuard<16, 0x984u, 3, 2, 1>);

@@ -2280,6 +2280,11 @@ address = "0x001B4B28"
 hook = "km_fps60_om_cd_s1_960_2"
 flag = "fps60"
 replace = true
+[[patches.hooks]] # func_001B4460 (cOmb3's yaw shake) lw +0x63C: the end (count 0) waits for the tick after the count's last step (Dec 10)
+address = "0x001B44A8"
+hook = "km_fps60_cd_guard_a0_63c"
+flag = "fps60"
+replace = true
 [[patches.hooks]] # func_001B54E8 lh +0x644: the end (count 0) waits for the tick after the count's last step
 address = "0x001B550C"
 hook = "km_fps60_cd_guard_s0_644"
