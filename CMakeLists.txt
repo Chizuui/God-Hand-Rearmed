@@ -172,6 +172,22 @@ if((KAMITE_LINUX_PORTABLE OR ANDROID) AND KAMITE_LINUX_LTO AND TARGET kamite)
     if(ANDROID) # lld: a relink after a small change re-optimizes only the modules it touched
         target_link_options(kamite PRIVATE "-Wl,--thinlto-cache-dir=${CMAKE_BINARY_DIR}/thinlto-cache")
     endif()
+    # KAMITE_PGO (Android): profile-guided optimization of the same code. "generate": instrumented; the game writes
+    # <play folder>/pgo/ghr.profraw every 10 s (android_platform.cpp). The NDK's llvm-profdata merges it into a
+    # .profdata, and KAMITE_PGO=<that file> builds with it.
+    set(KAMITE_PGO "" CACHE STRING "Android: generate, or the path of a merged .profdata to build with")
+    if(ANDROID AND KAMITE_PGO)
+        if(KAMITE_PGO STREQUAL "generate")
+            set(KAMITE_PGO_FLAGS -fprofile-generate)
+        else()
+            set(KAMITE_PGO_FLAGS "-fprofile-use=${KAMITE_PGO}" -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+        endif()
+        foreach(target ps2_runtime ps2_iop kamite)
+            target_compile_options(${target} PRIVATE ${KAMITE_PGO_FLAGS})
+        endforeach()
+        target_link_options(kamite PRIVATE ${KAMITE_PGO_FLAGS})
+        message(STATUS "Kamite: PGO ${KAMITE_PGO}")
+    endif()
     if(TARGET pcsx2_flags AND TARGET pcsx2gs)
         target_compile_options(pcsx2_flags INTERFACE ${KAMITE_THIN_LTO})
         target_link_options(pcsx2gs PRIVATE ${KAMITE_THIN_LTO})

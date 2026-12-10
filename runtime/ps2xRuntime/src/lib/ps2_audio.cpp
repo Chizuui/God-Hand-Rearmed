@@ -162,29 +162,48 @@ namespace
         }
 
         // The offset within kSeek whose first kOverlap frames best match the previous piece's tail (normalized cross-
-        // correlation of the summed channels, every other frame).
+        // correlation of the summed channels, every other frame). It runs ~31 times a second on the IOP worker, inside
+        // the batches the EE waits for: 7.7% of that thread on a phone's little core, recomputing each frame's sum per
+        // offset in one serial chain of doubles (Redmi 13C, Dec 10). Now the sums are taken once; every other frame
+        // splits the offsets by parity, so each candidate is a contiguous run; the energy slides with the window. The
+        // samples are whole numbers (int16 in floats), so the sums are too: exact in int64 (the old doubles were exact
+        // as well), in any order (NEON lanes), and the offset found is the same. 4x faster on an A55, 8x on an A75
+        // (old vs new over 3000 random cases on the phone, no offset differed).
         size_t bestOffset() const
         {
+            constexpr size_t kTerms = kOverlap / 2u;     // the frames compared: every other one
+            constexpr size_t kRun = kSeek / 2u + kTerms; // per parity: the last start and its window
             const float *base = m_input.data() + m_inputPos * 2u;
+            std::array<int32_t, kTerms> tail;
+            for (size_t k = 0u; k < kTerms; ++k)
+                tail[k] = static_cast<int32_t>(m_tail[k * 4u] + m_tail[k * 4u + 1u]);
+            std::array<std::array<int32_t, kRun>, 2u> sums; // [parity][j]: frame 2j + parity, its channels summed
+            std::array<int64_t, 2u> energy{};               // [parity]: the current window's
+            for (size_t parity = 0u; parity < 2u; ++parity)
+                for (size_t j = 0u; j < kRun; ++j)
+                {
+                    const float *frame = base + (2u * j + parity) * 2u;
+                    sums[parity][j] = static_cast<int32_t>(frame[0] + frame[1]);
+                    if (j < kTerms)
+                        energy[parity] += int64_t{sums[parity][j]} * sums[parity][j];
+                }
             size_t best = 0u;
             double bestScore = -1e300;
             for (size_t offset = 0u; offset < kSeek; ++offset)
             {
-                const float *candidate = base + offset * 2u;
-                double correlation = 0.0, energy = 1e-9;
-                for (size_t i = 0u; i < kOverlap; i += 2u)
-                {
-                    const float a = m_tail[i * 2u] + m_tail[i * 2u + 1u];
-                    const float b = candidate[i * 2u] + candidate[i * 2u + 1u];
-                    correlation += static_cast<double>(a) * b;
-                    energy += static_cast<double>(b) * b;
-                }
-                const double score = correlation / std::sqrt(energy);
+                const size_t parity = offset & 1u;
+                const int32_t *run = sums[parity].data() + (offset >> 1u);
+                int64_t correlation = 0;
+                for (size_t k = 0u; k < kTerms; ++k)
+                    correlation += int64_t{tail[k]} * run[k];
+                const double score =
+                    static_cast<double>(correlation) / std::sqrt(static_cast<double>(energy[parity]) + 1e-9);
                 if (score > bestScore)
                 {
                     bestScore = score;
                     best = offset;
                 }
+                energy[parity] += int64_t{run[kTerms]} * run[kTerms] - int64_t{run[0]} * run[0]; // this parity's next window
             }
             return best;
         }

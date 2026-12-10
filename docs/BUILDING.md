@@ -141,6 +141,11 @@ adb push "D:\path\to\your-disc.iso" /sdcard/Android/data/io.github.god_hand_rear
   SDL3 is the platform layer (SDLActivity: the window, leaving and coming back, touch, keys, controllers with
   vibration), with raylib on its SDL platform; the picture comes from PCSX2's GS through Vulkan; no launcher (the
   disc is found in `game/`); touch controls drawn over the picture.
+- Profile-guided optimization (PGO) of the runtime, the IOP and the port (the generated code stays out, as with ThinLTO;
+  about 10 points of Speed on a Helio G85): `python -I tools\android\build_apk.py configure -DKAMITE_PGO=generate`,
+  build, install and play a while (the instrumented game writes `pgo/ghr.profraw` in the play folder every 10 s),
+  `adb pull` it, merge it with the NDK's `llvm-profdata merge -o ghr.profdata ghr.profraw`, then configure with
+  `-DKAMITE_PGO=<full path of ghr.profdata>` and build again. `-DKAMITE_PGO=` (empty) turns it off.
 - A crash's native stack is in `adb logcat` and the tombstone; GHR's own log is `logs/kamite.log` in the play folder.
 - `-DKAMITE_GENERATED_DIR=<folder>` written by `tools/linux/stub_game_code.py` builds it without a disc (an APK named
   `-stub` that cannot play).

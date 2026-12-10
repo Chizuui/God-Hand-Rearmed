@@ -55,6 +55,10 @@ extern "C" int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *at
 // its stack is ART's 1 MB and out of the wrap's reach: main() runs on a thread of this library's instead, with the
 // 16 MB every other thread has. SDL takes the thread that starts its video (raylib's InitWindow, inside main) as its
 // main thread, so the window, its events and its comings and goings all belong to that one.
+// The profile runtime's writer: only an instrumented build (KAMITE_PGO=generate, CMakeLists.txt) has it.
+extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
+extern "C" void __llvm_profile_set_filename(const char *) __attribute__((weak));
+
 extern "C" __attribute__((visibility("default"))) int GHR_main(int argc, char *argv[])
 {
     int result = 0;
@@ -158,6 +162,21 @@ namespace kamite::android_platform
         setenv("KAMITE_HOME", home.c_str(), 1);
         log("play folder: " + home.string() + " (put the disc image in its game/ folder)");
         unpackResources(home);
+        // An instrumented build: Android ends an app without exit(), so the counts so far are written every 10 s to
+        // <play folder>/pgo/ghr.profraw (the runtime copies the name).
+        if (__llvm_profile_write_file && __llvm_profile_set_filename)
+        {
+            fs::create_directories(home / "pgo", error);
+            __llvm_profile_set_filename((home / "pgo" / "ghr.profraw").c_str());
+            std::thread([] {
+                for (;;)
+                {
+                    std::this_thread::sleep_for(std::chrono::seconds(10));
+                    __llvm_profile_write_file();
+                }
+            }).detach();
+            log("instrumented build: profile counts go to " + (home / "pgo" / "ghr.profraw").string());
+        }
     }
 
     float screenAspect()
