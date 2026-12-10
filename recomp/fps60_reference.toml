@@ -1866,6 +1866,11 @@ address = "0x00177D28"
 hook = "km_fps60_om_cd_s2_d34_2"
 flag = "fps60"
 replace = true
+[[patches.hooks]] # func_0017AEB0 (cOl1b's shake) lh +0x606: 0 on the updates after the tick, the shake and its sound once a 30 FPS frame (Dec 10)
+address = "0x0017AEC4"
+hook = "km_fps60_tick_only_s0_606"
+flag = "fps60"
+replace = true
 [[patches.hooks]] # func_0017AEB0 lhu +0x606
 address = "0x0017AEDC"
 hook = "km_fps60_countdown"

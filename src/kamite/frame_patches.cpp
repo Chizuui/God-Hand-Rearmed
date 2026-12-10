@@ -2683,6 +2683,24 @@ namespace kamite
             SET_GPR_U32(ctx, Dst, gated ? 0x7FFFu : state);
         }
 
+        // A countdown's signed test `l[h|b] Dst,Offset(Base)` (`if (n == 0) return`) that reads 0 on the updates after the tick, so
+        // the whole function runs once a 30 FPS frame: cOl1b's shake (func_0017AEB0, +0x606), whose SeCall played twice a 30
+        // FPS frame at 60 (Dec 10, claude/suspicions-map.md). The 60 FPS reference of om_ticks.cpp's native.
+        template <int Base, uint32_t Offset, int Dst, int Bytes>
+        void tickOnlyLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            int32_t value = 0;
+            if constexpr (Bytes == 2)
+            {
+                int16_t v = 0;
+                std::memcpy(&v, rdram + ((GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK), 2);
+                value = v;
+            }
+            else
+                std::memcpy(&value, rdram + ((GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK), 4);
+            SET_GPR_S32(ctx, Dst, skipFrame(rdram) ? 0 : value);
+        }
+
         // A one-update phase (F1's kind, Dec 10: claude/suspicions-map.md): a state that does its work and moves on in one
         // update (a break's shatter, its release, a hit's last step back to mode 0) ran on the second half of the 30 FPS frame
         // whose tick entered it, so what followed came half a 30 FPS frame early, every such phase adding to it (a break's
@@ -2939,6 +2957,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_dograce_cd_s0_c", &countdownLoadExact<16, 0xCu, 2, 4>);
         ps2xRegisterHostHook("km_fps60_dograce_cd_s1_10", &countdownLoadExact<17, 0x10u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_dograce_payout_gate", &stateTickGate<17, 0x8u, 3, 0x8u>); // the results' payout: lw v1,8(s1)
+        ps2xRegisterHostHook("km_fps60_tick_only_s0_606", &tickOnlyLoad<16, 0x606u, 2, 2>); // cOl1b's shake: lh v0,0x606(s0) at 0x17AEC4
         // the one-update phases (onceOnTick): lbu v1 of +0x2F5 (phase) / +0x2F6 (step), the states in the mask wait for the tick
         ps2xRegisterHostHook("km_fps60_once_s2_2f5_48", &onceOnTick<18, 0x2F5u, 3, 0x48u>);
         ps2xRegisterHostHook("km_fps60_once_s2_2f5_24", &onceOnTick<18, 0x2F5u, 3, 0x24u>);
