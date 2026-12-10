@@ -26,6 +26,9 @@ namespace ps2x::iop
         // the id the next accepted sceSifSetDma returns, and whether these descriptors would be accepted (no copy)
         [[nodiscard]] virtual uint32_t sifNextDmaId() const = 0;
         [[nodiscard]] virtual bool sifDmaAccepts(uint32_t descriptors, uint32_t count) const = 0;
+        // where an import of a loaded module's export goes (the guest's own code, as an import stub's call reaches it): the
+        // export's address, 0 = not exported (step 1b part 2: libsd's sceSdBlockTransStatus, to read the word it returns)
+        [[nodiscard]] virtual uint32_t importTarget(const char *library, uint16_t ordinal) const = 0;
     };
 
     // The shadow's view of the guest's own sceSifSetDma: called for each transfer as its bytes are copied (IOP thread).

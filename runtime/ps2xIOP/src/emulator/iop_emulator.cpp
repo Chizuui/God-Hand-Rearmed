@@ -444,14 +444,19 @@ namespace ps2x::iop::detail
         // what a native may ask of the kernel (iop_native.h NativeServices)
         struct ServicesForNatives final : NativeServices
         {
-            explicit ServicesForNatives(IopRpcBridge &bridge) : rpc(bridge) {}
+            ServicesForNatives(IopRpcBridge &bridge, const IopImportRegistry &registry) : rpc(bridge), imports(registry) {}
             uint32_t sifSetDma(uint32_t descriptors, uint32_t count) override { return rpc.nativeSetDma(descriptors, count); }
             [[nodiscard]] uint32_t sifNextDmaId() const override { return rpc.nextDmaId(); }
             [[nodiscard]] bool sifDmaAccepts(uint32_t descriptors, uint32_t count) const override
             {
                 return rpc.dmaAccepts(descriptors, count);
             }
+            [[nodiscard]] uint32_t importTarget(const char *library, uint16_t ordinal) const override
+            {
+                return imports.resolve(library, ordinal);
+            }
             IopRpcBridge &rpc;
+            const IopImportRegistry &imports;
         };
 
         void applyNatives(const Module &module)
@@ -488,7 +493,7 @@ namespace ps2x::iop::detail
 
         bool runNative(CpuState &cpu, const NativeSite &site)
         {
-            ServicesForNatives services(rpc);
+            ServicesForNatives services(rpc, imports);
             NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site.base, totalCycles, memory.interruptControl(), &services};
             const NativeResult result = site.entry->fn(call);
             ++totalInstructions;
@@ -520,7 +525,7 @@ namespace ps2x::iop::detail
                 returnWatches.erase(returnWatches.begin() + static_cast<std::ptrdiff_t>(i));
                 if (const auto site = nativeSites.find(watch.pc); site != nativeSites.end() && site->second.entry->onReturn)
                 {
-                    ServicesForNatives services(rpc);
+                    ServicesForNatives services(rpc, imports);
                     NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site->second.base, totalCycles,
                                     memory.interruptControl(), &services};
                     site->second.entry->onReturn(call);

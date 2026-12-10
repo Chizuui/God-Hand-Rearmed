@@ -41,6 +41,8 @@ namespace kamite::audio::cri_layout
     inline constexpr uint32_t kAccumulator = 0xD840u;  // -> the 256 x s32 mix accumulator (module +0x113D0)
     inline constexpr uint32_t kIsrFlags = 0xD85Cu;     // [core]: the ADMA interrupt sets it (8 bytes)
     inline constexpr uint32_t kMixByCore = 0xDC08u;    // [core] -> PSMMIX
+    inline constexpr uint32_t kCallbackStamps = 0xED40u; // [3]: the PSMOUT callback (f_2030) stores f_2028's result (0) there
+    inline constexpr uint32_t kPsmoutCallback = 0x2030u; // the PSMOUT callback (PSMOUT +0x20; its argument: the core)
     inline constexpr uint32_t kPanTable = 0xD700u;     // [31] s32 pan factors 255..0, index pan + 15 / 15 - pan
     inline constexpr uint32_t kBalanceTable = 0xD77Cu; // [31] s32 balance factors, index balance + 15 / 15 - balance
     inline constexpr uint32_t kRcvErrorText = 0xDE50u; // the last RCV error message (f_B504: strncpy, n = 0xFF)
@@ -245,4 +247,32 @@ namespace kamite::audio::cri_layout
         static constexpr uint32_t get = 0x18u, unget = 0x1Cu, put = 0x20u, num = 0x24u;
     };
     inline constexpr uint32_t kFree = 0u, kData = 1u; // ring lines
+
+    // ---- libsd.irx (the SPU2 library, its own module): what the PSMOUT period reads of it ----
+    // sceSdBlockTransStatus (libsd export 20 = libsd +0x2024) narrows the core to s16 (sll / sra 16) and calls +0x2EB8,
+    // which returns (half[core] << 24) | (the core's ADMA MADR & 0xFFFFFF, 0 when ADMAS & 7 == 0); half[] is libsd's word
+    // pair (+0x5CA0) its ADMA interrupt flips 0 <-> 1. Both functions' words with no relocation are checked (the audio
+    // kit's libsd.irx listing and reloc table); the call's target and half[]'s address are decoded from the relocated
+    // words (the jal; the second lui / lw pair of +0x2EB8).
+    struct Libsd
+    {
+        static constexpr const char *library = "libsd";
+        static constexpr uint16_t blockTransStatus = 20u;
+        // the export (+0x2024): words, 0 = not checked (the jal at +0xC, relocated: its opcode checked, its target decoded;
+        // the nop)
+        static constexpr uint32_t exportWords = 9u, exportCall = 0x0Cu;
+        static constexpr uint32_t exportCode[exportWords] = {0x27BDFFE8u, 0x00042400u, 0xAFBF0010u, 0u,         0x00042403u,
+                                                             0x8FBF0010u, 0x00000000u, 0x03E00008u, 0x27BD0018u};
+        // the function it calls (+0x2EB8): words, 0 = not checked (the two lui / lw pairs, relocated: their opcode and
+        // registers checked below; the nops)
+        static constexpr uint32_t words = 37u;
+        static constexpr uint32_t code[words] = {
+            0x3C05BF80u, 0x34A510C0u, 0x00041880u, 0x00041100u, 0x00441021u, 0x00021180u, 0x00451021u, 0u,
+            0x00A32821u, 0u,          0x8C470000u, 0u,          0x01034021u, 0u,          0x00041A40u, 0x8C460000u,
+            0x14A80005u, 0x3C02BF90u, 0x10E60004u, 0x344201B0u, 0x00E03021u, 0x3C02BF90u, 0x344201B0u, 0x00031840u,
+            0x00621821u, 0x94620000u, 0x00000000u, 0x30420007u, 0x14400002u, 0x00000000u, 0x00003021u, 0x3C0200FFu,
+            0x3442FFFFu, 0x00081E00u, 0x00C21024u, 0x03E00008u, 0x00621025u};
+        static constexpr uint32_t relocated[4][2] = {{0x1Cu, 0x3C05u}, {0x24u, 0x8CA5u}, {0x2Cu, 0x3C08u}, {0x34u, 0x8D08u}};
+        static constexpr uint32_t halfHi = 0x2Cu, halfLo = 0x34u; // lui $t0, hi / lw $t0, lo($t0): the half the result takes
+    };
 }
