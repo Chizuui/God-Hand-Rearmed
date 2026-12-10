@@ -594,8 +594,10 @@ namespace kamite::game::objects
             h.countDown(count); // [fr]
         }
 
-        // func_001B54E8: while flag 0x10 is up, part 0 turns 6 degrees one way and back; at 0 its colour is put back. The turn has no
-        // hook: it runs on every update, the count's parity once a 30 FPS frame.
+        // func_001B54E8 (cOmb3, the blade machine, hit): while flag 0x10 is up, part 0 turns 6 degrees one way and back; at 0 its
+        // colour is put back. [fr] The turn once a 30 FPS frame (km_fps60_float_add_f0f1) and the end on the tick after the
+        // count's last step (km_fps60_cd_guard_s0_644): at 60 the turn ran on every update with the count's parity of the frame,
+        // so a hit left the part turned -6 degrees or swung it 12 (Dec 10, claude/suspicions-map.md).
         template <class Env>
         void jitter(Om<Env> &h)
         {
@@ -603,14 +605,15 @@ namespace kamite::game::objects
             const auto left = h.template f<uint16_t>(0x644u);
             if ((flags & 0x10u) == 0u)
                 return;
-            if (left == 0u)
+            if (h.guardLoad(static_cast<int16_t>(static_cast<uint16_t>(left)), 1, 0x644u) == 0) // [fr]
             {
                 h.call(kMeshColor, 0x1B5530u, {h.s(), word(0u)}, {1.0f, 1.0f, 1.0f});
                 flags = flags & ~0x10u;
                 return;
             }
             const auto rotY = h.template mem<float>(h.part(0u) + 0x104u);
-            rotY = fadd(rotY, (left & 1u) != 0u ? -0.10471976f : 0.10471976f);
+            if (!h.held()) // [fr]
+                rotY = fadd(rotY, (left & 1u) != 0u ? -0.10471976f : 0.10471976f);
             h.countDown(left); // [fr]
         }
 

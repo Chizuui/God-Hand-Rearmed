@@ -3129,6 +3129,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_cd_guard_s0_568", &countdownGuard<16, 0x568u, 2, 2, 1>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s1_56a", &countdownGuard<17, 0x56Au, 2, 2, 1>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s0_56a", &countdownGuard<16, 0x56Au, 2, 2, 1>);
+        ps2xRegisterHostHook("km_fps60_cd_guard_s0_644", &countdownGuard<16, 0x644u, 2, 2, 1>); // the blade machine's hit jitter (0x1B550C)
         ps2xRegisterHostHook("km_fps60_cd_guard_s2_186c_b", &countdownGuard<18, 0x186Cu, 2, 1, 1>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s1_616", &countdownGuard<17, 0x616u, 2, 2, 1>);
         ps2xRegisterHostHook("km_fps60_cd_guard_s0_984_v1", &countdownGuard<16, 0x984u, 3, 2, 1>);
