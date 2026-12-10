@@ -81,7 +81,7 @@ namespace kamite::game::enemies
                 const uint32_t slot = f<uint32_t>(0x17D0u);
                 uint32_t clock = mem<uint32_t>(kThinkClock);
                 if (rate::k() > 1u)
-                    clock = this->held() ? slot + 1u : rate::frame30(this->env.ram);
+                    clock = this->held() ? slot + 1u : rate::frame30At(frameCounter(this->env));
                 return (clock & 7u) == (slot & 7u);
             }
 
@@ -347,7 +347,7 @@ namespace kamite::game::enemies
                 for (uint32_t i = 0; i < 12u; i += 4u)
                     this->template local<uint32_t>(kFrom + i) = this->template mem<uint32_t>(this->self + 0x490u + i);
                 if (rate::k() > 1u) // [fr] km_rate_em_wall_from: where the 30 FPS frame began
-                    if (const rate::hold::HandlerMoves *m = rate::hold::askedOnTick(this->env.ram, this->self, kHitWall))
+                    if (const rate::hold::HandlerMoves *m = rate::hold::askedOnTickAt(frameCounter(this->env), this->self, kHitWall))
                         for (uint32_t i = 0; i < 3u; ++i)
                             this->template local<float>(kFrom + 4u * i) = m->lateFrom[i];
                 // one line on one side of the way, then (when it hits nothing) the other

@@ -303,7 +303,7 @@ namespace kamite::game::enemies
                 const uint32_t slot = f<uint32_t>(0x17D0u);
                 uint32_t clock = mem<uint32_t>(kThinkClock);
                 if (rate::k() > 1u)
-                    clock = this->held() ? slot + 1u : rate::frame30(this->env.ram);
+                    clock = this->held() ? slot + 1u : rate::frame30At(frameCounter(this->env));
                 return ((slot ^ clock) & 7u) == 0u;
             }
 

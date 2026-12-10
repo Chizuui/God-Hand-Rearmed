@@ -447,9 +447,11 @@ namespace kamite::game::rate::hold
         return hit != 0u || it == g_state.contact.end() || counter - it->second.counter >= k() ? hit : it->second.state;
     }
 
-    const HandlerMoves *askedOnTick(const uint8_t *rdram, uint32_t obj, uint32_t fn)
+    const HandlerMoves *askedOnTick(const uint8_t *rdram, uint32_t obj, uint32_t fn) { return askedOnTickAt(counterOf(rdram), obj, fn); }
+
+    const HandlerMoves *askedOnTickAt(uint32_t counter, uint32_t obj, uint32_t fn)
     {
-        const uint32_t counter = counterOf(rdram), sub = subStepAt(counter);
+        const uint32_t sub = subStepAt(counter);
         const auto it = g_state.moves.find(obj);
         return sub != 0u && it != g_state.moves.end() && it->second.counter + sub == counter && it->second.late == fn ? &it->second : nullptr;
     }

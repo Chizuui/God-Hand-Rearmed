@@ -255,7 +255,7 @@ namespace kamite::game::enemies
                 const uint32_t slot = static_cast<uint32_t>(unk17D0());
                 uint32_t clock = this->template mem<uint32_t>(kThinkClock);
                 if (rate::k() > 1u)
-                    clock = this->held() ? slot + 1u : rate::frame30(this->env.ram);
+                    clock = this->held() ? slot + 1u : rate::frame30At(frameCounter(this->env));
                 return (clock & 7u) == (slot & 7u);
             }
             // The Modern camera's enemy view widens an attack cone (km_em_lunge / km_em_hold_f0 / km_em_hold_f1)

@@ -76,6 +76,7 @@ namespace kamite::game::rate
 
     // The 30 FPS frame count: kept across rate switches and in save states, so a state thinks on the same frames.
     uint32_t frame30(const uint8_t *rdram);
+    uint32_t frame30At(uint32_t counter); // the same from a frame counter a native read through its env
 
     // The counter value the grid counts from (the fuzzer puts its calls on the grid's updates).
     uint32_t counterBase();
