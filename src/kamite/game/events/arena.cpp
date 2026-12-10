@@ -818,9 +818,10 @@ namespace kamite::game::events
 
         // ---- the counters ----
 
-        // cEm00_stepCountedPause: plays a motion, waits about 10 frames, goes to mode 2.
-        // At 60 the wait never ends: both the load and the decrement are hooked, so a frame's second update puts back what its
-        // first took. The original's, kept.
+        // cEm00_stepCountedPause (cOme9's mode 1, the prize of a treasure chest): plays a motion, waits about 10 frames,
+        // goes to mode 2. The count's rule is its load (exactLoad: one more on the updates that don't count), so the
+        // decrement in its bgez's delay slot is plain: with a rule there too the count held at 60 and it never broke
+        // (Dec 10, claude/suspicions-map.md).
         template <class Env>
         bool countedPause(Env &env, R5900Context *ctx)
         {
@@ -851,9 +852,11 @@ namespace kamite::game::events
             {
                 const uint32_t left = e.exactLoad(kWait); // [fr]
                 if (static_cast<int32_t>(left) >= 0)
-                    e.u32(kWait) = left;
-                else
-                    phase(3);
+                {
+                    e.u32(kWait) = left - 1u; // the delay slot's decrement: the load above is its rule
+                    break;
+                }
+                phase(3);
                 e.countDown(e.i32(kWait)); // [fr]
                 break;
             }

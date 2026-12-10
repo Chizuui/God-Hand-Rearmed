@@ -2413,11 +2413,6 @@ address = "0x001945D8"
 hook = "km_fps60_om_cd_s0_af4"
 flag = "fps60"
 replace = true
-[[patches.hooks]] # cEm00_stepCountedPause: copy of 0x1be15c in a bgez delay slot
-address = "0x001BE144"
-hook = "km_fps60_countdown_self"
-flag = "fps60"
-replace = true
 [[patches.hooks]] # func_001BEBA0: copy of 0x1bf22c in a beql delay slot
 address = "0x001BF20C"
 hook = "km_fps60_om_cd_s2_60c"
