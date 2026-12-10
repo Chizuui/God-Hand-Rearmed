@@ -575,6 +575,20 @@ namespace kamite
         {
             game::rate::hold::fallThroughStored(rdram, GPR_U32(ctx, Base), static_cast<uint8_t>(GPR_U32(ctx, Val)));
         }
+        // F1 (Dec 10, claude/f1-map.md): the objects' step hold, the step hold's object half (kamite/game/step_hold.h
+        // "objects"). Before a Move's jalr (the object in ObjReg, the handler in FnReg; the generated block in kamite.toml),
+        // after it, and the phase stores that run straight on into the new phase (tools/fps60/fallthrough_census.py).
+        template <int ObjReg, int FnReg>
+        void objectStepHold(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            game::rate::hold::objectDispatchHook(rdram, ctx, ObjReg, FnReg);
+        }
+        void objectHandlerEnd(uint8_t *rdram, R5900Context *, PS2Runtime *) { game::rate::hold::objectHandlerEnd(rdram); }
+        template <int Base, int Val>
+        void phaseFallThrough(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // before sb Val,0x2F5(Base)
+        {
+            game::rate::hold::fallThroughStored(rdram, GPR_U32(ctx, Base), static_cast<uint8_t>(GPR_U32(ctx, Val)), true);
+        }
         void moveMotionCalled(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
             game::rate::hold::motionCalled(rdram, 0, GPR_U32(ctx, 4), ctx->f[12]);
@@ -3227,6 +3241,25 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_step_ft_s3_v0", &stepFallThrough<19, 2>);
         ps2xRegisterHostHook("km_fps60_step_ft_s3_v1", &stepFallThrough<19, 3>);
         ps2xRegisterHostHook("km_fps60_step_ft_a0_v0", &stepFallThrough<4, 2>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s1_s0", &stepFallThrough<17, 16>);
+        ps2xRegisterHostHook("km_fps60_step_ft_s1_zero", &stepFallThrough<17, 0>);
+        ps2xRegisterHostHook("km_fps60_obj_hold_s0_a2", &objectStepHold<16, 6>);
+        ps2xRegisterHostHook("km_fps60_obj_hold_s0_a1", &objectStepHold<16, 5>);
+        ps2xRegisterHostHook("km_fps60_obj_hold_s1_a2", &objectStepHold<17, 6>);
+        ps2xRegisterHostHook("km_fps60_obj_hold_s2_a2", &objectStepHold<18, 6>);
+        ps2xRegisterHostHook("km_fps60_obj_hold_end", &objectHandlerEnd);
+        ps2xRegisterHostHook("km_fps60_phase_ft_a0_a1", &phaseFallThrough<4, 5>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_a0_v1", &phaseFallThrough<4, 3>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s0_s1", &phaseFallThrough<16, 17>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s0_v0", &phaseFallThrough<16, 2>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s0_v1", &phaseFallThrough<16, 3>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s1_a1", &phaseFallThrough<17, 5>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s1_s0", &phaseFallThrough<17, 16>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s1_s2", &phaseFallThrough<17, 18>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s1_v0", &phaseFallThrough<17, 2>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s1_v1", &phaseFallThrough<17, 3>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s2_s0", &phaseFallThrough<18, 16>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s2_v0", &phaseFallThrough<18, 2>);
         game::enemies::registerEnemySteps();
         ps2xRegisterHostHook("km_fps60_hold_null_rotation", &nullRotationCalled);
         ps2xRegisterHostHook("km_fps60_hold_null_speed", &nullSpeedCalled);

@@ -44,7 +44,7 @@ namespace kamite::game::rate::hold
         bool fellThrough(uint32_t obj, uint32_t counter, uint32_t before, uint32_t state)
         {
             const auto it = g_state.fallThrough.find(obj);
-            return it != g_state.fallThrough.end() && it->second.counter + 1u == counter &&
+            return it != g_state.fallThrough.end() && !it->second.phase && it->second.counter + 1u == counter &&
                    (before & 0xFFFFu) == (state & 0xFFFFu) && ((state >> 16) & 0xFFu) == it->second.step;
         }
 
@@ -298,6 +298,8 @@ namespace kamite::game::rate::hold
             it = counter - it->second.counter > old ? s.press.erase(it) : std::next(it);
         for (auto it = s.flags.begin(); it != s.flags.end();)
             it = counter - it->second.counter > old ? s.flags.erase(it) : std::next(it);
+        for (auto it = s.objects.begin(); it != s.objects.end();)
+            it = counter - it->second.counter > old ? s.objects.erase(it) : std::next(it);
     }
 
     void handlerEnd(uint8_t *rdram)
@@ -481,9 +483,9 @@ namespace kamite::game::rate::hold
             r.args[i] = args[i];
     }
 
-    void fallThroughStored(uint8_t *rdram, uint32_t obj, uint8_t step)
+    void fallThroughStored(uint8_t *rdram, uint32_t obj, uint8_t step, bool phase)
     {
-        g_state.fallThrough[obj] = StepFallThrough{counterOf(rdram), step};
+        g_state.fallThrough[obj] = StepFallThrough{counterOf(rdram), step, phase};
     }
 
     void slowRateCalled(uint8_t *rdram, uint32_t manager, float value)
@@ -497,5 +499,77 @@ namespace kamite::game::rate::hold
     {
         g_state.handlerDepth = 0;
         g_state.geneAtStart = playerState(rdram);
+        // The objects dispatched on the update that just ended: their state as this one begins (before the game counts it).
+        g_state.objectDepth = 0;
+        const uint32_t counter = counterOf(rdram);
+        for (auto &[obj, o] : g_state.objects)
+            if (o.counter == counter)
+            {
+                o.begun = word(rdram, obj + kState);
+                o.seen = true;
+            }
+    }
+
+    bool decideObject(const ObjectDispatch &d)
+    {
+        if (!heldUpdate(d.counter))
+            return false;
+        const auto it = g_state.objects.find(d.obj);
+        if (it == g_state.objects.end() || it->second.counter + 1u != d.counter)
+            return false; // not dispatched on the update before (a first dispatch, a stopped object): nothing to hold
+        const ObjectStep &last = it->second;
+        // The state as this update began: what the handler left, or what whatever updated after it changed it to. A state
+        // that changed since in this update (before the dispatch: a hit) runs at once.
+        const uint32_t begun = last.seen ? last.begun : last.after;
+        if (d.state != begun)
+            return false;
+        if (last.held) // k > 2: held since an earlier update of this 30 FPS frame
+            return true;
+        if (d.state == last.state)
+            return false;
+        // The handler's tick ended on a fall-through store into this phase (same mode) or step (same mode and phase): the new
+        // state's first update already ran, as at 30, so its second half runs now.
+        if (const auto f = g_state.fallThrough.find(d.obj);
+            f != g_state.fallThrough.end() && f->second.counter + 1u == d.counter && d.state == last.after)
+        {
+            const StepFallThrough &ft = f->second;
+            const bool into = ft.phase ? (last.state & 0xFFu) == (d.state & 0xFFu) && (d.state >> 8 & 0xFFu) == ft.step
+                                       : (last.state & 0xFFFFu) == (d.state & 0xFFFFu) && (d.state >> 16 & 0xFFu) == ft.step;
+            if (into)
+                return false;
+        }
+        return true;
+    }
+
+    void beginObject(const ObjectDispatch &d, bool held)
+    {
+        State &s = g_state;
+        s.objects[d.obj] = ObjectStep{d.state, d.counter, d.state, 0u, false, held && k() > 2u};
+        if (s.objectDepth >= 8)
+            s.objectDepth = 0;
+        s.objectStack[s.objectDepth++] = d.obj;
+    }
+
+    void objectHandlerEnd(uint8_t *rdram)
+    {
+        State &s = g_state;
+        if (s.objectDepth <= 0)
+            return;
+        const uint32_t obj = s.objectStack[--s.objectDepth];
+        if (const auto it = s.objects.find(obj); it != s.objects.end() && it->second.counter == counterOf(rdram))
+            it->second.after = word(rdram, obj + kState);
+    }
+
+    void objectDispatchHook(uint8_t *rdram, R5900Context *ctx, int objReg, int fnReg)
+    {
+        ObjectDispatch d;
+        d.obj = GPR_U32(ctx, objReg);
+        d.state = word(rdram, d.obj + kState);
+        d.counter = counterOf(rdram);
+        const bool held = decideObject(d);
+        beginObject(d, held);
+        if (held)
+            SET_GPR_U32(ctx, fnReg, kNoOp);
+        upkeep(d.counter);
     }
 }

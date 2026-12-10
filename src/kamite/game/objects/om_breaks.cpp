@@ -271,6 +271,7 @@ namespace kamite::game::objects
                     call(kBreakFlags, 0x1BE244u, {s()});
                     setTimer(b.timer, b.wide, static_cast<uint32_t>(b.wait)); // before the effect, as retail
                     effect(0x1BE26Cu, 0x241u, 1u);
+                    fallInto(env, this->self, uint8_t{1}, true); // [fr] F1: runs on into the wait
                     phase(1);
                     return true;
                 case Start::Crusher:
@@ -287,6 +288,8 @@ namespace kamite::game::objects
                     break;
                 }
                 setTimer(b.timer, b.wide, static_cast<uint32_t>(b.wait));
+                if (b.start != Start::Slide)
+                    fallInto(env, this->self, uint8_t{1}, true); // [fr] F1: runs on into the wait (a slide's phase 1 waits for the next update)
                 phase(1);
                 return true;
             }
@@ -480,6 +483,7 @@ namespace kamite::game::objects
                     if (const uint32_t p = part(2u); p != 0u)
                         this->template field<float>(kPressRestY) = static_cast<float>(partY(p));
                     setTimer(kPressTimer, false, 30u);
+                    fallInto(env, self, uint8_t{1}, false); // [fr] F1: runs on into step 1
                     pressStep(1, 0);
                     [[fallthrough]];
                 case 1:

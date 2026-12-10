@@ -43,6 +43,7 @@ namespace kamite::game::objects
             {
             case 0:
                 timer = 15;
+                fallInto(env, ee::u32(ctx, ee::a0), uint8_t{1}, true); // [fr] F1: runs on into it
                 self.phase() = 1;
                 self.step() = 0;
                 self.stepArg() = 0;
@@ -169,6 +170,7 @@ namespace kamite::game::objects
                 call(env, ctx, kSeCall, Ra{c.mode2Address + 0xF8u}, {kSoundManager, 2u, c.sound, selfAddr, 0u, 0u, 0u, 0u});
                 call(env, ctx, c.debris, Ra{c.mode2Address + 0x100u}, {selfAddr});
                 call(env, ctx, kBreakFlags, Ra{c.mode2Address + 0x108u}, {selfAddr});
+                fallInto(env, selfAddr, uint8_t{1}, true); // [fr] F1: runs on into it
                 self.phase() = 1;
                 timer = 30;
                 self.step() = 0;
@@ -296,6 +298,7 @@ namespace kamite::game::objects
             case 0:
                 call(env, ctx, kSeCall, Ra{0x179424u}, {kSoundManager, 2u, 2u, selfAddr, 0u, 0u, 0u, 0u});
                 timer = 15;
+                fallInto(env, selfAddr, uint8_t{1}, true); // [fr] F1: runs on into it
                 self.phase() = 1;
                 self.step() = 0;
                 self.stepArg() = 0;

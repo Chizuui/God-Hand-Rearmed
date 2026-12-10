@@ -7256,3 +7256,348 @@ address = "0x001BE080"
 hook = "km_fps60_once_s0_2f5_08"
 flag = "fps60"
 replace = true
+
+# 60 FPS, F1 (Dec 10, claude/f1-map.md): the objects' step hold at their 78 Moves' handler calls: before the jalr on
+# every way into it (frame_patches.cpp objectStepHold: decide, the record, the jalr to NoOp_100318 when held) and
+# after it (km_fps60_obj_hold_end: what the handler left). Generated: python3 tools/fps60/object_dispatch_census.py
+# <SLUS_215.03> recomp/kamite_functions.csv --toml
+[[patches.hooks]] # cOmBase_tickModeTable (jalr 0x1880E4)
+address = "0x001880DC"
+hook = "km_fps60_obj_hold_s0_a2"
+flag = "fps60"
+[[patches.hooks]] # cOmBase_tickModeTable (jalr 0x1880E4)
+address = "0x001880E0"
+hook = "km_fps60_obj_hold_s0_a2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x001880EC"
+hook = "km_fps60_obj_hold_end"
+flag = "fps60"
+[[patches.hooks]] # cOmBase_tickModeTableC (jalr 0x192554)
+address = "0x0019254C"
+hook = "km_fps60_obj_hold_s0_a2"
+flag = "fps60"
+[[patches.hooks]] # cOmBase_tickModeTableC (jalr 0x192554)
+address = "0x00192550"
+hook = "km_fps60_obj_hold_s0_a2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x0019255C"
+hook = "km_fps60_obj_hold_end"
+flag = "fps60"
+[[patches.hooks]] # cOmBase_tickModeTableSkip381 (jalr 0x1C2ACC)
+address = "0x001C2AC4"
+hook = "km_fps60_obj_hold_s0_a2"
+flag = "fps60"
+[[patches.hooks]] # cOmBase_tickModeTableSkip381 (jalr 0x1C2ACC)
+address = "0x001C2AC8"
+hook = "km_fps60_obj_hold_s0_a2"
+flag = "fps60"
+[[patches.hooks]]
+address = "0x001C2AD4"
+hook = "km_fps60_obj_hold_end"
+flag = "fps60"
+# 60 FPS, F1 (Dec 10): the objects' phase (+0x2F5) and step (+0x2F6) stores that run straight on into the new phase or
+# step: an observer before each (frame_patches.cpp phaseFallThrough / stepFallThrough), so the objects' step hold doesn't
+# hold the update after such a change (at 30 that frame was already the new state's first).
+# Generated: python3 tools/fps60/fallthrough_census.py <SLUS_215.03> recomp/kamite_functions.csv recomp/kamite.toml --toml objects
+# the objects' steps: 68 stores
+[[patches.hooks]] # func_00194CB0 -> step 1
+address = "0x00194CD4"
+hook = "km_fps60_step_ft_a0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00194D10 -> step 1
+address = "0x00194DB0"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001A7A28 -> step 1
+address = "0x001A7B2C"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001AAFC8 -> step 1
+address = "0x001AB068"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001AB168 -> step 1
+address = "0x001AB3F8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001AB168 -> step 3
+address = "0x001AB600"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001ABA20 -> step 1
+address = "0x001ABAD0"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001ABA20 -> step 3
+address = "0x001ABAFC"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001ACB78 -> step 1
+address = "0x001ACBC4"
+hook = "km_fps60_step_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001BBC08 -> step 1
+address = "0x001BBC64"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001BBC08 -> step 3
+address = "0x001BBD1C"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001BC538 -> step 1
+address = "0x001BC5A8"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001BC610 -> step 1
+address = "0x001BC680"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001C86E8 -> step 1
+address = "0x001C87B0"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001C9AF0 -> step 1
+address = "0x001C9B98"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001C9AF0 -> step 5
+address = "0x001C9F94"
+hook = "km_fps60_step_ft_s0_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001CA040 -> step 1
+address = "0x001CA124"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001CA238 -> step 1
+address = "0x001CA390"
+hook = "km_fps60_step_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001CA238 -> step 3
+address = "0x001CA57C"
+hook = "km_fps60_step_ft_s1_v1"
+flag = "fps60"
+# the objects' phases: 92 stores
+[[patches.hooks]] # func_00172570 -> phase 1
+address = "0x001726CC"
+hook = "km_fps60_phase_ft_s1_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00172850 -> phase 1
+address = "0x00172DEC"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00173EC0 -> phase 1
+address = "0x00173FCC"
+hook = "km_fps60_phase_ft_s1_s0"
+flag = "fps60"
+[[patches.hooks]] # func_00175ED8 -> phase 1
+address = "0x00175F00"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00175F38 -> phase 1
+address = "0x00176498"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00177560 -> phase 1
+address = "0x00177588"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001775C0 -> phase 1
+address = "0x00177B20"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0017B0D8 -> phase 1
+address = "0x0017B218"
+hook = "km_fps60_phase_ft_s1_s2"
+flag = "fps60"
+[[patches.hooks]] # func_0017B2E0 -> phase 1
+address = "0x0017B434"
+hook = "km_fps60_phase_ft_s1_s2"
+flag = "fps60"
+[[patches.hooks]] # func_0017E2F8 -> phase 1
+address = "0x0017E3D4"
+hook = "km_fps60_phase_ft_s1_s2"
+flag = "fps60"
+[[patches.hooks]] # func_0017E4C8 -> phase 1
+address = "0x0017E5B8"
+hook = "km_fps60_phase_ft_s1_s2"
+flag = "fps60"
+[[patches.hooks]] # func_001812B8 -> phase 1
+address = "0x00181310"
+hook = "km_fps60_phase_ft_s1_a1"
+flag = "fps60"
+[[patches.hooks]] # func_00188190 -> phase 1
+address = "0x001881B8"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001881F0 -> phase 1
+address = "0x00188310"
+hook = "km_fps60_phase_ft_s1_s0"
+flag = "fps60"
+[[patches.hooks]] # func_001897B8 -> phase 1
+address = "0x001897E0"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00189818 -> phase 1
+address = "0x00189E4C"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0018AA00 -> phase 1
+address = "0x0018AA28"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0018AA60 -> phase 1
+address = "0x0018AB6C"
+hook = "km_fps60_phase_ft_s1_s0"
+flag = "fps60"
+[[patches.hooks]] # func_0018C520 -> phase 1
+address = "0x0018C548"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0018C580 -> phase 1
+address = "0x0018C68C"
+hook = "km_fps60_phase_ft_s1_s0"
+flag = "fps60"
+[[patches.hooks]] # func_0018F618 -> phase 1
+address = "0x0018F798"
+hook = "km_fps60_phase_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00190CC8 -> phase 1
+address = "0x00190CF0"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00190D28 -> phase 1
+address = "0x001912D8"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001926A0 -> phase 1
+address = "0x001926C8"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00195068 -> phase 1
+address = "0x001951D0"
+hook = "km_fps60_phase_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00196978 -> phase 1
+address = "0x001969A0"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001969D8 -> phase 1
+address = "0x00196F0C"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_00197FA0 -> phase 1
+address = "0x00197FC8"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_00198000 -> phase 1
+address = "0x00198534"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_0019B4D0 -> phase 1
+address = "0x0019B540"
+hook = "km_fps60_phase_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_0019B580 -> phase 1
+address = "0x0019B6BC"
+hook = "km_fps60_phase_ft_s0_s1"
+flag = "fps60"
+[[patches.hooks]] # func_001A1768 -> phase 1
+address = "0x001A1790"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001A17C8 -> phase 1
+address = "0x001A1E08"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001A2E28 -> phase 1
+address = "0x001A2E50"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001A2E88 -> phase 1
+address = "0x001A3228"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"
+[[patches.hooks]] # func_001A47F8 -> phase 1
+address = "0x001A48D8"
+hook = "km_fps60_phase_ft_s1_s2"
+flag = "fps60"
+[[patches.hooks]] # func_001A49A8 -> phase 1
+address = "0x001A4A9C"
+hook = "km_fps60_phase_ft_s1_s2"
+flag = "fps60"
+[[patches.hooks]] # func_001A5540 -> phase 1
+address = "0x001A564C"
+hook = "km_fps60_phase_ft_s1_s2"
+flag = "fps60"
+[[patches.hooks]] # func_001A57A8 -> phase 1
+address = "0x001A58F0"
+hook = "km_fps60_phase_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001A6310 -> phase 1
+address = "0x001A6490"
+hook = "km_fps60_phase_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001AA6C0 -> phase 1
+address = "0x001AA838"
+hook = "km_fps60_phase_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001AF870 -> phase 1
+address = "0x001AF998"
+hook = "km_fps60_phase_ft_s1_s2"
+flag = "fps60"
+[[patches.hooks]] # func_001B4460 -> phase 1
+address = "0x001B44A4"
+hook = "km_fps60_phase_ft_a0_a1"
+flag = "fps60"
+[[patches.hooks]] # func_001B4528 -> phase 1
+address = "0x001B45B4"
+hook = "km_fps60_phase_ft_s1_s0"
+flag = "fps60"
+[[patches.hooks]] # func_001B4A18 -> phase 1
+address = "0x001B4AF0"
+hook = "km_fps60_phase_ft_s1_s0"
+flag = "fps60"
+[[patches.hooks]] # func_001B5EA0 -> phase 1
+address = "0x001B6004"
+hook = "km_fps60_phase_ft_s1_s0"
+flag = "fps60"
+[[patches.hooks]] # func_001B6A30 -> phase 1
+address = "0x001B6ACC"
+hook = "km_fps60_phase_ft_s1_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001BC6E8 -> phase 1
+address = "0x001BC710"
+hook = "km_fps60_phase_ft_a0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001BC748 -> phase 1
+address = "0x001BC900"
+hook = "km_fps60_phase_ft_s2_s0"
+flag = "fps60"
+[[patches.hooks]] # func_001BE068 -> phase 1
+address = "0x001BE108"
+hook = "km_fps60_phase_ft_s0_s1"
+flag = "fps60"
+[[patches.hooks]] # func_001BE198 -> phase 1
+address = "0x001BE26C"
+hook = "km_fps60_phase_ft_s1_s0"
+flag = "fps60"
+[[patches.hooks]] # func_001BFD28 -> phase 1
+address = "0x001BFEA4"
+hook = "km_fps60_phase_ft_s0_s1"
+flag = "fps60"
+[[patches.hooks]] # func_001C2C40 -> phase 1
+address = "0x001C2CA0"
+hook = "km_fps60_phase_ft_s0_v1"
+flag = "fps60"
+[[patches.hooks]] # func_001C2DA0 -> phase 1
+address = "0x001C2E60"
+hook = "km_fps60_phase_ft_s2_s0"
+flag = "fps60"
+
+# the objects' phases: 92 stores
+[[patches.hooks]] # func_001BEBA0 -> phase 4
+address = "0x001BF200"
+hook = "km_fps60_phase_ft_s2_v0"
+flag = "fps60"

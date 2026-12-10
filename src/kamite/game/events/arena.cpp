@@ -841,6 +841,7 @@ namespace kamite::game::events
                 e.call(kSeCallAt, 0x1BE0E0u, {word(kSnd), word(2u), word(8u), e.s(), word(0u), word(0u), word(0u), word(0u)});
                 const uint32_t res = e.u32(0x304u); // EM_RES: the record's offset at +0xC
                 e.call(kSetMotion, 0x1BE108u, {e.s(), word(e.word32(res + 0xCu) + res), word(0u), word(0u), word(0u), word(0u)}, {0.0f});
+                fallInto(env, e.self, uint8_t{1}, true); // [fr] F1: runs on into it
                 phase(1);
             }
                 [[fallthrough]];
@@ -888,6 +889,7 @@ namespace kamite::game::events
                 e.method(e.u32(kVtable) + 0xA8u, 0x1C2C80u);
                 e.method(e.u32(kVtable) + 0xB8u, 0x1C2C94u);
                 e.i16(kCount) = int16_t{3};
+                fallInto(env, e.self, uint8_t{1}, true); // [fr] F1: runs on into it
                 e.setState(e.obj().mode(), 1, 0, 0);
             }
             if (phase <= 1u)

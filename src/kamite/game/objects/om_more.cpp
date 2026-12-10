@@ -57,6 +57,12 @@ namespace kamite::game::objects
             view::Field<Env, uint32_t> m32(uint32_t address) const { return this->template mem<uint32_t>(address); }
             view::Field<Env, float> memf(uint32_t address) const { return this->template mem<float>(address); }
             uint32_t at32(uint32_t address) const { return this->template mem<uint32_t>(address); }
+            // enter3 for a phase the code runs straight on into (F1: the step hold is told, km_fps60_phase_ft_*)
+            void enterInto(uint8_t phase, uint8_t step, uint8_t arg) const
+            {
+                fallInto(this->env, this->self, phase, true);
+                enter3(phase, step, arg);
+            }
             void enter3(uint8_t phase, uint8_t step, uint8_t arg) const // phase, step, stepArg
             {
                 obj().phase() = phase;
@@ -171,7 +177,7 @@ namespace kamite::game::objects
             switch (obj.phase())
             {
             case 0:
-                h.enter3(1, 0, 0);
+                h.enterInto(1, 0, 0); // [fr] F1: runs on into it
                 [[fallthrough]];
             case 1:
                 if (flt(dist, 15.0f))
@@ -328,7 +334,7 @@ namespace kamite::game::objects
                 const float z = fadd(h.flt32(r.dir + 8u), fmul(rz, noise));
                 timer = uint16_t{2};
                 h.flt32(r.vel) = bitsToFloat(0x3CD67750u);
-                obj.phase() = uint8_t{1};
+                h.phaseInto(uint8_t{1}); // [fr] F1: runs on into it
                 count = int16_t{0};
                 h.flt32(r.dir + 8u) = z;
                 obj.step() = uint8_t{0};
@@ -396,7 +402,7 @@ namespace kamite::game::objects
                     h.flt32(kStop) = fadd(h.flt32(kFloor), 2.0f);
                 }
                 obj.stepArg() = uint8_t{0};
-                obj.step() = uint8_t{1};
+                h.stepInto(uint8_t{1}); // [fr] F1: runs on into it
                 [[fallthrough]];
             }
             case 1:
@@ -625,7 +631,7 @@ namespace kamite::game::objects
                 const uint32_t again = h.u16(kActor);
                 if (again != 0x3AEu && again != 0x3B7u)
                     h.call(0x306200u, 0x1CA11Cu, {h.s(), word(8u), word(2u)});
-                obj.step() = static_cast<uint8_t>(obj.step() + 1u);
+                h.nextStepInto(); // [fr] F1: runs on into it
             }
             const float timer = h.flt32(kTimer);
             if (!flt(0.0f, timer))
@@ -680,7 +686,7 @@ namespace kamite::game::objects
                     n = 6;
                 const float base = h.flt32(kWaitBase);
                 obj.step() = uint8_t{2};
-                obj.phase() = uint8_t{1};
+                h.phaseInto(uint8_t{1}); // [fr] F1: runs on into it
                 h.flt32(kWait) = fadd(base, FPU_CVT_S_W(static_cast<int32_t>(n * 10)));
                 h.sound(2u, 0xABu, 0x1B45F4u);
                 h.u32(kSe) = ee::u32(h.ctx, ee::v0);
@@ -932,7 +938,7 @@ namespace kamite::game::objects
                 const uint32_t next = static_cast<uint32_t>(obj.step()) + 1u;
                 h.flt32(0x104u) = h.f0();
                 h.flt32(kLife) = 90.0f;
-                obj.step() = static_cast<uint8_t>(next);
+                h.stepInto(static_cast<uint8_t>(next)); // [fr] F1: runs on into it
                 h.u32(0x108u) = 0u;
             }
             if (spin != 0u)
@@ -996,7 +1002,7 @@ namespace kamite::game::objects
             if (step == 0u)
             {
                 count = int16_t{14};
-                obj.step() = static_cast<uint8_t>(step + 1u);
+                h.stepInto(static_cast<uint8_t>(step + 1u)); // [fr] F1: runs on into it
             }
             if (step <= 1u)
             {
@@ -1019,7 +1025,7 @@ namespace kamite::game::objects
                 h.flt32(kNullSpeed + 4u) = bitsToFloat(0x3DCCCCCDu);
                 h.flt32(kNullSpeed) = x;
                 h.flt32(kNullSpeed + 8u) = bitsToFloat(0xBDCCCCCDu);
-                obj.step() = static_cast<uint8_t>(next);
+                h.stepInto(static_cast<uint8_t>(next)); // [fr] F1: runs on into it
             }
             const float yaw = h.flt32(0x104u);
             // [fr] the arc (Dec 9; frame_patches.cpp basinArc): k plain parts of "move by the speed, then slow it by g" fall
@@ -1272,7 +1278,7 @@ namespace kamite::game::objects
             {
                 angle = 0.0f;
                 const uint32_t r = h.call(kIrand, 0x1ACBB8u, {});
-                obj.step() = uint8_t{1};
+                h.stepInto(uint8_t{1}); // [fr] F1: runs on into it
                 // [fr] consts 0x1ACBB8 / 0x1ACBC0: (r & 15) + 15 frames, counted once in this update: ((r & 15) + 14) k + 1 updates
                 // (Dec 9; the patches took & 31 + 30 at 60: another number from the same roll; frame_patches.cpp doorKunSwingWait)
                 wait = static_cast<uint16_t>(((r & 15u) + 14u) * rate::k() + 1u);
@@ -1490,7 +1496,7 @@ namespace kamite::game::objects
                 flags = flags & 0xDFFFFFFFu;
                 windUp = static_cast<int32_t>(h.at32(kWindUpTable + 4u * lvl));
                 startMotion(kMot0, kSeq0, 0x1AB3F0u);
-                obj.step() = static_cast<uint8_t>(obj.step() + 1u);
+                h.nextStepInto(); // [fr] F1: runs on into it
             }
             if (step <= 1u)
             {
@@ -1543,7 +1549,7 @@ namespace kamite::game::objects
                 unitActive(true, 0x1AB5ACu);
                 volumeOn(true);
                 startMotion(kMot1, kSeq1, 0x1AB5F8u);
-                obj.step() = static_cast<uint8_t>(obj.step() + 1u);
+                h.nextStepInto(); // [fr] F1: runs on into it
             }
             if (step <= 3u)
             {
@@ -1610,7 +1616,7 @@ namespace kamite::game::objects
                         for (uint32_t i = 0; i < 12u; i += 4u)
                             h.m32(pos + i) = h.u32(0x600u + i);
                     timer = uint16_t{0x28};
-                    h.enter3(1, 0, 0);
+                    h.enterInto(1, 0, 0); // [fr] F1: runs on into it
                 }
                 if ((h.u32(0x5B8u) & 1u) == 0u)
                 {
@@ -1886,7 +1892,7 @@ namespace kamite::game::objects
                         h.call(kOnScroll, 0x1BF1F0u, {word(scroll), word(no & 0xFFFFu), word(1u)});
                     }
                     h.u32(0x60Cu) = 0x78u;
-                    nextPhase();
+                    h.phaseInto(static_cast<uint8_t>(obj.phase() + 1u)); // [fr] F1: runs on into it (phase 4)
                 }
                 if (const uint32_t item = h.u32(0x608u); item != 0u)
                 {
@@ -1985,7 +1991,7 @@ namespace kamite::game::objects
                 const uint32_t next = static_cast<uint32_t>(obj.step()) + 1u;
                 h.u8(0x531u) = unk531;
                 fuse = time;
-                obj.step() = static_cast<uint8_t>(next);
+                h.stepInto(static_cast<uint8_t>(next)); // [fr] F1: runs on into it
                 h.u16(0x56Au) = uint16_t{0};
             };
             if (step <= 1u)
@@ -2107,7 +2113,7 @@ namespace kamite::game::objects
                 h.flt32(0x104u) = h.f0();
                 life = 90.0f;
                 h.u8(0x531u) = uint8_t{2};
-                obj.step() = static_cast<uint8_t>(next);
+                h.stepInto(static_cast<uint8_t>(next)); // [fr] F1: runs on into it
                 h.u32(0x108u) = 0u;
             }
             if (step <= 1u)
@@ -2165,7 +2171,7 @@ namespace kamite::game::objects
                 h.call(kSetEffectPos, 0x1CA544u, {word(0x58u), word(0x52u), word(0u), word(where), word(0xFFFFFFFFu)}, {1.0f});
                 h.sound(0u, 0x101u, 0x1CA56Cu);
                 h.u16(0x568u) = uint16_t{0x1E};
-                obj.step() = static_cast<uint8_t>(obj.step() + 1u);
+                h.nextStepInto(); // [fr] F1: runs on into it
             }
             const auto wait = h.u16(0x568u);
             h.countDown(wait); // [fr] hook 0x1CA584
