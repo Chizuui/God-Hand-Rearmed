@@ -305,7 +305,7 @@ namespace kamite::game::objects
                 h.enterPhase(1);
                 [[fallthrough]];
             case 1:
-                if (wait < 0)
+                if (h.guardLoad(wait, 0, kArmWait) < 0) // [fr] km_fps60_cd_guard_neg_s1_608: the throw on the tick after the wait (Dec 10)
                 {
                     turnArm(1u, 10u, 2.0943952f, 0x181374u);
                     h.sound(2u, 0xDCu, h.part(1u), 0x1813BCu);

@@ -3138,6 +3138,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_cd_guard_s2_602", &countdownGuard<18, 0x602u, 2, 2, 1>);
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_604", &countdownGuard<17, 0x604u, 2, 2, 0>);
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_602", &countdownGuard<17, 0x602u, 2, 2, 0>);
+        ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_608", &countdownGuard<17, 0x608u, 2, 2, 0>); // cOl2c's throw wait (0x181320)
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s1_79c", &countdownGuard<17, 0x79Cu, 2, 2, 0>);
         ps2xRegisterHostHook("km_fps60_cd_guard_neg_s2_568", &countdownGuard<18, 0x568u, 2, 2, 0>);
         ps2xRegisterHostHook("km_fps60_basin_arc", &basinArc);

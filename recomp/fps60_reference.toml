@@ -5653,6 +5653,11 @@ address = "0x001A4AAC"
 hook = "km_fps60_cd_guard_neg_s1_79c"
 flag = "fps60"
 replace = true
+[[patches.hooks]] # func_001812B8 (cOl2c) phase 1 lh +0x608: the throw waits for the tick after the wait's last step (Dec 10)
+address = "0x00181320"
+hook = "km_fps60_cd_guard_neg_s1_608"
+flag = "fps60"
+replace = true
 [[patches.hooks]]
 address = "0x001A495C"
 hook = "km_fps60_cd_guard_neg_s1_79c"
