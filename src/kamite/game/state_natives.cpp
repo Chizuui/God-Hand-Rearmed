@@ -46,6 +46,7 @@ namespace kamite::game
         void registerBigBNatives();      // enemies/big_b.cpp: two big mode 0 handlers from the decomp's C (family em_phases0)
         void registerPhasesANatives();   // enemies/cEm00_phases_a.cpp: mode 0 phase handlers 0x224090..0x22F698
         void registerPhasesBNatives();   // enemies/cEm00_phases_b.cpp: mode 0 phase handlers 0x231300..0x248738
+        void registerHitsFNatives();     // enemies/cEm00_hits_f.cpp: the hit reactions' handlers left (mode 1) and 0x24A0B0
     }
     namespace events
     {
@@ -91,5 +92,6 @@ namespace kamite::game
         enemies::registerBigBNatives();
         enemies::registerPhasesANatives();
         enemies::registerPhasesBNatives();
+        enemies::registerHitsFNatives();
     }
 }
