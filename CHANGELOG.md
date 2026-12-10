@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 10, 2026
 
+- 60 FPS: levers and the other gimmicks that turn when hit wait their full time before they turn (they turned half a frame early).
 - 60 FPS: the blade machine's shudder when hit swings as at 30 FPS (it swung twice as far or was left a little turned after each hit).
 - 60 FPS: the swinging "dora" prop, hit without breaking, slides at the 30 FPS speed (twice as fast before).
 - 60 FPS: the dog race's winnings count up at the 30 FPS pace (twice as fast before).

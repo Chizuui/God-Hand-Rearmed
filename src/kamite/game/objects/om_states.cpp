@@ -197,7 +197,9 @@ namespace kamite::game::objects
                 [[fallthrough]];
             }
             case 1:
-                if (timer < 0)
+                // [fr] the guard phase 3 has (km_fps60_cd_guard_neg_*): the turn starts on the tick after the wait's last step, as
+                // at 30 (half a 30 FPS frame early before; Dec 10, claude/suspicions-map.md)
+                if (h.guardLoad(timer, 0, t.timer) < 0)
                 {
                     if (flap)
                         h.flatSound(t.startSe, t.startRa);
