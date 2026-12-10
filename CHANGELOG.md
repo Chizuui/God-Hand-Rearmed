@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 10, 2026
 
+- 60 FPS: the stage 2 crane's claw could hit for a frame less than at 30 FPS.
 - Internal: more of the enemies' attacks now run as the port's own code (plays the same at 30 and 60 FPS).
 
 ## December 9, 2026

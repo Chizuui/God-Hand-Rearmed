@@ -672,7 +672,10 @@ namespace kamite
         // undone at its start, frameStart), and the next tick sees what the tick's step left (the second half's
         // moveMotion changes undone: a span ending on the tick's frame still shows, as at 30). Code after moveMotion
         // in the same frame sees the fresh words, as at 30. For k: hidden on all k - 1 updates after the tick, and the next
-        // tick also sees an event a later update raised.
+        // tick also sees an event a later update raised. The tick's record is kept even when its own step changed nothing
+        // (issue #57, Dec 10: a span [S, E] goes off at the step from E + 1 / k, after the tick's; with no record the next
+        // tick saw it gone and a handler reading it lost the span's last 30 FPS frame: room 0x201's claw hit 3 frames, not 4;
+        // in the cloud lab the claw's window was the only change across 9 cases, everything else identical at both rates).
         struct SeqWords
         {
             uint16_t w[4] = {}; // +0x3AC, +0x3A0, +0x3A2, +0x3A4
@@ -727,8 +730,6 @@ namespace kamite
                     t = SeqTick{counter, motion, g_seqPre, now, now};
                 else
                     t.post = now;
-                if (t.pre == t.post && game::rate::k() <= 2u) // k > 2: a later update's change is hidden too
-                    g_seqTick.erase(obj);
                 return;
             }
             auto it = g_seqTick.find(obj);
