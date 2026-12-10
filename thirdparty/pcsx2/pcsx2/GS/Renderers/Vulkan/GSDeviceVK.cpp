@@ -2862,7 +2862,9 @@ bool GSDeviceVK::CheckFeatures()
 	m_features.primitive_id = m_device_features.geometryShader;
 
 	m_features.prefer_new_textures = true;
-	m_features.provoking_vertex_last = m_optional_extensions.vk_ext_provoking_vertex;
+	// pcsx2gs (Kamite): provoking-first always, as PCSX2's DX11 (flat colours fixed on the CPU by HandleFlatShadedVertices) and
+	// as SDL_GPU draws (no provoking-vertex control; D3D12 has none): one mode for every draw (swap-plan.md "Step 3 part 2", Q9)
+	m_features.provoking_vertex_last = false;
 	m_features.vs_expand = !GSConfig.DisableVertexShaderExpand;
 
 	if (!m_features.texture_barrier)
@@ -5329,7 +5331,11 @@ VkPipeline GSDeviceVK::GetTFXPipeline(const PipelineSelector& p)
 void GSDeviceVK::StartWarmup()
 {
 	// The GPU's tag: the features the selectors depend on.
-	u64 tag = GSWarm::Hash(&m_features, sizeof(m_features));
+	// The tag hashes the field as it read before provoking-first (the extension's support), so lists recorded before stay this GPU's.
+	FeatureSupport tagged;
+	std::memcpy(&tagged, &m_features, sizeof(tagged)); // the padding bytes too: the hash reads them
+	tagged.provoking_vertex_last = m_optional_extensions.vk_ext_provoking_vertex;
+	u64 tag = GSWarm::Hash(&tagged, sizeof(tagged));
 	const u32 extensions = (m_optional_extensions.vk_ext_rasterization_order_attachment_access ? 1u : 0u) |
 	                       (m_optional_extensions.vk_ext_line_rasterization ? 2u : 0u) |
 	                       (m_optional_extensions.vk_ext_attachment_feedback_loop_layout ? 4u : 0u) |
