@@ -542,13 +542,36 @@ namespace kamite::game::rate::hold
         return true;
     }
 
-    void beginObject(const ObjectDispatch &d, bool held)
+    bool tailHandler(uint32_t fn)
+    {
+        // The breaks (om_modes, om_breaks, om_big_breaks: the debris move every update), the crusher's press, the four-part gate,
+        // cOl2c's throw, cOm59, cOmb3's yaw shake, cOme9's pause (tools: their km_fps60_held_tail_* loads in the tomls).
+        static constexpr uint32_t kTails[] = {
+            0x172850u, 0x173EC0u, 0x174C88u, 0x175F38u, 0x1775C0u, 0x179470u, 0x17A1E0u, 0x17CAF0u, 0x1812B8u, 0x181CF8u,
+            0x186E68u, 0x1881F0u, 0x189818u, 0x18AA60u, 0x18B778u, 0x18C580u, 0x18D370u, 0x18E128u, 0x18F858u, 0x190D28u,
+            0x194D10u, 0x195068u, 0x1969D8u, 0x198000u, 0x1994A0u, 0x19B580u, 0x19CA58u, 0x19F588u, 0x1A17C8u, 0x1A2E88u,
+            0x1A57A8u, 0x1A7A28u, 0x1AA6C0u, 0x1AF870u, 0x1B4460u, 0x1B4A18u, 0x1B5EA0u, 0x1BC748u, 0x1BE068u, 0x1BE198u,
+            0x1BFD28u, 0x1C2DA0u};
+        for (const uint32_t t : kTails)
+            if (t == fn)
+                return true;
+        return false;
+    }
+
+    void beginObject(const ObjectDispatch &d, bool held, bool tail)
     {
         State &s = g_state;
         s.objects[d.obj] = ObjectStep{d.state, d.counter, d.state, 0u, false, held && k() > 2u};
         if (s.objectDepth >= 8)
             s.objectDepth = 0;
+        s.objectTail[s.objectDepth] = held && tail;
         s.objectStack[s.objectDepth++] = d.obj;
+    }
+
+    bool heldTail(uint32_t obj)
+    {
+        const State &s = g_state;
+        return s.objectDepth > 0 && s.objectStack[s.objectDepth - 1] == obj && s.objectTail[s.objectDepth - 1];
     }
 
     void objectHandlerEnd(uint8_t *rdram)
@@ -557,6 +580,7 @@ namespace kamite::game::rate::hold
         if (s.objectDepth <= 0)
             return;
         const uint32_t obj = s.objectStack[--s.objectDepth];
+        s.objectTail[s.objectDepth] = false;
         if (const auto it = s.objects.find(obj); it != s.objects.end() && it->second.counter == counterOf(rdram))
             it->second.after = word(rdram, obj + kState);
     }
@@ -568,8 +592,9 @@ namespace kamite::game::rate::hold
         d.state = word(rdram, d.obj + kState);
         d.counter = counterOf(rdram);
         const bool held = decideObject(d);
-        beginObject(d, held);
-        if (held)
+        const bool tail = held && tailHandler(GPR_U32(ctx, fnReg));
+        beginObject(d, held, tail);
+        if (held && !tail)
             SET_GPR_U32(ctx, fnReg, kNoOp);
         upkeep(d.counter);
     }

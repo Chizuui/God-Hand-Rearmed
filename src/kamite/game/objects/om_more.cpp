@@ -385,7 +385,7 @@ namespace kamite::game::objects
             constexpr uint32_t kFloor = 0x61Cu, kStop = 0x620u, kTop = 0x624u, kPhaseN = 0x613u, kSkip = 0x614u, kWait = 0x616u, kHold = 0x618u, kWaitFrom = 0x628u;
             const auto obj = h.obj();
             const auto y = [&]() -> float { return h.memf(h.at32(h.self + 0xF0u) + 4u); }; // the position's y
-            switch (obj.step())
+            switch (dispatchState(h.self, obj.step())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0:
             {

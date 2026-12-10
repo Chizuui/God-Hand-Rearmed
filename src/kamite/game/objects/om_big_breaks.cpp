@@ -382,7 +382,7 @@ namespace kamite::game::objects
             void run()
             {
                 const uint32_t fall = c.kind == Kind::Coll ? 2u : 1u; // the fall's phase; the rest follow it
-                uint32_t now = obj().phase();
+                uint32_t now = dispatchState(self, obj().phase()); // [fr] F1: 0xFF on a held update's tail
                 if (now == 0u)
                 {
                     if (!breakUp())
@@ -510,7 +510,7 @@ namespace kamite::game::objects
             }
             void run()
             {
-                switch (obj().phase())
+                switch (dispatchState(self, obj().phase())) // [fr] F1: 0xFF on a held update's tail
                 {
                 case 0:
                     breakUp();
@@ -595,7 +595,7 @@ namespace kamite::game::objects
             }
             void run()
             {
-                switch (obj().phase())
+                switch (dispatchState(self, obj().phase())) // [fr] F1: 0xFF on a held update's tail
                 {
                 case 0:
                     breakUp();

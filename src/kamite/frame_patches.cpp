@@ -584,6 +584,15 @@ namespace kamite
             game::rate::hold::objectDispatchHook(rdram, ctx, ObjReg, FnReg);
         }
         void objectHandlerEnd(uint8_t *rdram, R5900Context *, PS2Runtime *) { game::rate::hold::objectHandlerEnd(rdram); }
+        // A held update's tail (step_hold.h tailHandler): the handler's state load `lbu Dst,Offset(Base)` before its switch reads
+        // 0xFF (out of range: the switch is skipped, the work after it runs), for this object's held update only.
+        template <int Base, uint32_t Offset, int Dst>
+        void heldTailLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t obj = GPR_U32(ctx, Base);
+            const uint8_t state = ram8(rdram, (obj + Offset) & PS2_RAM_MASK);
+            SET_GPR_U32(ctx, Dst, game::rate::hold::heldTail(obj) ? 0xFFu : state);
+        }
         template <int Base, int Val>
         void phaseFallThrough(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // before sb Val,0x2F5(Base)
         {
@@ -3253,6 +3262,12 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_obj_hold_s1_a2", &objectStepHold<17, 6>);
         ps2xRegisterHostHook("km_fps60_obj_hold_s2_a2", &objectStepHold<18, 6>);
         ps2xRegisterHostHook("km_fps60_obj_hold_end", &objectHandlerEnd);
+        ps2xRegisterHostHook("km_fps60_held_tail_s0_2f5", &heldTailLoad<16, 0x2F5u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_s1_2f5", &heldTailLoad<17, 0x2F5u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_s2_2f5", &heldTailLoad<18, 0x2F5u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_a0_2f5", &heldTailLoad<4, 0x2F5u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_s0_2f6", &heldTailLoad<16, 0x2F6u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_s1_2f6", &heldTailLoad<17, 0x2F6u, 3>);
         ps2xRegisterHostHook("km_fps60_phase_ft_a0_a1", &phaseFallThrough<4, 5>);
         ps2xRegisterHostHook("km_fps60_phase_ft_a0_v1", &phaseFallThrough<4, 3>);
         ps2xRegisterHostHook("km_fps60_phase_ft_s0_s1", &phaseFallThrough<16, 17>);

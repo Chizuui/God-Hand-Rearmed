@@ -147,7 +147,7 @@ namespace kamite::game::objects
             const uint32_t sp = frame.sp, spRam = frame.spRam; // the guest frame (sp after the prologue)
             frame.enter();
 
-            switch (self.phase())
+            switch (dispatchState(selfAddr, self.phase())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0: {
                 ee::write128(env, spRam, kamite::native::bitsOf(0u, 0u, 0u, 0x3F800000u)); // pos = vf0

@@ -35,6 +35,12 @@ namespace kamite::game
             if (rate::k() > 1u)
                 rate::hold::fallThroughStored(env.ram, self, value, phase);
     }
+    // A handler's state as its dispatch reads it: 0xFF on a held update's tail (F1, step_hold.h tailHandler: the switch is
+    // skipped, the work after it runs; km_fps60_held_tail_*).
+    KM_NATIVE_INLINE uint8_t dispatchState(uint32_t self, uint8_t value)
+    {
+        return rate::k() > 1u && rate::hold::heldTail(self) ? uint8_t{0xFF} : value;
+    }
     template <class Env>
     KM_NATIVE_INLINE bool tick(Env &env)
     {

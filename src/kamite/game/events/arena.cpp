@@ -834,7 +834,7 @@ namespace kamite::game::events
                 return false;
             const auto o = e.obj();
             const auto phase = [&](uint8_t n) { e.setState(o.mode(), n, 0, 0); };
-            switch (o.phase())
+            switch (dispatchState(e.self, o.phase())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0:
             {

@@ -418,7 +418,7 @@ namespace kamite::game::objects
 
             void run(const Break &b)
             {
-                const uint32_t now = obj().phase();
+                const uint32_t now = dispatchState(self, obj().phase()); // [fr] F1: 0xFF on a held update's tail
                 const bool slides = b.start == Start::Slide;
                 if (now == 0u)
                 {
@@ -475,7 +475,7 @@ namespace kamite::game::objects
             void press()
             {
                 const auto hits = this->template field<uint8_t>(kPressHits);
-                switch (static_cast<uint8_t>(obj().step()))
+                switch (dispatchState(self, obj().step())) // [fr] F1: 0xFF on a held update's tail
                 {
                 case 0:
                     if (const uint32_t p = part(2u); p != 0u)

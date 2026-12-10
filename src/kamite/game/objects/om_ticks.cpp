@@ -190,9 +190,10 @@ namespace kamite::game::objects
             {
                 const rate::hold::ObjectDispatch d{h.self, h.template field<uint32_t>(rate::hold::kState), frameCounter(env)};
                 const bool held = rate::hold::decideObject(d);
+                const bool tail = held && rate::hold::tailHandler(handler);
                 if constexpr (Prop<Env>::kReal)
-                    rate::hold::beginObject(d, held);
-                if (held)
+                    rate::hold::beginObject(d, held, tail);
+                if (held && !tail)
                     handler = rate::hold::kNoOp;
                 if constexpr (Prop<Env>::kReal)
                     rate::hold::upkeep(d.counter);

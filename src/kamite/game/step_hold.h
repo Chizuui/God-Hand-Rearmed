@@ -153,6 +153,7 @@ namespace kamite::game::rate::hold
         uint32_t geneAtStart = 0; // Gene's state when the update began (he updates first: a later change of it is his own)
         std::unordered_map<uint32_t, ObjectStep> objects; // F1: the objects' dispatches
         uint32_t objectStack[8] = {};                      // the object whose handler runs (held updates too)
+        bool objectTail[8] = {};                           // ... held, its handler run for its tail only (heldTail)
         int objectDepth = 0;
         bool operator==(const State &o) const
         {
@@ -166,7 +167,7 @@ namespace kamite::game::rate::hold
                         geneFlagsBefore == o.geneFlagsBefore && geneFlagsAdded == o.geneFlagsAdded;
             for (int i = 0; i < 8; ++i)
                 same = same && handlerStack[i] == o.handlerStack[i] && dispatchStack[i] == o.dispatchStack[i] && pressAdded[i] == o.pressAdded[i] &&
-                       objectStack[i] == o.objectStack[i];
+                       objectStack[i] == o.objectStack[i] && objectTail[i] == o.objectTail[i];
             return same;
         }
     };
@@ -335,7 +336,13 @@ namespace kamite::game::rate::hold
         uint32_t obj = 0, state = 0, counter = 0;
     };
     bool decideObject(const ObjectDispatch &d);                // pure: is this update's handler held?
-    void beginObject(const ObjectDispatch &d, bool held);      // commit: the record, the handler pushed
+    // A held update of a handler with work after its state's switch that runs every update (the breaks' debris, the crusher's
+    // hit test): the handler still runs, its state's load reads 0xFF (the switch is skipped, the rest runs). The 42 handlers
+    // the one-update stopgaps were on (their dispatch loads: km_fps60_held_tail_*; the natives' dispatchState()). The rest
+    // are held whole (the jalr to NoOp_100318).
+    bool tailHandler(uint32_t fn);
+    void beginObject(const ObjectDispatch &d, bool held, bool tail = false); // commit: the record, the handler pushed
+    bool heldTail(uint32_t obj); // the handler running now is `obj`'s, as a held update's tail
     void objectHandlerEnd(uint8_t *rdram);                     // after the handler (or the held NoOp) returns
     // The hook before a Move's jalr (the object in ObjReg, the handler in FnReg).
     void objectDispatchHook(uint8_t *rdram, R5900Context *ctx, int objReg, int fnReg);

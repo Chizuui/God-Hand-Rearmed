@@ -301,7 +301,7 @@ namespace kamite::game::objects
                 h.setLocalVec(0u, 0.0f, 0.0f, angle, 1.0f);
                 h.call(kInitMove, ra, {word(h.self + kArmMove), h.s(), word(part), word(frames), word(h.localAddress(0u)), word(0u)}, {0.0f, 0.0f});
             };
-            switch (obj.phase())
+            switch (dispatchState(h.self, obj.phase())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0:
                 wait = int16_t{10};
@@ -473,7 +473,7 @@ namespace kamite::game::objects
         void breakApart(Om<Env> &h)
         {
             const auto timer = h.template f<int16_t>(0x600u);
-            switch (h.obj().phase())
+            switch (dispatchState(h.self, h.obj().phase())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0:
             {
@@ -634,7 +634,7 @@ namespace kamite::game::objects
             const auto obj = h.obj();
             const auto rotY = h.template f<float>(0x104u), baseRotY = h.template f<float>(0x640u);
             const auto left = h.template f<uint32_t>(0x63Cu);
-            switch (obj.phase())
+            switch (dispatchState(h.self, obj.phase())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0:
                 left = 30u;
