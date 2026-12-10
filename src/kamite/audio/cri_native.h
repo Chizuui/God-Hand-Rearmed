@@ -20,7 +20,7 @@ namespace kamite::audio::cri_native
     //   live (1)   = the native instead of the interpreted function;
     //   0          = off.
     // output: <output>.iopnative.txt takes the shadow's summary (the .native.txt format); header: its first line.
-    // KAMITE_NATIVE_AUDIO_TICK (hidden, step 1b part 1: the main tick f_11B4): unset = shadow in dev replays (replaying),
+    // KAMITE_NATIVE_AUDIO_TICK (hidden, step 1b part 1: the main tick f_11B4): unset = live in dev replays (replaying),
     // off in play until K's go; shadow / live (1) / 0 as above; its shadow also compares every SIF DMA reply.
     void install(const char *output, const char *header, bool replaying);
 
