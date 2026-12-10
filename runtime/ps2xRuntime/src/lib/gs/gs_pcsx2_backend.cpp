@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <mutex>
 #include <cctype>
 #include <cstdio>
@@ -41,7 +42,13 @@
 #if PS2X_HAS_PCSX2_GS
 static_assert(sizeof(GSVSyncRegs) == sizeof(Pcsx2GsPrivRegs), "GSVSyncRegs must match Pcsx2GsPrivRegs");
 
-#if !defined(_WIN32)
+#if defined(__ANDROID__)
+// Android: no GLFW and no child windows. The GS presents into the activity's own window (raylib's GetAndroidApp).
+#include <EGL/egl.h>
+#include <android/native_window.h>
+#include <android_native_app_glue.h>
+extern "C" struct android_app *GetAndroidApp(void); // raylib
+#elif !defined(_WIN32)
 // The game window is raylib's GLFW window, built into raylib (no GLFW headers on the include path): the few functions
 // used here, declared as GLFW does. glfwGetX11Window is weak: a GLFW built without X11 leaves it null.
 extern "C"
@@ -70,6 +77,7 @@ namespace
     void(__cdecl *g_setOverlay)(const float *, const uint32_t *, uint32_t) = nullptr; // pcsx2gs_set_overlay, when the DLL has it
     void(__cdecl *g_setOverlayText)(const float *, const uint32_t *, const char *, uint32_t) = nullptr; // pcsx2gs_set_overlay_text
     void(__cdecl *g_setScreen)(const Pcsx2GsScreenItem *, uint32_t, const char *, uint32_t) = nullptr; // pcsx2gs_set_screen
+    void(__cdecl *g_setTouchScreen)(const Pcsx2GsScreenItem *, uint32_t, const char *, uint32_t) = nullptr; // pcsx2gs_set_touch_screen
     int(__cdecl *g_setApi)(const char *, void *, uint32_t, uint32_t) = nullptr; // pcsx2gs_set_api, when the DLL has it
     int(__cdecl *g_getPresentRect)(float *) = nullptr; // pcsx2gs_get_present_rect
     int(__cdecl *g_getScreenItemRect)(uint32_t, float *) = nullptr; // pcsx2gs_get_screen_item_rect
@@ -119,7 +127,13 @@ namespace
 
     std::filesystem::path exeDirectory()
     {
-#if defined(_WIN32)
+#if defined(__ANDROID__)
+        // /proc/self/exe is app_process64: the program folder is the play folder (src/kamite/paths.cpp), where
+        // resources/ is unpacked from the APK (src/kamite/android_platform.cpp).
+        if (const char *home = std::getenv("KAMITE_HOME"); home && *home)
+            return std::filesystem::path(home);
+        return std::filesystem::current_path();
+#elif defined(_WIN32)
         wchar_t path[MAX_PATH] = {};
         const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
         return length ? std::filesystem::path(path).parent_path() : std::filesystem::current_path();
@@ -254,7 +268,7 @@ namespace
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
     }
-#else
+#elif !defined(__ANDROID__)
     // Xlib, opened at run time (GLFW opens it the same way, so GHR has no link to libX11): the calls the child window
     // needs, with Xlib's own types reduced to what they are (a Display pointer, XIDs as unsigned long).
     struct X11
@@ -466,6 +480,13 @@ void GSPcsx2Backend::WriteFrameTime(std::chrono::steady_clock::time_point presen
 namespace
 {
     void(__cdecl *g_setDisplay)(void *) = nullptr; // pcsx2gs_set_display (Linux)
+#if defined(__ANDROID__)
+    // pcsx2gs_set_window: the activity's window going (nullptr) or a new one, on the GS thread (VSync) when the main
+    // thread asks (onAppCmd): g_windowRequest 1 = let go, 2 = present into g_requestedWindow; 0 once done.
+    void (*g_setWindow)(void *, uint32_t, uint32_t) = nullptr;
+    std::atomic<uint32_t> g_windowRequest{0u};
+    ANativeWindow *g_requestedWindow = nullptr;
+#endif
 
     // PS2X_GS_RENDERER asks for PCSX2's GS (the default), whether or not the library is there.
     bool rendererWanted()
@@ -476,6 +497,7 @@ namespace
         return name == "pcsx2";
     }
 
+#if !defined(__ANDROID__)
     bool hasX11Display()
     {
         const char *display = std::getenv("DISPLAY");
@@ -484,8 +506,12 @@ namespace
 
     constexpr int kGlfwPlatform = 0x00050003;    // GLFW_PLATFORM
     constexpr int kGlfwPlatformX11 = 0x00060004; // GLFW_PLATFORM_X11
+#endif
 }
 
+#if defined(__ANDROID__)
+void GSPcsx2Backend::BeforeHostWindow() {}
+#else
 void GSPcsx2Backend::BeforeHostWindow()
 {
     // The GS presents into an X11 child window of the game window, so GLFW must be on X11. Without $DISPLAY (a
@@ -493,6 +519,7 @@ void GSPcsx2Backend::BeforeHostWindow()
     if (rendererWanted() && hasX11Display())
         glfwInitHint(kGlfwPlatform, kGlfwPlatformX11);
 }
+#endif
 #else
 void GSPcsx2Backend::BeforeHostWindow() {}
 #endif
@@ -511,6 +538,10 @@ bool GSPcsx2Backend::Requested()
 #else
         if (!rendererWanted())
             return false;
+#if defined(__ANDROID__)
+        // Android: the APK's own libraries are found by their file name.
+        const std::filesystem::path library = "libpcsx2gs.so";
+#else
         // Linux: the GS needs an X11 window. A game window already made on another platform (Wayland) has none, and
         // without $DISPLAY none can be made: the built-in GS then (gs_threaded_backend.cpp MakeDefault).
         if (!hasX11Display() || (IsWindowReady() && glfwGetPlatform() != kGlfwPlatformX11) || !glfwGetX11Window)
@@ -520,6 +551,7 @@ bool GSPcsx2Backend::Requested()
             return false;
         }
         const std::filesystem::path library = exeDirectory() / "libpcsx2gs.so";
+#endif
         void *module = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!module)
         {
@@ -530,6 +562,9 @@ bool GSPcsx2Backend::Requested()
         // dlsym answers what GetProcAddress does on Windows; the code below is the same on both.
         const auto GetProcAddress = [](void *handle, const char *name) { return dlsym(handle, name); };
         g_setDisplay = reinterpret_cast<void(__cdecl *)(void *)>(GetProcAddress(module, "pcsx2gs_set_display"));
+#if defined(__ANDROID__)
+        g_setWindow = reinterpret_cast<void (*)(void *, uint32_t, uint32_t)>(GetProcAddress(module, "pcsx2gs_set_window"));
+#endif
 #endif
 #if defined(_WIN32)
         const std::filesystem::path dll = exeDirectory() / "pcsx2gs.dll";
@@ -550,6 +585,8 @@ bool GSPcsx2Backend::Requested()
             GetProcAddress(module, "pcsx2gs_set_overlay_text"));
         g_setScreen = reinterpret_cast<void(__cdecl *)(const Pcsx2GsScreenItem *, uint32_t, const char *, uint32_t)>(
             GetProcAddress(module, "pcsx2gs_set_screen"));
+        g_setTouchScreen = reinterpret_cast<void(__cdecl *)(const Pcsx2GsScreenItem *, uint32_t, const char *, uint32_t)>(
+            GetProcAddress(module, "pcsx2gs_set_touch_screen"));
         g_setApi = reinterpret_cast<int(__cdecl *)(const char *, void *, uint32_t, uint32_t)>(GetProcAddress(module, "pcsx2gs_set_api"));
         g_getPresentRect = reinterpret_cast<int(__cdecl *)(float *)>(GetProcAddress(module, "pcsx2gs_get_present_rect"));
         g_getScreenItemRect = reinterpret_cast<int(__cdecl *)(uint32_t, float *)>(GetProcAddress(module, "pcsx2gs_get_screen_item_rect"));
@@ -565,7 +602,10 @@ bool GSPcsx2Backend::Requested()
                          PCSX2GS_API_VERSION);
             return false;
         }
-#if !defined(_WIN32)
+#if defined(__ANDROID__)
+        std::fprintf(stderr, "[gs] renderer: PCSX2 GS (libpcsx2gs.so, Vulkan on Android)\n");
+        return true;
+#elif !defined(_WIN32)
         if (!g_setDisplay)
         {
             g_api = nullptr;
@@ -583,7 +623,78 @@ bool GSPcsx2Backend::Requested()
 
 namespace
 {
-#if !defined(_WIN32)
+#if defined(__ANDROID__)
+    ANativeWindow *activityWindow()
+    {
+        android_app *app = GetAndroidApp();
+        return app ? app->window : nullptr;
+    }
+
+    // The activity window's size in pixels.
+    void parentSize(uint32_t &width, uint32_t &height)
+    {
+        ANativeWindow *window = activityWindow();
+        width = static_cast<uint32_t>(std::max(1, window ? ANativeWindow_getWidth(window) : 1));
+        height = static_cast<uint32_t>(std::max(1, window ? ANativeWindow_getHeight(window) : 1));
+    }
+
+    // Main thread: Android has no child windows, so the GS presents into the activity's window itself. raylib's EGL
+    // surface holds that window, and a window takes one producer at a time: the surface goes, its context staying
+    // current with none (EGL_KHR_surfaceless_context), so Vulkan can connect. raylib's frames then go nowhere (its
+    // swaps fail with EGL_BAD_SURFACE); every picture on screen is the GS's.
+    NativeWindow makeChild(uint32_t &width, uint32_t &height)
+    {
+        ANativeWindow *window = activityWindow();
+        if (!window)
+        {
+            std::fprintf(stderr, "[gs] PCSX2 GS: the activity has no window\n");
+            return nullptr;
+        }
+        const EGLDisplay display = eglGetCurrentDisplay();
+        const EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
+        if (display != EGL_NO_DISPLAY && surface != EGL_NO_SURFACE)
+        {
+            if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, eglGetCurrentContext()))
+            {
+                std::fprintf(stderr, "[gs] PCSX2 GS: raylib's EGL surface could not be let go (EGL error 0x%x)\n",
+                             eglGetError());
+                return nullptr;
+            }
+            eglDestroySurface(display, surface);
+        }
+        parentSize(width, height);
+        return window;
+    }
+
+    void (*g_raylibOnAppCmd)(android_app *, int32_t) = nullptr;
+
+    // Main thread, ahead of raylib's own handler: leaving the app destroys the activity's window and coming back makes
+    // a new one, which raylib puts an EGL surface on again (its context back). The GS's swap chain lets go of the old
+    // window before it goes and moves to the new one, raylib's surface taken off it as at the start (makeChild).
+    void onAppCmd(android_app *app, int32_t cmd)
+    {
+        if (cmd == APP_CMD_TERM_WINDOW)
+        {
+            // Done on the GS thread at its next field; a stalled game would hold Android up, so not waited for long.
+            g_windowRequest.store(1u, std::memory_order_release);
+            for (int i = 0; i < 500 && g_windowRequest.load(std::memory_order_acquire) == 1u; i++)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        g_raylibOnAppCmd(app, cmd);
+        if (cmd == APP_CMD_INIT_WINDOW && app->window)
+        {
+            uint32_t width = 0u, height = 0u;
+            if (NativeWindow window = makeChild(width, height))
+            {
+                g_child = window;
+                g_requestedWindow = static_cast<ANativeWindow *>(window);
+                g_clientWidth.store(width, std::memory_order_relaxed);
+                g_clientHeight.store(height, std::memory_order_relaxed);
+                g_windowRequest.store(2u, std::memory_order_release);
+            }
+        }
+    }
+#elif !defined(_WIN32)
     // The game window's size in pixels (its framebuffer: what the child covers).
     void parentSize(uint32_t &width, uint32_t &height)
     {
@@ -648,9 +759,16 @@ namespace
 
 void GSPcsx2Backend::AttachHostWindow(void *parentHwnd)
 {
+#if defined(__ANDROID__)
+    (void)parentHwnd; // raylib has no window handle there: the activity's window is the GS's (makeChild)
+    if (!Requested() || g_child)
+        return;
+#else
     if (!Requested() || !parentHwnd || g_child)
         return;
-#if defined(_WIN32)
+#endif
+#if defined(__ANDROID__)
+#elif defined(_WIN32)
     g_parent = static_cast<HWND>(parentHwnd);
     // The game window must not paint over its child (GLFW already sets WS_CLIPCHILDREN; made sure here).
     SetWindowLongPtrW(g_parent, GWL_STYLE, GetWindowLongPtrW(g_parent, GWL_STYLE) | WS_CLIPCHILDREN);
@@ -671,6 +789,13 @@ void GSPcsx2Backend::AttachHostWindow(void *parentHwnd)
         return;
     g_clientWidth.store(width);
     g_clientHeight.store(height);
+#if defined(__ANDROID__)
+    if (android_app *app = GetAndroidApp(); app && g_setWindow && !g_raylibOnAppCmd)
+    {
+        g_raylibOnAppCmd = app->onAppCmd;
+        app->onAppCmd = onAppCmd;
+    }
+#endif
 }
 
 namespace
@@ -682,6 +807,9 @@ namespace
         if (!g_child || hidden == g_childHidden)
             return;
         g_childHidden = hidden;
+#if defined(__ANDROID__)
+        return; // the GS owns the activity's only window: there is nothing to show raylib's picture in instead
+#endif
         // A graphics API switch's new window too (HostTick, ApiStep::Window): it becomes the child at the swap.
         for (NativeWindow window : {g_child, g_newChild})
         {
@@ -689,14 +817,14 @@ namespace
                 continue;
 #if defined(_WIN32)
             ShowWindow(window, hidden ? SW_HIDE : SW_SHOWNA);
-#else
+#elif !defined(__ANDROID__)
             if (hidden)
                 g_x11.XUnmapWindow(g_x11.window, g_x11.id(window));
             else
                 g_x11.XMapWindow(g_x11.window, g_x11.id(window));
 #endif
         }
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__ANDROID__)
         g_x11.XSync(g_x11.window, 0);
 #endif
     }
@@ -733,6 +861,16 @@ void GSPcsx2Backend::HostTick()
     if (!g_child)
         return;
     updateNotice();
+#if defined(__ANDROID__)
+    // Vulkan only (SetGraphicsApi never starts a switch): the window's size is all there is to follow (none while the
+    // app is away: the size it comes back with then).
+    if (!activityWindow())
+        return;
+    uint32_t width = 0u, height = 0u;
+    parentSize(width, height);
+    g_clientWidth.store(width, std::memory_order_relaxed);
+    g_clientHeight.store(height, std::memory_order_relaxed);
+#else
     // A graphics API switch: the new window under the old one (the old one keeps showing the picture until the GS
     // presents into the new one), then, once the GS has, the old one goes.
     if (g_apiStep.load(std::memory_order_acquire) == ApiStep::Window)
@@ -804,10 +942,15 @@ void GSPcsx2Backend::HostTick()
     g_clientWidth.store(width, std::memory_order_relaxed);
     g_clientHeight.store(height, std::memory_order_relaxed);
 #endif
+#endif
 }
 
 bool GSPcsx2Backend::SetGraphicsApi(const char *api)
 {
+#if defined(__ANDROID__)
+    (void)api;
+    return false; // Vulkan is the only API there, and the activity has one window to present in
+#endif
     if (!g_setApi || !g_child || !api || !*api)
         return false;
     {
@@ -876,6 +1019,14 @@ bool GSPcsx2Backend::SetScreen(const void *items, uint32_t count, const char *st
     if (!g_setScreen)
         return false;
     g_setScreen(static_cast<const Pcsx2GsScreenItem *>(items), count, strings, bytes);
+    return true;
+}
+
+bool GSPcsx2Backend::SetTouchScreen(const void *items, uint32_t count, const char *strings, uint32_t bytes)
+{
+    if (!g_setTouchScreen)
+        return false;
+    g_setTouchScreen(static_cast<const Pcsx2GsScreenItem *>(items), count, strings, bytes);
     return true;
 }
 
@@ -1216,6 +1367,17 @@ void GSPcsx2Backend::VSync(const GSVSyncRegs &regs)
         return;
     const uint32_t width = g_clientWidth.load(std::memory_order_relaxed);
     const uint32_t height = g_clientHeight.load(std::memory_order_relaxed);
+#if defined(__ANDROID__)
+    // The activity's window gone or new (onAppCmd).
+    if (uint32_t request = g_windowRequest.load(std::memory_order_acquire); request != 0u)
+    {
+        g_setWindow(request == 2u ? g_requestedWindow : nullptr, width, height);
+        m_width = width;
+        m_height = height;
+        // a request made meanwhile (the window back already) stays for the next field
+        g_windowRequest.compare_exchange_strong(request, 0u, std::memory_order_acq_rel);
+    }
+#endif
     if (width != m_width || height != m_height)
     {
         m_width = width;
@@ -1323,6 +1485,7 @@ int GSPcsx2Backend::GraphicsApiResult() { return 1; }
 bool GSPcsx2Backend::SetOverlay(const float *, const uint32_t *, uint32_t) { return false; }
 bool GSPcsx2Backend::SetOverlayText(const float *, const uint32_t *, const char *, uint32_t) { return false; }
 bool GSPcsx2Backend::SetScreen(const void *, uint32_t, const char *, uint32_t) { return false; }
+bool GSPcsx2Backend::SetTouchScreen(const void *, uint32_t, const char *, uint32_t) { return false; }
 bool GSPcsx2Backend::PresentRect(float *) { return false; }
 bool GSPcsx2Backend::ScreenItemRect(uint32_t, float *) { return false; }
 void GSPcsx2Backend::SetMenuInput(const void *) {}

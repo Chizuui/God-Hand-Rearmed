@@ -1,5 +1,15 @@
 #include "ps2_host_cursor.h"
 
+#if defined(__ANDROID__)
+// Android: no pointer of GHR's own (GLFW's cursor calls do not exist there; a phone is touch and controllers, and a
+// mouse plugged into one keeps the system's pointer).
+namespace ps2_host_cursor
+{
+    void setImage(const std::string &, float, float, float) {}
+    void apply(bool) {}
+    void release() {}
+}
+#else
 #include "ps2_host_backend.h" // raylib
 
 #include <algorithm>
@@ -181,3 +191,4 @@ namespace ps2_host_cursor
         g_cursorHeight = 0;
     }
 }
+#endif

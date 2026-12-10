@@ -186,6 +186,14 @@ namespace
         CHECK(deck.find("\nStartMaximized=0") != std::string::npos);
         CHECK(deck.find("\nInternalResolution=2") != std::string::npos);
         CHECK_EQ(deck.size(), shipped.size() - std::string("16:9").size() + std::string("auto").size());
+
+        // The Android build's starting values (main.cpp loadSettings) name keys the shipped file has.
+        static constexpr kamite::steam_deck::VideoValue phone[] = {
+            {"internalresolution", "1"}, {"anisotropicfiltering", "0"}, {"antialiasing", "0"}};
+        const std::string android = kamite::steam_deck::withVideoValues(shipped, phone);
+        CHECK(android.find("\nInternalResolution=1") != std::string::npos);
+        CHECK(android.find("\nAnisotropicFiltering=0") != std::string::npos);
+        CHECK(android.find("\nAntiAliasing=0") != std::string::npos);
     }
 
     // ---- update downloads -------------------------------------------------------------------------------------------

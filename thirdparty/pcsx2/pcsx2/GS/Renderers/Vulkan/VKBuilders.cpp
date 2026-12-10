@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GS/Renderers/Vulkan/VKBuilders.h"
+#include "GS/Renderers/Vulkan/GSDeviceVK.h"
 #include "GS/GSShaderCompileIndicator.h"
 
 #include "common/Assertions.h"
@@ -303,7 +304,9 @@ void Vulkan::DescriptorSetLayoutBuilder::Clear()
 
 void Vulkan::DescriptorSetLayoutBuilder::SetPushFlag()
 {
-	m_ci.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+	// God Hand: Rearmed: a plain layout without VK_KHR_push_descriptor (DescriptorSetUpdateBuilder::PushUpdate).
+	if (GSDeviceVK::GetInstance()->GetOptionalExtensions().vk_khr_push_descriptor)
+		m_ci.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
 }
 
 VkDescriptorSetLayout Vulkan::DescriptorSetLayoutBuilder::Create(VkDevice device)
@@ -898,12 +901,23 @@ void Vulkan::DescriptorSetUpdateBuilder::Update(VkDevice device, bool clear /*= 
 		Clear();
 }
 
-void Vulkan::DescriptorSetUpdateBuilder::PushUpdate(
-	VkCommandBuffer cmdbuf, VkPipelineBindPoint bind_point, VkPipelineLayout layout, u32 set, bool clear /*= true*/)
+void Vulkan::DescriptorSetUpdateBuilder::PushUpdate(VkCommandBuffer cmdbuf, VkPipelineBindPoint bind_point,
+	VkPipelineLayout layout, VkDescriptorSetLayout set_layout, u32 set, bool clear /*= true*/)
 {
 	pxAssert(m_num_writes > 0);
 
-	vkCmdPushDescriptorSetKHR(cmdbuf, bind_point, layout, set, m_num_writes, m_writes.data());
+	GSDeviceVK* const dev = GSDeviceVK::GetInstance();
+	if (dev->GetOptionalExtensions().vk_khr_push_descriptor)
+	{
+		vkCmdPushDescriptorSetKHR(cmdbuf, bind_point, layout, set, m_num_writes, m_writes.data());
+	}
+	else if (const VkDescriptorSet descriptor_set = dev->AllocateFrameDescriptorSet(set_layout))
+	{
+		for (u32 i = 0; i < m_num_writes; i++)
+			m_writes[i].dstSet = descriptor_set;
+		vkUpdateDescriptorSets(dev->GetDevice(), m_num_writes, m_writes.data(), 0, nullptr);
+		vkCmdBindDescriptorSets(cmdbuf, bind_point, layout, set, 1, &descriptor_set, 0, nullptr);
+	}
 
 	if (clear)
 		Clear();

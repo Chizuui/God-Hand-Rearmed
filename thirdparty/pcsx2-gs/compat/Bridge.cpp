@@ -498,8 +498,10 @@ namespace
         if (g_open || !params || !params->hwnd)
             return 0;
         g_window = {};
-#ifdef _WIN32
+#if defined(_WIN32)
         g_window.type = WindowInfo::Type::Win32;
+#elif defined(__ANDROID__)
+        g_window.type = WindowInfo::Type::Android; // hwnd is the activity's ANativeWindow
 #else
         // hwnd is an X11 window id, of the connection pcsx2gs_set_display gave (VK_KHR_xlib_surface needs both).
         if (!g_x11Display)
@@ -903,6 +905,26 @@ PCSX2GS_EXPORT void pcsx2gs_set_display(void *display)
 }
 #endif
 
+// Android: the activity's window comes and goes (the app left and reopened). NULL: it is going, the swap chain lets go
+// of it (presents are skipped meanwhile); else the new one, presented into from now on. GS thread.
+PCSX2GS_EXPORT void pcsx2gs_set_window(void *window, uint32_t width, uint32_t height)
+{
+    const HostFpuMode fpu;
+    if (!g_open || !g_gs_device)
+        return;
+    if (!window)
+    {
+        g_gs_device->DestroySurface();
+        return;
+    }
+    g_window.window_handle = window;
+    g_window.surface_width = std::max(1u, width);
+    g_window.surface_height = std::max(1u, height);
+    pcsx2gs::SetRenderWindow(g_window);
+    if (!g_gs_device->UpdateWindow())
+        std::fprintf(stderr, "[pcsx2-gs] the new window could not be presented into\n");
+}
+
 // Options the port changes while the game runs (the in-game menu), any thread; unknown keys are ignored:
 //   texture_add=<path> a replacement image written while the game runs (the port's button prompts), added at
 //                      the next vsync (GSTextureReplacements::AddReplacementFile)
@@ -1120,6 +1142,12 @@ PCSX2GS_EXPORT void pcsx2gs_set_overlay_text(const float *xy, const uint32_t *co
 PCSX2GS_EXPORT void pcsx2gs_set_screen(const Pcsx2GsScreenItem *items, uint32_t count, const char *strings, uint32_t bytes)
 {
     pcsx2gs::SetScreen(items, count, strings, bytes);
+}
+
+// The Android touch controls over the whole window (pcsx2gs_host.h SetTouchScreen). Any thread.
+PCSX2GS_EXPORT void pcsx2gs_set_touch_screen(const Pcsx2GsScreenItem *items, uint32_t count, const char *strings, uint32_t bytes)
+{
+    pcsx2gs::SetTouchScreen(items, count, strings, bytes);
 }
 
 // The frame's place in the window at the last present (x0 y0 x1 y1, client pixels; pcsx2gs_host.h PresentRect).

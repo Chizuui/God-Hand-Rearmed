@@ -11,11 +11,78 @@
 #if defined(PS2X_HAS_SDL3)
 #include <SDL3/SDL.h>
 #endif
+#if defined(__ANDROID__)
+#include "ps2_touch_pad.h"
+#include "raylib.h"
+
+#include <cmath>
+#endif
 
 namespace ps2_host_gamepads
 {
     namespace
     {
+#if defined(__ANDROID__)
+        // Android has no GLFW: raylib's gamepad (its NativeActivity input: one controller, there from its first stick or
+        // trigger event) answers the three GLFW calls below in GLFW's shape, so the rest of this file stays as it is.
+        // The touch pad (ps2_touch_pad.h) is controller 0 too: alone when no real one is there, merged into it when one
+        // is. Its name says PlayStation, so the prompts show the buttons drawn on the screen.
+        struct GlfwGamepadState
+        {
+            unsigned char buttons[15];
+            float axes[6]; // raylib's axis order and ranges are GLFW's: sticks -1..1, triggers -1 (out) .. 1 (in)
+        };
+        int glfwJoystickIsGamepad(int jid) { return IsGamepadAvailable(jid) || (jid == 0 && ps2_touch_pad::present()) ? 1 : 0; }
+        const char *glfwGetGamepadName(int jid)
+        {
+            if (!IsGamepadAvailable(jid))
+                return "Touch controls (PlayStation)";
+            const char *name = GetGamepadName(jid);
+            return name && *name ? name : "Android controller";
+        }
+        void mergeTouchPad(GlfwGamepadState *state)
+        {
+            const ps2_touch_pad::Pad &touch = ps2_touch_pad::pad();
+            for (int i = 0; i < 15; ++i)
+                state->buttons[i] |= touch.buttons[static_cast<size_t>(i)];
+            for (int i = 0; i < 4; ++i) // sticks: whichever is pushed further
+                if (std::fabs(touch.axes[static_cast<size_t>(i)]) > std::fabs(state->axes[i]))
+                    state->axes[i] = touch.axes[static_cast<size_t>(i)];
+            for (int i = 4; i < 6; ++i)
+                state->axes[i] = std::max(state->axes[i], touch.axes[static_cast<size_t>(i)]);
+        }
+        int glfwGetGamepadState(int jid, GlfwGamepadState *state)
+        {
+            if (!IsGamepadAvailable(jid))
+            {
+                if (jid != 0 || !ps2_touch_pad::present())
+                    return 0;
+                *state = {};
+                state->axes[4] = state->axes[5] = -1.0f;
+                mergeTouchPad(state);
+                return 1;
+            }
+            // GLFW's button order: A B X Y, LB RB, Back Start Guide, LS RS, d-pad up right down left.
+            static constexpr GamepadButton kRaylib[15] = {
+                GAMEPAD_BUTTON_RIGHT_FACE_DOWN, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, GAMEPAD_BUTTON_RIGHT_FACE_LEFT,
+                GAMEPAD_BUTTON_RIGHT_FACE_UP, GAMEPAD_BUTTON_LEFT_TRIGGER_1, GAMEPAD_BUTTON_RIGHT_TRIGGER_1,
+                GAMEPAD_BUTTON_MIDDLE_LEFT, GAMEPAD_BUTTON_MIDDLE_RIGHT, GAMEPAD_BUTTON_MIDDLE, GAMEPAD_BUTTON_LEFT_THUMB,
+                GAMEPAD_BUTTON_RIGHT_THUMB, GAMEPAD_BUTTON_LEFT_FACE_UP, GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
+                GAMEPAD_BUTTON_LEFT_FACE_DOWN, GAMEPAD_BUTTON_LEFT_FACE_LEFT};
+            for (int i = 0; i < 15; ++i)
+                state->buttons[i] = IsGamepadButtonDown(jid, kRaylib[i]) ? 1u : 0u;
+            for (int i = 0; i < 6; ++i)
+                state->axes[i] = GetGamepadAxisMovement(jid, i);
+            // Some controllers send their triggers only as L2 / R2 keys, no brake / gas axis.
+            if (IsGamepadButtonDown(jid, GAMEPAD_BUTTON_LEFT_TRIGGER_2))
+                state->axes[4] = 1.0f;
+            if (IsGamepadButtonDown(jid, GAMEPAD_BUTTON_RIGHT_TRIGGER_2))
+                state->axes[5] = 1.0f;
+            if (jid == 0)
+                mergeTouchPad(state);
+            return 1;
+        }
+#else
         extern "C"
         {
             struct GlfwGamepadState
@@ -27,6 +94,7 @@ namespace ps2_host_gamepads
             int glfwGetGamepadState(int jid, GlfwGamepadState *state);
             const char *glfwGetGamepadName(int jid);
         }
+#endif
 
         bool sdlRequested()
         {

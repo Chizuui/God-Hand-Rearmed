@@ -15,7 +15,11 @@ namespace kamite::crash_posix
 #include <exception>
 #include <initializer_list>
 
+// Android: no host stack here (bionic has backtrace() only from API 33); the handler chains to debuggerd's below, which
+// writes the symbolized native stack to logcat and the tombstone.
+#if !defined(__ANDROID__)
 #include <execinfo.h>
+#endif
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -28,6 +32,7 @@ namespace kamite::crash_posix
         int g_exitCode = 6;
         GuestRegisters g_guest = nullptr;
         std::atomic<bool> g_entered{false};
+        struct sigaction g_previous[NSIG]{}; // what was there before install(): SIG_DFL, or Android's debuggerd
 
         // ---- async-signal-safe output: no stdio, no allocation ----
         void put(const char *text)
@@ -97,6 +102,10 @@ namespace kamite::crash_posix
         // writes straight to the descriptor without allocating.
         void putStack(int skip)
         {
+#if defined(__ANDROID__)
+            (void)skip;
+            put("[crash]   host stack: see logcat or the tombstone (debuggerd)\n");
+#else
             void *frames[48];
             const int count = ::backtrace(frames, 48);
             for (int i = skip; i < count; ++i)
@@ -106,6 +115,7 @@ namespace kamite::crash_posix
                 put(" ");
                 ::backtrace_symbols_fd(&frames[i], 1, STDERR_FILENO);
             }
+#endif
         }
 
         void putGuest()
@@ -135,7 +145,7 @@ namespace kamite::crash_posix
                 put(" at address ");
                 putHex(reinterpret_cast<uintptr_t>(info->si_addr));
             }
-#if defined(__x86_64__) && defined(REG_RIP)
+#if defined(__x86_64__) && defined(REG_RIP) && !defined(__ANDROID__)
             if (context != nullptr && signal != SIGABRT)
             {
                 const auto *uc = static_cast<const ucontext_t *>(context);
@@ -161,13 +171,11 @@ namespace kamite::crash_posix
             putGuest();
             putStack(1);
             // As on Windows: an abort, or any crash in a hidden run, ends with the crash exit code; a normal run's
-            // fault goes on to the default action (a core dump, the desktop's crash reporter).
+            // fault goes on to the handler that was there before (the default action: a core dump, the desktop's crash
+            // reporter; on Android debuggerd's, for the tombstone).
             if (g_hidden || signal == SIGABRT)
                 ::_exit(g_exitCode);
-            struct sigaction fallback{};
-            fallback.sa_handler = SIG_DFL;
-            ::sigemptyset(&fallback.sa_mask);
-            ::sigaction(signal, &fallback, nullptr);
+            ::sigaction(signal, &g_previous[signal], nullptr);
             ::raise(signal);
         }
 
@@ -201,9 +209,11 @@ namespace kamite::crash_posix
         g_hidden = hiddenRun;
         g_exitCode = crashExitCode;
         g_guest = guest;
+#if !defined(__ANDROID__)
         // backtrace() loads libgcc's unwinder on its first call (that allocates): done here, not in the handler.
         void *prime[2];
         ::backtrace(prime, 2);
+#endif
         // The main thread's alternate stack: a stack overflow there still gets its report. Never freed (the handler
         // can run until the process ends).
         static char altStack[64 * 1024];
@@ -216,7 +226,7 @@ namespace kamite::crash_posix
         action.sa_flags = SA_SIGINFO | SA_ONSTACK;
         ::sigemptyset(&action.sa_mask);
         for (const int signal : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT})
-            ::sigaction(signal, &action, nullptr);
+            ::sigaction(signal, &action, &g_previous[signal]);
         std::set_terminate(&onTerminate);
     }
 }

@@ -395,7 +395,18 @@ file(WRITE "${KAMITE_MODULE_INDEX}.tmp"
     "}\n")
 file(COPY_FILE "${KAMITE_MODULE_INDEX}.tmp" "${KAMITE_MODULE_INDEX}" ONLY_IF_DIFFERENT)
 
-add_executable(kamite ${KAMITE_HOST_SOURCES} "${KAMITE_MODULE_INDEX}")
+if(ANDROID)
+    # Android: GHR is libGHR.so in the APK (tools/android/build_apk.py), started by raylib's NativeActivity glue, whose
+    # android_main calls main(). --undefined keeps the glue's entry point; --wrap gives every thread GHR.exe's 16 MB
+    # stack (kamite/android_platform.cpp).
+    add_library(kamite SHARED ${KAMITE_HOST_SOURCES} "${KAMITE_MODULE_INDEX}" kamite/android_platform.cpp)
+    target_include_directories(kamite PRIVATE "${ANDROID_NDK}/sources/android/native_app_glue")
+    target_link_options(kamite PRIVATE "-Wl,--undefined=ANativeActivity_onCreate" "-Wl,--wrap=pthread_create")
+    target_link_libraries(kamite PRIVATE android log)
+    set_target_properties(kamite PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+else()
+    add_executable(kamite ${KAMITE_HOST_SOURCES} "${KAMITE_MODULE_INDEX}")
+endif()
 # The native VU1 programs (kamite/render) and native EE functions (kamite/native) round every float operation on its
 # own, as the VU / EE does: no contraction into FMA (MSVC's /fp:precise below does not contract).
 if(NOT MSVC)
@@ -510,7 +521,8 @@ target_include_directories(kamite PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_BINARY_DIR}/kamite_generated"
     "${KAMITE_GENERATED_DIR}"
-    "${CMAKE_SOURCE_DIR}/thirdparty/minicoro") # minicoro.h: kamite/game/guest_call.cpp, kamite/native/shadow.cpp
+    "${CMAKE_SOURCE_DIR}/thirdparty/minicoro" # minicoro.h: kamite/game/guest_call.cpp, kamite/native/shadow.cpp
+    "${CMAKE_SOURCE_DIR}/runtime/ps2xRuntime/src/lib") # the runtime's host headers (ps2_host_input.h: menu_buttons.h)
 target_link_libraries(kamite PRIVATE kamite_game_code ps2_runtime)
 target_compile_definitions(kamite PRIVATE KAMITE_RUNTIME_HAS_SET_HEADLESS=${KAMITE_RUNTIME_HAS_SET_HEADLESS})
 
@@ -578,7 +590,6 @@ endif()
 
 if(KAMITE_DEBUG_UI AND TARGET rlImGui)
     target_sources(kamite PRIVATE "${CMAKE_SOURCE_DIR}/runtime/ps2xRuntime/src/lib/ps2_debug_panel.cpp")
-    target_include_directories(kamite PRIVATE "${CMAKE_SOURCE_DIR}/runtime/ps2xRuntime/src/lib")
     target_link_libraries(kamite PRIVATE rlImGui imgui)
     target_compile_definitions(kamite PRIVATE PS2X_ENABLE_DEBUG_UI=1)
     # The launcher (src/kamite/launcher.cpp) draws with the same Dear ImGui.

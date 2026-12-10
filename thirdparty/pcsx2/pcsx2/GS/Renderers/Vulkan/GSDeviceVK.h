@@ -57,6 +57,8 @@ public:
 		bool vk_khr_external_memory_win32 : 1;
 		bool vk_khr_external_semaphore_win32 : 1;
 		bool vk_khr_timeline_semaphore : 1;
+		// God Hand: Rearmed: optional, for Mali-G52's driver (r49p1) which lacks it (PushDescriptors).
+		bool vk_khr_push_descriptor : 1;
 	};
 
 	// Global state accessors
@@ -112,6 +114,9 @@ public:
 
 	/// Allocates a descriptor set from the pool reserved for the current frame.
 	VkDescriptorSet AllocatePersistentDescriptorSet(VkDescriptorSetLayout set_layout);
+	// God Hand: Rearmed: a set that lives until this frame's command buffer is reused, for
+	// DescriptorSetUpdateBuilder::PushUpdate without VK_KHR_push_descriptor. VK_NULL_HANDLE only when out of memory.
+	VkDescriptorSet AllocateFrameDescriptorSet(VkDescriptorSetLayout set_layout);
 
 	/// Frees a descriptor set allocated from the global pool.
 	void FreePersistentDescriptorSet(VkDescriptorSet set);
@@ -231,6 +236,11 @@ private:
 		VkCommandPool command_pool = VK_NULL_HANDLE;
 		std::array<VkCommandBuffer, 2> command_buffers{VK_NULL_HANDLE, VK_NULL_HANDLE};
 		VkFence fence = VK_NULL_HANDLE;
+		// God Hand: Rearmed: without VK_KHR_push_descriptor, the pools of this frame's "pushed" descriptor sets
+		// (AllocateFrameDescriptorSet): reset when the frame comes round again, one more whenever they are full.
+		std::vector<VkDescriptorPool> descriptor_pools;
+		u32 descriptor_pool_index = 0; // the one being filled
+
 		u64 fence_counter = 0;
 		s32 spin_id = -1;
 		u32 submit_timestamp = 0;

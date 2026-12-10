@@ -123,6 +123,27 @@ The same workflow's `windows` job builds GHR.exe with MSVC (Visual Studio 2022 o
 started from there, and uploaded as the `windows-stub` artifact next to `linux-stub`. Nix cannot host MSVC, and the
 port builds with MSVC only, so this job runs outside the flake.
 
+### Android (early)
+
+An arm64 phone build: `libGHR.so` in an APK, the same game code as the PC build. After the desktop steps up to
+`build.py vu` (the game code, its modules and VU1 code), with the Android SDK, an NDK and a JDK installed:
+
+```powershell
+$env:ANDROID_HOME = "D:\path\to\Android\Sdk"   # JAVA_HOME too, if the JDK is not in Program Files
+python -I tools\android\build_apk.py
+adb install -r build\android\GHR-v<version>-Android-arm64.apk
+adb push "D:\path\to\your-disc.iso" /sdcard/Android/data/io.github.god_hand_rearmed.ghr/files/game/
+```
+
+- The play folder is `/sdcard/Android/data/io.github.god_hand_rearmed.ghr/files` (GHR.ini, saves, `logs/`; `adb pull`
+  reaches it). The APK's `resources/` is unpacked there on the first start and after an update.
+- What differs from the PC: the x86 SSE code runs through [sse2neon](../thirdparty/README.md) with no FMA contraction;
+  the picture comes from the built-in CPU GS (PCSX2's renderer is desktop only for now); no launcher (the disc is
+  found in `game/`); controllers through raylib, no touch controls yet.
+- A crash's native stack is in `adb logcat` and the tombstone; GHR's own log is `logs/kamite.log` in the play folder.
+- `-DKAMITE_GENERATED_DIR=<folder>` written by `tools/linux/stub_game_code.py` builds it without a disc (an APK named
+  `-stub` that cannot play).
+
 ### Options
 
 | Where | What |

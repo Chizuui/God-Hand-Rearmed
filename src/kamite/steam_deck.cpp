@@ -61,13 +61,13 @@ namespace kamite::steam_deck
 
     std::string withDeckDefaults(const std::string &ini)
     {
-        struct Value
-        {
-            const char *key; // lower case
-            const char *value;
-        };
-        static constexpr Value kVideo[] = {{"startfullscreen", "1"}, {"startmaximized", "0"}, {"aspectratio", "auto"},
-                                             {"internalresolution", "2"}}; // 2x: the GPU maxed out at 3x (K, Nov 23)
+        static constexpr VideoValue kVideo[] = {{"startfullscreen", "1"}, {"startmaximized", "0"}, {"aspectratio", "auto"},
+                                                  {"internalresolution", "2"}}; // 2x: the GPU maxed out at 3x (K, Nov 23)
+        return withVideoValues(ini, kVideo);
+    }
+
+    std::string withVideoValues(const std::string &ini, std::span<const VideoValue> values)
+    {
         std::istringstream in(ini);
         std::string out, line, section;
         while (std::getline(in, line))
@@ -83,7 +83,7 @@ namespace kamite::steam_deck
                 if (equals != std::string::npos)
                 {
                     const std::string key = lower(trim(body.substr(0, equals)));
-                    for (const Value &v : kVideo)
+                    for (const VideoValue &v : values)
                         if (key == v.key)
                             line = body.substr(0, equals + 1) + v.value + (cr ? "\r" : "");
                 }

@@ -15,6 +15,9 @@
 #include <mutex>
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+#endif
 #ifndef __APPLE__
 #include <ucontext.h>
 #endif
@@ -63,6 +66,16 @@ std::string HostSys::GetFileMappingName(const char* prefix)
 
 void* HostSys::CreateSharedMemory(const char* name, size_t size)
 {
+#ifdef __ANDROID__
+	// God Hand: Rearmed: bionic has no shm_open; a memfd is the same unlinked file (the syscall itself: bionic's
+	// memfd_create wrapper starts at API 30).
+	const int fd = static_cast<int>(syscall(__NR_memfd_create, name, 1u /* MFD_CLOEXEC */));
+	if (fd < 0)
+	{
+		std::fprintf(stderr, "memfd_create failed: %d\n", errno);
+		return nullptr;
+	}
+#else
 	const int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
 	if (fd < 0)
 	{
@@ -72,6 +85,7 @@ void* HostSys::CreateSharedMemory(const char* name, size_t size)
 
 	// we're not going to be opening this mapping in other processes, so remove the file
 	shm_unlink(name);
+#endif
 
 	// ensure it's the correct size
 	if (ftruncate(fd, static_cast<off_t>(size)) < 0)

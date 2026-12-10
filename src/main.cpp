@@ -77,6 +77,9 @@
 #include "kamite/paths.h"
 #include "kamite/steam_deck.h"
 #include "kamite/crash_posix.h"
+#if defined(__ANDROID__)
+#include "kamite/android_platform.h"
+#endif
 
 #if defined(PS2X_ENABLE_DEBUG_UI)
 #include "ps2_debug_panel.h"
@@ -593,10 +596,19 @@ namespace
         {
             // A Steam Deck starts in borderless full screen with the picture matching its 16:10 screen; only a fresh
             // file gets that, so a player's own choice is never overwritten.
+#if defined(__ANDROID__)
+            // A phone's GPU: PCSX2's Vulkan GS at the PS2's own resolution, without the full-screen FXAA pass or
+            // anisotropic filtering (3x and 16x are a desktop GPU's defaults).
+            static constexpr kamite::steam_deck::VideoValue kPhone[] = {
+                {"internalresolution", "1"}, {"anisotropicfiltering", "0"}, {"antialiasing", "0"}};
+            std::ofstream(iniPath, std::ios::binary) << kamite::steam_deck::withVideoValues(kamite::kDefaultIni, kPhone);
+            notes.push_back("wrote the default " + iniPath.string() + " (Android: 1x, no FXAA, no anisotropic filtering)");
+#else
             const bool deck = kamite::steam_deck::detected();
             std::ofstream(iniPath, std::ios::binary) << (deck ? kamite::steam_deck::withDeckDefaults(kamite::kDefaultIni)
                                                               : std::string(kamite::kDefaultIni));
             notes.push_back("wrote the default " + iniPath.string() + (deck ? " (Steam Deck: full screen, AspectRatio=auto, 2x)" : ""));
+#endif
         }
 #if defined(KAMITE_RELEASE)
         // A release zip carries no GHR.ini, so an update unpacked over the folder (RecompLauncher's, or by hand) never
@@ -883,7 +895,10 @@ namespace kamite
 
 int main(int argc, char *argv[])
 {
-#if defined(__linux__)
+#if defined(__ANDROID__)
+    // Before anything reads KAMITE_HOME or the resources (android_platform.h). Thread stacks: its pthread_create wrap.
+    kamite::android_platform::prepare();
+#elif defined(__linux__)
     // Every thread's stack as on Windows, where GHR.exe links with /STACK:16777216 (src/CMakeLists.txt) and every new
     // thread takes that size: guest code runs on the runtime's GameThread (ps2_runtime.cpp), and its deep call chains
     // need it. Linux threads otherwise get RLIMIT_STACK (often 8 MB, and only 2 MB when the limit is unlimited).
@@ -1158,7 +1173,12 @@ int main(int argc, char *argv[])
     // needs 55 ms of sound before it plays (it takes the queue's tail back as its first input, which shortens the cut
     // only where the queue still held most of that). PS2X_AUDIO_STRETCH=0 still turns it off.
     GSThreadedBackend::SetEnabledByDefault(true);
+#if defined(__ANDROID__)
+    // The built-in GPU GS needs desktop OpenGL 4.6 and PCSX2's is not built for Android: the CPU GS draws there.
+    GSThreadedBackend::SetGpuByDefault(false);
+#else
     GSThreadedBackend::SetGpuByDefault(true);
+#endif
     GSGpuBackend::SetAsyncPresentDefault(true);
     // MTVU (VU1 and the GIF on threads of their own, as PCSX2's MTVU) on by default since 2026-10-22: in gameplay the EE
     // thread spent ~27% in VU1 and ~5% in VIF/GIF and had speed drops into the 80s at 60 FPS with widescreen; with

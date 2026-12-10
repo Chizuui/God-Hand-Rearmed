@@ -3,6 +3,7 @@
 #include "runtime/ps2_save_state.h"
 #include "ps2_host_backend.h"
 #include "ps2_host_gamepads.h"
+#include "ps2_touch_pad.h"
 #include "ps2_host_cursor.h"
 
 #include <algorithm>
@@ -2681,6 +2682,7 @@ namespace ps2_host_input
 
     void sample()
     {
+        ps2_touch_pad::update(); // Android: the fingers, before the controllers that read them as pad 0
         ps2_host_gamepads::update();
         updateVibration();
         ps2_host_cursor::apply(); // K's hand as the window's pointer

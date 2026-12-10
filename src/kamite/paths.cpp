@@ -31,6 +31,11 @@ namespace kamite::paths
                 path.resize(n);
                 return fs::path(path).parent_path();
             }
+#elif defined(__ANDROID__)
+            // /proc/self/exe is the system's app_process64 there. The APK's resources are unpacked into the play
+            // folder (android_platform.cpp sets KAMITE_HOME before anything asks), so it is the program folder too.
+            if (const char *home = std::getenv("KAMITE_HOME"); home && *home)
+                return fs::path(home);
 #else
             // The kernel's own link to the running binary: right whatever the current folder or argv[0] is, and
             // inside an AppImage it is the mounted copy ($APPDIR/usr/lib/ghr/GHR), next to its resources.

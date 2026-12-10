@@ -54,6 +54,15 @@ set(PS2X_ENABLE_SCCACHE OFF CACHE BOOL "" FORCE)
 if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     add_compile_options(-msse4.1)
 endif()
+# ARM64 (Android phones): the SSE intrinsics of the runtime, the port and the generated code go through sse2neon
+# (thirdparty/sse2neon: its x86/ folder answers <immintrin.h> and friends), with x86's NaN rule for min/max. No FMA
+# contraction anywhere: every ARM64 CPU has FMA and Clang contracts a*b+c by default, which an x86 build without -mfma
+# never does, so the PS2's float results would drift from the PC's.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    include_directories(BEFORE "${CMAKE_SOURCE_DIR}/thirdparty/sse2neon/x86")
+    add_compile_definitions(SSE2NEON_PRECISE_MINMAX=1)
+    add_compile_options(-ffp-contract=off)
+endif()
 
 # No build machine's folders in the shipped binaries (issue #22's assert showed the builder's user folder): __FILE__
 # (assert messages) relative to the repository, and GHR.exe / pcsx2gs.dll naming their .pdb without its folder.
@@ -87,7 +96,9 @@ endif()
 option(KAMITE_PCSX2_GS "Build PCSX2's GS (pcsx2gs.dll)" ON)
 # Linux: libpcsx2gs.so with the Vulkan renderer only, presenting into an X11 child window (Xwayland under Wayland,
 # gamescope's on the Steam Deck); libshaderc_shared.so.1 and resources/ next to GHR, as on Windows.
-if(KAMITE_PCSX2_GS AND (WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)))
+# Android: the same Vulkan renderer on PCSX2's own ARM64 code, presenting into the activity's window; libpcsx2gs.so and
+# libshaderc_shared.so ship in the APK beside libGHR.so (tools/android/build_apk.py).
+if(KAMITE_PCSX2_GS AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID))
     if(NOT EXISTS "${CMAKE_SOURCE_DIR}/thirdparty/pcsx2-gs/CMakeLists.txt")
         message(FATAL_ERROR "KAMITE_PCSX2_GS=ON needs thirdparty/pcsx2-gs (copy it from the Urban Reign port)")
     endif()
@@ -97,6 +108,12 @@ if(KAMITE_PCSX2_GS AND (WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT AND
         target_link_libraries(kamite PRIVATE pcsx2gs_api) # the F2 menu's UI table (src/kamite/camera.cpp)
     endif()
     target_link_libraries(ps2_runtime PRIVATE pcsx2gs_api)
+    if(ANDROID)
+        # gs_pcsx2_backend.cpp hands the activity's window (android_native_app_glue's app->window) to the GS and lets
+        # go of raylib's EGL surface on it.
+        target_include_directories(ps2_runtime PRIVATE "${ANDROID_NDK}/sources/android/native_app_glue")
+        target_link_libraries(ps2_runtime PRIVATE EGL android)
+    endif()
 endif()
 
 # Tests registered with CTest (ctest --test-dir <build dir>). pcsx2_gs_smoke: libpcsx2gs.so rendering and presenting

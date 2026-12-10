@@ -26,6 +26,11 @@ class Error;
 #define VK_USE_PLATFORM_METAL_EXT
 #endif
 
+// God Hand: Rearmed: the Android build presents into the activity's window.
+#if defined(__ANDROID__)
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
+
 #include "vulkan/vulkan.h"
 
 #if defined(X11_API)

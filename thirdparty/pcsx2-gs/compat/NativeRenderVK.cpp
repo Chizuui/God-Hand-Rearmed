@@ -1356,7 +1356,7 @@ namespace
 		dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex->GetView(), KamiteNativeVK::Sampler(dev, gs.sampler));
 		if (under)
 			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 1, under->GetView(), dev->GetPointSampler());
-		dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0);
+		dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, s.dsl, 0);
 		NativePC pc = {};
 		pc.vertex_scale[0] = gs.vertex_scale.x;
 		pc.vertex_scale[1] = gs.vertex_scale.y;
@@ -1920,7 +1920,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 
 	Vulkan::DescriptorSetUpdateBuilder dsub;
 	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex->GetView(), KamiteNativeVK::Sampler(dev, gs.sampler));
-	dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0);
+	dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, s.dsl, 0);
 
 	NativePC pc = {};
 	pc.vertex_scale[0] = gs.vertex_scale.x;
@@ -2083,7 +2083,7 @@ void pcsx2gs::native::Compare()
 	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 2, gds->GetView(), point);
 	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 3, sds->GetView(), point);
 	dsub.AddBufferDescriptorWrite(VK_NULL_HANDLE, 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, s.results, 0, static_cast<u32>(kResultsBytes));
-	dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.diff_layout, 0);
+	dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.diff_layout, s.diff_dsl, 0);
 	DiffPC pc = {{s.rect.left, s.rect.top, s.rect.width(), s.rect.height()}, s.serial, kTolerance};
 	vkCmdPushConstants(cmd, s.diff_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
 
@@ -2288,7 +2288,7 @@ void pcsx2gs::native::Picture(GSTexture* current)
 	Vulkan::DescriptorSetUpdateBuilder dsub;
 	dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex->GetView(), dev->GetPointSampler());
 	dsub.AddBufferDescriptorWrite(VK_NULL_HANDLE, 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, s.pic_buf, 0, kPicSlots * 16);
-	dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.diff_layout, 0);
+	dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.diff_layout, s.diff_dsl, 0);
 	const u32 w = static_cast<u32>(tex->GetWidth()), h = static_cast<u32>(tex->GetHeight());
 	DiffPC pc = {{0, 0, static_cast<int>(w), static_cast<int>(h)}, slot, f + 1};
 	vkCmdPushConstants(cmd, s.diff_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);

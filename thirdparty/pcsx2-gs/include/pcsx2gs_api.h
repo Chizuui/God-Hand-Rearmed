@@ -131,6 +131,9 @@ enum
     PCSX2GS_SCREEN_LINE = 4,     // from x y to x1 y1, stroke_width thick (a fraction of the height), in fill. With a
                                  // PNG (path in text) the image is laid along it: u from x2 to y2 (both 0: the whole
                                  // width) along the line, its height across, tinted by fill
+    PCSX2GS_SCREEN_ROUNDED = 5,  // a box x y .. x1 y1 with corners of radius size (a circle at half its size): fill,
+                                 // then an outline inside its edge, stroke_width thick (the Android touch controls,
+                                 // pcsx2gs_set_touch_screen). Text with no font file uses the OSD's font.
     PCSX2GS_ALIGN_LEFT = 0, PCSX2GS_ALIGN_CENTRE = 1, PCSX2GS_ALIGN_RIGHT = 2,
     PCSX2GS_ALIGN_AFTER_TEXT = 3, // a rect: x is how far (a fraction of the height) after the right end of the last
                                   // text item drawn it starts. Text: it starts there. An image: it starts there and is

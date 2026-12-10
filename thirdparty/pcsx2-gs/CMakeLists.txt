@@ -43,12 +43,23 @@ else()
     set(CMAKE_CXX_VISIBILITY_PRESET hidden)
     set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
     find_package(Threads REQUIRED)
+    if(ANDROID)
+        # Android (arm64-v8a): PCSX2's own ARM64 code (GSVector*_arm64.h, the software rasterizer's vixl JIT; its
+        # Apple/Linux ARM64 build), presenting into the activity's window (VK_KHR_android_surface, VKLoader.h).
+        # ARMv8.1 as PCSX2's ARM64 Linux build asks; Cortex-A cache lines are 64 bytes; the page size stays PCSX2's
+        # ARM64 16 KB, a whole number of 4 KB pages too.
+        target_compile_definitions(pcsx2_flags INTERFACE
+            ENABLE_VULKAN PCSX2GS_LIBRARY OVERRIDE_HOST_CACHE_LINE_SIZE=64
+            IMGUI_USER_CONFIG="pcsx2gs_imconfig.h")
+        target_compile_options(pcsx2_flags INTERFACE -march=armv8.1-a -fno-strict-aliasing -w)
+    else()
     target_compile_definitions(pcsx2_flags INTERFACE
         _M_X86=1 ENABLE_VULKAN X11_API PCSX2GS_LIBRARY
         IMGUI_USER_CONFIG="pcsx2gs_imconfig.h")
     # -msse4.1: PCSX2's single-ISA build at the port's floor (the top-level CMakeLists.txt says why). -w: PCSX2's
     # warnings stay its own, as /W0 does on Windows. No strict aliasing, as PCSX2 builds on Linux.
     target_compile_options(pcsx2_flags INTERFACE -msse4.1 -fno-strict-aliasing -w)
+    endif()
     target_include_directories(pcsx2_flags INTERFACE
         "${P}" "${P}/pcsx2" "${CMAKE_CURRENT_SOURCE_DIR}/compat"
         "${P}/3rdparty/fmt/include" "${P}/3rdparty/imgui/include" "${P}/3rdparty/xbyak"
@@ -102,11 +113,19 @@ set(GS_SOURCES
     GS/Renderers/HW/GSTextureCache.cpp GS/Renderers/SW/GSTextureCacheSW.cpp
     GS/GSBlock.cpp GS/GSLocalMemoryMultiISA.cpp GS/GSXXH.cpp GS/Renderers/Common/GSVertexTraceFMM.cpp
     GS/Renderers/HW/GSRendererHWMultiISA.cpp GS/Renderers/SW/GSDrawScanline.cpp GS/Renderers/SW/GSRasterizer.cpp
-    GS/Renderers/SW/GSRendererSW.cpp GS/Renderers/SW/GSDrawScanlineCodeGenerator.all.cpp
-    GS/Renderers/SW/GSSetupPrimCodeGenerator.all.cpp GS/Renderers/HW/GSTextureReplacements.cpp
+    GS/Renderers/SW/GSRendererSW.cpp GS/Renderers/HW/GSTextureReplacements.cpp
     GS/Renderers/Vulkan/GSDeviceVK.cpp GS/Renderers/Vulkan/GSTextureVK.cpp GS/Renderers/Vulkan/vk_mem_alloc.cpp
     GS/Renderers/Vulkan/VKBuilders.cpp GS/Renderers/Vulkan/VKLoader.cpp GS/Renderers/Vulkan/VKShaderCache.cpp
     GS/Renderers/Vulkan/VKStreamBuffer.cpp GS/Renderers/Vulkan/VKSwapChain.cpp)
+# The software rasterizer's JIT: xbyak on x86, vixl on ARM64 (pcsx2/CMakeLists.txt).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(PCSX2GS_ARM64 ON)
+    list(APPEND GS_SOURCES
+        GS/Renderers/SW/GSDrawScanlineCodeGenerator.arm64.cpp GS/Renderers/SW/GSSetupPrimCodeGenerator.arm64.cpp)
+else()
+    list(APPEND GS_SOURCES
+        GS/Renderers/SW/GSDrawScanlineCodeGenerator.all.cpp GS/Renderers/SW/GSSetupPrimCodeGenerator.all.cpp)
+endif()
 if(WIN32)
     list(APPEND GS_SOURCES
         GS/Renderers/DX11/D3D.cpp GS/Renderers/DX11/D3D11ShaderCache.cpp GS/Renderers/DX11/GSDevice11.cpp
@@ -122,6 +141,12 @@ if(WIN32)
 endif()
 add_library(pcsx2_gs STATIC ${GS_SOURCES})
 target_link_libraries(pcsx2_gs PRIVATE pcsx2_flags)
+if(PCSX2GS_ARM64)
+    # vixl (the ARM64 assembler PCSX2 vendors, from the same commit: thirdparty/README.md), built with its own list.
+    add_subdirectory("${P}/3rdparty/vixl" "${CMAKE_CURRENT_BINARY_DIR}/vixl" EXCLUDE_FROM_ALL)
+    target_compile_options(vixl PRIVATE -w)
+    target_link_libraries(pcsx2_gs PUBLIC vixl)
+endif()
 # The Vulkan device compiles its shaders with shaderc_shared.dll at run time (shaderc.cmake builds it from source).
 include("${CMAKE_CURRENT_SOURCE_DIR}/shaderc.cmake")
 target_include_directories(pcsx2_gs PRIVATE "${KAMITE_SHADERC_INCLUDE_DIR}")
@@ -156,9 +181,12 @@ target_link_libraries(pcsx2_gs PUBLIC onecore pathcch dxcompiler delayimp)
 target_link_options(pcsx2_gs INTERFACE /DELAYLOAD:dxcompiler.dll)
 endif()
 
+# The device test draws into a window of its own (Windows, X11): not built for Android.
+if(NOT ANDROID)
 add_executable(pcsx2_gs_test test/GSTest.cpp)
 target_link_libraries(pcsx2_gs_test PRIVATE pcsx2_flags pcsx2_gs pcsx2_gs_host)
-if(NOT WIN32)
+endif()
+if(NOT WIN32 AND NOT ANDROID)
     # The test's own window is an X11 top-level window made with Xlib (the test links libX11; the library does not).
     # Bridge.cpp holds the globals the port's GS changes read (draw dump, crunchy, see-through...). The GS is linked in
     # statically here, so the executable's own search path ($ORIGIN) finds libshaderc_shared.so.1 next to it.
@@ -198,7 +226,14 @@ if(NOT WIN32)
         set(PCSX2GS_OUTPUT_DIR "${CMAKE_BINARY_DIR}/bin")
     endif()
     set_target_properties(pcsx2gs shaderc_shared PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${PCSX2GS_OUTPUT_DIR}")
-    set_target_properties(pcsx2_gs_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PCSX2GS_OUTPUT_DIR}")
+    if(TARGET pcsx2_gs_test)
+        set_target_properties(pcsx2_gs_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PCSX2GS_OUTPUT_DIR}")
+    endif()
+    if(ANDROID)
+        # An APK carries only lib*.so files (the package manager extracts nothing else) and the app's own libraries
+        # are found by that file name: libshaderc_shared.so, unversioned (VKShaderCache.cpp opens that name there).
+        set_target_properties(shaderc_shared PROPERTIES SOVERSION "" VERSION "")
+    endif()
 
     # libpcsx2gs.so: no undefined symbol left for the loader (-z defs); only the C interface exported, also of what
     # static archives built with default visibility bring (the portable build's libc++): compat/pcsx2gs.map, which
@@ -217,10 +252,12 @@ if(NOT WIN32)
 
     # The smoke test: libpcsx2gs.so loaded and driven through its C interface as GHR does, on an X11 window, the
     # picture checked in the GS's image and on the window (test/SmokeTest.cpp; test/run_smoke.sh runs it headless).
+    if(NOT ANDROID)
     add_executable(pcsx2_gs_smoke test/SmokeTest.cpp)
     target_link_libraries(pcsx2_gs_smoke PRIVATE pcsx2gs_api X11::X11 ${CMAKE_DL_LIBS})
     set_target_properties(pcsx2_gs_smoke PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PCSX2GS_OUTPUT_DIR}")
     add_dependencies(pcsx2_gs_smoke pcsx2gs)
+    endif()
 endif()
 # shaderc_shared.dll next to the exe (built with the DLL; LoadLibrary finds it in the exe's folder).
 add_dependencies(pcsx2gs shaderc_shared)

@@ -1030,6 +1030,9 @@ void GSFreeWrappedMemory(void* ptr, size_t size, size_t repeat)
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+#endif
 
 static int s_shm_fd = -1;
 
@@ -1038,11 +1041,19 @@ void* GSAllocateWrappedMemory(size_t size, size_t repeat)
 	pxAssert(s_shm_fd == -1);
 
 	const char* file_name = "/GS.mem";
+#ifdef __ANDROID__
+	// God Hand: Rearmed: bionic has no shm_open; a memfd is the same unlinked file (common/Linux/LnxHostSys.cpp).
+	s_shm_fd = static_cast<int>(syscall(__NR_memfd_create, "GS.mem", 1u /* MFD_CLOEXEC */));
+	if (s_shm_fd != -1)
+	{
+	}
+#else
 	s_shm_fd = shm_open(file_name, O_RDWR | O_CREAT | O_EXCL, 0600);
 	if (s_shm_fd != -1)
 	{
 		shm_unlink(file_name); // file is deleted but descriptor is still open
 	}
+#endif
 	else
 	{
 		fprintf(stderr, "Failed to open %s due to %s\n", file_name, strerror(errno));

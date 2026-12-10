@@ -94,6 +94,10 @@ namespace
     uint32_t g_screenStale = 0;   // presents since the list was last sent
     std::vector<float> g_screenDrawn; // each item's place at the last draw (x0 y0 x1 y1, client pixels; 0s: none)
     constexpr uint32_t kScreenStaleLimit = 8; // a screen gone without clearing its list
+    // The Android touch controls (set_touch_screen, any thread; under g_screenMutex too): screen items over the whole
+    // window, on top of everything else; kept until replaced.
+    std::vector<Pcsx2GsScreenItem> g_touchItems;
+    std::string g_touchStrings;
     struct ScreenFont
     {
         ImFont *font = nullptr;
@@ -375,6 +379,15 @@ void pcsx2gs::SetScreen(const Pcsx2GsScreenItem *items, uint32_t count, const ch
     if (strings && bytes)
         g_screenStrings.assign(strings, std::min(bytes, 1u << 20));
     g_screenStrings.push_back('\0'); // an offset past the end reads ""
+}
+
+void pcsx2gs::SetTouchScreen(const Pcsx2GsScreenItem *items, uint32_t count, const char *strings, uint32_t bytes)
+{
+    std::lock_guard<std::mutex> lock(g_screenMutex);
+    count = items ? std::min(count, 1024u) : 0u;
+    g_touchItems.assign(items, items + count);
+    g_touchStrings.assign(strings && bytes ? strings : "", strings ? std::min(bytes, 1u << 20) : 0u);
+    g_touchStrings.push_back('\0');
 }
 
 void pcsx2gs::SetSceneOffset(float ox, float oy)
@@ -777,11 +790,21 @@ void ImGuiManager::Shutdown(bool clear_state)
     ImGui::DestroyContext();
 }
 
+// ImGui's space is the swapchain's (GSDeviceVK::RenderImGui projects onto it), not the size the host asked for: on
+// Android raylib's buffers are smaller than the window and the compositor stretches them. The window's until there is
+// a swapchain.
+static void UpdateDisplaySize()
+{
+    const bool swapchain = g_gs_device && g_gs_device->GetWindowWidth() > 0 && g_gs_device->GetWindowHeight() > 0;
+    ImGui::GetIO().DisplaySize =
+        ImVec2(static_cast<float>(swapchain ? g_gs_device->GetWindowWidth() : static_cast<s32>(std::max(1u, g_window.surface_width))),
+               static_cast<float>(swapchain ? g_gs_device->GetWindowHeight() : static_cast<s32>(std::max(1u, g_window.surface_height))));
+}
+
 void ImGuiManager::WindowResized()
 {
     if (ImGui::GetCurrentContext())
-        ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(std::max(1u, g_window.surface_width)),
-                                            static_cast<float>(std::max(1u, g_window.surface_height)));
+        UpdateDisplaySize();
 }
 
 void ImGuiManager::RequestScaleUpdate()
@@ -795,6 +818,7 @@ void ImGuiManager::ReloadFonts()
 void ImGuiManager::NewFrame()
 {
     ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+    UpdateDisplaySize(); // a swapchain made or remade without WindowResized (Android's new window)
     ApplyMenuInput();
     ImGui::NewFrame();
 }
@@ -874,7 +898,19 @@ namespace
     ScreenFont *ScreenFontFor(const char *path)
     {
         if (!path || !*path)
-            return nullptr;
+        {
+            // No file: the OSD's font (the touch controls' labels).
+            static ScreenFont osd;
+            ImFont *font = g_osdFont ? g_osdFont : ImGui::GetFont();
+            if (font && osd.font != font)
+            {
+                osd.font = font;
+                if (ImFontBaked *baked = font->GetFontBaked(200.0f))
+                    if (const ImFontGlyph *h = baked->FindGlyph(static_cast<ImWchar>('H')); h && h->Y1 > h->Y0)
+                        osd.capRatio = (h->Y1 - h->Y0) / 200.0f;
+            }
+            return osd.font ? &osd : nullptr;
+        }
         for (auto &entry : g_screenFonts)
             if (entry.first == path)
                 return entry.second.font ? &entry.second : nullptr;
@@ -1208,10 +1244,57 @@ namespace
         list->AddLine(a, b, item.fill, thickness);
     }
 
-    // RenderOSD (GS thread): the list over the picture, under the menu and the OSD.
+    // A rounded box (the touch controls; a circle when its corners' radius is half its size): filled, then outlined
+    // inside its edge (the outline never shows through a see-through fill).
+    void DrawScreenRounded(ImDrawList *list, const Pcsx2GsScreenItem &item, float x0, float y0, float w, float h)
+    {
+        const ImVec2 a(x0 + item.x * w, y0 + item.y * h), b(x0 + item.x1 * w, y0 + item.y1 * h);
+        if (b.x - a.x < 1.0f || b.y - a.y < 1.0f)
+            return;
+        const float rounding = item.size * h;
+        if (item.fill >> 24)
+            list->AddRectFilled(a, b, item.fill, rounding);
+        if (const float t = item.stroke_width * h; (item.stroke >> 24) && t > 0.0f)
+            list->AddRect(ImVec2(a.x + 0.5f * t, a.y + 0.5f * t), ImVec2(b.x - 0.5f * t, b.y - 0.5f * t), item.stroke,
+                          std::max(0.0f, rounding - 0.5f * t), t);
+    }
+
+    // Items into the rectangle x0 y0 w h (x in fractions of w, y and sizes of h); drawn: 4 floats per item, or null.
+    void DrawScreenItems(ImDrawList *list, const std::vector<Pcsx2GsScreenItem> &items, const std::string &strings,
+                         float *drawn, float x0, float y0, float w, float h)
+    {
+        float scratch[4];
+        const auto str = [&](uint32_t offset) { return offset < strings.size() ? strings.c_str() + offset : ""; };
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            const Pcsx2GsScreenItem &item = items[i];
+            float *place = drawn ? drawn + 4u * i : scratch;
+            if (item.kind == PCSX2GS_SCREEN_TEXT)
+                DrawScreenText(list, item, str(item.text), str(item.font), x0, y0, w, h, place);
+            else if (item.kind == PCSX2GS_SCREEN_TRIANGLE)
+                DrawScreenTriangle(list, item, x0, y0, w, h);
+            else if (item.kind == PCSX2GS_SCREEN_RECT)
+                DrawScreenRect(list, item, x0, y0, w, h);
+            else if (item.kind == PCSX2GS_SCREEN_IMAGE)
+                DrawScreenImage(list, item, str(item.text), x0, y0, w, h, place);
+            else if (item.kind == PCSX2GS_SCREEN_LINE)
+                DrawScreenLine(list, item, str(item.text), x0, y0, w, h);
+            else if (item.kind == PCSX2GS_SCREEN_ROUNDED)
+                DrawScreenRounded(list, item, x0, y0, w, h);
+        }
+    }
+
+    // RenderOSD (GS thread): the list over the picture, under the menu and the OSD; the touch controls over the whole
+    // window, on top.
     void DrawScreen()
     {
         std::lock_guard<std::mutex> lock(g_screenMutex);
+        if (!g_touchItems.empty())
+        {
+            const ImVec2 display = ImGui::GetIO().DisplaySize;
+            DrawScreenItems(ImGui::GetForegroundDrawList(), g_touchItems, g_touchStrings, nullptr, 0.0f, 0.0f, display.x,
+                            display.y);
+        }
         if (g_screenItems.empty())
             return;
         if (++g_screenStale > kScreenStaleLimit)
@@ -1224,25 +1307,10 @@ namespace
         const float w = g_presentRect[2] - x0, h = g_presentRect[3] - y0;
         if (w <= 1.0f || h <= 1.0f)
             return;
-        const auto str = [](uint32_t offset) { return offset < g_screenStrings.size() ? g_screenStrings.c_str() + offset : ""; };
         ImDrawList *list = ImGui::GetBackgroundDrawList();
         list->PushClipRect(ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), true);
         g_screenDrawn.assign(4u * g_screenItems.size(), 0.0f);
-        for (size_t i = 0; i < g_screenItems.size(); ++i)
-        {
-            const Pcsx2GsScreenItem &item = g_screenItems[i];
-            float *drawn = g_screenDrawn.data() + 4u * i;
-            if (item.kind == PCSX2GS_SCREEN_TEXT)
-                DrawScreenText(list, item, str(item.text), str(item.font), x0, y0, w, h, drawn);
-            else if (item.kind == PCSX2GS_SCREEN_TRIANGLE)
-                DrawScreenTriangle(list, item, x0, y0, w, h);
-            else if (item.kind == PCSX2GS_SCREEN_RECT)
-                DrawScreenRect(list, item, x0, y0, w, h);
-            else if (item.kind == PCSX2GS_SCREEN_IMAGE)
-                DrawScreenImage(list, item, str(item.text), x0, y0, w, h, drawn);
-            else if (item.kind == PCSX2GS_SCREEN_LINE)
-                DrawScreenLine(list, item, str(item.text), x0, y0, w, h);
-        }
+        DrawScreenItems(list, g_screenItems, g_screenStrings, g_screenDrawn.data(), x0, y0, w, h);
         list->PopClipRect();
     }
 

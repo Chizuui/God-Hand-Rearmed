@@ -15,7 +15,8 @@ struct WindowInfo
 		Win32,
 		X11,
 		Wayland,
-		MacOS
+		MacOS,
+		Android, // God Hand: Rearmed: window_handle is an ANativeWindow*
 	};
 
 	/// The type of the surface. Surfaceless indicates it will not be displayed on screen at all.

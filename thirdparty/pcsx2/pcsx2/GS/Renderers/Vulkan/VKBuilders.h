@@ -302,8 +302,11 @@ namespace Vulkan
 		void Clear();
 
 		void Update(VkDevice device, bool clear = true);
-		void PushUpdate(VkCommandBuffer cmdbuf, VkPipelineBindPoint bind_point, VkPipelineLayout layout, u32 set,
-			bool clear = true);
+		// God Hand: Rearmed: set_layout (the set's layout in `layout`) for a device without VK_KHR_push_descriptor:
+		// there the writes go into a new set from the frame's pools (GSDeviceVK::AllocateFrameDescriptorSet), then it
+		// is bound. A new set starts empty: the writes must cover every binding the pipeline reads.
+		void PushUpdate(VkCommandBuffer cmdbuf, VkPipelineBindPoint bind_point, VkPipelineLayout layout,
+			VkDescriptorSetLayout set_layout, u32 set, bool clear = true);
 
 		void AddImageDescriptorWrite(VkDescriptorSet set, u32 binding, VkImageView view,
 			VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, bool storage_image = false);

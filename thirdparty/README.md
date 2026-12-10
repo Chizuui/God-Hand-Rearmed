@@ -5,6 +5,7 @@
 | `pcsx2/` | PCSX2's GS (hardware renderer: DX11 and Vulkan; no DX12), `common/` and the libraries they use (fmt, imgui, cpuinfo, Vulkan headers + VMA, xbyak, fast_float, WIL, xxhash) | [PCSX2/pcsx2](https://github.com/PCSX2/pcsx2) commit `2954ebe` (2026-10-11), plus its GS fixes up to `da6bae1` (2026-11-01: texture cache, shuffles, transfers, DS-as-RT feedback; not the FullscreenUI blur), `d1662db` (PSMT4 bounds) and the Vulkan renderer, its shaders and `3rdparty/vulkan` from `695e267` (2026-11-07). shaderc (the Vulkan shader compiler) is built from source at configure time: `pcsx2-gs/shaderc.cmake` | GPL-3.0 (`pcsx2/COPYING.GPLv3`); each library's license is in its folder |
 | `pcsx2-gs/` | ours: builds `pcsx2/` into `pcsx2gs.dll` with a C interface (`include/pcsx2gs_api.h`), the host stubs, the shaders/font and the shader cache. See `docs/GS_PCSX2.md` | this project | GPL-3.0 |
 | `directx-headers/` | `include/` of DirectX-Headers (`directx/d3d12.h` and friends, needed by PCSX2's DX12 code) | [microsoft/DirectX-Headers](https://github.com/microsoft/DirectX-Headers) commit `461ef51` | MIT (`directx-headers/LICENSE`) |
+| `sse2neon/` | `sse2neon.h`: the x86 SSE intrinsics as ARM NEON, for the ARM64 (Android) build; `x86/` holds one-line `<immintrin.h>`-style headers that include it, put first on the include path there (top-level `CMakeLists.txt`) | [DLTcollab/sse2neon](https://github.com/DLTcollab/sse2neon) tag `v1.9.1`, unmodified (SHA-256 `78632498a57bf7e080e84cb8d74c47ce93b204cece77eab79de2908eb8bc92ed`) | MIT (`sse2neon/LICENSE`) |
 | `minicoro/` | `minicoro.h`, stackful coroutines: the fibers natives that call guest code run on (`src/kamite/game/guest_call.cpp`) | [edubart/minicoro](https://github.com/edubart/minicoro) commit `02dad0f` (2024-12-07), unmodified | Unlicense or MIT-0 (`minicoro/LICENSE`) |
 
 `pcsx2/` holds only the files the build compiles or includes: the sources listed in `pcsx2-gs/CMakeLists.txt` and
@@ -26,7 +27,7 @@ On Linux `pcsx2-gs/` builds `libpcsx2gs.so` (Vulkan only, presenting into an X11
 
 | file | changed |
 |---|---|
-| `pcsx2/common/Linux/LnxHostSys.cpp` | no |
+| `pcsx2/common/Linux/LnxHostSys.cpp` | Android only: a memfd where bionic has no `shm_open` (marked `God Hand: Rearmed`) |
 | `pcsx2/common/Linux/LnxThreads.cpp` | no |
 | `pcsx2/common/Linux/LnxMisc.cpp` | its D-Bus screensaver inhibition and Xlib mouse functions are stubs under `PCSX2GS_LIBRARY` (marked `pcsx2gs (Kamite)`), so the library links neither libdbus nor libX11 |
 
@@ -37,6 +38,17 @@ get `pcsx2-gs/compat/dso_finalize.c`, which runs their static destructors when t
 portable build) has no crtbegin to do it, and exit crashed once PCSX2 unloaded `libshaderc_shared.so.1`. The PNG decoder for texture replacements and the port's screen images is
 [stb_image](https://github.com/nothings/stb) v2.30 (commit `f58f558`, public domain / MIT), downloaded at configure
 time with its SHA-256 checked (`pcsx2-gs/compat/PngStb.inl`, where Windows has WIC in `PngWic.inl`).
+
+On Android (ARM64) the same library is built with PCSX2's own ARM64 code instead of the x86 code (`ARCH_ARM64`, the
+software rasterizer's JIT through vixl) and presents into the activity's window (`VK_KHR_android_surface`); it and an
+unversioned `libshaderc_shared.so` ship in the APK. These were added for it, unchanged, from the same commit `2954ebe`:
+`pcsx2/GS/GSVector4i_arm64.h`, `pcsx2/GS/GSVector4_arm64.h`,
+`pcsx2/GS/Renderers/SW/GSDrawScanlineCodeGenerator.arm64.{cpp,h}`, `pcsx2/GS/Renderers/SW/GSSetupPrimCodeGenerator.arm64.{cpp,h}`
+and `3rdparty/vixl/` (its own CMakeLists; BSD-3-Clause, `3rdparty/vixl/LICENCE`). The PCSX2 files changed for Android
+are marked `God Hand: Rearmed`: the Android surface (`VKLoader.h`, `VKEntryPoints.inl`, `VKSwapChain.cpp`,
+`GSDeviceVK.cpp`, `common/WindowInfo.h`), the unversioned shaderc name (`VKShaderCache.cpp`), a memfd for `shm_open`
+(`GS.cpp`, `LnxHostSys.cpp`), and descriptor sets from per-frame pools where the driver has no
+`VK_KHR_push_descriptor` (Mali-G52's: `GSDeviceVK.{cpp,h}`, `VKBuilders.{cpp,h}`).
 
 With `KAMITE_BUILD_TESTS=ON` three tests are registered with CTest, all headless (Xvfb, Mesa's lavapipe Vulkan and
 llvmpipe GL, no GPU):

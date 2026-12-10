@@ -2,6 +2,7 @@
 
 // The Steam Deck: told apart from other PCs so a fresh GHR.ini starts with the settings its screen wants.
 #include <filesystem>
+#include <span>
 #include <string>
 
 namespace kamite::steam_deck
@@ -18,4 +19,13 @@ namespace kamite::steam_deck
     // screen"), and 2x internal resolution (3x maxed the Deck's GPU). Only the values of those keys change; comments,
     // order and the other sections stay as they are.
     std::string withDeckDefaults(const std::string &ini);
+
+    struct VideoValue
+    {
+        const char *key; // lower case
+        const char *value;
+    };
+    // GHR.ini's text with these [Video] keys' values replaced, the rest kept as it is (withDeckDefaults; the Android
+    // build's starting values, main.cpp).
+    std::string withVideoValues(const std::string &ini, std::span<const VideoValue> values);
 }

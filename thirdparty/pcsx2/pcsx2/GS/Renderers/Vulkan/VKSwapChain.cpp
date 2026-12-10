@@ -212,6 +212,25 @@ VkSurfaceKHR VKSwapChain::CreateVulkanSurface(VkInstance instance, VkPhysicalDev
 	}
 #endif
 
+#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+	// God Hand: Rearmed (Android): the activity's ANativeWindow.
+	if (wi->type == WindowInfo::Type::Android)
+	{
+		const VkAndroidSurfaceCreateInfoKHR surface_create_info = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+			nullptr, 0, static_cast<ANativeWindow*>(wi->window_handle)};
+
+		VkSurfaceKHR surface;
+		VkResult res = vkCreateAndroidSurfaceKHR(instance, &surface_create_info, nullptr, &surface);
+		if (res != VK_SUCCESS)
+		{
+			LOG_VULKAN_ERROR(res, "vkCreateAndroidSurfaceKHR failed: ");
+			return VK_NULL_HANDLE;
+		}
+
+		return surface;
+	}
+#endif
+
 #if defined(VK_USE_PLATFORM_WAYLAND_KHR)
 	if (wi->type == WindowInfo::Type::Wayland)
 	{

@@ -58,6 +58,9 @@ public:
     // Any thread: the port's own screen over the image (pcsx2gs_set_screen: Pcsx2GsScreenItem items, their strings
     // block; count 0 clears). False = this DLL does not have it.
     static bool SetScreen(const void *items, uint32_t count, const char *strings, uint32_t bytes);
+    // Any thread: the Android touch controls (pcsx2gs_set_touch_screen: items as SetScreen's, over the whole window,
+    // on top; kept until replaced). False = this DLL does not have it.
+    static bool SetTouchScreen(const void *items, uint32_t count, const char *strings, uint32_t bytes);
     // Any thread: the picture's place in the window at the last present (x0 y0 x1 y1, client pixels). False = none.
     static bool PresentRect(float *out);
     // Any thread: where SetScreen's item `index` was drawn last (x0 y0 x1 y1, client pixels). False = not drawn.

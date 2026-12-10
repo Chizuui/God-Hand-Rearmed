@@ -143,9 +143,9 @@ static constexpr VkClearValue s_present_clear_color = {{{0.0f, 0.0f, 0.0f, 1.0f}
 static std::mutex s_instance_mutex;
 
 // Device extensions that are required for PCSX2.
-static constexpr const char* s_required_device_extensions[] = {
-	VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
-};
+// God Hand: Rearmed: VK_KHR_push_descriptor is optional (vk_khr_push_descriptor, PushDescriptors): Mali-G52's driver
+// lacks it.
+static constexpr std::array<const char*, 0> s_required_device_extensions = {};
 
 static constexpr VkPipelineStageFlags2 s_color_feedback_src_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 static constexpr VkPipelineStageFlags2 s_color_feedback_src_access = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
@@ -255,6 +255,10 @@ bool GSDeviceVK::SelectInstanceExtensions(ExtensionList* extension_list, const W
 #endif
 #if defined(VK_USE_PLATFORM_WAYLAND_KHR)
 	if (wi.type == WindowInfo::Type::Wayland && !SupportsExtension(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME, true))
+		return false;
+#endif
+#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+	if (wi.type == WindowInfo::Type::Android && !SupportsExtension(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME, true))
 		return false;
 #endif
 #if defined(VK_USE_PLATFORM_METAL_EXT)
@@ -481,6 +485,7 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list, bool enab
 	}
 #endif
 
+	m_optional_extensions.vk_khr_push_descriptor = SupportsExtension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, false);
 	m_optional_extensions.vk_ext_provoking_vertex = SupportsExtension(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, false);
 	m_optional_extensions.vk_ext_line_rasterization = SupportsExtension(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME, false);
 	m_optional_extensions.vk_ext_rasterization_order_attachment_access =
@@ -835,18 +840,21 @@ bool GSDeviceVK::ProcessDeviceExtensions()
 	}
 
 	VkPhysicalDevicePushDescriptorPropertiesKHR push_descriptor_properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
-	Vulkan::AddPointerToChain(&properties2, &push_descriptor_properties);
+	if (m_optional_extensions.vk_khr_push_descriptor)
+		Vulkan::AddPointerToChain(&properties2, &push_descriptor_properties);
 
 	// query
 	vkGetPhysicalDeviceProperties2(m_physical_device, &properties2);
 
-	// confirm we actually support it
-	if (push_descriptor_properties.maxPushDescriptors < NUM_TFX_TEXTURES)
+	// confirm we actually support it (God Hand: Rearmed: else descriptor sets from a pool, PushDescriptors)
+	if (m_optional_extensions.vk_khr_push_descriptor && push_descriptor_properties.maxPushDescriptors < NUM_TFX_TEXTURES)
 	{
-		Console.Error("VK: maxPushDescriptors (%u) is below required (%u)", push_descriptor_properties.maxPushDescriptors,
+		Console.Warning("VK: maxPushDescriptors (%u) is below required (%u)", push_descriptor_properties.maxPushDescriptors,
 			NUM_TFX_TEXTURES);
-		return false;
+		m_optional_extensions.vk_khr_push_descriptor = false;
 	}
+	if (!m_optional_extensions.vk_khr_push_descriptor)
+		Console.WriteLn("VK: no push descriptors: texture descriptor sets come from per-frame pools");
 
 	if (m_optional_extensions.vk_ext_line_rasterization && !line_rasterization_feature.bresenhamLines)
 	{
@@ -1151,6 +1159,55 @@ VkCommandBuffer GSDeviceVK::GetCurrentInitCommandBuffer()
 	vkBeginCommandBuffer(buf, &bi);
 	res.init_buffer_used = true;
 	return buf;
+}
+
+VkDescriptorSet GSDeviceVK::AllocateFrameDescriptorSet(VkDescriptorSetLayout set_layout)
+{
+	// Room for every layout pushed through DescriptorSetUpdateBuilder::PushUpdate: the TFX textures (1 combined, up to
+	// 4 sampled or 2 input attachments, 2 storage images), the utility sampler, compat/NativeRenderVK.cpp's draw (2
+	// combined) and diff (4 combined, 1 storage buffer), compat/NativeScreen.cpp (4 combined).
+	static constexpr u32 sets = 1024;
+	static constexpr const VkDescriptorPoolSize pool_sizes[] = {
+		{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * 4},
+		{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, sets * 4},
+		{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, sets * 2},
+		{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sets * 2},
+		{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sets},
+	};
+
+	FrameResources& resources = m_frame_resources[m_current_frame];
+	VkDescriptorSetAllocateInfo allocate_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+	allocate_info.descriptorSetCount = 1;
+	allocate_info.pSetLayouts = &set_layout;
+	for (;; resources.descriptor_pool_index++) // a full pool: the next one
+	{
+		const bool created = (resources.descriptor_pool_index == resources.descriptor_pools.size());
+		if (created)
+		{
+			VkDescriptorPoolCreateInfo pool_create_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+			pool_create_info.maxSets = sets;
+			pool_create_info.poolSizeCount = std::size(pool_sizes);
+			pool_create_info.pPoolSizes = pool_sizes;
+			VkDescriptorPool pool;
+			const VkResult res = vkCreateDescriptorPool(m_device, &pool_create_info, nullptr, &pool);
+			if (res != VK_SUCCESS)
+			{
+				LOG_VULKAN_ERROR(res, "vkCreateDescriptorPool (frame) failed: ");
+				return VK_NULL_HANDLE;
+			}
+			resources.descriptor_pools.push_back(pool);
+		}
+		allocate_info.descriptorPool = resources.descriptor_pools[resources.descriptor_pool_index];
+		VkDescriptorSet set;
+		const VkResult res = vkAllocateDescriptorSets(m_device, &allocate_info, &set);
+		if (res == VK_SUCCESS)
+			return set;
+		if (created) // an empty pool without room for one: the layout's bindings are not in pool_sizes
+		{
+			LOG_VULKAN_ERROR(res, "vkAllocateDescriptorSets (frame) failed: ");
+			return VK_NULL_HANDLE;
+		}
+	}
 }
 
 VkDescriptorSet GSDeviceVK::AllocatePersistentDescriptorSet(VkDescriptorSetLayout set_layout)
@@ -1554,6 +1611,9 @@ void GSDeviceVK::ActivateCommandBuffer(u32 index)
 	res = vkResetCommandPool(m_device, resources.command_pool, 0);
 	if (res != VK_SUCCESS)
 		LOG_VULKAN_ERROR(res, "vkResetCommandPool failed: ");
+	for (u32 i = 0; i <= resources.descriptor_pool_index && i < resources.descriptor_pools.size(); i++)
+		vkResetDescriptorPool(m_device, resources.descriptor_pools[i], 0);
+	resources.descriptor_pool_index = 0;
 
 	// Enable commands to be recorded to the two buffers again.
 	VkCommandBufferBeginInfo begin_info = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -5021,6 +5081,10 @@ void GSDeviceVK::DestroyResources()
 		}
 		if (resources.command_pool != VK_NULL_HANDLE)
 			vkDestroyCommandPool(m_device, resources.command_pool, nullptr);
+		for (VkDescriptorPool pool : resources.descriptor_pools)
+			vkDestroyDescriptorPool(m_device, pool, nullptr);
+		resources.descriptor_pools.clear();
+		resources.descriptor_pool_index = 0;
 	}
 
 	if (m_timestamp_query_pool != VK_NULL_HANDLE)
@@ -6050,6 +6114,9 @@ bool GSDeviceVK::ApplyTFXState(bool already_execed)
 
 	if (flags & DIRTY_FLAG_TFX_TEXTURES)
 	{
+		// God Hand: Rearmed: a pushed set keeps the bindings not pushed again; a new set from the pool starts empty.
+		if (!m_optional_extensions.vk_khr_push_descriptor)
+			flags |= DIRTY_FLAG_TFX_TEXTURES;
 		if (flags & DIRTY_FLAG_TFX_TEXTURE_TEX)
 		{
 			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, TFX_TEXTURE_TEXTURE,
@@ -6103,7 +6170,8 @@ bool GSDeviceVK::ApplyTFXState(bool already_execed)
 				m_tfx_textures[TFX_TEXTURE_DEPTH_ROV]->GetVkLayout(), true);
 		}
 
-		dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_tfx_pipeline_layout, TFX_DESCRIPTOR_SET_TEXTURES);
+		dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_tfx_pipeline_layout, m_tfx_texture_ds_layout,
+			TFX_DESCRIPTOR_SET_TEXTURES);
 	}
 
 	ApplyBaseState(flags, cmdbuf);
@@ -6126,7 +6194,7 @@ bool GSDeviceVK::ApplyUtilityState(bool already_execed)
 		Vulkan::DescriptorSetUpdateBuilder dsub;
 		dsub.AddCombinedImageSamplerDescriptorWrite(
 			VK_NULL_HANDLE, 0, m_utility_texture->GetView(), m_utility_sampler, m_utility_texture->GetVkLayout());
-		dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_utility_pipeline_layout, 0, false);
+		dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_utility_pipeline_layout, m_utility_ds_layout, 0, false);
 	}
 
 

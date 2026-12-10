@@ -274,7 +274,7 @@ namespace
 		Vulkan::DescriptorSetUpdateBuilder dsub;
 		for (u32 i = 0; i < 4; i++)
 			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, i, in[i]->GetView(), dev->GetLinearSampler());
-		dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0);
+		dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, s.dsl, 0);
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipes[pass]);
 		for (const PC* p = &pc; p == &pc || p < &pc + count; p++)
 		{

@@ -139,7 +139,7 @@ bool dyn_shaderc::Open()
 
 	Error error;
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__ANDROID__) // Android: an APK's libraries are lib*.so (pcsx2-gs/CMakeLists.txt)
 	const std::string libname = DynamicLibrary::GetVersionedFilename("shaderc_shared");
 #else
 	// Use versioned, bundle post-processing adds it..
