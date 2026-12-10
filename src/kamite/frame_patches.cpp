@@ -1065,6 +1065,20 @@ namespace kamite
             a[1] += step.rise;
             ctx->vu0_vf[4] = _mm_load_ps(a);
         }
+        // A hit cOm10's slide (cOmBreakSlide phase 5, func_0018F858: pos += v at the vadd 0x18FA0C, v *= 0.9 through mfc1 t0,f0 at
+        // 0x18FA24, once a game frame with no rate: twice as fast at 60). With rockDamp's root on the factor, the move of an
+        // update is v / (1 + r + .. + r^(k - 1)), r = 0.9^(1/k): every tick on the 30 FPS path. The 60 FPS reference of
+        // om_breaks.cpp's native (Dec 10, claude/suspicions-map.md).
+        void slidePush(uint8_t *, R5900Context *ctx, PS2Runtime *) // vadd.xyz vf4,vf4,vf5 (0x18FA0C)
+        {
+            const float w = 1.0f / game::rate::geomSum(game::rate::root(0.9f));
+            alignas(16) float a[4], b[4];
+            _mm_store_ps(a, ctx->vu0_vf[4]);
+            _mm_store_ps(b, ctx->vu0_vf[5]);
+            for (int i = 0; i < 3; ++i)
+                a[i] += w * b[i];
+            ctx->vu0_vf[4] = _mm_load_ps(a);
+        }
         void rockDamp(uint8_t *, R5900Context *ctx, PS2Runtime *) // mfc1 t0,f0 (0x1B060C), t0 = d
         {
             const float s = game::rate::root(ctx->f[0]);
@@ -2999,6 +3013,8 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_om5c_spin", &floatLoadPerUpdate<12, 2, -0x7FE8>);
         ps2xRegisterHostHook("km_fps60_rock_move", &rockMove);
         ps2xRegisterHostHook("km_fps60_rock_damp", &rockDamp);
+        ps2xRegisterHostHook("km_fps60_slide_push", &slidePush);
+        ps2xRegisterHostHook("km_fps60_root_t0_f0", &rockDamp); // mfc1 t0,f0 of a factor a frame: its k-th root
         ps2xRegisterHostHook("km_fps60_rock_gravity", &rockGravity);
         ps2xRegisterHostHook("km_fps60_countup_v1", &countupReg<3>);
         ps2xRegisterHostHook("km_fps60_r204_wait", &r204WaitStep);

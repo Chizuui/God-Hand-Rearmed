@@ -1988,6 +1988,16 @@ address = "0x0018F9A8"
 hook = "km_fps60_om_cd_s1_650_2"
 flag = "fps60"
 replace = true
+[[patches.hooks]] # func_0018F858 phase 5 (a hit cOm10's slide): pos += v as a decayed push's share (the factor below)
+address = "0x0018FA0C"
+hook = "km_fps60_slide_push"
+flag = "fps60"
+replace = true
+[[patches.hooks]] # func_0018F858 phase 5: v *= 0.9 a frame as its k-th root an update (mfc1 t0,f0)
+address = "0x0018FA24"
+hook = "km_fps60_root_t0_f0"
+flag = "fps60"
+replace = true
 [[patches.hooks]] # func_0018F858 lhu +0x650
 address = "0x0018FA38"
 hook = "km_fps60_countdown_self"
