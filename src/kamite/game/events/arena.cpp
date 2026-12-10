@@ -615,7 +615,7 @@ namespace kamite::game::events
                 next(kState);
             }
             bool keyPressed() const { return (word32(kMenuTrigger) & 0x30000000u) != 0u; } // MENU_KEY_OK | MENU_KEY_BACK
-            void payOut() // phase 3: 10 gold an update, the rest at once on a press
+            void payOut() // phase 3: 10 gold a 30 FPS frame, the rest at once on a press
             {
                 const uint32_t steps = u32(kPayoutSteps);
                 if (keyPressed() || steps == 0u)
@@ -654,7 +654,10 @@ namespace kamite::game::events
                     }
                     break;
                 case 3:
-                    payOut();
+                    // [fr] the payout rolls once a 30 FPS frame (km_fps60_dograce_payout_gate); a menu command on another update
+                    // still pays the rest at once
+                    if (!this->held() || (word32(kMenuTrigger) | word32(kMenuTrigger + 4u)) != 0u)
+                        payOut();
                     break;
                 case 4:
                     if (keyPressed())

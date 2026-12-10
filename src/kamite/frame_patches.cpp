@@ -2654,6 +2654,20 @@ namespace kamite
             const bool gated = sub >= 0 && sub < 32 && ((Mask >> sub) & 1u) != 0u && trg == 0u && skipFrame(rdram);
             SET_GPR_S32(ctx, Dst, gated ? 0x7FFF : sub);
         }
+        // The same gate for a state word `lw Dst,Offset(Base)` before a jump table (the dog race's results, func_001EB030
+        // +0x8: state 3 pays the winnings out 10 gold a call and shows the count, so at 60 it ran out in half the time; Dec
+        // 10, claude/suspicions-map.md). A state in Mask reads 0x7FFF on the updates after the tick unless a menu command
+        // is down (the press that pays the rest at once is never lost); the 60 FPS reference of arena.cpp's native.
+        template <int Base, uint32_t Offset, int Dst, uint32_t Mask>
+        void stateTickGate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            uint32_t state = 0;
+            std::memcpy(&state, rdram + ((GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK), sizeof(state));
+            uint64_t trg = 0;
+            std::memcpy(&trg, &ram8(rdram, game::GameWork::address(game::GameWork::kTrg)), sizeof(trg));
+            const bool gated = state < 32u && ((Mask >> state) & 1u) != 0u && trg == 0u && skipFrame(rdram);
+            SET_GPR_U32(ctx, Dst, gated ? 0x7FFFu : state);
+        }
 
         // The 1 -> 0 step (Nov 7 census of the 472 countdown hooks, claude/countdown-step.md): the frame-rate module's
         // since Dec 6 (kamite/game/countdown_notes.h, batch C: natives read it too); these are its hooks.
@@ -2894,6 +2908,7 @@ namespace kamite
         // The casino's Chihuahua race (main ELF): each dog's start delay and the race's waits.
         ps2xRegisterHostHook("km_fps60_dograce_cd_s0_c", &countdownLoadExact<16, 0xCu, 2, 4>);
         ps2xRegisterHostHook("km_fps60_dograce_cd_s1_10", &countdownLoadExact<17, 0x10u, 2, 4>);
+        ps2xRegisterHostHook("km_fps60_dograce_payout_gate", &stateTickGate<17, 0x8u, 3, 0x8u>); // the results' payout: lw v1,8(s1)
         ps2xRegisterHostHook("km_fps60_r505_cd_s2_0", &countdownLoadAll<18, 0x0u>); // raised at 0 too
         ps2xRegisterHostHook("km_fps60_r501_cd_s1_18", &countdownLoadExact<17, 0x18u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_r501_cd_s0_70", &countdownLoadExact<16, 0x70u, 2, 4>);

@@ -992,6 +992,11 @@ address = "0x001EB490"
 hook = "km_fps60_dograce_cd_s1_10"
 flag = "fps60"
 replace = true
+[[patches.hooks]] # the results' state (lw v1,8(s1)): state 3 (the payout, 10 gold a call) once a 30 FPS frame, a menu press at once
+address = "0x001EB060"
+hook = "km_fps60_dograce_payout_gate"
+flag = "fps60"
+replace = true
 
 # Button-mash meter, eleven pl00 states (func_0010F720, 001162C0, 00116A88, 001179C8, 00118158, 00118690, 00118B68,
 # 001191A0, 00119750, 00119BF0, 0011FD10): each direction press (GameWork pressed & 0xF0) raises the level (+0x15B4)
