@@ -914,20 +914,31 @@ void PS2AudioBackend::stopAll()
 #endif
 }
 
-// The F2 menu's mute (ps2_time_control.h): the stream's master volume. Opening the device resets the volume, so
-// setAudioReady applies PS2X_AUDIO_MUTE through here after it is open; before that only the flag is kept.
+// The stream's master volume: 0 while the F2 menu's mute (ps2_time_control.h), fast forward's quiet or the app's
+// time in the background (Android) asks for it. Opening the device resets the volume, so setAudioReady applies
+// PS2X_AUDIO_MUTE through here after it is open; before that only the flags are kept.
 namespace
 {
     std::atomic<bool> g_audioMuted{false};
+    std::atomic<bool> g_fastQuiet{false};
+    std::atomic<bool> g_background{false};
+
+    void applyVolume()
+    {
+#if !defined(PLATFORM_VITA)
+        if (IsAudioDeviceReady())
+            SetMasterVolume(g_audioMuted.load(std::memory_order_relaxed) || g_fastQuiet.load(std::memory_order_relaxed) ||
+                                    g_background.load(std::memory_order_relaxed)
+                                ? 0.0f
+                                : 1.0f);
+#endif
+    }
 }
 
 void ps2x::timecontrol::setMuted(bool muted)
 {
     g_audioMuted.store(muted, std::memory_order_relaxed);
-#if !defined(PLATFORM_VITA)
-    if (IsAudioDeviceReady())
-        SetMasterVolume(muted ? 0.0f : 1.0f);
-#endif
+    applyVolume();
 }
 
 bool ps2x::timecontrol::muted()
@@ -937,12 +948,14 @@ bool ps2x::timecontrol::muted()
 
 void ps2x::audio::setFastForwardQuiet(bool on)
 {
-#if !defined(PLATFORM_VITA)
-    if (IsAudioDeviceReady())
-        SetMasterVolume(on || g_audioMuted.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
-#else
-    (void)on;
-#endif
+    g_fastQuiet.store(on, std::memory_order_relaxed);
+    applyVolume();
+}
+
+void ps2x::timecontrol::setBackground(bool on)
+{
+    g_background.store(on, std::memory_order_relaxed);
+    applyVolume();
 }
 
 void ps2x::audio::setProLogicDecode(bool on)

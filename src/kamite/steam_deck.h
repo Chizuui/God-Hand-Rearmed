@@ -28,4 +28,8 @@ namespace kamite::steam_deck
     // GHR.ini's text with these [Video] keys' values replaced, the rest kept as it is (withDeckDefaults; the Android
     // build's starting values, main.cpp).
     std::string withVideoValues(const std::string &ini, std::span<const VideoValue> values);
+
+    // The Android build's Graphics Preset for a phone ("low", "medium" or "high"; GRAPHICS > Graphics Preset), from
+    // its fastest CPU core's top clock (MHz) and its memory (MB): a fresh GHR.ini's and RESTORE DEFAULTS' pick.
+    const char *graphicsPresetFor(int fastestCoreMhz, int memoryMb);
 }

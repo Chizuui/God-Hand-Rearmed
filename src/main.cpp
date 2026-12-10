@@ -40,6 +40,7 @@
 #include "kamite/dev_menu.h"
 #include "kamite/hotkeys.h"
 #include "kamite/ini_file.h"
+#include "kamite/settings_table.h"
 #include "kamite/texture_slots.h"
 #include "kamite/model_detail.h"
 #include "kamite/jukebox.h"
@@ -597,12 +598,19 @@ namespace
             // A Steam Deck starts in borderless full screen with the picture matching its 16:10 screen; only a fresh
             // file gets that, so a player's own choice is never overwritten.
 #if defined(__ANDROID__)
-            // A phone's GPU: PCSX2's Vulkan GS at the PS2's own resolution, without the full-screen FXAA pass or
-            // anisotropic filtering (3x and 16x are a desktop GPU's defaults).
-            static constexpr kamite::steam_deck::VideoValue kPhone[] = {
-                {"internalresolution", "1"}, {"anisotropicfiltering", "0"}, {"antialiasing", "0"}};
+            // A phone: the picture as wide as the screen, and the Graphics Preset its CPU and memory suggest (the
+            // shipped file's are a desktop GPU's: 3x, 16x, FXAA). 60 FPS stays the shipped file's off: a low-end phone
+            // runs the game slower than real time with it (the Redmi 13C: Speed 86% in the OPTIONS screen).
+            static constexpr kamite::steam_deck::VideoValue kPhone[] = {{"aspectratio", "auto"}};
             std::ofstream(iniPath, std::ios::binary) << kamite::steam_deck::withVideoValues(kamite::kDefaultIni, kPhone);
-            notes.push_back("wrote the default " + iniPath.string() + " (Android: 1x, no FXAA, no anisotropic filtering)");
+            kamite::IniFile phone;
+            const char *preset = kamite::android_platform::graphicsPreset();
+            if (const kamite::settings::Setting *row = kamite::settings::find("GraphicsPreset"); row && phone.load(iniPath))
+            {
+                kamite::settings::write(phone, *row, preset);
+                phone.save();
+            }
+            notes.push_back("wrote the default " + iniPath.string() + " (Android: the screen's shape, Graphics Preset " + preset + ")");
 #else
             const bool deck = kamite::steam_deck::detected();
             std::ofstream(iniPath, std::ios::binary) << (deck ? kamite::steam_deck::withDeckDefaults(kamite::kDefaultIni)

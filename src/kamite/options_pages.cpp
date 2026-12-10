@@ -117,6 +117,15 @@ namespace kamite::options_pages
                 d.mappingRow = static_cast<int>(d.rows.size());
                 d.rows.push_back(link);
                 d.setting.push_back(nullptr);
+#if defined(__ANDROID__)
+                // TOUCH CONTROLS under it: the on-screen controls' layout editor.
+                options_overlay::PageRow touch;
+                touch.name = kTouchName;
+                touch.help = d.keep(wrapHelp(kTouchHelp, aspect));
+                d.touchRow = static_cast<int>(d.rows.size());
+                d.rows.push_back(touch);
+                d.setting.push_back(nullptr);
+#endif
             }
             options_overlay::PageRow row;
             row.name = d.keep(upper(s.gameName ? s.gameName : s.name));

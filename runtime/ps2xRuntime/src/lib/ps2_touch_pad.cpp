@@ -1,32 +1,183 @@
 // Android's on-screen controller (ps2_touch_pad.h).
 #include "ps2_touch_pad.h"
+#include "runtime/ps2_input_options.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
 
 namespace ps2_touch_pad
 {
-    // GLFW buttons: 0 cross, 1 circle, 2 square, 3 triangle, 4 L1, 5 R1, 6 select, 7 start, 11-14 d-pad up right down
-    // left. Each side keeps to the bars beside the 4:3 picture where it can: shoulders on top (L2 / R2 outermost),
-    // select and start under them, the d-pad and the face diamond, then the sticks.
-    const std::array<Button, 14> kButtons = {{
-        {Label, "L2", -1, 4, Left, 0.11f, 0.07f, 0.17f, 0.08f},
-        {Label, "L1", 4, -1, Left, 0.31f, 0.07f, 0.17f, 0.08f},
-        {Label, "R1", 5, -1, Right, -0.31f, 0.07f, 0.17f, 0.08f},
-        {Label, "R2", -1, 5, Right, -0.11f, 0.07f, 0.17f, 0.08f},
-        {Label, "SELECT", 6, -1, Left, 0.22f, 0.17f, 0.17f, 0.06f},
-        {Label, "START", 7, -1, Right, -0.22f, 0.17f, 0.17f, 0.06f},
-        {Up, nullptr, 11, -1, Left, 0.22f, 0.305f, 0.09f, 0.09f},
-        {RightArrow, nullptr, 12, -1, Left, 0.315f, 0.40f, 0.09f, 0.09f},
-        {Down, nullptr, 13, -1, Left, 0.22f, 0.495f, 0.09f, 0.09f},
-        {LeftArrow, nullptr, 14, -1, Left, 0.125f, 0.40f, 0.09f, 0.09f},
-        {Triangle, nullptr, 3, -1, Right, -0.22f, 0.32f, 0.115f, 0.115f},
-        {Circle, nullptr, 1, -1, Right, -0.12f, 0.42f, 0.115f, 0.115f},
-        {Cross, nullptr, 0, -1, Right, -0.22f, 0.52f, 0.115f, 0.115f},
-        {Square, nullptr, 2, -1, Right, -0.32f, 0.42f, 0.115f, 0.115f},
+    // Each side keeps to the bars beside a 4:3 picture where it can: shoulders on top (L2 / R2 outermost), select and
+    // start under them, the d-pad and the face diamond, then the sticks.
+    const std::array<GroupHome, GroupCount> kGroups = {{
+        {"L2", Left, 0.11f, 0.07f},
+        {"L1", Left, 0.31f, 0.07f},
+        {"R1", Right, -0.31f, 0.07f},
+        {"R2", Right, -0.11f, 0.07f},
+        {"SELECT", Left, 0.22f, 0.17f},
+        {"START", Right, -0.22f, 0.17f},
+        {"DPAD", Left, 0.22f, 0.40f},
+        {"FACE", Right, -0.22f, 0.42f},
+        {"LSTICK", Left, 0.22f, 0.78f},
+        {"RSTICK", Right, -0.22f, 0.78f},
     }};
-    const Stick kLeftStick = {Left, 0.22f, 0.78f, 0.12f};
-    const Stick kRightStick = {Right, -0.22f, 0.78f, 0.10f}; // God Hand's dodges
+    // GLFW buttons: 0 cross, 1 circle, 2 square, 3 triangle, 4 L1, 5 R1, 6 select, 7 start, 11-14 d-pad up right down
+    // left.
+    const std::array<Button, 10> kButtons = {{
+        {Label, "L2", -1, 4, GroupL2, 0.0f, 0.0f, 0.17f, 0.08f},
+        {Label, "L1", 4, -1, GroupL1, 0.0f, 0.0f, 0.17f, 0.08f},
+        {Label, "R1", 5, -1, GroupR1, 0.0f, 0.0f, 0.17f, 0.08f},
+        {Label, "R2", -1, 5, GroupR2, 0.0f, 0.0f, 0.17f, 0.08f},
+        {Label, "SELECT", 6, -1, GroupSelect, 0.0f, 0.0f, 0.17f, 0.06f},
+        {Label, "START", 7, -1, GroupStart, 0.0f, 0.0f, 0.17f, 0.06f},
+        {Triangle, nullptr, 3, -1, GroupFace, 0.0f, -0.10f, 0.115f, 0.115f},
+        {Circle, nullptr, 1, -1, GroupFace, 0.10f, 0.0f, 0.115f, 0.115f},
+        {Cross, nullptr, 0, -1, GroupFace, 0.0f, 0.10f, 0.115f, 0.115f},
+        {Square, nullptr, 2, -1, GroupFace, -0.10f, 0.0f, 0.115f, 0.115f},
+    }};
+    const Stick kLeftStick = {GroupLeftStick, 0.12f};
+    const Stick kRightStick = {GroupRightStick, 0.10f}; // God Hand's dodges
+    const Stick kDpad = {GroupDpad, 0.14f};
+    const std::array<ToolBox, ToolCount> kTools = {{
+        {"-", -0.26f, 0.46f, 0.065f, 0.065f},
+        {"+", 0.26f, 0.46f, 0.065f, 0.065f},
+        {"RESET", -0.18f, 0.62f, 0.14f, 0.05f},
+        {"DONE", 0.18f, 0.62f, 0.14f, 0.05f},
+    }};
+
+    namespace
+    {
+        constexpr float kButtonReach = 1.15f; // a finger this far out (in half sizes or radii) still presses a button or the d-pad
+        constexpr float kStickReach = 1.4f;   // and this many radii from a stick still takes it
+
+        // A finger's distance from a box in its half sizes (<= reach on both axes: inside), squared; -1 outside.
+        float boxDistance(float x, float y, const float centre[2], float halfW, float halfH, float reach)
+        {
+            const float nx = (x - centre[0]) / halfW, ny = (y - centre[1]) / halfH;
+            return std::fabs(nx) <= reach && std::fabs(ny) <= reach ? nx * nx + ny * ny : -1.0f;
+        }
+
+        // The button under (x, y), the nearest when two reach it; -1 for none.
+        int buttonAt(float x, float y, float width, float height, const Layout &layout)
+        {
+            int best = -1;
+            float bestDistance = 0.0f;
+            for (size_t i = 0; i < kButtons.size(); ++i)
+            {
+                float centre[2], halfW, halfH;
+                buttonBox(kButtons[i], layout, width, height, centre, halfW, halfH);
+                const float distance = boxDistance(x, y, centre, halfW, halfH, kButtonReach);
+                if (distance >= 0.0f && (best < 0 || distance < bestDistance))
+                {
+                    best = static_cast<int>(i);
+                    bestDistance = distance;
+                }
+            }
+            return best;
+        }
+
+        // The editor's: the group under (x, y) (a button's box or a stick's base), the nearest; -1 for none.
+        int groupAt(float x, float y, float width, float height, const Layout &layout)
+        {
+            int best = -1;
+            float bestDistance = 0.0f;
+            const auto consider = [&](int group, float distance)
+            {
+                if (distance >= 0.0f && (best < 0 || distance < bestDistance))
+                {
+                    best = group;
+                    bestDistance = distance;
+                }
+            };
+            for (const Button &button : kButtons)
+            {
+                float centre[2], halfW, halfH;
+                buttonBox(button, layout, width, height, centre, halfW, halfH);
+                consider(button.group, boxDistance(x, y, centre, halfW, halfH, 1.0f));
+            }
+            for (const Stick *stick : {&kLeftStick, &kRightStick, &kDpad})
+            {
+                float centre[2];
+                groupCentre(stick->group, layout, width, height, centre);
+                const float radius = stickRadius(*stick, layout, height);
+                consider(stick->group, boxDistance(x, y, centre, radius, radius, 1.0f));
+            }
+            return best;
+        }
+
+        int toolAt(float x, float y, float width, float height)
+        {
+            for (size_t i = 0; i < kTools.size(); ++i)
+            {
+                const float centre[2] = {0.5f * width + kTools[i].x * height, kTools[i].y * height};
+                if (boxDistance(x, y, centre, kTools[i].halfW * height, kTools[i].halfH * height, 1.1f) >= 0.0f)
+                    return static_cast<int>(i);
+            }
+            return -1;
+        }
+    }
+
+    std::string layoutText(const Layout &layout)
+    {
+        std::string text = "# God Hand: Rearmed's touch controls (CONTROLS > TOUCH CONTROLS): a group, how far it moved "
+                           "from its own place (x, y in screen heights) and its size.\n";
+        char line[96];
+        for (size_t g = 0; g < layout.size(); ++g)
+        {
+            const Place &place = layout[g];
+            if (place.dx == 0.0f && place.dy == 0.0f && place.scale == 1.0f)
+                continue;
+            std::snprintf(line, sizeof(line), "%s %.4f %.4f %.2f\n", kGroups[g].name, place.dx, place.dy, place.scale);
+            text += line;
+        }
+        return text;
+    }
+
+    Layout parseLayout(const std::string &text)
+    {
+        Layout layout;
+        std::istringstream lines(text);
+        std::string line;
+        while (std::getline(lines, line))
+        {
+            char name[16];
+            float dx, dy, scale;
+            if (std::sscanf(line.c_str(), "%15s %f %f %f", name, &dx, &dy, &scale) != 4 ||
+                !std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(scale))
+                continue;
+            for (size_t g = 0; g < kGroups.size(); ++g)
+                if (std::strcmp(name, kGroups[g].name) == 0)
+                    layout[g] = {std::clamp(dx, -4.0f, 4.0f), std::clamp(dy, -1.0f, 1.0f), std::clamp(scale, kMinScale, kMaxScale)};
+        }
+        return layout;
+    }
+
+    void groupCentre(Group group, const Layout &layout, float width, float height, float out[2])
+    {
+        const GroupHome &home = kGroups[group];
+        out[0] = (home.anchor == Left ? 0.0f : width) + (home.x + layout[group].dx) * height;
+        out[1] = (home.y + layout[group].dy) * height;
+    }
+
+    void buttonBox(const Button &button, const Layout &layout, float width, float height, float centre[2], float &halfW,
+                   float &halfH)
+    {
+        const float scale = layout[button.group].scale * height;
+        groupCentre(button.group, layout, width, height, centre);
+        centre[0] += button.dx * scale;
+        centre[1] += button.dy * scale;
+        halfW = 0.5f * button.w * scale;
+        halfH = 0.5f * button.h * scale;
+    }
+
+    float stickRadius(const Stick &stick, const Layout &layout, float height)
+    {
+        return stick.radius * layout[stick.group].scale * height;
+    }
 
     void stickAxes(float dx, float dy, float &x, float &y)
     {
@@ -38,51 +189,30 @@ namespace ps2_touch_pad
         y = length > 0.0f ? dy / length * tilt : 0.0f;
     }
 
-    namespace
+    uint8_t dpadDirections(float dx, float dy)
     {
-        constexpr float kButtonReach = 1.15f;    // a finger this far out (in half sizes) still presses a button
-        constexpr float kRightStickReach = 1.4f; // and this many radii from the right stick still takes it
-
-        void place(Anchor anchor, float x, float y, float width, float height, float out[2])
-        {
-            out[0] = (anchor == Left ? 0.0f : anchor == Centre ? width * 0.5f : width) + x * height;
-            out[1] = y * height;
-        }
-
-        // The button under (x, y), the nearest when two reach it; -1 for none.
-        int buttonAt(float x, float y, float width, float height)
-        {
-            int best = -1;
-            float bestDistance = 0.0f;
-            for (size_t i = 0; i < kButtons.size(); ++i)
-            {
-                float centre[2];
-                place(kButtons[i].anchor, kButtons[i].x, kButtons[i].y, width, height, centre);
-                const float nx = (x - centre[0]) / (0.5f * kButtons[i].w * height);
-                const float ny = (y - centre[1]) / (0.5f * kButtons[i].h * height);
-                const float distance = nx * nx + ny * ny;
-                if (std::fabs(nx) <= kButtonReach && std::fabs(ny) <= kButtonReach && (best < 0 || distance < bestDistance))
-                {
-                    best = static_cast<int>(i);
-                    bestDistance = distance;
-                }
-            }
-            return best;
-        }
+        // Each axis on past sin 22.5 degrees of the direction: eight sectors of 45, the diagonals pressing two.
+        constexpr float kDeadZone = 0.25f, kSide = 0.3827f;
+        const float length = std::hypot(dx, dy);
+        if (length < kDeadZone)
+            return 0u;
+        const float x = dx / length, y = dy / length;
+        return static_cast<uint8_t>((y < -kSide ? 1u : 0u) | (x > kSide ? 2u : 0u) | (y > kSide ? 4u : 0u) | (x < -kSide ? 8u : 0u));
     }
 
-    Pad Tracker::update(const Finger *fingers, int count, float width, float height)
+    Pad Tracker::update(const Finger *fingers, int count, float width, float height, const Layout &layout)
     {
         Pad pad;
         held = {};
-        leftHeld = rightHeld = false;
-        float leftRest[2], right[2];
-        place(kLeftStick.anchor, kLeftStick.x, kLeftStick.y, width, height, leftRest);
-        place(kRightStick.anchor, kRightStick.x, kRightStick.y, width, height, right);
-        const float leftRadius = kLeftStick.radius * height, rightRadius = kRightStick.radius * height;
-        std::copy_n(leftRest, 2, leftCentre);
-        std::copy_n(leftRest, 2, leftKnob);
-        std::copy_n(right, 2, rightCentre);
+        dpad = 0u;
+        dpadHeld = leftHeld = rightHeld = false;
+        float left[2], right[2], cross[2];
+        groupCentre(kLeftStick.group, layout, width, height, left);
+        groupCentre(kRightStick.group, layout, width, height, right);
+        groupCentre(kDpad.group, layout, width, height, cross);
+        const float leftRadius = stickRadius(kLeftStick, layout, height), rightRadius = stickRadius(kRightStick, layout, height);
+        const float crossRadius = stickRadius(kDpad, layout, height);
+        std::copy_n(left, 2, leftKnob);
         std::copy_n(right, 2, rightKnob);
 
         // The roles of the fingers still down; a finger new this frame gets one from where it landed.
@@ -91,25 +221,27 @@ namespace ps2_touch_pad
         for (int f = 0; f < count && owned < static_cast<int>(owners.size()); ++f)
         {
             const Finger &finger = fingers[f];
-            const Owner *before = std::find_if(m_owners.begin(), m_owners.begin() + m_count,
-                                               [&](const Owner &o) { return o.id == finger.id; });
-            const bool isNew = before == m_owners.begin() + m_count;
-            Owner owner = isNew ? Owner{finger.id, 0u, finger.x, finger.y} : *before;
-            if (isNew && buttonAt(finger.x, finger.y, width, height) < 0)
+            const auto end = m_owners.begin() + m_count;
+            const auto before = std::find_if(m_owners.begin(), end, [&](const Owner &o) { return o.id == finger.id; });
+            const bool isNew = before == end;
+            Owner owner = isNew ? Owner{finger.id, 0u} : *before;
+            if (isNew && buttonAt(finger.x, finger.y, width, height, layout) < 0)
             {
-                if (std::hypot(finger.x - right[0], finger.y - right[1]) <= rightRadius * kRightStickReach)
+                if (std::hypot(finger.x - right[0], finger.y - right[1]) <= rightRadius * kStickReach)
                     owner.role = 2u;
-                else if (finger.x < kLeftZoneRight * width && finger.y > kLeftZoneTop * height)
-                    owner.role = 1u; // the left stick floats: its centre where the finger landed
+                else if (std::hypot(finger.x - left[0], finger.y - left[1]) <= leftRadius * kStickReach)
+                    owner.role = 1u;
+                else if (std::hypot(finger.x - cross[0], finger.y - cross[1]) <= crossRadius * kButtonReach)
+                    owner.role = 3u;
             }
-            // One finger per stick: a second one on it presses buttons (none there) instead.
-            if ((owner.role == 1u && leftHeld) || (owner.role == 2u && rightHeld))
+            // One finger per stick and d-pad: a second one on it presses buttons (none there) instead.
+            if ((owner.role == 1u && leftHeld) || (owner.role == 2u && rightHeld) || (owner.role == 3u && dpadHeld))
                 owner.role = 0u;
             owners[static_cast<size_t>(owned++)] = owner;
 
             if (owner.role == 0u)
             {
-                const int b = buttonAt(finger.x, finger.y, width, height);
+                const int b = buttonAt(finger.x, finger.y, width, height, layout);
                 if (b < 0)
                     continue;
                 const Button &button = kButtons[static_cast<size_t>(b)];
@@ -120,16 +252,20 @@ namespace ps2_touch_pad
                     pad.axes[static_cast<size_t>(button.trigger)] = 1.0f;
                 continue;
             }
+            if (owner.role == 3u)
+            {
+                dpadHeld = true;
+                dpad = dpadDirections((finger.x - cross[0]) / crossRadius, (finger.y - cross[1]) / crossRadius);
+                for (size_t d = 0; d < 4; ++d)
+                    if (dpad >> d & 1u)
+                        pad.buttons[11 + d] = 1u;
+                continue;
+            }
             const bool isLeft = owner.role == 1u;
-            float *centre = isLeft ? leftCentre : rightCentre;
+            const float *centre = isLeft ? left : right;
             float *knob = isLeft ? leftKnob : rightKnob;
             const float radius = isLeft ? leftRadius : rightRadius;
             (isLeft ? leftHeld : rightHeld) = true;
-            if (isLeft)
-            {
-                centre[0] = owner.ox;
-                centre[1] = owner.oy;
-            }
             const float dx = (finger.x - centre[0]) / radius, dy = (finger.y - centre[1]) / radius;
             stickAxes(dx, dy, pad.axes[isLeft ? 0u : 2u], pad.axes[isLeft ? 1u : 3u]);
             const float length = std::hypot(dx, dy), shown = length > 1.0f ? 1.0f / length : 1.0f; // knob stays on the base
@@ -140,6 +276,67 @@ namespace ps2_touch_pad
         m_count = owned;
         return pad;
     }
+
+    bool Editor::update(const Finger *fingers, int count, float width, float height, Layout &layout)
+    {
+        bool done = false, dragging = false;
+        std::array<int32_t, 10> down{};
+        int downCount = 0;
+        for (int f = 0; f < count; ++f)
+        {
+            const Finger &finger = fingers[f];
+            const bool isNew = std::find(m_down.begin(), m_down.begin() + m_downCount, finger.id) == m_down.begin() + m_downCount;
+            if (downCount < static_cast<int>(down.size()))
+                down[static_cast<size_t>(downCount++)] = finger.id;
+            if (finger.id == m_dragId && picked >= 0)
+            {
+                // The picked group follows the finger, its centre kept on the screen.
+                dragging = true;
+                const GroupHome &home = kGroups[static_cast<size_t>(picked)];
+                const float homeX = (home.anchor == Left ? 0.0f : width) / height + home.x;
+                Place &place = layout[static_cast<size_t>(picked)];
+                place.dx = std::clamp(m_start.dx + (finger.x - m_from[0]) / height, -homeX, width / height - homeX);
+                place.dy = std::clamp(m_start.dy + (finger.y - m_from[1]) / height, -home.y, 1.0f - home.y);
+                continue;
+            }
+            if (!isNew)
+                continue;
+            switch (toolAt(finger.x, finger.y, width, height))
+            {
+            case ToolSmaller:
+            case ToolBigger:
+                if (picked >= 0)
+                {
+                    const float step = toolAt(finger.x, finger.y, width, height) == ToolBigger ? 0.1f : -0.1f;
+                    float &scale = layout[static_cast<size_t>(picked)].scale;
+                    scale = std::clamp(std::round((scale + step) * 10.0f) / 10.0f, kMinScale, kMaxScale);
+                }
+                continue;
+            case ToolReset:
+                layout = Layout{};
+                continue;
+            case ToolDone:
+                done = true;
+                continue;
+            default:
+                break;
+            }
+            if (const int group = groupAt(finger.x, finger.y, width, height, layout); group >= 0)
+            {
+                picked = group;
+                m_dragId = finger.id;
+                m_from[0] = finger.x;
+                m_from[1] = finger.y;
+                m_start = layout[static_cast<size_t>(group)];
+                dragging = true;
+            }
+        }
+        if (!dragging)
+            m_dragId = -1;
+        m_down = down;
+        m_downCount = downCount;
+        return done;
+    }
 }
 
 #if defined(__ANDROID__)
@@ -148,10 +345,11 @@ namespace ps2_touch_pad
 #include "runtime/gs/gs_pcsx2_backend.h"
 
 #include <android/input.h>
-#include <android/log.h>
 #include <android_native_app_glue.h>
 
-#include <string>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <vector>
 
 extern "C" struct android_app *GetAndroidApp(void); // raylib
@@ -172,11 +370,24 @@ namespace ps2_touch_pad
         // out to miss such taps.
         std::array<Finger, 10> g_lifted{};
         int g_liftedCount = 0;
+        // Fingers down when the editor opened or closed: they press nothing until they lift (the tap that opened it,
+        // the tap on DONE).
+        std::array<int32_t, 10> g_ignored{};
+        int g_ignoredCount = 0;
         int32_t (*g_raylibInput)(android_app *, AInputEvent *) = nullptr;
         bool g_hooked = false;
-        int g_viewWidth = 0, g_viewHeight = 0; // the last logged
+        bool g_loaded = false;
+        Layout g_layout;
         Tracker g_tracker;
+        Editor g_editor;
         Pad g_pad;
+        std::atomic<bool> g_editRequest{false}, g_editing{false};
+
+        std::string layoutPath()
+        {
+            const char *home = std::getenv("KAMITE_HOME");
+            return std::string(home && *home ? home : ".") + "/touch_layout.ini";
+        }
 
         // Ahead of raylib's own handler: the touchscreen is this pad's alone. raylib would make the first finger the
         // mouse (its left button is square in the default bindings); every other event stays raylib's: keys,
@@ -218,16 +429,30 @@ namespace ps2_touch_pad
             return 1;
         }
 
+        void ignoreFingersDown()
+        {
+            g_ignoredCount = 0;
+            for (int i = 0; i < g_downCount; ++i)
+                g_ignored[static_cast<size_t>(g_ignoredCount++)] = g_down[static_cast<size_t>(i)].finger.id;
+        }
+
+        bool ignored(int32_t id)
+        {
+            return std::find(g_ignored.begin(), g_ignored.begin() + g_ignoredCount, id) != g_ignored.begin() + g_ignoredCount;
+        }
+
         constexpr uint32_t rgba(uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return a << 24 | b << 16 | g << 8 | r; }
         constexpr uint32_t kFill = rgba(0, 0, 0, 80), kHeldFill = rgba(255, 255, 255, 110);
         constexpr uint32_t kOutline = rgba(255, 255, 255, 150), kInk = rgba(255, 255, 255, 230);
+        constexpr uint32_t kPicked = rgba(255, 205, 70, 255), kDark = rgba(20, 20, 20, 240);
         constexpr float kOutlineWidth = 0.0045f; // view heights
 
         // The pad over the picture, all plain shapes: rounded boxes, lines, triangles and labels in the OSD's font.
-        // Nothing while a real controller is there (the fingers still work).
-        void draw(float width, float height)
+        // Editing: the screen dimmed, the picked group outlined, the tools in the middle. Nothing while a real
+        // controller is there and nobody is editing (the fingers still work).
+        void draw(float width, float height, bool editing)
         {
-            if (IsGamepadAvailable(0))
+            if (IsGamepadAvailable(0) && !editing)
             {
                 GSPcsx2Backend::SetTouchScreen(nullptr, 0u, nullptr, 0u);
                 return;
@@ -275,7 +500,7 @@ namespace ps2_touch_pad
                 item.fill = colour;
                 items.push_back(item);
             };
-            const auto label = [&](float cx, float cy, float cap, const char *text)
+            const auto label = [&](float cx, float cy, float cap, const char *text, uint32_t colour)
             {
                 Pcsx2GsScreenItem item{};
                 item.kind = PCSX2GS_SCREEN_TEXT;
@@ -287,38 +512,30 @@ namespace ps2_touch_pad
                 item.y = (cy + 0.5f * cap) / height; // the baseline: the capitals centred
                 item.size = cap / height;
                 item.scale_x = 1.0f;
-                item.fill = kInk;
+                item.fill = colour;
                 items.push_back(item);
             };
             const float outline = kOutlineWidth * height;
+            const int picked = editing ? g_editor.picked : -1;
+            if (editing)
+                box(0.5f * width, 0.5f * height, 0.5f * width, 0.5f * height, 0.0f, rgba(0, 0, 0, 150), 0u, 0.0f);
 
             for (size_t i = 0; i < kButtons.size(); ++i)
             {
                 const Button &button = kButtons[i];
-                float c[2];
-                place(button.anchor, button.x, button.y, width, height, c);
-                const float hw = 0.5f * button.w * height, hh = 0.5f * button.h * height;
-                const uint32_t fill = g_tracker.held[i] ? kHeldFill : kFill;
+                float c[2], hw, hh;
+                buttonBox(button, g_layout, width, height, c, hw, hh);
+                const bool lit = button.group == picked || (!editing && g_tracker.held[i]);
+                const uint32_t fill = lit ? kHeldFill : kFill;
+                const uint32_t stroke = button.group == picked ? kPicked : kOutline;
                 if (button.look == Label)
                 {
-                    box(c[0], c[1], hw, hh, hh, fill, kOutline, outline);
-                    label(c[0], c[1], 0.42f * 2.0f * hh, button.label);
-                    continue;
-                }
-                if (button.look >= Up)
-                {
-                    // A d-pad arm: a rounded square and its arrow.
-                    box(c[0], c[1], hw, hh, 0.25f * hw, fill, kOutline, outline);
-                    const float a = 0.42f * hw;
-                    const float d[4][2] = {{0.0f, -1.0f}, {1.0f, 0.0f}, {0.0f, 1.0f}, {-1.0f, 0.0f}}; // up right down left
-                    const float *v = d[button.look - Up];
-                    // Its tip along v, its base across it.
-                    triangle(c[0] + v[0] * a, c[1] + v[1] * a, c[0] - v[0] * 0.6f * a - v[1] * a, c[1] - v[1] * 0.6f * a + v[0] * a,
-                             c[0] - v[0] * 0.6f * a + v[1] * a, c[1] - v[1] * 0.6f * a - v[0] * a, kInk);
+                    box(c[0], c[1], hw, hh, hh, fill, stroke, outline);
+                    label(c[0], c[1], 0.42f * 2.0f * hh, button.label, kInk);
                     continue;
                 }
                 // A face button: a disc and its symbol in PlayStation's colours.
-                box(c[0], c[1], hw, hh, hw, fill, kOutline, outline);
+                box(c[0], c[1], hw, hh, hw, fill, stroke, outline);
                 const float s = 0.42f * hw, t = 0.075f * 2.0f * hw;
                 switch (button.look)
                 {
@@ -346,16 +563,74 @@ namespace ps2_touch_pad
                     break;
                 }
             }
-            // The sticks: a ring and its knob, brighter while a finger holds it.
-            const auto stick = [&](const float centre[2], const float knob[2], float radius, bool active)
+            // The d-pad: a disc with an arrow each way; the sector pressed (one of eight) lit.
             {
-                box(centre[0], centre[1], radius, radius, radius, active ? rgba(0, 0, 0, 90) : rgba(0, 0, 0, 55),
-                    active ? kOutline : rgba(255, 255, 255, 90), outline);
+                float c[2];
+                groupCentre(kDpad.group, g_layout, width, height, c);
+                const float r = stickRadius(kDpad, g_layout, height);
+                const bool isPicked = kDpad.group == picked;
+                box(c[0], c[1], r, r, r, isPicked ? kHeldFill : kFill, isPicked ? kPicked : kOutline, outline);
+                const float d[4][2] = {{0.0f, -1.0f}, {1.0f, 0.0f}, {0.0f, 1.0f}, {-1.0f, 0.0f}}; // up right down left
+                if (!editing && g_tracker.dpad)
+                {
+                    float vx = 0.0f, vy = 0.0f;
+                    for (size_t i = 0; i < 4; ++i)
+                        if (g_tracker.dpad >> i & 1u)
+                        {
+                            vx += d[i][0];
+                            vy += d[i][1];
+                        }
+                    // A 45 degree wedge as two triangles (their chords within 2% of the arc).
+                    const float mid = std::atan2(vy, vx), edge = 0.96f * r, step = 0.3927f; // 22.5 degrees
+                    for (int half = -1; half <= 0; ++half)
+                    {
+                        const float a0 = mid + static_cast<float>(half) * step, a1 = a0 + step;
+                        triangle(c[0], c[1], c[0] + std::cos(a0) * edge, c[1] + std::sin(a0) * edge, c[0] + std::cos(a1) * edge,
+                                 c[1] + std::sin(a1) * edge, kHeldFill);
+                    }
+                }
+                const float a = 0.16f * r;
+                for (const auto &v : d)
+                {
+                    // Its tip along v, its base across it, 0.62 of the way out.
+                    const float px = c[0] + v[0] * 0.62f * r, py = c[1] + v[1] * 0.62f * r;
+                    triangle(px + v[0] * a, py + v[1] * a, px - v[0] * 0.6f * a - v[1] * a, py - v[1] * 0.6f * a + v[0] * a,
+                             px - v[0] * 0.6f * a + v[1] * a, py - v[1] * 0.6f * a - v[0] * a, kInk);
+                }
+            }
+            // The sticks: a ring and its knob, brighter while a finger holds it (or picked in the editor).
+            const auto stick = [&](const Stick &which, const float knob[2], bool active)
+            {
+                float centre[2];
+                groupCentre(which.group, g_layout, width, height, centre);
+                const float radius = stickRadius(which, g_layout, height);
+                const bool isPicked = which.group == picked;
+                box(centre[0], centre[1], radius, radius, radius, active || isPicked ? rgba(0, 0, 0, 90) : rgba(0, 0, 0, 55),
+                    isPicked ? kPicked : active ? kOutline : rgba(255, 255, 255, 90), outline);
                 const float k = 0.42f * radius;
-                box(knob[0], knob[1], k, k, k, active ? rgba(255, 255, 255, 170) : rgba(255, 255, 255, 90), 0u, 0.0f);
+                box(knob[0], knob[1], k, k, k, active || isPicked ? rgba(255, 255, 255, 170) : rgba(255, 255, 255, 90), 0u, 0.0f);
             };
-            stick(g_tracker.leftCentre, g_tracker.leftKnob, kLeftStick.radius * height, g_tracker.leftHeld);
-            stick(g_tracker.rightCentre, g_tracker.rightKnob, kRightStick.radius * height, g_tracker.rightHeld);
+            stick(kLeftStick, g_tracker.leftKnob, !editing && g_tracker.leftHeld);
+            stick(kRightStick, g_tracker.rightKnob, !editing && g_tracker.rightHeld);
+
+            if (editing)
+            {
+                const float mid = 0.5f * width;
+                label(mid, 0.32f * height, 0.034f * height, "DRAG A CONTROL TO MOVE IT", kInk);
+                char size[32];
+                std::snprintf(size, sizeof(size), "SIZE %d%%",
+                              picked >= 0 ? static_cast<int>(std::lround(g_layout[static_cast<size_t>(picked)].scale * 100.0f)) : 100);
+                label(mid, kTools[ToolSmaller].y * height, 0.04f * height, size, kInk);
+                for (size_t i = 0; i < kTools.size(); ++i)
+                {
+                    const ToolBox &tool = kTools[i];
+                    const float cx = mid + tool.x * height, cy = tool.y * height;
+                    const float hw = tool.halfW * height, hh = tool.halfH * height;
+                    const bool done = i == ToolDone;
+                    box(cx, cy, hw, hh, hh, done ? kPicked : rgba(255, 255, 255, 60), done ? 0u : kOutline, outline);
+                    label(cx, cy, (i <= ToolBigger ? 0.9f : 0.75f) * hh, tool.label, done ? kDark : kInk);
+                }
+            }
             GSPcsx2Backend::SetTouchScreen(items.data(), static_cast<uint32_t>(items.size()), strings.data(),
                                            static_cast<uint32_t>(strings.size()));
         }
@@ -372,36 +647,69 @@ namespace ps2_touch_pad
             app->onInputEvent = onInput;
             g_hooked = true;
         }
+        if (!g_loaded)
+        {
+            g_loaded = true;
+            if (std::ifstream in{layoutPath(), std::ios::binary}; in)
+                g_layout = parseLayout(std::string(std::istreambuf_iterator<char>(in), {}));
+        }
         // The view's size in the touches' pixels (not the window's buffers: raylib makes them its render size).
         const ARect view = app->contentRect;
-        const int viewWidth = view.right - view.left, viewHeight = view.bottom - view.top;
-        if (!app->window || viewWidth < 1 || viewHeight < 1)
+        const float width = static_cast<float>(view.right - view.left), height = static_cast<float>(view.bottom - view.top);
+        if (!app->window || width < 1.0f || height < 1.0f)
         {
             g_pad = Pad{}; // away, or no layout yet: nothing held
             return;
         }
-        if (viewWidth != g_viewWidth || viewHeight != g_viewHeight)
+        if (g_editRequest.exchange(false) && !g_editing.load())
         {
-            g_viewWidth = viewWidth;
-            g_viewHeight = viewHeight;
-            __android_log_print(ANDROID_LOG_INFO, "GHR", "touch controls: view %dx%d", viewWidth, viewHeight);
+            ignoreFingersDown();
+            g_editor = Editor{};
+            g_editing = true;
         }
+        // The fingers down and the taps lifted since the last frame, less the ignored ones (forgotten once lifted).
         std::array<Finger, 20> fingers{};
         int count = 0;
+        int stillIgnored = 0;
         for (int i = 0; i < g_downCount; ++i)
         {
-            g_down[static_cast<size_t>(i)].seen = true;
-            fingers[static_cast<size_t>(count++)] = g_down[static_cast<size_t>(i)].finger;
+            Touch &touch = g_down[static_cast<size_t>(i)];
+            touch.seen = true;
+            if (ignored(touch.finger.id))
+                g_ignored[static_cast<size_t>(stillIgnored++)] = touch.finger.id;
+            else
+                fingers[static_cast<size_t>(count++)] = touch.finger;
         }
+        g_ignoredCount = stillIgnored;
         for (int i = 0; i < g_liftedCount; ++i)
             fingers[static_cast<size_t>(count++)] = g_lifted[static_cast<size_t>(i)];
         g_liftedCount = 0;
-        g_pad = g_tracker.update(fingers.data(), count, static_cast<float>(viewWidth), static_cast<float>(viewHeight));
-        draw(static_cast<float>(viewWidth), static_cast<float>(viewHeight));
+
+        if (g_editing.load())
+        {
+            g_pad = Pad{};
+            g_tracker.update(nullptr, 0, width, height, g_layout); // the sticks at rest, as drawn
+            if (g_editor.update(fingers.data(), count, width, height, g_layout))
+            {
+                std::ofstream(layoutPath(), std::ios::binary | std::ios::trunc) << layoutText(g_layout);
+                ignoreFingersDown();
+                g_editing = false;
+            }
+        }
+        else
+            g_pad = g_tracker.update(fingers.data(), count, width, height, g_layout);
+        draw(width, height, g_editing.load());
     }
 
     bool present() { return true; }
     const Pad &pad() { return g_pad; }
+}
+
+namespace ps2_host_input
+{
+    bool hasTouchControls() { return true; }
+    void editTouchControls() { ps2_touch_pad::g_editRequest = true; }
+    bool editingTouchControls() { return ps2_touch_pad::g_editing.load() || ps2_touch_pad::g_editRequest.load(); }
 }
 #else
 namespace ps2_touch_pad
@@ -413,5 +721,12 @@ namespace ps2_touch_pad
         static const Pad none;
         return none;
     }
+}
+
+namespace ps2_host_input
+{
+    bool hasTouchControls() { return false; }
+    void editTouchControls() {}
+    bool editingTouchControls() { return false; }
 }
 #endif

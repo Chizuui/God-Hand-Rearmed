@@ -1,10 +1,13 @@
 // Android platform glue (android_platform.h). Only in the Android build (src/CMakeLists.txt).
 #include "kamite/android_platform.h"
+#include "kamite/steam_deck.h"
 
 #include <android/asset_manager.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
 #include <pthread.h>
+#include <algorithm>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +19,7 @@
 #include <vector>
 
 #include "raylib.h"
+#include "runtime/ps2_time_control.h"
 
 // raylib's (platforms/rcore_android.c); its header leaves it out.
 extern "C" struct android_app *GetAndroidApp(void);
@@ -159,11 +163,52 @@ namespace kamite::android_platform
         }
 
         bool saveFileText(const char *name, char *text) { return saveFileData(name, text, static_cast<int>(std::strlen(text))); }
+
+        // Immersive fullscreen: the status bar and the navigation bar (or gesture handle) hidden; a swipe in from the
+        // edge shows them for a moment. A view's calls belong to the UI thread, and the only native code that runs
+        // there is the activity's callbacks (the APK has no Java), so it goes in each time the window gains focus,
+        // which is when Android wants it set again anyway (after a dialog, a notification shade, coming back).
+        void (*g_glueFocusChanged)(ANativeActivity *, int) = nullptr;
+
+        void onWindowFocusChanged(ANativeActivity *activity, int focused)
+        {
+            if (g_glueFocusChanged)
+                g_glueFocusChanged(activity, focused);
+            ps2x::timecontrol::setBackground(!focused);
+            if (!focused)
+                return;
+            JNIEnv *env = activity->env;
+            constexpr jint kImmersive = 0x1000 /* IMMERSIVE_STICKY */ | 0x4 /* FULLSCREEN */ | 0x2 /* HIDE_NAVIGATION */ |
+                                        0x400 /* LAYOUT_FULLSCREEN */ | 0x200 /* LAYOUT_HIDE_NAVIGATION */ | 0x100 /* LAYOUT_STABLE */;
+            jclass activityClass = env->GetObjectClass(activity->clazz);
+            jobject window = env->CallObjectMethod(activity->clazz, env->GetMethodID(activityClass, "getWindow", "()Landroid/view/Window;"));
+            jclass windowClass = window ? env->GetObjectClass(window) : nullptr;
+            jobject decor = windowClass ? env->CallObjectMethod(window, env->GetMethodID(windowClass, "getDecorView", "()Landroid/view/View;"))
+                                        : nullptr;
+            jclass viewClass = decor ? env->GetObjectClass(decor) : nullptr;
+            if (viewClass)
+                env->CallVoidMethod(decor, env->GetMethodID(viewClass, "setSystemUiVisibility", "(I)V"), kImmersive);
+            if (env->ExceptionCheck())
+            {
+                env->ExceptionClear();
+                log("immersive mode could not be set");
+            }
+            for (jobject ref : {static_cast<jobject>(activityClass), window, static_cast<jobject>(windowClass), decor,
+                                static_cast<jobject>(viewClass)})
+                if (ref)
+                    env->DeleteLocalRef(ref);
+        }
     }
 
     void prepare()
     {
         android_app *app = GetAndroidApp();
+        // Before the window's first focus (it comes after the window is shown, well after main() starts).
+        if (app && app->activity && !g_glueFocusChanged)
+        {
+            g_glueFocusChanged = app->activity->callbacks->onWindowFocusChanged;
+            app->activity->callbacks->onWindowFocusChanged = onWindowFocusChanged;
+        }
         const char *external = app && app->activity ? app->activity->externalDataPath : nullptr;
         const char *internal = app && app->activity ? app->activity->internalDataPath : nullptr;
         const fs::path home = external && *external ? fs::path(external) : fs::path(internal ? internal : ".");
@@ -177,6 +222,77 @@ namespace kamite::android_platform
         SetSaveFileDataCallback(saveFileData);
         SetLoadFileTextCallback(loadFileText);
         SetSaveFileTextCallback(saveFileText);
+    }
+
+    float screenAspect()
+    {
+        static float cached = -1.0f;
+        if (cached >= 0.0f)
+            return cached;
+        cached = 0.0f;
+        android_app *app = GetAndroidApp();
+        if (!app || !app->activity || !app->activity->vm)
+            return cached;
+        // activity.getWindowManager().getDefaultDisplay().getRealMetrics(metrics), from this thread attached to the VM.
+        JavaVM *vm = app->activity->vm;
+        JNIEnv *env = nullptr;
+        const bool attach = vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_EDETACHED;
+        if (attach && vm->AttachCurrentThread(&env, nullptr) != JNI_OK)
+            return cached;
+        const auto ok = [&] { return !env->ExceptionCheck(); };
+        jobject activity = app->activity->clazz;
+        jclass activityClass = env->GetObjectClass(activity);
+        jobject manager = env->CallObjectMethod(activity, env->GetMethodID(activityClass, "getWindowManager", "()Landroid/view/WindowManager;"));
+        jclass managerClass = ok() && manager ? env->GetObjectClass(manager) : nullptr;
+        jobject display = managerClass ? env->CallObjectMethod(manager, env->GetMethodID(managerClass, "getDefaultDisplay", "()Landroid/view/Display;"))
+                                       : nullptr;
+        jclass displayClass = ok() && display ? env->GetObjectClass(display) : nullptr;
+        jclass metricsClass = displayClass ? env->FindClass("android/util/DisplayMetrics") : nullptr;
+        jobject metrics = ok() && metricsClass ? env->NewObject(metricsClass, env->GetMethodID(metricsClass, "<init>", "()V")) : nullptr;
+        if (ok() && metrics)
+        {
+            env->CallVoidMethod(display, env->GetMethodID(displayClass, "getRealMetrics", "(Landroid/util/DisplayMetrics;)V"), metrics);
+            if (ok())
+            {
+                const jint width = env->GetIntField(metrics, env->GetFieldID(metricsClass, "widthPixels", "I"));
+                const jint height = env->GetIntField(metrics, env->GetFieldID(metricsClass, "heightPixels", "I"));
+                if (ok() && width > 0 && height > 0)
+                    cached = static_cast<float>(std::max(width, height)) / static_cast<float>(std::min(width, height));
+            }
+        }
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        for (jobject ref : {static_cast<jobject>(activityClass), manager, static_cast<jobject>(managerClass), display,
+                            static_cast<jobject>(displayClass), static_cast<jobject>(metricsClass), metrics})
+            if (ref)
+                env->DeleteLocalRef(ref);
+        if (attach)
+            vm->DetachCurrentThread();
+        log("screen aspect " + std::to_string(cached));
+        return cached;
+    }
+
+    const char *graphicsPreset()
+    {
+        static const char *const preset = []
+        {
+            // The fastest core's top clock (cpufreq of every core: big.LITTLE phones differ per cluster; readable
+            // without permissions) and the memory the kernel sees.
+            int mhz = 0;
+            for (int cpu = 0; cpu < 32; ++cpu)
+            {
+                long khz = 0;
+                if (std::ifstream in("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cpufreq/cpuinfo_max_freq"); in >> khz)
+                    mhz = std::max(mhz, static_cast<int>(khz / 1000));
+            }
+            const long pages = sysconf(_SC_PHYS_PAGES), pageSize = sysconf(_SC_PAGESIZE);
+            const int mb = pages > 0 && pageSize > 0 ? static_cast<int>((static_cast<long long>(pages) * pageSize) >> 20) : 0;
+            const char *picked = steam_deck::graphicsPresetFor(mhz, mb);
+            log(std::string("graphics preset ") + picked + " (fastest core " + std::to_string(mhz) + " MHz, " +
+                std::to_string(mb) + " MB)");
+            return picked;
+        }();
+        return preset;
     }
 
     bool needsUnpack(const std::string &installed, const std::string &packaged, const fs::path &resources)

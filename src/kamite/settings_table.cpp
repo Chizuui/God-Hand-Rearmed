@@ -66,6 +66,11 @@ namespace kamite::settings
         constexpr Choice kAnisotropies[] = {{"0", "Off", "OFF"}, {"2", "2x", "2X"}, {"4", "4x", "4X"},
                                             {"8", "8x", "8X"},   {"16", "16x", "16X"}};
         constexpr Choice kAntiAliasings[] = {{"1", "FXAA", "FXAA"}, {"0", "Off", "OFF"}};
+        // Graphics Preset: the four costly GRAPHICS rows at once ([Video] keys and their values, Low to High). High is
+        // the shipped file's. None of the three when the rows match none (the player's own mix).
+        constexpr Choice kGraphicsPresets[] = {{"low", "Low", "LOW"}, {"medium", "Medium", "MEDIUM"}, {"high", "High", "HIGH"}};
+        constexpr const char *kGraphicsKeys[] = {"InternalResolution", "AnisotropicFiltering", "AntiAliasing", "DepthOfField"};
+        constexpr const char *kGraphicsValues[][std::size(kGraphicsKeys)] = {{"1", "0", "0", "0"}, {"2", "4", "0", "1"}, {"3", "16", "1", "1"}};
         constexpr Choice kVsyncs[] = {{"2", "On", "ON"}, {"0", "Off", "OFF"}}; // PS2X_PCSX2_VSYNC: 2 mailbox, 0 tearing
         // Brightness: 5 % steps round the game's own 100 %.
         constexpr int kBrightnesses[] = {50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 105, 110,
@@ -173,6 +178,15 @@ namespace kamite::settings
         // A second row for one key (its own id), e.g. a sub-option whose text differs by its parent's value.
         constexpr Setting withId(Setting s, const char *id) { return s.id = id, s; }
         constexpr Setting hidden(Setting s) { return s.hidden = true, s; }
+        // A desktop's: hidden on Android, which is always fullscreen, renders with Vulkan only and paces the frames
+        // itself (its compositor never tears).
+        constexpr Setting desktopOnly(Setting s)
+        {
+#if defined(__ANDROID__)
+            s.hidden = true;
+#endif
+            return s;
+        }
         constexpr Setting note(Setting s, const char *text) { return s.note = text, s; }
         constexpr Setting gameNote(Setting s, const char *text) { return s.gameNote = text, s; }
         constexpr Setting sub(Setting s, const char *parent, const char *value = nullptr)
@@ -315,26 +329,31 @@ namespace kamite::settings
                     "Game", "MashAssist", false)),
 
         // ---- Display --------------------------------------------------------------------------------------------
-        live(withChoices(custom("DisplayMode", Tab::Display, "Game Window", "Display Mode",
-                                "Window, max window, or borderless fullscreen.\nYou can also use F11, if you're into that."),
-                         kDisplayModes, static_cast<int>(std::size(kDisplayModes)), "fullscreen")),
-        greyed(sub(choice(Tab::Display, "Game Window", "Window Size",
-                          "The window's size when it opens (not maximized or fullscreen).", "Video", "WindowSize", "auto",
-                          kWindowSizes),
-                   "DisplayMode", "window")),
+        desktopOnly(live(withChoices(custom("DisplayMode", Tab::Display, "Game Window", "Display Mode",
+                                            "Window, max window, or borderless fullscreen.\nYou can also use F11, if you're into that."),
+                                     kDisplayModes, static_cast<int>(std::size(kDisplayModes)), "fullscreen"))),
+        desktopOnly(greyed(sub(choice(Tab::Display, "Game Window", "Window Size",
+                                      "The window's size when it opens (not maximized or fullscreen).", "Video", "WindowSize",
+                                      "auto", kWindowSizes),
+                               "DisplayMode", "window"))),
         live(onLeave(gameNote(choice(Tab::Display, "Game Window", "Aspect Ratio",
                                      "Screen width from 4:3 to wider than yo momma!", "Video", "AspectRatio", "16:9",
                                      kAspects),
                               kOnLeaveNote))),
         // Help texts: K's (Nov 17).
-        live(choice(Tab::Display, "Game Window", "VSync",
-                    "On: no screen tearing.\nOff: for G-Sync | FreeSync. The rest get torn up.", "Video", "VSync", "2",
-                    kVsyncs)),
+        desktopOnly(live(choice(Tab::Display, "Game Window", "VSync",
+                                "On: no screen tearing.\nOff: for G-Sync | FreeSync. The rest get torn up.", "Video", "VSync",
+                                "2", kVsyncs))),
 
         // ---- Graphics (K, Nov 15: its own tab; claude/graphics-options.md) ---------------------------------------
-        live(onLeave(gameNote(choice(Tab::Graphics, "Renderer", "Graphics API", kGraphicsApiHelp, "Video",
-                                     "GraphicsAPI", "vulkan", kGraphicsApis),
+        live(onLeave(gameNote(withId(choice(Tab::Graphics, "Renderer", "Graphics Preset",
+                                            "Low for a potato, High for a beast.\nResolution, filtering, FXAA & depth of field.",
+                                            "", "", "high", kGraphicsPresets),
+                                     "GraphicsPreset"),
                               kOnLeaveNote))),
+        desktopOnly(live(onLeave(gameNote(choice(Tab::Graphics, "Renderer", "Graphics API", kGraphicsApiHelp, "Video",
+                                                 "GraphicsAPI", "vulkan", kGraphicsApis),
+                                          kOnLeaveNote)))),
         live(onLeave(gameNote(choice(Tab::Graphics, "Renderer", "Internal Resolution",
                                      "1x: 448p | 2x: 896p | 3x: 1344p | 4x: 1792p", "Video", "InternalResolution", "3",
                                      kResolutions),
@@ -526,6 +545,20 @@ namespace kamite::settings
                 return "toggle";
             return mode && same(value(ini, *mode), "cam") ? "cam" : "brawl";
         }
+        if (std::strcmp(setting.id, "GraphicsPreset") == 0) // the preset its four rows match, if any
+        {
+            for (size_t p = 0; p < std::size(kGraphicsPresets); ++p)
+            {
+                bool match = true;
+                for (size_t k = 0; k < std::size(kGraphicsKeys) && match; ++k)
+                    if (const Setting *row = find(kGraphicsKeys[k]))
+                        match = row->kind == Kind::Toggle ? on(ini, *row) == (std::strcmp(kGraphicsValues[p][k], "0") != 0)
+                                                          : same(value(ini, *row), kGraphicsValues[p][k]);
+                if (match)
+                    return kGraphicsPresets[p].value;
+            }
+            return "custom";
+        }
         if (std::strcmp(setting.id, "DisplayMode") == 0) // two keys
             return ini.getBool("Video", "StartFullscreen", true)    ? "fullscreen"
                    : ini.getBool("Video", "StartMaximized", false) ? "maximized"
@@ -614,6 +647,14 @@ namespace kamite::settings
             return writeCameraPreset(ini, value); // its four values (Custom: from Action's)
         if (std::strcmp(setting.id, "DisplayMode") == 0)
             return writeDisplayMode(ini, value);
+        if (std::strcmp(setting.id, "GraphicsPreset") == 0)
+        {
+            for (size_t p = 0; p < std::size(kGraphicsPresets); ++p)
+                if (same(value, kGraphicsPresets[p].value))
+                    for (size_t k = 0; k < std::size(kGraphicsKeys); ++k)
+                        ini.set("Video", kGraphicsKeys[k], kGraphicsValues[p][k]);
+            return;
+        }
         if (std::strcmp(setting.id, "PadStyle") == 0)
         {
             // Modern Rambler and Strafing Tiger keep the switching they had; from Classic they start on Hold to Brawl

@@ -34,6 +34,11 @@
 #if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
 #define PS2X_IOP_SPIN_PAUSE() _mm_pause()
+#elif defined(__aarch64__)
+// The CPU's own spin hint, as pause on x86 (isb: Rust's spin_loop on ARM; yield is a no-op on most cores). Not
+// std::this_thread::yield: that is a system call per spin, and the spinning worker spent a phone's whole core in the
+// kernel (the Redmi 13C, Dec 10: 20% of the game's CPU time in sched_yield).
+#define PS2X_IOP_SPIN_PAUSE() __asm__ __volatile__("isb" ::: "memory")
 #else
 #define PS2X_IOP_SPIN_PAUSE() std::this_thread::yield()
 #endif
@@ -366,8 +371,10 @@ namespace ps2x::iop
                 return;
             }
 #endif
-            busy.store(true, std::memory_order_release);
-            if (workerSleeping.load(std::memory_order_acquire))
+            // seq_cst, paired with the worker's store of workerSleeping and load of busy: either it sees busy, or we see
+            // it sleeping and wake it (release / acquire would let both miss, leaving it asleep for its 50 ms timeout).
+            busy.store(true, std::memory_order_seq_cst);
+            if (workerSleeping.load(std::memory_order_seq_cst))
             {
                 std::lock_guard<std::mutex> lock(wakeMutex);
                 wakeCv.notify_one();
@@ -419,6 +426,19 @@ namespace ps2x::iop
                 }
             }
 #endif
+#if defined(_M_X64) || defined(__x86_64__)
+            // Pure spinning (no yield: a yielded worker can take a whole OS quantum to come back, and the EE then waits
+            // for it in join) for up to 2 ms, then sleep until the next batch.
+            const std::chrono::steady_clock::duration idleSpin = std::chrono::milliseconds(2);
+            constexpr uint32_t kSpinsPerClockRead = 1024u;
+#else
+            // ARM (Android): the policy's few microseconds, as Windows. Batches come every few tens of microseconds, so
+            // the 2 ms spin never ended: the worker looked like a full core of work, and a phone's scheduler gave it one
+            // of its two or so fast cores, ahead of the EE, the GS and the VU (the Redmi 13C: Speed 44%). The EE does not
+            // wait for a sleeping worker (batches queue up to kMaxAsyncLagEeCycles), only join() does.
+            const std::chrono::steady_clock::duration idleSpin = std::chrono::microseconds(iopWaitPolicy().workerSpinUs);
+            constexpr uint32_t kSpinsPerClockRead = 64u;
+#endif
             for (;;)
             {
                 // Spin briefly (batches arrive every few tens of microseconds while the game runs), then sleep.
@@ -428,18 +448,16 @@ namespace ps2x::iop
                 {
                     if (stopWorker.load(std::memory_order_acquire))
                         return;
-                    // Pure spinning (no yield: a yielded worker can take a whole OS quantum to come back, and the EE then
-                    // waits for it in join) for up to 2 ms, then sleep until the next batch.
                     PS2X_IOP_SPIN_PAUSE();
-                    if (++spins < 1024u)
+                    if (++spins < kSpinsPerClockRead)
                         continue;
                     spins = 0u;
-                    if (std::chrono::steady_clock::now() - idleSince < std::chrono::milliseconds(2))
+                    if (std::chrono::steady_clock::now() - idleSince < idleSpin)
                         continue;
                     std::unique_lock<std::mutex> lock(wakeMutex);
-                    workerSleeping.store(true, std::memory_order_release);
+                    workerSleeping.store(true, std::memory_order_seq_cst); // paired with runEeCyclesAsync's store of busy
                     wakeCv.wait_for(lock, std::chrono::milliseconds(50),
-                                    [this] { return busy.load(std::memory_order_acquire) || stopWorker.load(std::memory_order_acquire); });
+                                    [this] { return busy.load(std::memory_order_seq_cst) || stopWorker.load(std::memory_order_acquire); });
                     workerSleeping.store(false, std::memory_order_release);
                 }
                 runPostedBatch();

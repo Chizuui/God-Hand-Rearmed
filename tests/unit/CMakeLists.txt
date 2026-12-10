@@ -36,8 +36,11 @@ add_executable(ghr_unit_tests
     "${KAMITE_UNIT_ROOT}/src/kamite/portal_file_chooser.cpp"
     "${KAMITE_UNIT_ROOT}/src/kamite/steam_deck.cpp"
     "${KAMITE_UNIT_ROOT}/src/kamite/steam_shortcuts.cpp"
-    "${KAMITE_UNIT_ROOT}/src/kamite/update_archive.cpp")
-target_include_directories(ghr_unit_tests PRIVATE "${KAMITE_UNIT_ROOT}/src" "${CMAKE_CURRENT_LIST_DIR}")
+    "${KAMITE_UNIT_ROOT}/src/kamite/update_archive.cpp"
+    "${KAMITE_UNIT_ROOT}/runtime/ps2xRuntime/src/lib/ps2_touch_pad.cpp") # its plain logic (Android's touch controls)
+target_include_directories(ghr_unit_tests PRIVATE "${KAMITE_UNIT_ROOT}/src" "${CMAKE_CURRENT_LIST_DIR}"
+                                                  "${KAMITE_UNIT_ROOT}/runtime/ps2xRuntime/include"
+                                                  "${KAMITE_UNIT_ROOT}/runtime/ps2xRuntime/src/lib")
 target_include_directories(ghr_unit_tests PRIVATE "${KAMITE_UNIT_SINFL_DIR}")
 target_compile_definitions(ghr_unit_tests PRIVATE KAMITE_SOURCE_DIR="${KAMITE_UNIT_ROOT}")
 if(MSVC)

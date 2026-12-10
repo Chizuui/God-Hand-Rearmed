@@ -62,6 +62,9 @@
 #include "kamite/style_presets.h"
 #include "runtime/ps2_display_options.h"
 #include "kamite/widescreen.h"
+#if defined(__ANDROID__)
+#include "kamite/android_platform.h"
+#endif
 #include "ps2_runtime_macros.h"
 #include "ps2x/iop/iop_pad.h"
 #include "runtime/ee_scheduler.h"
@@ -959,6 +962,13 @@ namespace kamite::options_screen
                         apply(*d);
                 return;
             }
+            if (std::strcmp(s.id, "GraphicsPreset") == 0) // the rows it set
+            {
+                for (const char *row : {"InternalResolution", "AnisotropicFiltering", "AntiAliasing", "DepthOfField"})
+                    if (const settings::Setting *d = settings::find(row))
+                        apply(*d);
+                return;
+            }
             syncEnv(s);
             const std::string id = s.id, value = settings::value(g_ini, s);
             const bool on = s.kind == settings::Kind::Toggle && settings::on(g_ini, s);
@@ -1397,6 +1407,13 @@ namespace kamite::options_screen
                 else if (s.live && std::strcmp(s.id, "DisplayMode") == 0)
                     settings::writeDisplayMode(g_ini, s.fallback);
             }
+#if defined(__ANDROID__)
+            // A phone's own starting values (main.cpp loadSettings), not a desktop GPU's: the screen's shape and the
+            // graphics preset picked for it.
+            g_ini.set("Video", "AspectRatio", "auto");
+            if (const settings::Setting *preset = settings::find("GraphicsPreset"))
+                settings::write(g_ini, *preset, android_platform::graphicsPreset());
+#endif
             g_ini.save();
             for (size_t i = 0; i < settings::kSettingCount; ++i)
                 if (settings::kSettings[i].live)
@@ -2305,6 +2322,12 @@ namespace kamite::options_screen
                 sound(rdram, ctx, runtime, kSeOk);
                 return;
             }
+            else if ((pressed & kOk) && s.pageCursor == g_page.touchRow && g_page.touchRow >= 0)
+            {
+                ps2_host_input::editTouchControls(); // over this screen; its fingers press nothing until DONE
+                sound(rdram, ctx, runtime, kSeOk);
+                return;
+            }
             else if ((pressed & kOk) && change(g_page, s.pageCursor, 1, true))
                 sound(rdram, ctx, runtime, kSeMove);
             else if ((pressed & kLeft) && splitView() && atLeftEnd(g_page, s.pageCursor))
@@ -2704,8 +2727,8 @@ namespace kamite::options_screen
                 else
                 {
                     moveCursor(t->row);
-                    if (t->row == g_page.mappingRow && g_fade.step == FadeStep::Idle)
-                        pressed |= kOk; // BUTTON MAPPING opens; other rows' names pick nothing
+                    if ((t->row == g_page.mappingRow || t->row == g_page.touchRow) && g_fade.step == FadeStep::Idle)
+                        pressed |= kOk; // BUTTON MAPPING / TOUCH CONTROLS open; other rows' names pick nothing
                 }
                 break;
             case T::Kind::Choice:

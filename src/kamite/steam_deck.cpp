@@ -96,4 +96,17 @@ namespace kamite::steam_deck
             out.pop_back();
         return out;
     }
+
+    const char *graphicsPresetFor(int fastestCoreMhz, int memoryMb)
+    {
+        // ponytail: the CPU's top clock stands in for the GPU's tier (a phone's chip pairs them); a table of GPU names
+        // (Vulkan's deviceName) if phones get misjudged. A wrong High stutters before the player finds the menu, a
+        // wrong Low only looks soft: unknown (0) and little memory are Low. The Redmi 13C (2000 MHz, Mali-G52, GPU-bound
+        // at 1x) must stay Low; 2.4-2.85 GHz is mid-range (Snapdragon 778G, Dimensity 8100), 3 GHz up flagships.
+        if (memoryMb > 0 && memoryMb < 4500)
+            return "low";
+        if (fastestCoreMhz >= 2950)
+            return "high";
+        return fastestCoreMhz >= 2350 ? "medium" : "low";
+    }
 }

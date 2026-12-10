@@ -27,6 +27,9 @@
 #include "ps2_runtime_macros.h" // SET_GPR_U32, GPR_U32
 #include "runtime/ps2_display_options.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
+#if defined(__ANDROID__)
+#include "kamite/android_platform.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -126,6 +129,8 @@ namespace kamite
                 KM_INFO(Game, "screen aspect " << cached << (cached > 0.0f ? "" : " (unknown: Match Screen uses 4:3)"));
             }
             return cached;
+#elif defined(__ANDROID__)
+            return android_platform::screenAspect(); // the display's real size (JNI)
 #endif
             return 0.0f;
         }

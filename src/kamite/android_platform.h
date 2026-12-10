@@ -16,4 +16,12 @@ namespace kamite::android_platform
     // stamp the last complete unpack left ("" when there is none), `packaged` the one this APK carries
     // (tools/android/build_apk.py: a hash over every packaged file's path and bytes).
     bool needsUnpack(const std::string &installed, const std::string &packaged, const std::filesystem::path &resources);
+
+    // The display's shape, long side over short (its real size: the system bars hidden by immersive mode included);
+    // 0 when it could not be read. Any thread; read once.
+    float screenAspect();
+
+    // This phone's Graphics Preset (steam_deck::graphicsPresetFor over its CPU cores' top clock and its memory). Any
+    // thread; read once.
+    const char *graphicsPreset();
 }

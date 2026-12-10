@@ -285,6 +285,10 @@ namespace ps2_host_display
                           static_cast<double>(frames - startFrames) / seconds, presents / seconds, 100.0 * fields / 59.94,
                           worstPresentMs);
             text = line;
+            // PS2X_FPS_LOG=1: the line in the log too, each second (benchmarks from a save state: PS2X_STATE_LOAD_AT).
+            static const bool logLine = [] { const char *v = std::getenv("PS2X_FPS_LOG"); return v && *v == '1'; }();
+            if (logLine)
+                std::fprintf(stderr, "[fps] %s\n", line);
             {
                 std::lock_guard<std::mutex> lock(ps2_host_display::overlayMutex);
                 lastFpsLine = line;

@@ -24,6 +24,9 @@ namespace ps2x::timecontrol
     // Mutes the game's sound output (the host stream's master volume; ps2_audio.cpp), e.g. for slow motion.
     void setMuted(bool muted);
     [[nodiscard]] bool muted();
+    // The app out of sight (Android: its window lost focus, e.g. Home): silent at once, apart from the mute. The game
+    // keeps making sound until its threads stall on the stopped drawing, which took seconds.
+    void setBackground(bool on);
 
     // Fast forward (the dog race's, K Nov 29): the next vblanks come multiplier times sooner in real time (2..8; EE
     // time, and the IOP and SPU2 on it, unchanged: the game runs the same frames, closer together, as fast as the host

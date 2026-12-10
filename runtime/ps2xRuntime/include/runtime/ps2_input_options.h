@@ -42,4 +42,11 @@ namespace ps2_host_input
     // else from the defaults. Reloaded while the game runs when it changes. A pad with PS2X_PAD<n> in the environment
     // keeps using those variables. An empty path: no file (the old behaviour).
     void setControlsFile(const std::string &path, const std::vector<std::pair<std::string, std::string>> &legacy);
+
+    // Android's touch controls (ps2_touch_pad.cpp): whether this build has them, and their layout editor opened over
+    // whatever is on screen (drag to move, - / + to resize, DONE saves <play folder>/touch_layout.ini). While it is
+    // open the touch controls press nothing. Any thread.
+    [[nodiscard]] bool hasTouchControls();
+    void editTouchControls();
+    [[nodiscard]] bool editingTouchControls();
 }

@@ -30,6 +30,7 @@ namespace kamite::options_pages
         options_overlay::Page page;
         std::string name;
         int mappingRow = -1; // CONTROLS: the BUTTON MAPPING row (opens its page; no value)
+        int touchRow = -1;   // CONTROLS on Android: the TOUCH CONTROLS row (opens the layout editor; no value)
 
         const char *keep(std::string value)
         {
@@ -50,6 +51,9 @@ namespace kamite::options_pages
     // CONTROLS > BUTTON MAPPING: the row's help (in game only: the launcher keeps its own bindings table).
     constexpr const char *kMappingName = "BUTTON MAPPING";
     constexpr const char *kMappingHelp = "Check or rebind controls (except menu bondage).\nFor keyboard & mouse, tap a key or click a button.";
+    // CONTROLS > TOUCH CONTROLS (Android): the on-screen controls' layout editor.
+    constexpr const char *kTouchName = "TOUCH CONTROLS";
+    constexpr const char *kTouchHelp = "Move and resize the on-screen buttons.\nDrag one to move it, - / + to size it.";
 
     // A description as the help box shows it: two lines at most at the text area's width ("..." past that).
     std::string wrapHelp(const char *text, float aspect);

@@ -6,9 +6,11 @@
 #include "kamite/steam_deck.h"
 #include "kamite/steam_shortcuts.h"
 #include "kamite/update_archive.h"
+#include "ps2_touch_pad.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +18,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "fixtures.inc"
@@ -188,12 +191,16 @@ namespace
         CHECK_EQ(deck.size(), shipped.size() - std::string("16:9").size() + std::string("auto").size());
 
         // The Android build's starting values (main.cpp loadSettings) name keys the shipped file has.
-        static constexpr kamite::steam_deck::VideoValue phone[] = {
-            {"internalresolution", "1"}, {"anisotropicfiltering", "0"}, {"antialiasing", "0"}};
+        static constexpr kamite::steam_deck::VideoValue phone[] = {{"aspectratio", "auto"}};
         const std::string android = kamite::steam_deck::withVideoValues(shipped, phone);
-        CHECK(android.find("\nInternalResolution=1") != std::string::npos);
-        CHECK(android.find("\nAnisotropicFiltering=0") != std::string::npos);
-        CHECK(android.find("\nAntiAliasing=0") != std::string::npos);
+        CHECK(android.find("\nAspectRatio=auto") != std::string::npos);
+        // Its Graphics Preset (the rest of its starting values): the Redmi 13C Low, mid-range Medium, flagships High;
+        // little memory or nothing read Low.
+        CHECK_EQ(std::string(kamite::steam_deck::graphicsPresetFor(2000, 7856)), std::string("low"));
+        CHECK_EQ(std::string(kamite::steam_deck::graphicsPresetFor(2400, 8000)), std::string("medium"));
+        CHECK_EQ(std::string(kamite::steam_deck::graphicsPresetFor(3200, 12000)), std::string("high"));
+        CHECK_EQ(std::string(kamite::steam_deck::graphicsPresetFor(3200, 3000)), std::string("low"));
+        CHECK_EQ(std::string(kamite::steam_deck::graphicsPresetFor(0, 0)), std::string("low"));
     }
 
     // ---- update downloads -------------------------------------------------------------------------------------------
@@ -493,6 +500,77 @@ namespace
         CHECK(!vdf::samePath("/home/deck/GHR", "/home/deck/ghr")); // Linux names are case-sensitive
 #endif
     }
+
+    // ---- touch controls ---------------------------------------------------------------------------------------------
+    // Android's on-screen pad (ps2_touch_pad.h): the layout file, the editor's drag and sizing, a finger pressing a
+    // button where the layout put it. In a 1600x720 view (the test phone's).
+    void testTouchPad()
+    {
+        namespace tp = ps2_touch_pad;
+        constexpr float w = 1600.0f, h = 720.0f;
+
+        // The file: only what moved; bad lines skipped, sizes clamped.
+        tp::Layout layout;
+        layout[tp::GroupDpad] = {0.1f, -0.05f, 1.3f};
+        const tp::Layout read = tp::parseLayout(tp::layoutText(layout) + "NOPE 1 2 3\nFACE x y z\nLSTICK 0 0 9\n");
+        CHECK(std::fabs(read[tp::GroupDpad].dx - 0.1f) < 1e-3f && std::fabs(read[tp::GroupDpad].scale - 1.3f) < 1e-3f);
+        CHECK_EQ(read[tp::GroupFace].scale, 1.0f);
+        CHECK_EQ(read[tp::GroupLeftStick].scale, tp::kMaxScale);
+        CHECK(tp::layoutText(tp::Layout{}).find("DPAD") == std::string::npos);
+
+        // The editor: land on the d-pad and drag it 72 px (0.1 heights) right; + sizes it; DONE ends.
+        tp::Editor editor;
+        tp::Layout edited;
+        float centre[2];
+        tp::groupCentre(tp::GroupDpad, edited, w, h, centre);
+        tp::Finger finger{7, centre[0], centre[1] - 0.6f * tp::stickRadius(tp::kDpad, edited, h)}; // on its up arrow
+        CHECK(!editor.update(&finger, 1, w, h, edited));
+        CHECK_EQ(editor.picked, static_cast<int>(tp::GroupDpad));
+        finger.x += 72.0f;
+        editor.update(&finger, 1, w, h, edited);
+        CHECK(std::fabs(edited[tp::GroupDpad].dx - 0.1f) < 1e-4f);
+        editor.update(nullptr, 0, w, h, edited);
+        const tp::Finger bigger{8, 0.5f * w + tp::kTools[tp::ToolBigger].x * h, tp::kTools[tp::ToolBigger].y * h};
+        editor.update(&bigger, 1, w, h, edited);
+        CHECK(std::fabs(edited[tp::GroupDpad].scale - 1.1f) < 1e-4f);
+        editor.update(nullptr, 0, w, h, edited);
+        const tp::Finger done{9, 0.5f * w + tp::kTools[tp::ToolDone].x * h, tp::kTools[tp::ToolDone].y * h};
+        CHECK(editor.update(&done, 1, w, h, edited));
+
+        // The d-pad's eight ways: a diagonal presses two, the centre none.
+        CHECK_EQ(static_cast<int>(tp::dpadDirections(0.7f, -0.7f)), 1 | 2); // up and right
+        CHECK_EQ(static_cast<int>(tp::dpadDirections(1.0f, 0.2f)), 2);      // right only
+        CHECK_EQ(static_cast<int>(tp::dpadDirections(0.1f, 0.0f)), 0);
+
+        // The tracker: a finger on the moved d-pad's up presses up (GLFW button 11); sliding on, even past the disc,
+        // it steers (right: 12).
+        tp::Tracker tracker;
+        tp::groupCentre(tp::GroupDpad, edited, w, h, centre);
+        const float r = tp::stickRadius(tp::kDpad, edited, h);
+        tp::Finger press{1, centre[0], centre[1] - 0.6f * r};
+        tp::Pad pad = tracker.update(&press, 1, w, h, edited);
+        CHECK(pad.buttons[11] == 1u && pad.buttons[12] == 0u && pad.buttons[14] == 0u);
+        press.x = centre[0] + 2.0f * r;
+        press.y = centre[1];
+        pad = tracker.update(&press, 1, w, h, edited);
+        CHECK(pad.buttons[11] == 0u && pad.buttons[12] == 1u);
+
+        // The left stick stays at its place: a finger landing two radii out takes nothing; one at its edge is full tilt.
+        float stick[2];
+        tp::groupCentre(tp::GroupLeftStick, edited, w, h, stick);
+        const float sr = tp::stickRadius(tp::kLeftStick, edited, h);
+        tp::Tracker far, edge;
+        const tp::Finger away{3, stick[0] + 2.0f * sr, stick[1]}, onEdge{4, stick[0] + sr, stick[1]};
+        CHECK_EQ(far.update(&away, 1, w, h, edited).axes[0], 0.0f);
+        CHECK(std::fabs(edge.update(&onEdge, 1, w, h, edited).axes[0] - 1.0f) < 1e-5f);
+
+        // A stick pushed past its edge is full tilt in that direction.
+        float x = 0.0f, y = 0.0f;
+        tp::stickAxes(0.0f, -2.0f, x, y);
+        CHECK(std::fabs(x) < 1e-6f && std::fabs(y + 1.0f) < 1e-6f);
+        tp::stickAxes(0.1f, 0.0f, x, y);
+        CHECK_EQ(x, 0.0f); // inside the dead zone
+    }
 }
 
 int main()
@@ -509,6 +587,7 @@ int main()
         {"file chooser portal", testPortalFileChooser},
         {"tar.gz extraction", testTarGz},
         {"steam shortcuts.vdf", testSteamShortcuts},
+        {"touch controls", testTouchPad},
     };
     for (const auto &test : tests)
     {
