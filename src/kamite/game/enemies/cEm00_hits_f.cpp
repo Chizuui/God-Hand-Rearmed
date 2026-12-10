@@ -150,6 +150,11 @@ namespace kamite::game::enemies
                 const float rate = this->em().speedRate();
                 return rate::k() > 1u && listed(this->self) ? rate * rate::updates() : rate;
             }
+            // [fr] km_fps60_em_rate_f0_s2's leave: a listed enemy at k > 1 leaves its step on the 30 FPS frame's last update
+            bool lastUpdateOf() const
+            {
+                return rate::k() == 1u || !listed(this->self) || rate::subStepAt(frameCounter(this->env)) + 1u == rate::k();
+            }
             // vy = after [fr] km_fps60_air_step_f0_*: at k > 1 the y step is corrected to the 30 FPS arc
             void storeVy(float after) const
             {
@@ -625,7 +630,7 @@ namespace kamite::game::enemies
                 this->nullSpeeds(0x257220u, 0x25722Cu);
                 const bool held = this->u8(0x2F7u) != 0u;
                 const float rate = this->stateRate(); // [fr] km_fps60_em_rate_f0_s2
-                if (fle(1.0f, rate))
+                if (fle(1.0f, rate) && this->lastUpdateOf()) // [fr] fix (Dec 10): one 30 FPS frame of fall, then the next step on the tick
                 {
                     if (held)
                     {
