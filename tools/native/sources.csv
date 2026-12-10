@@ -693,4 +693,4 @@ func_00208BE0,0x00208BE0,asm,,,,,enemy natives batch 3 (game/enemies/cEm00_updat
 func_00268788,0x00268788,asm,,,,,enemy natives batch 3 (game/enemies/cEm00_update.cpp)
 func_0026F478,0x0026F478,asm,,,,,enemy natives batch 3 (game/enemies/cEm00_update.cpp)
 func_00270338,0x00270338,asm,,,,,enemy natives batch 3 (game/enemies/cEm00_update.cpp)
-func_0026EF60,0x0026EF60,decomp,cEm00_ckInView,src/cod/0026ef60.c,16e642e,80a4cd7ed07a,enemy natives batch 3 (game/enemies/cEm00_update.cpp)
+cEm00_ckInView,0x0026EF60,decomp,cEm00_ckInView,src/cod/0026ef60.c,16e642e,80a4cd7ed07a,enemy natives batch 3 (game/enemies/cEm00_update.cpp)
