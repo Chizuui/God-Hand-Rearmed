@@ -692,8 +692,6 @@ vec3 SeeThroughWorld(vec4 p)
 
 bool SeeThroughHides(vec4 p, vec3 world, vec3 dx, vec3 dy)
 {
-	const float bayer[16] = float[16](0.0f, 8.0f, 2.0f, 10.0f, 12.0f, 4.0f, 14.0f, 6.0f,
-	                                  3.0f, 11.0f, 1.0f, 9.0f, 15.0f, 7.0f, 13.0f, 5.0f);
 	vec2 d = (p.xy - SeeThroughA.xy) * SeeThroughA.zw;
 	float radial = clamp((1.0f - sqrt(dot(d, d))) * SeeThroughB.w, 0.0f, 1.0f);
 	float nearer = clamp((SeeThroughB.x - length(world - SeeThroughEye.xyz)) * SeeThroughB.y, 0.0f, 1.0f);
@@ -701,8 +699,12 @@ bool SeeThroughHides(vec4 p, vec3 world, vec3 dx, vec3 dy)
 	float len = length(n);
 	bool ground = len > 0.0f && abs(n.y) > 0.6f * len && world.y < SeeThroughEye.w;
 	uvec2 cell = uvec2(p.xy) & 3u;
+	// The 4x4 Bayer matrix (0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5) from the cell's bits, not a table: a local
+	// array indexed per pixel goes to per-thread stack memory on Mali (the Android build's GPU).
+	uint flip = cell.x ^ cell.y;
+	uint bayer = ((flip & 1u) << 3) | ((cell.y & 1u) << 2) | (flip & 2u) | (cell.y >> 1);
 	// Outside the oval a wall it opens is see-through by SeeThroughMap.w (K, Nov 16), nearer than the player too.
-	return !ground && max(radial, SeeThroughMap.w) * nearer * SeeThroughB.z > (bayer[cell.y * 4u + cell.x] + 0.5f) / 16.0f;
+	return !ground && max(radial, SeeThroughMap.w) * nearer * SeeThroughB.z > (float(bayer) + 0.5f) / 16.0f;
 }
 #endif
 

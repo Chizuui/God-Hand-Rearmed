@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cstring>
 
-#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
+// ARM64 (Android) too: <emmintrin.h> there is sse2neon's (the top-level CMakeLists.txt puts thirdparty/sse2neon/x86 first
+// on the include path). Without it the phone ran the plain table walk for every whole block an upload writes.
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64) || defined(__aarch64__)
 #include <emmintrin.h>
 #define KAMITE_TEX_SSE2 1
 #endif

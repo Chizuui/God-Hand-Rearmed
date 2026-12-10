@@ -60,7 +60,7 @@ namespace kamite::tex
 	u32 BlockOf(u32 bp, u32 bw, u32 psm, u32 x, u32 y);
 
 	// One whole block (CT32 8 x 8, T8 16 x 16 or T4 32 x 16 texels) from rows of a transfer `stride` bytes apart, into blk
-	// (256 bytes, the block's own layout). simd false: the plain table walk (what platforms without SSE2 run; the offline
+	// (256 bytes, the block's own layout). simd false: the plain table walk (what platforms without SSE2 / NEON run; the offline
 	// check holds the two against each other). Other formats: nothing.
 	// Returns whether the block's bytes changed.
 	bool WriteBlock(u32 psm, u8* blk, const u8* src, std::size_t stride, bool simd = true);
