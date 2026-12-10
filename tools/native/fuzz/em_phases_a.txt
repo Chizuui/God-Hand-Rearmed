@@ -1,0 +1,514 @@
+#native src/kamite/game/enemies/cEm00_phases_a.cpp kamite::game::enemies::registerPhasesANatives
+# Mode 0 phase handlers, part A (src/kamite/game/enemies/cEm00_phases_a.cpp): func_00224090, func_002294E0, func_002299C0, func_0022CBC8, func_0022D938,
+# func_0022DFF0, func_0022E6A0, func_0022E9E8, func_0022F698. Gene is object A (his position pointer a+F0 -> a+400, his yaw a+104); the enemy's position
+# pointer is its own +5D0; the pack is the buffer s, each record offset holding its own number range.
+
+# ---- func_002299C0 (a throw to the side, then the wait) ----
+fn func_002299C0 0x2299C0 em
+f 2F6:1 0 0 1 1 2 FF
+f 16D0 0 400 800000 80000000 FFFFFFFF
+f 3AC:2 0 1 20 21 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 600 f-1 f0 f0.25 f0.5 f1 f3 f31 f31.5
+f 744 0 @s+3000
+f 5C0 f-5..5 f0 f1
+f 5C4 f-5..5 f0 f1
+f 5C8 f-5..5 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 131E10 0 1 1 1 1 2 FFFFFFFF
+w 131E10 2 16
+i 131E10 0 16
+i 131E10 1 16
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+g a+104:4 f-3.2..3.2 f0 f1.5
+g a+80:4 f-1..1 f0 f1
+g a+84:4 f-1..1 f0 f1
+g a+88:4 f-1..1 f0 f1
+g a+90:4 f-1..1 f0 f1
+g a+94:4 f-1..1 f0 f1
+g a+98:4 f-1..1 f0 f1
+g a+A0:4 f-1..1 f0 f1
+g a+A4:4 f-1..1 f0 f1
+g a+A8:4 f-1..1 f0 f1
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+w 147988 0 64
+i 147988 0 64
+q 31D020 f0 f0.5 f0.999 f-1..1 f-0.5 f5
+i 2609A8 0 16
+i 2A7498 1 16
+F 304 @s
+G s+3740:4 100..10F
+G s+3744:4 110..11F
+
+# ---- func_0022E6A0 (a hop toward Gene's spot) ----
+fn func_0022E6A0 0x22E6A0 em
+f 2F6:1 0 0 1 1 2 FF
+f 16D4 0 4 FFFFFFFF
+f 3AC:2 0 1 4 5 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 5F0 0 0 1 2 FFFFFFFF
+f 564:4 26F 270 271 272 273 274 0 FFFFFFFF
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 590 f-5..5 f0 f1
+f 594 f-5..5 f0 f1
+f 598 f-5..5 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+w 147988 0 64
+i 147988 0 64
+q 1F8180 f0 f0.5 f-1..1 f3.14159 f-3.14159 f1.5707964
+i 2A7498 1 16
+F 304 @s
+G s+215C:4 100..10F
+G s+2160:4 110..11F
+
+# ---- func_0022F698 (a hop toward Gene's spot) ----
+fn func_0022F698 0x22F698 em
+f 2F6:1 0 0 1 1 2 2 3 3 4 FF
+f 16D4 0 4 FFFFFFFF
+f 3AC:2 0 1 4 5 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 5F0 0 0 1 2 FFFFFFFF
+f 564:4 26F 270 271 272 273 274 0 FFFFFFFF
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 590 f-5..5 f0 f1
+f 594 f-5..5 f0 f1
+f 598 f-5..5 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+w 147988 0 64
+i 147988 0 64
+q 1F8180 f0 f0.5 f-1..1 f3.14159 f-3.14159 f1.5707964
+i 2A7498 1 16
+F 304 @s
+G s+2154:4 120..12F
+G s+2158:4 130..13F
+r 31CFE0 0 1 2 3 3B 3C 3D 77 78 FFFFFFFF 7FFFFFFF
+f 618 f0 f12 f12.24 f12.25 f12.26 f13 f-1
+f 600 f0 f1 f150
+f 5F4 0 1 FFFFFFFF
+G s+215C:4 100..10F
+G s+2160:4 110..11F
+
+# ---- func_0022D938 (the hop toward the object at +6B4, then the turns and the wait) ----
+# the other object (+6B4) is the object B (its position pointer b+F0 -> b+400, its yaw b+104, its step b+2F4); null 1 time in 4
+fn func_0022D938 0x22D938 em
+f 2F6:1 0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 A FF
+f 3AC:2 0 1 4 5 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 5F0 0 0 1 2 FFFFFFFF
+f 600 f-1 f0 f0.25 f0.5 f1 f3 f60
+f 604 f0 f0.3 f0.5 f1
+f 618 f0 f35 f36 f36.1 f40 f-1
+f 6B4 0 @b @b @b
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 590 f-5..5 f0 f1
+f 594 f-5..5 f0 f1
+f 598 f-5..5 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+f 104 f-3.2..3.2 f0 f1
+r 157C18 0 0 1 1 5
+r 1FA010 0 1 2 3 4 5 5 5 6 FFFFFFFF
+G b+F0:4 @b+400
+g b+400:4 f-5..5 f0 f1
+g b+404:4 f-5..5 f0 f1
+g b+408:4 f-5..5 f0 f1
+g b+104:4 f-3.2..3.2 f0 f1
+g b+2F4:1 0 0 1 2 FF
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 2DA038 f0 f0.1 f-0.1 f-3.2..3.2 f3.14159 f-3.14159
+q 1F7D48 f0 f0.5 f-3.2..3.2 f3.14159 f-3.14159 f6.3
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+w 147988 0 64
+i 147988 0 64
+i 2609A8 0 16
+i 2A7498 1 16
+F 304 @s
+G s+215C:4 100..10F
+G s+2160:4 110..11F
+G s+2164:4 120..12F
+G s+2168:4 130..13F
+G s+218C:4 140..14F
+G s+2190:4 150..15F
+G s+2174:4 160..16F
+G s+2178:4 170..17F
+G s+2184:4 180..18F
+G s+2188:4 190..19F
+
+# ---- func_0022DFF0 (the hop toward the object at +6B4, then the turns and the wait) ----
+# the other object (its position pointer is sometimes the enemy's own)
+# the other object (+6B4) is the object B (its position pointer b+F0 -> b+400, its yaw b+104, its step b+2F4); null 1 time in 4
+fn func_0022DFF0 0x22DFF0 em
+f 2F6:1 0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 A FF
+f 3AC:2 0 1 4 5 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 5F0 0 0 1 2 FFFFFFFF
+f 600 f-1 f0 f0.25 f0.5 f1 f3 f60
+f 604 f0 f0.3 f0.5 f1
+f 618 f0 f35 f36 f36.1 f40 f-1
+f 6B4 0 @b @b @b
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 590 f-5..5 f0 f1
+f 594 f-5..5 f0 f1
+f 598 f-5..5 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+f 104 f-3.2..3.2 f0 f1
+r 157C18 0 0 1 1 5
+r 1FA010 0 1 2 3 4 5 5 5 6 FFFFFFFF
+G b+F0:4 @b+400 @b+400 @self+5D0
+g b+400:4 f-5..5 f0 f1
+g b+404:4 f-5..5 f0 f1
+g b+408:4 f-5..5 f0 f1
+g b+104:4 f-3.2..3.2 f0 f1
+g b+2F4:1 0 0 1 2 FF
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 2DA038 f0 f0.1 f-0.1 f-3.2..3.2 f3.14159 f-3.14159
+q 1F7D48 f0 f0.5 f-3.2..3.2 f3.14159 f-3.14159 f6.3
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+w 147988 0 64
+i 147988 0 64
+i 2609A8 0 16
+i 2A7498 1 16
+F 304 @s
+G s+215C:4 100..10F
+G s+2160:4 110..11F
+G s+216C:4 120..12F
+G s+2170:4 130..13F
+G s+2194:4 1A0..1AF
+G s+2198:4 1B0..1BF
+G s+217C:4 1C0..1CF
+G s+2180:4 1D0..1DF
+G s+2184:4 180..18F
+G s+2188:4 190..19F
+
+# ---- func_002294E0 (the charge) ----
+# the attack record (+670) is in the buffer: s+8000, its hit (+34) nobody, object A or B
+fn func_002294E0 0x2294E0 em
+f 2F6:1 0 0 1 1 2 2 3 3 4 4 5 5 5 5 6 6 7 7 8 FF
+f 3AC:2 0 1 2 3 4 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 564:4 220 221 222 223 0 FFFFFFFF
+f 5F0 0 1 2 3 5 FFFFFFFF
+f 5F4 0 1 2 FFFFFFFF
+f 5FC 0 1
+f 5C0 f-5..5 f0 f1
+f 5C4 f-5..5 f0 f1
+f 5C8 f0 f0.5 f1 f2 f-2
+f 5CC f0 f1
+f 1864:1 0 0 1
+f 16D0 0 1000 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+f 670 @s+8000 @s+8100
+G s+8034:4 0 @a @b
+G s+8134:4 0 1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+f 490 f-5..5 f0 f1
+f 494 f-5..5 f0 f1
+f 498 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 262A10 0 1
+r 293120 0 0 0 1
+r 293100 0 0 0 1
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 1F7EB0 f0 f0.01 f0.0625 f0.0625 f0.0626 f0.25 f0.2 f1 f2.25 f4 f0..9
+i 2609A8 0 16
+i 2A7498 1 16
+F 304 @s
+G s+1C50:4 100..10F
+G s+1C54:4 110..11F
+G s+1C58:4 120..12F
+G s+1C5C:4 130..13F
+G s+1C60:4 140..14F
+G s+1C64:4 150..15F
+G s+1C68:4 160..16F
+G s+1C6C:4 170..17F
+
+# ---- func_00224090 (the charge into a hit) ----
+# the attack record (+670) is in the buffer: s+8000, its hit (+34) nobody, object A or B; the enemy kinds the code names and others
+fn func_00224090 0x224090 em
+f 2F6:1 0 0 1 1 2 2 3 3 3 3 4 4 5 5 6 FF
+f 3AC:2 0 1 2 3 4 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 564:4 250 251 252 260 264 20A 245 0 FFFFFFFF
+f 5F0 0 1 2 3 4 5 8 FFFFFFFF
+f 5F4 0 1 2 FFFFFFFF
+f 5FC 0 1
+f 618 f0 f15 f15.99 f16 f16.01 f17 f40 f-1
+f 338 f0 f1
+f 114 f0 f1 f2.5
+f 740 0 @s+4000
+f 1864:1 0 0 1
+f 16D0 0 1000 FFFFFFFF
+f 16D4 0 400 FFFFFFFF
+f 670 @s+8000 @s+8100
+G s+8034:4 0 @a @b
+G s+8134:4 0 1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+f 104 f-3.2..3.2 f0 f1
+r 157C18 0 0 1 1 5
+r 276468 0 1 12345 FFFF1
+r 262A10 0 1
+r 293120 0 0 0 0 1
+r 293100 0 0 0 0 1
+r 1FA010 0 1 2 3 4 5 5 5 6 7 FFFFFFFF
+r 31CFE0 0 1 2 3 3 6 9 FFFFFFFF
+r 275888 0 0 1
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 2DA038 f0 f0.5 f-0.5 f0.5235987 f0.5235988 f0.5235989 f-0.5235987 f-0.5235988 f-0.5235989 f0.6 f-0.6 f-3.2..3.2 f3.14159
+i 2609A8 0 16
+i 2A7498 1 16
+i 306528 3 128
+F 304 @s
+G s+3104:4 100..10F
+G s+3108:4 110..11F
+G s+3298:4 120..12F
+G s+329C:4 130..13F
+G s+32A0:4 140..14F
+G s+950:4 150..15F
+G s+954:4 160..16F
+G s+958:4 170..17F
+G s+95C:4 180..18F
+G s+960:4 190..19F
+G s+964:4 1A0..1AF
+G s+968:4 1B0..1BF
+G s+310C:4 1C0..1CF
+G s+3110:4 1D0..1DF
+G s+32A4:4 1E0..1EF
+G s+32A8:4 1F0..1FF
+G s+32AC:4 200..20F
+G s+3114:4 210..21F
+G s+3118:4 220..22F
+G s+32B0:4 230..23F
+G s+32B4:4 240..24F
+G s+96C:4 250..25F
+G s+970:4 260..26F
+
+# ---- func_0022CBC8 (two enemies together) ----
+# the partner is object B (the manager's +560 / +564: g 586A50 / 586A54; the manager's flag bytes +5A0 .. at 586A90 ..); null 1 time in 4
+fn func_0022CBC8 0x22CBC8 em
+f 2F6:1 0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 A A B B B B C D D E E F F 10 11 11 12 FF
+f 3AC:2 0 1 10 11 20 21 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 564:4 214 213 215 0 FFFFFFFF
+f 600 f-1 f0 f0.25 f0.5 f1 f3 f60
+f 604 f0 f1 f1.99 f2 f2.5 f25
+f 608 f-1 f0 f0.25 f0.5 f1 f30
+f 617:1 0 1
+f 1864:1 0 0 1
+f 16D4 0 4 FFFFFFFF
+f 110 f0 f1 f2.5
+f 118 f0 f1 f2.5
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 590 f-5..5 f0 f1
+f 594 f-5..5 f0 f1
+f 598 f-5..5 f0 f1
+f 104 f-3.2..3.2 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f0.5 f1 f1.5
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+r 157C18 0 0 1 1 5
+r 262A10 0 1
+r 1595F0 0 1 7 FFFFFFFF 7FFF 8000
+r 1FA010 0 1 2 3 4 5 5 5 6 FFFFFFFF
+r 275888 0 0 1
+r 2DB6B0 @a
+g 586A50:4 0 @b @b @b
+g 586A54:4 0 @b @b @b
+g 586A8C:4 f-3.2..3.2 f0 f1
+g 586A90:1 0 1
+g 586A91:1 0 1
+g 586A92:1 0 1
+G b+F0:4 @b+400
+g b+400:4 f-5..5 f0 f1
+g b+404:4 f-5..5 f0 f1
+g b+408:4 f-5..5 f0 f1
+g b+104:4 f-3.2..3.2 f0 f1
+g b+5A8:4 f0 f0.5 f1 f2
+g b+2F4:2 3B00 3B00 0 1 3B01
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 1F7EB0 f0 f0.5 f0.99999994 f1 f1.0000001 f1.5 f9 f0..3
+q 2DA038 f0 f0.5 f-0.5 f-3.2..3.2 f3.14159
+q 1F7D48 f0 f0.5 f-3.2..3.2 f3.14159 f-3.14159 f6.3
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+w 147988 0 64
+i 147988 0 64
+i 2609A8 0 16
+i 2A7498 1 16
+F 304 @s
+G s+10C0:4 100..10F
+G s+10C8:4 110..11F
+G s+1A98:4 120..12F
+G s+1AA8:4 130..13F
+G s+1AAC:4 140..14F
+G s+1AB8:4 150..15F
+G s+1ABC:4 160..16F
+G s+1AC8:4 170..17F
+G s+1ACC:4 180..18F
+G s+1AD8:4 190..19F
+G s+1ADC:4 1A0..1AF
+G s+1AE0:4 1B0..1BF
+G s+1AE4:4 1C0..1CF
+G s+1AE8:4 1D0..1DF
+G s+1AEC:4 1E0..1EF
+
+# ---- func_0022E9E8 (the hop beside a partner: +6B4 = the partner, +2F7 = the sub-phase) ----
+fn func_0022E9E8 0x22E9E8 em
+f 2F6:1 0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 A FF
+f 2F7:1 0 0 1 2 3 4 5 6
+f 3AC:2 0 1 4 5 FFFF
+f 568:2 0 0 1 FFFF
+f 5A8 f0 f0.5 f1 f2
+f 5F0 0 0 1 2 FFFFFFFF
+f 600 f-1 f0 f0.25 f0.5 f1 f3 f60
+f 604 f0 f0.3 f0.5 f1
+f 608 f-3.2..3.2 f0 f1
+f 60C f-1 f0 f0.25 f5 f10
+f 618 f0 f15 f16 f16.1 f40 f-1
+f 6B4 0 @b @b @b
+f 16D4 0 FFFFFFFF 4
+f 16D0 0 FFFFFFFF
+f 580 f-5..5 f0 f1
+f 584 f-5..5 f0 f1
+f 588 f-5..5 f0 f1
+f 590 f-5..5 f0 f1
+f 594 f-5..5 f0 f1
+f 598 f-5..5 f0 f1
+F F0:4 @self+5D0
+f 5D0 f-5..5 f0 f1
+f 5D4 f-5..5 f0 f1
+f 5D8 f-5..5 f0 f1
+f 104 f-3.2..3.2 f0 f1
+r 157C18 0 0 1 1 5
+r 1FA010 0 1 2 3 4 5 5 5 6 FFFFFFFF
+G b+F0:4 @b+400 @b+400 @self+5D0
+g b+400:4 f-5..5 f0 f1
+g b+404:4 f-5..5 f0 f1
+g b+408:4 f-5..5 f0 f1
+g b+104:4 f-3.2..3.2 f0 f1
+g b+2F4:2 0 0 1 100 4000 4000
+g b+2F6:1 0 7 8 9 FF
+r 2DB6B0 @a
+G a+F0:4 @a+400
+g a+400:4 f-5..5 f0 f1
+g a+404:4 f-5..5 f0 f1
+g a+408:4 f-5..5 f0 f1
+q 2DA038 f0 f0.1 f-0.1 f-3.2..3.2 f3.14159 f-3.14159
+q 2DA1F8 f0 f0.1 f-0.1 f-3.2..3.2 f3.14159 f-3.14159
+q 1F7D48 f0 f0.5 f-3.2..3.2 f3.14159 f-3.14159 f6.3
+w 30A2B0 0 16
+i 30A2B0 0 16
+i 30A2B0 1 64
+w 147988 0 64
+i 147988 0 64
+i 2609A8 0 16
+i 2A7498 1 16
+F 304 @s
+G s+215C:4 100..10F
+G s+2160:4 110..11F
+G s+219C:4 120..12F
+G s+21A0:4 130..13F
+G s+21AC:4 140..14F
+G s+21B0:4 150..15F
+G s+21B4:4 160..16F
+G s+21B8:4 170..17F
+G s+21BC:4 180..18F
+G s+21C0:4 190..19F
+G s+21C4:4 1A0..1AF
+G s+21C8:4 1B0..1BF
+G s+21CC:4 1C0..1CF
+G s+21D4:4 1D0..1DF
+G s+21D8:4 1E0..1EF
+G s+21DC:4 1F0..1FF
+G s+21E0:4 200..20F
+G s+21E4:4 210..21F
+G s+21E8:4 220..22F
+G s+21EC:4 230..23F
+G s+21F0:4 240..24F
+G s+2194:4 250..25F
+G s+2198:4 260..26F
+G s+217C:4 270..27F
+G s+2180:4 280..28F
+G s+2184:4 290..29F
+G s+2188:4 2A0..2AF
