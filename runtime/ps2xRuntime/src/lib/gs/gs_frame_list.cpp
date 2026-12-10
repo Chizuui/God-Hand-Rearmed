@@ -671,14 +671,20 @@ namespace ps2x::gs::frame
             std::memcpy(&kind, draw.vertices, 4);
             std::memcpy(&value, reinterpret_cast<const uint8_t *>(draw.vertices) + 4, 4);
         }
-        // step 3: the op whole (its tables, fans, haze puffs, movie columns)
-        NativeScreenOp op{};
-        if (draw.vertices)
-            std::memcpy(&op, draw.vertices, std::min<size_t>(sizeof(op), static_cast<size_t>(draw.count) * sizeof(NativeDrawVertex)));
-        op.kind = kind;
-        op.value = value;
+        // step 3: the op's data whole (NativeScreenOp: its tables, fans, haze puffs; a movie part: its head, then its columns)
+        const uint32_t bytes = draw.vertices ? static_cast<uint32_t>(draw.count * sizeof(NativeDrawVertex)) : 0u;
         g.put<uint8_t>(K_SCREEN);
-        g.put(op);
+        if (bytes < 8u)
+        {
+            g.put<uint32_t>(8u);
+            g.put(kind);
+            g.put(value);
+            return;
+        }
+        g.put(bytes);
+        const size_t at = g.out.size();
+        g.out.resize(at + bytes);
+        std::memcpy(g.out.data() + at, draw.vertices, bytes);
     }
 
     void vsync(const uint64_t *regset1, uint64_t csr)

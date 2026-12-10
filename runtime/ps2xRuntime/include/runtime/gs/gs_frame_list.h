@@ -25,7 +25,7 @@ namespace ps2x::gs::frame
                      // u32 indices, Vertex[vertices], u32 index[indices] (n per primitive by class: 1, 2, 3, 2)
         K_TRANSFER,  // u64 BITBLTBUF, TRXPOS, TRXREG, u8 TRXDIR (0 upload, 1 download, 2 local copy, 3 off)
         K_PALETTE,   // u64 TEX0 (or TEX2 merged into the context's TEX0) whose CLD loads the palette, u8 context
-        K_SCREEN,    // the screen op whole (NativeScreenOp, runtime/ps2_native_screen.h: kind, value, count, table)
+        K_SCREEN,    // u32 bytes, the screen op's data whole (runtime/ps2_native_screen.h: NativeScreenOp; a movie part: its head and columns)
         K_VSYNC,     // u64 the privileged registers PMODE .. BGCOLOR (15), then CSR
         K_RESET,     // a GS reset or a state load: the GS's registers start over (a load's memory follows: K_MEMORY)
         K_IMAGE,     // u32 bytes, the bytes: the next data of the host -> local transfer the last K_TRANSFER began (step 3)

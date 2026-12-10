@@ -2,6 +2,7 @@
 #include "NativeFrame.h"
 
 #include "NativeRender.h"
+#include "NativeScreen.h"
 #include "NativeTextures.h"
 
 #include "GS/GSLocalMemory.h"
@@ -29,7 +30,6 @@ namespace pcsx2gs::frame
 		// The list's layout (the port's runtime/gs/gs_frame_list.h: keep the two the same)
 		constexpr u64 kMagic = 0x3154534C4D52464Bull; // "KFRMLST1"
 		enum Kind : u8 { K_DRAW = 1, K_TRANSFER, K_PALETTE, K_SCREEN, K_VSYNC, K_RESET, K_IMAGE, K_MEMORY };
-		constexpr u32 kScreenOpBytes = 16u + 256u * 4u; // NativeScreenOp (the port's runtime/ps2_native_screen.h)
 		struct State
 		{
 			u64 prim, frame, zbuf, test, alpha, tex0, tex1, clamp, miptbp1, miptbp2, scissor, xyoffset, fba;
@@ -94,6 +94,14 @@ namespace pcsx2gs::frame
 			std::string first;
 			u32 firstCount = 0;
 		} g_lm;
+
+		// step 3 probe (strip-list.md): the display registers' sets the vsyncs carried
+		struct DisplaySet
+		{
+			u64 regs[7];
+			u64 count;
+		};
+		DisplaySet g_display[8]{};
 
 		void ListTransfer(u64 blit, u64 pos, u64 reg, u8 dir)
 		{
@@ -541,20 +549,33 @@ namespace pcsx2gs::frame
 						break;
 					case K_SCREEN:
 					{
-						u32 k, value;
-						if (static_cast<size_t>(end - p) < kScreenOpBytes) { whole = false; break; }
+						u32 bytes, k, value;
+						if (!Read(p, end, bytes) || bytes < 8u || static_cast<size_t>(end - p) < bytes) { whole = false; break; }
 						Read(p, end, k), Read(p, end, value);
-						p += kScreenOpBytes - 8u;
+						p += bytes - 8u;
 						Prim m;
 						m.cls = kMarker, m.kind = k, m.frame = g_frame;
 						g_ours.push_back(m);
 						break;
 					}
 					case K_VSYNC:
+					{
 						if (static_cast<size_t>(end - p) < 16u * 8u) { whole = false; break; }
+						u64 regs[16];
+						std::memcpy(regs, p, sizeof(regs));
 						p += 16 * 8;
 						++g_n.vsyncs;
+						// step 3 probe: the display registers' sets (PMODE, SMODE2, DISPFB1, DISPLAY1, DISPFB2, DISPLAY2, BGCOLOR)
+						const u64 key[7] = {regs[0], regs[2], regs[7], regs[8], regs[9], regs[10], regs[14]};
+						for (DisplaySet& d : g_display)
+							if (d.count == 0 || std::memcmp(d.regs, key, sizeof(key)) == 0)
+							{
+								std::memcpy(d.regs, key, sizeof(key));
+								++d.count;
+								break;
+							}
 						break;
+					}
 					case K_RESET:
 						++g_n.resets;
 						g_lm.writing = false;
@@ -590,6 +611,7 @@ namespace pcsx2gs::frame
 		g_fallbackPrims = 0;
 		g_lastKeptDraw = 0;
 		g_lm = ListMemory{};
+		std::memset(g_display, 0, sizeof(g_display));
 		if (on)
 			g_lm.mem = std::make_unique<kamite::tex::Memory>();
 	}
@@ -719,6 +741,7 @@ namespace pcsx2gs::frame
 		if (!g_on)
 			return;
 		ListCompare(); // every list record up to this vsync is in (the port takes the whole list before the vsync)
+		pcsx2gs::screen::NoteTargets(); // step 3 probe
 		++g_frame;
 	}
 
@@ -770,6 +793,16 @@ namespace pcsx2gs::frame
 			static_cast<unsigned long long>(g_lm.moves), static_cast<unsigned long long>(g_lm.loads));
 		s += line;
 		s += g_lm.first;
+		for (const DisplaySet& d : g_display)
+			if (d.count)
+			{
+				std::snprintf(line, sizeof(line), "probe (step 3): display PMODE %llx SMODE2 %llx DISPFB1 %llx DISPLAY1 %llx DISPFB2 %llx DISPLAY2 %llx BGCOLOR %llx: %llu vsyncs\n",
+					static_cast<unsigned long long>(d.regs[0]), static_cast<unsigned long long>(d.regs[1]), static_cast<unsigned long long>(d.regs[2]),
+					static_cast<unsigned long long>(d.regs[3]), static_cast<unsigned long long>(d.regs[4]), static_cast<unsigned long long>(d.regs[5]),
+					static_cast<unsigned long long>(d.regs[6]), static_cast<unsigned long long>(d.count));
+				s += line;
+			}
+		s += pcsx2gs::screen::TargetsReport();
 		return s;
 	}
 }
