@@ -135,6 +135,29 @@ namespace kamite::android_platform
             log("unpacked " + std::to_string(count) + " resource files into " + resources.string());
         }
 
+        fs::path driversFolder()
+        {
+            const char *home = std::getenv("KAMITE_HOME");
+            return fs::path(home && *home ? home : ".") / "drivers";
+        }
+
+        // The driver zip a start uses: the newest in <play folder>/drivers (GHRActivity's picker copies the one picked
+        // there, which makes it the newest). Empty when there is none.
+        fs::path newestDriverZip(fs::file_time_type &newest)
+        {
+            std::error_code ec;
+            fs::path zip;
+            for (const fs::directory_entry &entry : fs::directory_iterator(driversFolder(), ec))
+            {
+                std::string extension = entry.path().extension().string();
+                std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
+                const fs::file_time_type time = entry.last_write_time(ec);
+                if (extension == ".zip" && entry.is_regular_file(ec) && (zip.empty() || time > newest))
+                    zip = entry.path(), newest = time;
+            }
+            return zip;
+        }
+
         // The window's focus, on Android's UI thread as SDL hears of it: the sound stops at once when the app goes out
         // of sight (Home, the recent apps), not seconds later when the game's threads stall on the stopped drawing.
         bool onFocusEvent(void *, SDL_Event *event)
@@ -154,9 +177,13 @@ namespace kamite::android_platform
         SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
         // SDL keeps a watch added before SDL_Init (it only makes the list's lock then).
         SDL_AddEventWatch(onFocusEvent, nullptr);
+        // GHRActivity names the play folder (/sdcard/GodHand with All files access); else the app's external folder.
+        const char *named = std::getenv("KAMITE_HOME");
         const char *external = SDL_GetAndroidExternalStoragePath();
         const char *internal = SDL_GetAndroidInternalStoragePath();
-        const fs::path home = external && *external ? fs::path(external) : fs::path(internal ? internal : ".");
+        const fs::path home = named && *named         ? fs::path(named)
+                              : external && *external ? fs::path(external)
+                                                      : fs::path(internal ? internal : ".");
         std::error_code error;
         fs::create_directories(home / "game", error); // where the disc image goes (main.cpp looks in <home>/game)
         setenv("KAMITE_HOME", home.c_str(), 1);
@@ -270,19 +297,10 @@ namespace kamite::android_platform
         if (!on)
             return notes;
 
-        const char *home = std::getenv("KAMITE_HOME");
-        const fs::path drivers = fs::path(home && *home ? home : ".") / "drivers";
+        const fs::path drivers = driversFolder();
         fs::create_directories(drivers, ec);
-        fs::path zip;
         fs::file_time_type newest{};
-        for (const fs::directory_entry &entry : fs::directory_iterator(drivers, ec))
-        {
-            std::string extension = entry.path().extension().string();
-            std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
-            const fs::file_time_type time = entry.last_write_time(ec);
-            if (extension == ".zip" && entry.is_regular_file(ec) && (zip.empty() || time > newest))
-                zip = entry.path(), newest = time;
-        }
+        const fs::path zip = newestDriverZip(newest);
         if (zip.empty())
         {
             notes.push_back("Custom GPU Driver is on but " + drivers.string() + " holds no driver zip: the phone's own driver is used");
@@ -328,6 +346,37 @@ namespace kamite::android_platform
             .detach();
         notes.push_back("GPU driver: " + name + " (" + library + "; the renderer's log says whether it took)");
         return notes;
+    }
+
+    void pickGpuDriver()
+    {
+        auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+        auto activity = static_cast<jobject>(SDL_GetAndroidActivity()); // a local reference
+        if (!env || !activity)
+            return;
+        jclass activityClass = env->GetObjectClass(activity);
+        if (jmethodID pick = env->GetMethodID(activityClass, "pickGpuDriver", "()V"))
+            env->CallVoidMethod(activity, pick);
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        env->DeleteLocalRef(activityClass);
+        env->DeleteLocalRef(activity);
+    }
+
+    std::string gpuDriverName()
+    {
+        // The page is built every frame: the folder is read once a second at most (a pick shows within that).
+        static std::string name;
+        static std::chrono::steady_clock::time_point readAt{};
+        const auto now = std::chrono::steady_clock::now();
+        if (readAt != std::chrono::steady_clock::time_point{} && now - readAt < std::chrono::seconds(1))
+            return name;
+        readAt = now;
+        fs::file_time_type newest{};
+        name = newestDriverZip(newest).stem().string();
+        if (name.size() > 18)
+            name = name.substr(0, 16) + "..";
+        return name;
     }
 
     bool needsUnpack(const std::string &installed, const std::string &packaged, const fs::path &resources)

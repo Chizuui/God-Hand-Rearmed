@@ -10,8 +10,9 @@ int kamite_main(int argc, char *argv[]);
 
 namespace kamite::android_platform
 {
-    // First thing in main(), before raylib makes SDL's window: the play folder is the app's external files folder
-    // (/storage/emulated/0/Android/data/<package>/files: adb push reaches it, no permission needed) through KAMITE_HOME,
+    // First thing in main(), before raylib makes SDL's window: the play folder is KAMITE_HOME as GHRActivity set it
+    // (/storage/emulated/0/GodHand with All files access: SetupActivity) or else the app's external files folder
+    // (/storage/emulated/0/Android/data/<package>/files: adb push reaches it, no permission needed),
     // its game/ folder made for the disc image, the APK's resources unpacked into it when they changed; SDL's window
     // hints set, and the sound muted while the window is out of focus.
     void prepare();
@@ -34,4 +35,12 @@ namespace kamite::android_platform
     // library from) and named to the renderer (PS2X_VULKAN_DRIVER_DIR / _LIB: VKLoader.cpp). A start that showed fewer
     // than 300 frames with it (a driver that crashes) turns the setting off at the next one. What it did, for the log.
     std::vector<std::string> prepareGpuDriver(const std::filesystem::path &iniPath);
+
+    // GRAPHICS > SELECT DRIVER FILE: the system's file picker for a driver zip (GHRActivity.pickGpuDriver), copied into
+    // <play folder>/drivers (the newest there is the one used), then a dialog that offers to restart into it. Returns at
+    // once; any thread.
+    void pickGpuDriver();
+
+    // The driver zip the next start uses, its name without .zip cut short for the row; "" for none. Game thread.
+    std::string gpuDriverName();
 }

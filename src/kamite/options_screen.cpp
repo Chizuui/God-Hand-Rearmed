@@ -2328,6 +2328,14 @@ namespace kamite::options_screen
                 sound(rdram, ctx, runtime, kSeOk);
                 return;
             }
+#if defined(__ANDROID__)
+            else if ((pressed & kOk) && s.pageCursor == g_page.driverRow && g_page.driverRow >= 0)
+            {
+                android_platform::pickGpuDriver(); // the system's picker over the game, then its restart dialog
+                sound(rdram, ctx, runtime, kSeOk);
+                return;
+            }
+#endif
             else if ((pressed & kOk) && change(g_page, s.pageCursor, 1, true))
                 sound(rdram, ctx, runtime, kSeMove);
             else if ((pressed & kLeft) && splitView() && atLeftEnd(g_page, s.pageCursor))
@@ -2727,8 +2735,9 @@ namespace kamite::options_screen
                 else
                 {
                     moveCursor(t->row);
-                    if ((t->row == g_page.mappingRow || t->row == g_page.touchRow) && g_fade.step == FadeStep::Idle)
-                        pressed |= kOk; // BUTTON MAPPING / TOUCH CONTROLS open; other rows' names pick nothing
+                    if ((t->row == g_page.mappingRow || t->row == g_page.touchRow || t->row == g_page.driverRow) &&
+                        g_fade.step == FadeStep::Idle)
+                        pressed |= kOk; // BUTTON MAPPING / TOUCH CONTROLS / SELECT DRIVER FILE open; other names pick nothing
                 }
                 break;
             case T::Kind::Choice:
@@ -2740,7 +2749,9 @@ namespace kamite::options_screen
                 moveCursor(t->row);
                 if (g_fade.step != FadeStep::Idle)
                     break; // the row left had a change waiting: its fade first, as the keys wait
-                if (t->kind == T::Kind::Choice)
+                if (t->row == g_page.driverRow)
+                    pressed |= kOk; // SELECT DRIVER FILE's value (the driver's name) opens the picker too
+                else if (t->kind == T::Kind::Choice)
                 {
                     if (pick(g_page, t->row, t->index))
                         changedSound(g_page, t->row, rdram, ctx, runtime);

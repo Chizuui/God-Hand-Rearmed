@@ -31,6 +31,7 @@ namespace kamite::options_pages
         std::string name;
         int mappingRow = -1; // CONTROLS: the BUTTON MAPPING row (opens its page; no value)
         int touchRow = -1;   // CONTROLS on Android: the TOUCH CONTROLS row (opens the layout editor; no value)
+        int driverRow = -1;  // GRAPHICS on Android: SELECT DRIVER FILE under Custom GPU Driver (opens the file picker)
 
         const char *keep(std::string value)
         {
@@ -54,6 +55,9 @@ namespace kamite::options_pages
     // CONTROLS > TOUCH CONTROLS (Android): the on-screen controls' layout editor.
     constexpr const char *kTouchName = "TOUCH CONTROLS";
     constexpr const char *kTouchHelp = "Move and resize the on-screen buttons.\nDrag one to move it, - / + to size it.";
+    // GRAPHICS > SELECT DRIVER FILE (Android): under Custom GPU Driver while it is on; its value the driver in use.
+    constexpr const char *kDriverName = "SELECT DRIVER FILE";
+    constexpr const char *kDriverHelp = "Pick a Vulkan driver zip (Turnip | malisx2) with the file manager.\nApplies after a restart.";
 
     // A description as the help box shows it: two lines at most at the text area's width ("..." past that).
     std::string wrapHelp(const char *text, float aspect);

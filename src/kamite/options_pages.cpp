@@ -2,6 +2,9 @@
 #include "runtime/ps2_hotkeys.h"
 
 #include "kamite/ini_file.h"
+#if defined(__ANDROID__)
+#include "kamite/android_platform.h"
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -205,6 +208,23 @@ namespace kamite::options_pages
             }
             d.rows.push_back(row);
             d.setting.push_back(&s);
+#if defined(__ANDROID__)
+            if (std::strcmp(s.key, "GpuDriver") == 0 && settings::on(ini, s))
+            {
+                // SELECT DRIVER FILE under it: opens the file picker; its one value the driver the next start uses.
+                options_overlay::PageRow pick;
+                pick.name = kDriverName;
+                pick.help = d.keep(wrapHelp(kDriverHelp, aspect));
+                pick.sub = true;
+                const std::string driver = android_platform::gpuDriverName();
+                d.choiceLists.push_back({d.keep(driver.empty() ? "NONE" : upper(driver.c_str()))});
+                pick.choices = d.choiceLists.back().data();
+                pick.choiceCount = 1;
+                d.driverRow = static_cast<int>(d.rows.size());
+                d.rows.push_back(pick);
+                d.setting.push_back(nullptr);
+            }
+#endif
         }
         d.page.name = d.name.c_str();
         d.page.rows = d.rows.data();

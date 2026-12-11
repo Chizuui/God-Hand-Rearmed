@@ -12,8 +12,9 @@ Windows folders: javac, d8, apksigner and keytool run on it), CMake and Ninja. S
 links the manifest and the assets, zipalign and apksigner finish the APK. The debug key the APK is signed with is made
 once in build/android/ and never leaves it.
 
-Output: build/android/GHR-v<version>-Android-arm64.apk. Install with `adb install -r <apk>`, then put the disc image
-in /sdcard/Android/data/io.github.god_hand_rearmed.ghr/files/game/ (`adb push <iso> <that folder>`).
+Output: build/android/GHR-v<version>-Android-arm64.apk. Install with `adb install -r <apk>`. At first start the app
+asks for All files access and a disc image (SetupActivity), copied into /sdcard/GodHand/game/ (or `adb push <iso>`
+there); an older install's /sdcard/Android/data/io.github.god_hand_rearmed.ghr/files is moved into /sdcard/GodHand.
 """
 import hashlib
 import os
@@ -39,17 +40,26 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <!-- controller rumble (SDL drives a controller's motors through its InputDevice vibrator) -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- the play folder /sdcard/GodHand (SetupActivity): All files access from Android 11, the old permission on 10 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <application android:label="God Hand: Rearmed" android:hasCode="true" android:isGame="true"
-                 android:appCategory="game" android:extractNativeLibs="true" android:allowBackup="false">
-        <activity android:name=".GHRActivity" android:exported="true" android:launchMode="singleTask"
-                  android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
-                  android:preferMinimalPostProcessing="true"
-                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-                  android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density">
+                 android:appCategory="game" android:extractNativeLibs="true" android:allowBackup="false"
+                 android:requestLegacyExternalStorage="true">
+        <activity android:name=".SetupActivity" android:exported="true"
+                  android:screenOrientation="sensorLandscape"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+                  android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity android:name=".GHRActivity" android:exported="false" android:launchMode="singleTask"
+                  android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
+                  android:preferMinimalPostProcessing="true"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+                  android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density">
         </activity>
     </application>
 </manifest>
