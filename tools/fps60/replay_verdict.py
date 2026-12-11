@@ -222,9 +222,8 @@ def settings_lines(cur_paths):
     out = []
     for name in sorted(set(cur) | set(ref)):
         a, b = ref.get(name, set()), cur.get(name, set())
-        if a != b:
-            note = "  (no effect: every replay sets it)" if name in overridden else ""
-            out.append(f"  {name}: {show(a)} -> {show(b)}{note}")
+        if a != b and name not in overridden:  # a pinned one has no effect on a replay: not listed (K, Dec 11)
+            out.append(f"  {name}: {show(a)} -> {show(b)}")
     if not out:
         return ["settings (GHR.ini) = the reference's"]
     return ["settings (GHR.ini) that differ from the reference's: read these before blaming a commit"] + out
