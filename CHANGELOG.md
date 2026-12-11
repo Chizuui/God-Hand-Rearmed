@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 11, 2026
 
+- Loud moments no longer clip: the sound mix has headroom, and a limiter catches the peaks the PS2 cut off.
 - The sound chip now lives in the port's own audio code, and save states keep all of it: loading a state made with this build no longer drops a moment of sound.
 - 60 FPS: the familiar's, the claw's and the item drops' sounds keep their pitch (they played at the slow-motion pitch).
 - 60 FPS: Shannon's familiar, the claw, the whip ladies' whips, the item drops and the other objects that move at the enemies' speed start each new motion on the same frame as at 30 FPS (a frame late before).

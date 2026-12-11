@@ -23,7 +23,7 @@ namespace kamite::audio
 
     namespace
     {
-        std::atomic<bool> g_headroom{false}; // installSpu2: KAMITE_NATIVE_AUDIO_HEADROOM (GHR.ini [Runtime] is in the environment by then)
+        std::atomic<bool> g_headroom{false}; // set by installSpu2 (GHR.ini [Runtime] is in the environment by then)
     }
 
     void setHeadroom(bool on) { g_headroom.store(on, std::memory_order_relaxed); }
@@ -1238,8 +1238,13 @@ namespace kamite::audio
         if (installed)
             return;
         installed = true;
+        // Headroom + the limiter in play (K's go, Dec 11); dev replays keep the exact path (the PS2's clipping) unless asked.
         const char *headroomSwitch = std::getenv("KAMITE_NATIVE_AUDIO_HEADROOM");
-        setHeadroom(headroomSwitch && *headroomSwitch && *headroomSwitch != '0');
+        const char *replay = std::getenv("KAMITE_REPLAY_CASE");
+        const bool replaying = replay && *replay;
+        setHeadroom(headroomSwitch && *headroomSwitch ? *headroomSwitch != '0' : !replaying);
+        std::fprintf(stderr, "[native-audio] SPU2 output: %s (KAMITE_NATIVE_AUDIO_HEADROOM=%s)\n",
+                     headroom() ? "headroom + limiter" : "exact", headroomSwitch && *headroomSwitch ? headroomSwitch : "unset");
         ps2x::iop::registerSpu2Device(&spu2());
         ps2x::savestate::registerExtension(
             "kamite.spu2", [](ps2x::state::Writer &out) { spu2().saveState(out); }, [](ps2x::state::Reader &in) { spu2().loadState(in); });

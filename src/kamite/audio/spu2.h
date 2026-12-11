@@ -25,9 +25,8 @@ namespace kamite::audio
     // Native audio step 2 part 3 (audio-map.md "Grilled (K, Dec 11): step 2" Q5-Q7): headroom = the cores' sums stay 32-bit
     // through MVOL (the PS2 clamps each core's sum before MVOL; the reverb's work area stays 16-bit) and a transparent
     // lookahead peak limiter (1 ms, stereo-linked, -0.18 dBFS) takes the final 48 kHz stereo in place of hard clipping;
-    // exact = the PS2's clamps, byte for byte. Hidden KAMITE_NATIVE_AUDIO_HEADROOM: unset = exact (until K's go after his
-    // listen), 1 = headroom, 0 = exact; the F2 menu's temporary "Audio" switch (strip-list.md). Any thread: applied from the
-    // next mixed sample.
+    // exact = the PS2's clamps, byte for byte. Hidden KAMITE_NATIVE_AUDIO_HEADROOM: unset = headroom in play, exact in dev
+    // replays (K, Dec 11: no player option); 1 = headroom, 0 = exact. Any thread: applied from the next mixed sample.
     void setHeadroom(bool on);
     [[nodiscard]] bool headroom();
 

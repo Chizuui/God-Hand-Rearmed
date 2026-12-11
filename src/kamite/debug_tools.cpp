@@ -40,7 +40,6 @@
 // module is on the retail disc are listed (the table also has the developers' test rooms). The landing point's story
 // flags are not set: saving after a jump can leave the save in a state the game never makes.
 #include "kamite/debug_tools.h"
-#include "kamite/audio/spu2.h"
 #include "kamite/disc_files.h"
 #include "kamite/hitbox_overlay.h"
 #include "kamite/game_layout.h"
@@ -626,14 +625,6 @@ namespace kamite::debug_tools
                 int mute = tc::muted() ? 1 : 0;
                 if (ui->checkbox("Mute the game##mute", &mute))
                     tc::setMuted(mute != 0);
-                // Temporary (strip-list.md): K's listen of native audio step 2 part 3, exact (the PS2's clipping) vs headroom
-                // (32-bit sums + the limiter). Goes once he decides.
-                ui->same_line();
-                static const char *const kAudioPaths[] = {"Exact", "Headroom"};
-                int audioPath = kamite::audio::headroom() ? 1 : 0;
-                ui->set_next_width(110.0f);
-                if (ui->combo("Audio##audio_path", &audioPath, kAudioPaths, 2))
-                    kamite::audio::setHeadroom(audioPath == 1);
                 char keys[192];
                 std::snprintf(keys, sizeof(keys), "Keys: %s speed, %s pause, %s step (Controls > Hotkeys rebinds them). "
                               "The game runs exactly as at full speed, only slower; the sound crackles.",
