@@ -138,6 +138,7 @@ namespace kamite::options_screen
             Interface,
             Gameplay,
             Sound,
+            Credits, // the project it is built on, the port, its Discord: links
             LoadGame,
             ResetGame,
             Restore,
@@ -155,6 +156,7 @@ namespace kamite::options_screen
         constexpr Text kInterfaceText{"INTERFACE", "HUD options & button prompts."};
         constexpr Text kGameplayText{"GAMEPLAY", "Framerate & optional gameplay enhancements."};
         constexpr Text kSoundText{"SOUND", "Sound mode & volume levels."};
+        constexpr Text kCreditsText{"CREDITS", "The project this port is built on,\nthe port and its community."};
         constexpr Text kLoadText{"LOAD GAME", "Select a save file and\nrestart the game."};
         constexpr Text kResetText{"RESET GAME", "Return to title screen"};
         constexpr Text kRestoreText{"RESTORE DEFAULTS", "Set every option back to\nits default."};
@@ -164,17 +166,17 @@ namespace kamite::options_screen
         constexpr const char *kResetQuestion = "Would you really like to reset?"; // the game's own (message 0x2008)
         constexpr const char *kRestoreQuestion = "Set every option back to its default?";
 
-        constexpr std::array<Text, 11> kPauseText{kPresetsText,   kControlsText, kDisplayText, kGraphicsText,
-                                                  kInterfaceText, kGameplayText, kSoundText,   kLoadText,
-                                                  kResetText,     kRestoreText,  kExitText};
-        constexpr std::array<Action, 11> kPauseActions{Action::Presets,  Action::Controls,  Action::Display, Action::Graphics,
-                                                       Action::Interface, Action::Gameplay, Action::Sound,   Action::LoadGame,
-                                                       Action::ResetGame, Action::Restore,  Action::Exit};
-        constexpr std::array<Text, 9> kTitleText{kPresetsText,  kControlsText, kDisplayText, kGraphicsText, kInterfaceText,
-                                                 kGameplayText, kSoundText,    kRestoreText, kExitText};
-        constexpr std::array<Action, 9> kTitleActions{Action::Presets,  Action::Controls, Action::Display,
-                                                      Action::Graphics, Action::Interface, Action::Gameplay,
-                                                      Action::Sound,    Action::Restore,  Action::Exit};
+        constexpr std::array<Text, 12> kPauseText{kPresetsText,   kControlsText, kDisplayText, kGraphicsText,
+                                                  kInterfaceText, kGameplayText, kSoundText,   kCreditsText,
+                                                  kLoadText,      kResetText,    kRestoreText, kExitText};
+        constexpr std::array<Action, 12> kPauseActions{Action::Presets,  Action::Controls,  Action::Display, Action::Graphics,
+                                                       Action::Interface, Action::Gameplay, Action::Sound,   Action::Credits,
+                                                       Action::LoadGame,  Action::ResetGame, Action::Restore, Action::Exit};
+        constexpr std::array<Text, 10> kTitleText{kPresetsText,  kControlsText, kDisplayText, kGraphicsText, kInterfaceText,
+                                                  kGameplayText, kSoundText,    kCreditsText, kRestoreText,  kExitText};
+        constexpr std::array<Action, 10> kTitleActions{Action::Presets,  Action::Controls, Action::Display,
+                                                       Action::Graphics, Action::Interface, Action::Gameplay,
+                                                       Action::Sound,    Action::Credits,  Action::Restore, Action::Exit};
 
         struct Kind
         {
@@ -846,7 +848,8 @@ namespace kamite::options_screen
         bool isCategory(Action action)
         {
             return action == Action::Controls || action == Action::Display || action == Action::Graphics ||
-                   action == Action::Interface || action == Action::Gameplay || action == Action::Sound;
+                   action == Action::Interface || action == Action::Gameplay || action == Action::Sound ||
+                   action == Action::Credits; // a page of links in place of settings (buildPage)
         }
         // A row with a page: the categories and PRESETS (its carousel).
         bool isPage(Action action) { return action == Action::Presets || isCategory(action); }
@@ -856,10 +859,28 @@ namespace kamite::options_screen
         using options_pages::nextOption;
         using options_pages::PageData;
         PageData g_page;
-        void buildPage(PageData &d, settings::Tab tab)
+        void buildPage(PageData &d, Action action)
         {
-            options_pages::buildPage(d, tab, g_ini, g_aspect,
-                                     ps2_host_input::prompts::lastDevice() == ps2_host_input::prompts::Device::Keys);
+            if (action == Action::Credits)
+                options_pages::buildCredits(d);
+            else
+                options_pages::buildPage(d, tabOf(action), g_ini, g_aspect,
+                                         ps2_host_input::prompts::lastDevice() == ps2_host_input::prompts::Device::Keys);
+        }
+
+        // A CREDITS row's link (nullptr: not one).
+        const char *linkOf(const PageData &d, int row)
+        {
+            return row >= 0 && row < static_cast<int>(d.links.size()) ? d.links[static_cast<size_t>(row)] : nullptr;
+        }
+        void openLink(const char *url)
+        {
+            KM_INFO(Game, "options screen: opening " << url);
+#if defined(__ANDROID__)
+            android_platform::openUrl(url);
+#else
+            OpenURL(url); // raylib: the default browser
+#endif
         }
 
         // A changed setting takes effect at once (the game thread; the modules' own setters, as F2 uses them).
@@ -1985,7 +2006,7 @@ namespace kamite::options_screen
             // place when open on a narrower screen.
             if (isCategory(k.actions[s.row]))
             {
-                buildPage(g_page, tabOf(k.actions[s.row]));
+                buildPage(g_page, k.actions[s.row]);
                 view.page = &g_page.page;
                 view.inPage = s.inPage;
                 view.pageCursor = s.inPage ? s.pageCursor : -1;
@@ -2131,7 +2152,7 @@ namespace kamite::options_screen
             }
             if (!isCategory(k.actions[s.row]))
                 return;
-            buildPage(g_page, tabOf(k.actions[s.row]));
+            buildPage(g_page, k.actions[s.row]);
             const int first = firstOption(g_page);
             if (first < 0)
                 return;
@@ -2186,7 +2207,7 @@ namespace kamite::options_screen
                     openPresets(s);
                 else
                 {
-                    buildPage(g_page, tabOf(k.actions[s.row]));
+                    buildPage(g_page, k.actions[s.row]);
                     s.pageCursor = std::max(firstOption(g_page), 0);
                     s.pageScroll = 0;
                 }
@@ -2268,7 +2289,7 @@ namespace kamite::options_screen
         void pageInputMoves(int kind, Screen &s, uint64_t pressed, uint64_t repeat, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const Kind &k = kKinds[kind];
-            buildPage(g_page, tabOf(k.actions[s.row]));
+            buildPage(g_page, k.actions[s.row]);
             if (g_page.rows.empty() || firstOption(g_page) < 0)
             {
                 s.inPage = false;
@@ -2302,6 +2323,12 @@ namespace kamite::options_screen
                     s.pageCursor = next;
                     sound(rdram, ctx, runtime, kSeMove);
                 }
+            }
+            else if ((pressed & kOk) && linkOf(g_page, s.pageCursor))
+            {
+                sound(rdram, ctx, runtime, kSeOk);
+                openLink(linkOf(g_page, s.pageCursor));
+                return;
             }
             else if ((pressed & kOk) && s.pageCursor == g_page.mappingRow && g_page.mappingRow >= 0 &&
                      ps2_host_input::prompts::lastDevice() == ps2_host_input::prompts::Device::Keys)
@@ -2351,7 +2378,7 @@ namespace kamite::options_screen
                 changedSound(g_page, s.pageCursor, rdram, ctx, runtime);
             else if ((repeat & kRight) && change(g_page, s.pageCursor, 1, false))
                 changedSound(g_page, s.pageCursor, rdram, ctx, runtime);
-            buildPage(g_page, tabOf(k.actions[s.row])); // the change may add or drop sub-options
+            buildPage(g_page, k.actions[s.row]); // the change may add or drop sub-options
             if (s.pageCursor >= static_cast<int>(g_page.rows.size()))
                 s.pageCursor = std::max(firstOption(g_page), 0);
             scrollToCursor(s, g_page);
@@ -2513,7 +2540,7 @@ namespace kamite::options_screen
             }
             const T *t = h.item >= 0 && h.item < n ? &g_targets.list[static_cast<size_t>(which[h.item])] : nullptr;
             if (category)
-                buildPage(g_page, tabOf(k.actions[s.row]));
+                buildPage(g_page, k.actions[s.row]);
             const int rowCount = static_cast<int>(g_page.rows.size());
             const auto option = [&](int row) { return category && row >= 0 && row < rowCount && !g_page.rows[static_cast<size_t>(row)].header; };
             const auto find = [&](T::Kind kind, int row) -> const T *
@@ -2738,7 +2765,8 @@ namespace kamite::options_screen
                 else
                 {
                     moveCursor(t->row);
-                    if ((t->row == g_page.mappingRow || t->row == g_page.touchRow || t->row == g_page.driverRow) &&
+                    if ((t->row == g_page.mappingRow || t->row == g_page.touchRow || t->row == g_page.driverRow ||
+                         linkOf(g_page, t->row)) &&
                         g_fade.step == FadeStep::Idle)
                         pressed |= kOk; // BUTTON MAPPING / TOUCH CONTROLS / SELECT DRIVER FILE open; other names pick nothing
                 }

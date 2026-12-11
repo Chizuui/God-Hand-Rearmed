@@ -384,4 +384,10 @@ namespace kamite::android_platform
         // A stamp that differs (or none: an unpack cut short leaves none) or a folder someone deleted.
         return installed != packaged || !fs::is_directory(resources);
     }
+
+    void openUrl(const char *url)
+    {
+        if (!SDL_OpenURL(url))
+            std::fprintf(stderr, "[android] could not open %s: %s\n", url, SDL_GetError());
+    }
 }

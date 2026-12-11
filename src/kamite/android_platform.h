@@ -43,4 +43,6 @@ namespace kamite::android_platform
 
     // The driver zip the next start uses, its name without .zip cut short for the row; "" for none. Game thread.
     std::string gpuDriverName();
+    // A web address in the system's browser (OPTIONS > CREDITS). Returns at once; the game goes to the background.
+    void openUrl(const char *url);
 }

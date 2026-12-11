@@ -32,6 +32,7 @@ namespace kamite::options_pages
         int mappingRow = -1; // CONTROLS: the BUTTON MAPPING row (opens its page; no value)
         int touchRow = -1;   // CONTROLS on Android: the TOUCH CONTROLS row (opens the layout editor; no value)
         int driverRow = -1;  // GRAPHICS on Android: SELECT DRIVER FILE under Custom GPU Driver (opens the file picker)
+        std::vector<const char *> links; // CREDITS: each row's address (OK opens it; nullptr for a header)
 
         const char *keep(std::string value)
         {
@@ -44,6 +45,8 @@ namespace kamite::options_pages
     // allows them, the 4:3-only ones left out at 4:3.
     // keyboard: the keyboard & mouse is the device in use (its Control Style shows, not the controller's).
     void buildPage(PageData &d, settings::Tab tab, const IniFile &ini, float aspect, bool keyboard = false);
+    // CREDITS: the project it is built on, the port and its community, each row a link (d.links).
+    void buildCredits(PageData &d);
     // The page's first option / the next one up (step -1) or down (+1), headers skipped; -1 when there is none.
     int firstOption(const PageData &d);
     int nextOption(const PageData &d, int from, int step);

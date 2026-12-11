@@ -232,6 +232,46 @@ namespace kamite::options_pages
     }
 
     // The page's first / next / previous option (headers are skipped); -1 when there is none that way.
+    void buildCredits(PageData &d)
+    {
+        struct Credit
+        {
+            const char *header; // a header above the row, or nullptr
+            const char *name, *help, *link;
+        };
+        static constexpr Credit kCredits[] = {
+            {"BASED ON", "GOD HAND REARMED", "The original project this port is built on.\ngithub.com/God-Hand-Rearmed/God-Hand-Rearmed",
+             "https://github.com/God-Hand-Rearmed/God-Hand-Rearmed"},
+            {"PORT", "CHIZUI", "Port by Chizui from Potato Recomp.\ngithub.com/Chizuui/God-Hand-Rearmed",
+             "https://github.com/Chizuui/God-Hand-Rearmed"},
+            {"COMMUNITY", "POTATO RECOMP DISCORD", "Join the Potato Recomp Discord.\ndiscord.gg/QUMGWeJDbr",
+             "https://discord.gg/QUMGWeJDbr"},
+        };
+        d = PageData{};
+        d.name = "CREDITS";
+        for (const Credit &c : kCredits)
+        {
+            if (c.header)
+            {
+                options_overlay::PageRow header;
+                header.name = c.header;
+                header.header = true;
+                d.rows.push_back(header);
+                d.setting.push_back(nullptr);
+                d.links.push_back(nullptr);
+            }
+            options_overlay::PageRow row;
+            row.name = c.name;
+            row.help = c.help;
+            d.rows.push_back(row);
+            d.setting.push_back(nullptr);
+            d.links.push_back(c.link);
+        }
+        d.page.name = d.name.c_str();
+        d.page.rows = d.rows.data();
+        d.page.rowCount = static_cast<int>(d.rows.size());
+    }
+
     int firstOption(const PageData &d)
     {
         for (size_t i = 0; i < d.rows.size(); ++i)
