@@ -1,0 +1,268 @@
+package io.github.god_hand_rearmed.ghr;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.app.ApplicationExitInfo;
+import android.content.ClipData;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.StatFs;
+import android.util.DisplayMetrics;
+import android.view.PixelCopy;
+import android.view.SurfaceView;
+import android.widget.EditText;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+// The REPORT button (GHRActivity): a note from the tester, then everything needed to look into a bug zipped into
+// <play folder>/reports/GHR-report-<time>.zip and handed to the system's share sheet (ReportProvider serves it).
+final class BugReport {
+    private BugReport() {}
+
+    // The play folder's files that go in, by their path under it. The last three runs' logs: a crash ends a run, and the
+    // tester sends the report from the next one (main.cpp's rotateLog keeps kamite.1.log .. kamite.4.log).
+    private static final String[] FILES = {
+        "logs/kamite.log", "logs/kamite.1.log", "logs/kamite.2.log", "logs/dll_loads.csv",
+        "GHR.ini", "controls.ini", "touch_layout.ini",
+    };
+    // The game's RAM dumps (an unknown function, a timeout): 32 MB each, so only one from the last day.
+    private static final String[] DUMPS = {"logs/missing_ram.bin", "logs/timeout_ram.bin"};
+    private static final long DAY_MS = 24L * 60 * 60 * 1000;
+
+    // The game's picture as the button was pressed (PixelCopy: the Vulkan surface, which a view's drawing misses), then
+    // the note. No picture (the surface not there, a copy that failed): the report goes without one.
+    static void ask(Activity activity, SurfaceView surface) {
+        final int w = surface != null ? surface.getWidth() : 0, h = surface != null ? surface.getHeight() : 0;
+        if (w <= 0 || h <= 0 || !surface.getHolder().getSurface().isValid()) {
+            askNote(activity, null);
+            return;
+        }
+        final Bitmap picture = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        try {
+            PixelCopy.request(surface, picture, result -> {
+                if (result != PixelCopy.SUCCESS) {
+                    askNote(activity, null);
+                    return;
+                }
+                // JPEG on this thread: a 1080p PNG takes a second; this is a tenth of that and a tenth of the size.
+                final java.io.ByteArrayOutputStream jpeg = new java.io.ByteArrayOutputStream();
+                picture.compress(Bitmap.CompressFormat.JPEG, 90, jpeg);
+                picture.recycle();
+                askNote(activity, jpeg.toByteArray());
+            }, new Handler(Looper.getMainLooper()));
+        } catch (IllegalArgumentException e) {
+            askNote(activity, null);
+        }
+    }
+
+    private static void askNote(Activity activity, byte[] screenshot) {
+        final EditText note = new EditText(activity);
+        note.setHint("What happened? (where, what you did, what you saw)");
+        note.setMinLines(3);
+        new AlertDialog.Builder(activity)
+            .setTitle("Bug report")
+            .setMessage("The game's logs, settings, a screenshot and this phone's details are zipped into GodHand/reports "
+                        + "and shared where you choose. No saves, no disc image.")
+            .setView(note)
+            .setPositiveButton("Make report", (dialog, which) -> make(activity, note.getText().toString(), screenshot))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private static void make(Activity activity, String note, byte[] screenshot) {
+        Toast.makeText(activity, "Making the bug report…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            File zip = null;
+            String error = null;
+            try {
+                zip = write(activity, note, screenshot);
+            } catch (IOException e) {
+                error = e.getMessage();
+            }
+            final File made = zip;
+            final String failed = error;
+            activity.runOnUiThread(() -> {
+                if (failed != null) {
+                    new AlertDialog.Builder(activity).setTitle("Bug report")
+                        .setMessage("The report could not be made: " + failed).setPositiveButton("OK", null).show();
+                    return;
+                }
+                share(activity, made);
+            });
+        }, "BugReport").start();
+    }
+
+    private static File write(Context context, String note, byte[] screenshot) throws IOException {
+        final File home = SetupActivity.home(context);
+        final File dir = new File(home, "reports");
+        if (!dir.isDirectory() && !dir.mkdirs())
+            throw new IOException("cannot make " + dir);
+        final String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+        final File zip = new File(dir, "GHR-report-" + stamp + ".zip");
+        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
+            text(out, "note.txt", note.trim().isEmpty() ? "(no note)\n" : note.trim() + "\n");
+            if (screenshot != null) {
+                out.putNextEntry(new ZipEntry("screenshot.jpg"));
+                out.write(screenshot);
+                out.closeEntry();
+            }
+            text(out, "device.txt", device(context, home));
+            text(out, "exits.txt", exits(context, out));
+            text(out, "logcat.txt", logcat());
+            for (String path : FILES)
+                file(out, new File(home, path), path);
+            for (String path : DUMPS) {
+                final File dump = new File(home, path);
+                if (dump.isFile() && System.currentTimeMillis() - dump.lastModified() < DAY_MS)
+                    file(out, dump, path);
+            }
+        }
+        return zip;
+    }
+
+    // The phone, the app and how it is set up: what a log does not say.
+    private static String device(Context context, File home) {
+        final StringBuilder s = new StringBuilder();
+        line(s, "made", new Date().toString());
+        try {
+            final PackageInfo p = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            line(s, "app", p.versionName + " (" + p.versionCode + ")");
+        } catch (Exception e) {
+            line(s, "app", "? " + e);
+        }
+        line(s, "device", Build.MANUFACTURER + " " + Build.MODEL + " (" + Build.DEVICE + ")");
+        if (Build.VERSION.SDK_INT >= 31)
+            line(s, "soc", Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL);
+        line(s, "board", Build.BOARD + " / " + Build.HARDWARE);
+        line(s, "android", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + "), build " + Build.DISPLAY);
+        line(s, "abis", String.join(",", Build.SUPPORTED_ABIS));
+        line(s, "cores", String.valueOf(Runtime.getRuntime().availableProcessors()));
+        final ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        final ActivityManager.MemoryInfo mem = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mem);
+        line(s, "memory", (mem.totalMem >> 20) + " MB, " + (mem.availMem >> 20) + " MB free" + (mem.lowMemory ? " (low)" : ""));
+        final StatFs fs = new StatFs(home.getPath());
+        line(s, "storage", (fs.getAvailableBytes() >> 20) + " MB free of " + (fs.getTotalBytes() >> 20) + " MB");
+        final PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        line(s, "thermal", String.valueOf(pm.getCurrentThermalStatus()) + " (0 none .. 6 shutdown)");
+        line(s, "battery saver", String.valueOf(pm.isPowerSaveMode()));
+        final DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        line(s, "screen", dm.widthPixels + " x " + dm.heightPixels + ", " + dm.densityDpi + " dpi");
+        line(s, "play folder", home.getPath());
+        final File drivers = new File(home, "drivers");
+        final String[] packs = drivers.list();
+        line(s, "driver packs", packs == null || packs.length == 0 ? "none" : String.join(", ", packs));
+        return s.toString();
+    }
+
+    // How the app's last runs ended (crash, out of memory, killed): the native crash's tombstone goes in beside.
+    private static String exits(Context context, ZipOutputStream out) throws IOException {
+        if (Build.VERSION.SDK_INT < 30)
+            return "(Android 11 and up only)\n";
+        final ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        final List<ApplicationExitInfo> list = am.getHistoricalProcessExitReasons(null, 0, 5);
+        final StringBuilder s = new StringBuilder();
+        int n = 0;
+        for (ApplicationExitInfo e : list) {
+            s.append(new Date(e.getTimestamp())).append("  reason ").append(e.getReason())
+                .append(" (").append(reasonName(e.getReason())).append("), status ").append(e.getStatus())
+                .append(", pss ").append(e.getPss() >> 10).append(" MB: ").append(e.getDescription()).append('\n');
+            if (e.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE || e.getReason() == ApplicationExitInfo.REASON_ANR) {
+                try (InputStream trace = e.getTraceInputStream()) {
+                    if (trace != null)
+                        copy(out, trace, "exit-" + (++n) + (e.getReason() == ApplicationExitInfo.REASON_ANR ? "-anr.txt" : "-tombstone.pb"));
+                }
+            }
+        }
+        return s.length() == 0 ? "(none recorded)\n" : s.toString();
+    }
+
+    private static String reasonName(int reason) {
+        switch (reason) {
+            case ApplicationExitInfo.REASON_EXIT_SELF: return "exited";
+            case ApplicationExitInfo.REASON_SIGNALED: return "signal";
+            case ApplicationExitInfo.REASON_LOW_MEMORY: return "low memory";
+            case ApplicationExitInfo.REASON_CRASH: return "java crash";
+            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "native crash";
+            case ApplicationExitInfo.REASON_ANR: return "not responding";
+            case ApplicationExitInfo.REASON_USER_REQUESTED: return "closed by user";
+            case ApplicationExitInfo.REASON_USER_STOPPED: return "stopped by user";
+            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "excessive resource use";
+            default: return "other";
+        }
+    }
+
+    // This app's own lines of the system log (an app reads only its own): SDL, Vulkan driver and system messages.
+    private static String logcat() {
+        try {
+            final java.lang.Process p = new ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "4000")
+                .redirectErrorStream(true).start();
+            final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            try (InputStream in = p.getInputStream()) {
+                final byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) > 0;)
+                    bytes.write(buffer, 0, n);
+            }
+            return bytes.toString("UTF-8");
+        } catch (IOException e) {
+            return "(logcat failed: " + e + ")\n";
+        }
+    }
+
+    private static void share(Activity activity, File zip) {
+        final Uri uri = ReportProvider.uriFor(activity, zip);
+        final Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("application/zip");
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.putExtra(Intent.EXTRA_SUBJECT, "God Hand: Rearmed bug report " + zip.getName());
+        send.setClipData(ClipData.newRawUri(zip.getName(), uri));
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        activity.startActivity(Intent.createChooser(send, "Send the bug report (" + (zip.length() >> 10) + " KB)"));
+    }
+
+    private static void line(StringBuilder s, String name, String value) {
+        s.append(name).append(": ").append(value).append('\n');
+    }
+
+    private static void text(ZipOutputStream out, String name, String text) throws IOException {
+        out.putNextEntry(new ZipEntry(name));
+        out.write(text.getBytes(StandardCharsets.UTF_8));
+        out.closeEntry();
+    }
+
+    private static void file(ZipOutputStream out, File file, String name) throws IOException {
+        if (!file.isFile())
+            return;
+        try (InputStream in = new FileInputStream(file)) {
+            copy(out, in, name);
+        }
+    }
+
+    private static void copy(ZipOutputStream out, InputStream in, String name) throws IOException {
+        out.putNextEntry(new ZipEntry(name));
+        final byte[] buffer = new byte[65536];
+        for (int n; (n = in.read(buffer)) > 0;)
+            out.write(buffer, 0, n);
+        out.closeEntry();
+    }
+}

@@ -61,6 +61,9 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
                   android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
                   android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density">
         </activity>
+        <!-- the bug report zips, shared from the REPORT button (BugReport, ReportProvider) -->
+        <provider android:name=".ReportProvider" android:authorities="{package}.reports"
+                  android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>
 """

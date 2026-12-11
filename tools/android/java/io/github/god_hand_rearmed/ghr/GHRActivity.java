@@ -3,11 +3,17 @@ package io.github.god_hand_rearmed.ghr;
 import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Process;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.widget.RelativeLayout;
+import android.widget.TextView;
 
 import org.libsdl.app.SDLActivity;
 
@@ -28,6 +34,32 @@ public class GHRActivity extends SDLActivity {
             // prepare() falls back to the app's own folder
         }
         super.onCreate(state);
+        addReportButton();
+    }
+
+    // REPORT, small at the top's middle over the game (testers' builds): BugReport's note, zip and share sheet.
+    private void addReportButton() {
+        if (mLayout == null)
+            return;
+        final float dp = getResources().getDisplayMetrics().density;
+        final TextView button = new TextView(this);
+        button.setText("REPORT BUG");
+        button.setTextColor(Color.argb(220, 255, 255, 255));
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding((int) (12 * dp), (int) (4 * dp), (int) (12 * dp), (int) (4 * dp));
+        final GradientDrawable pill = new GradientDrawable();
+        pill.setColor(Color.argb(110, 0, 0, 0));
+        pill.setStroke((int) Math.max(1, dp), Color.argb(140, 255, 255, 255));
+        pill.setCornerRadius(12 * dp);
+        button.setBackground(pill);
+        button.setOnClickListener(v -> BugReport.ask(this, mSurface));
+        final RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
+            RelativeLayout.LayoutParams.WRAP_CONTENT, RelativeLayout.LayoutParams.WRAP_CONTENT);
+        params.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        params.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        params.topMargin = (int) (6 * dp);
+        mLayout.addView(button, params);
     }
 
     @Override
