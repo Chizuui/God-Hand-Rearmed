@@ -939,6 +939,34 @@ namespace kamite
             }
             ctx->vu0_vf[4] = _mm_load_ps(a);
         }
+        // The flying pieces (F2, Dec 11; claude/f1-map.md "The debris fall"): a broken prop's debris records (pos +0x00, vel
+        // +0x20, gravity +0x58) fly every update by pos += vel x rate, then vel.y += gravity x rate (rate = cEmManage's per-update
+        // speed rate), so k updates fell g (k - 1) / (2k) further than the 30 FPS frame (k = 2: g / 4 a frame, compounding).
+        // Before the position's sqc2 (38 functions: tools/fps60/debris_census.py -> fps60_debris_sites.inc): y + the arc term
+        // (rate::rateArcTerm), every update on the 30 FPS frame's arc. The natives (om_modes, om_breaks, om_big_breaks) the same.
+        struct DebrisSite
+        {
+            uint32_t site;
+            uint8_t base;
+            int16_t pos;
+            uint8_t rate, vf;
+        };
+#include "kamite/fps60_debris_sites.inc"
+        void debrisArc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // km_fps60_debris_arc, before the sqc2
+        {
+            const uint32_t pc = ctx->pc;
+            const auto it = std::lower_bound(std::begin(kDebrisSites), std::end(kDebrisSites), pc,
+                                             [](const DebrisSite &d, uint32_t a) { return d.site < a; });
+            if (it == std::end(kDebrisSites) || it->site != pc || game::rate::k() == 1u)
+                return;
+            const uint32_t rec = GPR_U32(ctx, it->base) + static_cast<uint32_t>(static_cast<int32_t>(it->pos));
+            float g = 0.0f;
+            std::memcpy(&g, &ram8(rdram, rec + 0x58u), sizeof(g));
+            alignas(16) float v[4];
+            _mm_store_ps(v, ctx->vu0_vf[it->vf]);
+            v[1] = v[1] + game::rate::rateArcTerm(g, ctx->f[it->rate]);
+            ctx->vu0_vf[it->vf] = _mm_load_ps(v);
+        }
         void itemDropPull(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces sub.s f0,f0,f1 (f1 = g)
         {
             ctx->f[0] = ctx->f[0] - ctx->f[1] * (motion60(rdram) ? perUpdate() : 1.0f);
@@ -2672,6 +2700,16 @@ namespace kamite
             SET_GPR_U32(ctx, Dst, skipFrame(rdram) && value != 0u ? value + 1u : value);
         }
 
+        // countdownLoadAny also raising a 0 (countdownLoadAll for any load): the breaks' fade (phase 2's +0x654, F3, Dec 11)
+        // steps on the tick only, as its natives (om_modes.cpp; a 0 on a later update stepped to -1, which phase 2 never saw).
+        template <int Base, uint32_t Offset, int Dst, int Bytes>
+        void countdownLoadAnyAll(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            uint32_t value = 0;
+            std::memcpy(&value, rdram + ((GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK), Bytes);
+            SET_GPR_U32(ctx, Dst, skipFrame(rdram) ? value + 1u : value);
+        }
+
         // ---- the menus in the room DLLs and McPort.rel (Nov 19: the title, the memory-card screens, the results) ----
         // `lw Dst,Offset(Base)` of a count-up that stores the loaded value + Step back every frame (the title's logos,
         // cR020::MoveLogo +8: it stores a0 + 1, tests it against 121, then stores a0 + 2): on second halves Dst reads
@@ -3157,7 +3195,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_om_cd_s1_608_2", &countdownLoadAny<17, 0x608u, 2, 2>);
         ps2xRegisterHostHook("km_fps60_om_cd_s1_628_2", &countdownLoadAny<17, 0x628u, 2, 2>);
         ps2xRegisterHostHook("km_fps60_om_cd_s1_650_2", &countdownLoadAny<17, 0x650u, 2, 2>);
-        ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &countdownLoadAny<17, 0x654u, 2, 2>);
+        ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &countdownLoadAnyAll<17, 0x654u, 2, 2>); // F3
         ps2xRegisterHostHook("km_fps60_om_cd_s1_850", &countdownLoadAny<17, 0x850u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_om_cd_s1_900", &countdownLoadAny<17, 0x900u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_om_cd_s1_960_2", &countdownLoadAny<17, 0x960u, 2, 2>);
@@ -3364,6 +3402,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_air_step_f0_s2", &airStep<0, 18>);
         ps2xRegisterHostHook("km_fps60_air_step_f2_s2", &airStep<2, 18>);
         ps2xRegisterHostHook("km_fps60_motion_first_rate", &motionFirstRate);
+        ps2xRegisterHostHook("km_fps60_debris_arc", &debrisArc);
         ps2xRegisterHostHook("km_fps60_grab_rate_copy", &grabRateCopy);
         ps2xRegisterHostHook("km_fps60_pummel_holder_seq", &pummelHolderSeq);
         ps2xRegisterHostHook("km_fps60_think_a0_v0", &thinkFrame<4, 2>);

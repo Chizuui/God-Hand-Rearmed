@@ -14,7 +14,7 @@
 // its debris by pointer; those two also move their debris here.
 //
 // Frame-rate lines are marked [fr]: the timers step once a 30 FPS frame (kamite/game/handler.h). At 30 they are the decomp's
-// lines. The debris' steps need no rule: they scale with cEmManage's speed rate.
+// lines. The debris' steps scale with cEmManage's speed rate, their fall on the 30 FPS frame's arc (F2).
 
 #include "kamite/game/handler.h"
 
@@ -202,6 +202,8 @@ namespace kamite::game::objects
                     const __m128 at = this->loadVec(rec + v);
                     const __m128 to = PS2_VADD(at, PS2_VMUL(this->loadVec(rec + v + kVel), _mm_set1_ps(rate)));
                     this->storeVec(rec + v, PS2_VBLEND(at, to, _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1))));
+                    if (v == 0u && rate::k() > 1u) // [fr] F2: the y on the 30 FPS frame's arc (frame_patches.cpp debrisArc)
+                        this->storeVec(rec, debrisArc(this->loadVec(rec), this->template mem<float>(rec + kGravity), rate));
                 }
                 const uint32_t mtx = this->localAddress(mtxAt);
                 call(kAdjustThetaVec, ra[2], {word(rec + kRot)});

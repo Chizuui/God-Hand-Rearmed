@@ -8,7 +8,8 @@
 //
 // and after the phase, every update, the pieces fly (cOmBreakDebris, include/godhand/objField.h).
 //
-// Frame-rate lines are marked [fr]; at 30 they are the decomp's lines. The pieces need none: cEmManage_GetSpeedRate is per update.
+// Frame-rate lines are marked [fr]; at 30 they are the decomp's lines. The pieces step by cEmManage_GetSpeedRate (per update),
+// their fall on the 30 FPS frame's arc (F2).
 
 #include "kamite/game/handler.h"
 
@@ -381,6 +382,8 @@ namespace kamite::game::objects
                 call(kSpeedRate, p.rateRa, {word(kEmManage)});
                 const float rate = this->f0();
                 addScaled(piece, piece + kVel, rate);
+                if (rate::k() > 1u) // [fr] F2: the y on the 30 FPS frame's arc (frame_patches.cpp debrisArc)
+                    this->storeVec(piece, debrisArc(this->loadVec(piece), this->template mem<float>(piece + kGravity), rate));
                 addScaled(piece + kRot, piece + kSpin, rate);
                 const Arg mtx = word(this->localAddress(p.mtx));
                 call(kAdjustThetaVec, p.thetaRa, {word(piece + kRot)});

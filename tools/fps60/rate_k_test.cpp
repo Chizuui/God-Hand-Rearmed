@@ -638,6 +638,43 @@ namespace
             }
         rate::setK(1u);
     }
+    // ---- the flying pieces (F2, Dec 11, claude/f1-map.md "The debris fall"): pos += vel x rate, the hook's arc term on y, then
+    // vel.y += g x rate, every update: every update on the 30 FPS frame's arc (pos + v t + g t (t - 1) / 2 at t = the frames gone
+    // by, a fraction between frame ends), exact at the frame ends, at every site, every k and slowed rates.
+    void testDebrisArc()
+    {
+        constexpr uint32_t rec = 0x1840000u;
+        const float speeds[] = {1.0f, 0.5f, 0.1f}, gravities[] = {-0.02f, -0.0125f, -0.035f}, vys[] = {0.3f, 0.0f, -0.2f};
+        for (const kamite::DebrisSite &site : kamite::kDebrisSites)
+            for (uint32_t k = 2u; k <= 8u; k *= 2u)
+                for (const float ts : speeds)
+                    for (int gi = 0; gi < 3; ++gi)
+                    {
+                        startGrid(k);
+                        const float g = gravities[gi], r = ts / static_cast<float>(k);
+                        wr(rec + 0x58u, std::bit_cast<uint32_t>(g));
+                        float y = 1.0f, vy = vys[gi];
+                        const double y0 = y, v0 = vy;
+                        for (uint32_t u = 1; u <= 3u * k; ++u)
+                        {
+                            *ctx() = R5900Context{};
+                            ctx()->pc = site.site;
+                            SET_GPR_U32(ctx(), site.base, rec - static_cast<uint32_t>(static_cast<int32_t>(site.pos)));
+                            ctx()->f[site.rate] = r;
+                            ctx()->vu0_vf[site.vf] = _mm_set_ps(1.0f, 0.0f, y + vy * r, 0.0f);
+                            kamite::debrisArc(ram(), ctx(), nullptr);
+                            alignas(16) float v[4];
+                            _mm_store_ps(v, ctx()->vu0_vf[site.vf]);
+                            y = v[1];
+                            vy = vy + g * r;
+                            const double t = static_cast<double>(u) / k * ts; // the 30 FPS frames gone by, x the speed
+                            const double want = y0 + v0 * t + static_cast<double>(g) * t * (t - ts) / 2.0;
+                            CHECK(std::fabs(y - want) < 2e-5, "debris %06X k %u speed %g g %g update %u: %g, arc %g", site.site, k, ts, g,
+                                  u, y, want);
+                        }
+                    }
+        rate::setK(1u);
+    }
 }
 
 int main()
@@ -651,6 +688,7 @@ int main()
     testToggle();
     testHold();
     testHalvedRate();
+    testDebrisArc();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -85,6 +85,11 @@ namespace kamite::game::rate
         const float n = updates();
         return (n - 1.0f) / (2.0f * n * n);
     }
+    float rateArcTerm(float g, float r)
+    {
+        const float t = r * updates(); // the 30 FPS frame's step
+        return -(g * (t * t) * arcTerm());
+    }
     int32_t splitPart(int32_t step, uint32_t sub, uint32_t n)
     {
         if (n < 2u)

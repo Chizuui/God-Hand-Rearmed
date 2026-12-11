@@ -8129,14 +8129,39 @@ namespace
         const int64_t wide = kamite::game::rate::oddHalf(rdram) ? v : v - 1;
         std::memcpy(&ctx->r[2], &wide, 8);
     }
-    // km_fps60_om_cd_s1_654_2 (frame_patches.cpp countdownLoadAny<s1, 0x654, v0, 2>): the breaks' phase 2 load.
+    // km_fps60_om_cd_s1_654_2 (frame_patches.cpp countdownLoadAnyAll<s1, 0x654, v0, 2>, F3): the breaks' phase 2 load.
     void omCountdownLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
     {
         uint32_t base, value = 0;
         std::memcpy(&base, &ctx->r[17], 4);
         std::memcpy(&value, rdram + ((base + 0x654u) & PS2_RAM_MASK), 2);
-        const uint64_t v = kamite::game::rate::oddHalf(rdram) && value != 0u ? value + 1u : value;
+        const uint64_t v = kamite::game::rate::oddHalf(rdram) ? value + 1u : value;
         std::memcpy(&ctx->r[2], &v, 8);
+    }
+    // km_fps60_debris_arc (frame_patches.cpp debrisArc, F2): before the position's sqc2, its y on the 30 FPS frame's arc.
+    struct DebrisSite
+    {
+        uint32_t site;
+        uint8_t base;
+        int16_t pos;
+        uint8_t rate, vf;
+    };
+#include "kamite/fps60_debris_sites.inc"
+    void omDebrisArc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        const auto it = std::lower_bound(std::begin(kDebrisSites), std::end(kDebrisSites), ctx->pc,
+                                         [](const DebrisSite &d, uint32_t a) { return d.site < a; });
+        if (it == std::end(kDebrisSites) || it->site != ctx->pc || kamite::game::rate::k() == 1u)
+            return;
+        uint32_t base;
+        std::memcpy(&base, &ctx->r[it->base], 4);
+        const uint32_t rec = base + static_cast<uint32_t>(static_cast<int32_t>(it->pos));
+        float g;
+        std::memcpy(&g, rdram + ((rec + 0x58u) & PS2_RAM_MASK), 4);
+        alignas(16) float v[4];
+        _mm_store_ps(v, ctx->vu0_vf[it->vf]);
+        v[1] = v[1] + kamite::game::rate::rateArcTerm(g, ctx->f[it->rate]);
+        ctx->vu0_vf[it->vf] = _mm_load_ps(v);
     }
     void setupOmModes(const NativeFunction &fn, Call &call, bool wild, uint32_t seg)
     {
@@ -12164,6 +12189,7 @@ int main(int argc, char **argv)
     ps2xRegisterHostHook("km_fps60_effect_fade_a", &espFadeA);
     ps2xRegisterHostHook("km_fps60_countdown_self", &omCountdownSelf);
     ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &omCountdownLoad); // the breaks' phase 2 (batch 2)
+    ps2xRegisterHostHook("km_fps60_debris_arc", &omDebrisArc); // the breaks' debris (F2)
     addGuestStubs();
     addEmStubs(); // batch A: cEmManage_Main's callees and fps60 hooks
     addDispatchStubs(); // batch B: the dispatchers' callees, the hold's repeats and the module's own hooks
