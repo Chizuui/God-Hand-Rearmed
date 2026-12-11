@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 11, 2026
 
+- Internal: the new renderer (SDL_GPU, Vulkan) draws every test case beside the old one, picture for picture the same (dev replays only).
 - Loud moments no longer clip: the sound mix has headroom, and a limiter catches the peaks the PS2 cut off.
 - The sound chip now lives in the port's own audio code, and save states keep all of it: loading a state made with this build no longer drops a moment of sound.
 - 60 FPS: the familiar's, the claw's and the item drops' sounds keep their pitch (they played at the slow-motion pitch).
