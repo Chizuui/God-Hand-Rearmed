@@ -224,6 +224,9 @@ void ps2xWakeEeForGsInterrupt() noexcept
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#if defined(__ANDROID__)
+#include <sys/prctl.h>
+#endif
 
 // Slow motion / pause / frame step (ps2_time_control.h): read at each vblank by the event loop below.
 namespace
@@ -2729,10 +2732,20 @@ void EeScheduler::processDueDeadlines()
                 // 18.5 ms apart (the 2 ms catch-up evening the average out): uneven frames on a fixed-rate screen. The
                 // wait now ends PS2X_PACING_SPIN_US (default 1500) before the deadline and yields the rest away, so
                 // the vblank fires on time. 0 = the plain timed wait.
+                // Android: 0. Its timed waits wake ~50 us late (the thread's timer slack), not 2 ms, and the yield loop
+                // kept one of the phone's two big cores busy that the VU and GS threads were waiting for (and heated
+                // it). With 1 us of slack the wait wakes within a few us (ARMSX2's frame limiter does the same).
+#if defined(__ANDROID__)
+                static thread_local const bool preciseSlack = prctl(PR_SET_TIMERSLACK, 1000UL, 0UL, 0UL, 0UL) == 0;
+                (void)preciseSlack;
+                constexpr long kDefaultSpinUs = 0L;
+#else
+                constexpr long kDefaultSpinUs = 1500L;
+#endif
                 static const auto spin = []
                 {
                     const char *v = std::getenv("PS2X_PACING_SPIN_US");
-                    const long us = v && *v ? std::strtol(v, nullptr, 10) : 1500L;
+                    const long us = v && *v ? std::strtol(v, nullptr, 10) : kDefaultSpinUs;
                     return std::chrono::microseconds(std::clamp(us, 0L, 4000L));
                 }();
                 if (spin.count() == 0)
