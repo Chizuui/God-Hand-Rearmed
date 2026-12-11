@@ -1027,8 +1027,9 @@ namespace kamite::audio::snd_native
     void install(const char *output, const char *header, bool replaying)
     {
         std::string text, master;
-        // step 2 (K, Dec 11): unset = shadow in dev replays, off in play, until K's runs (KAMITE_NATIVE_AUDIO=0: off)
-        Mode mode = parseMode("KAMITE_NATIVE_AUDIO_SE", replaying ? Mode::Shadow : Mode::Off, text);
+        // step 2 part 1: unset = live in dev replays, off in play (K's shadow run of 4f49fe5 / 8a93ad4, Dec 11: 59,154
+        // passes, every call matched, ram = the reference everywhere); KAMITE_NATIVE_AUDIO=0: off
+        Mode mode = parseMode("KAMITE_NATIVE_AUDIO_SE", replaying ? Mode::Live : Mode::Off, text);
         if (parseMode("KAMITE_NATIVE_AUDIO", Mode::Live, master) == Mode::Off)
             mode = Mode::Off;
         for (Site &site : g_sites)
