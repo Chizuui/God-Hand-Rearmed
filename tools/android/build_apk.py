@@ -27,8 +27,11 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / "build" / "android"
+# KAMITE_ANDROID_BUILD=<folder>: another build folder, e.g. the instrumented build for testers' PGO runs
+# (build/android-pgogen, configured with -DKAMITE_PGO=generate), apart from the release's (-DKAMITE_PGO=<.profdata>).
+BUILD = Path(os.environ["KAMITE_ANDROID_BUILD"]).resolve() if os.environ.get("KAMITE_ANDROID_BUILD") else ROOT / "build" / "android"
 BIN = BUILD / "bin"
+KEYSTORE = ROOT / "build" / "android" / "debug.keystore" # one key for every build folder: each APK installs over the others
 ABI = "arm64-v8a"
 MIN_SDK = 29     # Android 10: AAudio, Vulkan 1.1 and 64-bit everywhere
 TARGET_SDK = 35
@@ -215,6 +218,10 @@ def package():
         fail(f"{library} is missing: build first.")
     name, code = version()
     stub = (BIN / "STUB-GAME-CODE.txt").exists()
+    # The instrumented build says so in its file name and its version name (Settings > Apps, the bug reports' device.txt).
+    cache = BUILD / "CMakeCache.txt"
+    if cache.exists() and "KAMITE_PGO:STRING=generate" in cache.read_text(encoding="utf-8", errors="replace"):
+        name += "-pgogen"
     tools = build_tools()
     jdk = java_home()
     env = dict(os.environ, JAVA_HOME=str(jdk), PATH=str(jdk / "bin") + os.pathsep + os.environ.get("PATH", ""))
@@ -250,7 +257,8 @@ def package():
 
     aligned = work / "aligned.apk"
     run([tool(tools, "zipalign"), "-P", "16", "-f", "4", unaligned, aligned]) # 16 KB pages (Android 15+ devices)
-    keystore = BUILD / "debug.keystore"
+    keystore = KEYSTORE
+    keystore.parent.mkdir(parents=True, exist_ok=True)
     if not keystore.exists():
         run([jdk / "bin" / "keytool", "-genkeypair", "-keystore", keystore, "-storepass", "android", "-keypass", "android",
              "-alias", "ghr", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-dname", "CN=GHR debug"], env=env)

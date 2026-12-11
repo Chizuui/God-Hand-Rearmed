@@ -28,6 +28,7 @@
 #include "imgui.h"
 
 #include <bit>
+#include <chrono>
 #include <cstdio>
 #include <limits>
 #include <mutex>
@@ -5388,7 +5389,13 @@ VkPipeline GSDeviceVK::GetTFXPipeline(const PipelineSelector& p)
 	if (it != m_tfx_pipelines.end())
 		return it->second;
 
+	// pcsx2gs (Kamite): a build in play stalls the GS (and the game behind it): the slow ones to the log, so a stall in
+	// the fps lines can be told from a disc read (a warm-up list that held this pipeline would have spared it)
+	const auto start = std::chrono::steady_clock::now();
 	VkPipeline pipeline = CreateTFXPipeline(p);
+	const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+	if (ms >= 30)
+		std::fprintf(stderr, "[pcsx2-gs] pipeline built in play: %lld ms (%zu built so far)\n", ms, m_tfx_pipelines.size() + 1);
 	m_tfx_pipelines.emplace(p, pipeline);
 	if (pipeline != VK_NULL_HANDLE)
 	{
@@ -5430,11 +5437,15 @@ void GSDeviceVK::StartWarmup()
 	{
 		Console.WriteLn("Pipeline warm-up: %s (GPU tag %016" PRIX64 ")",
 			work.empty() ? "nothing to build" : "off (PS2X_GS_WARMUP=0)", tag);
+		std::fprintf(stderr, "[pcsx2-gs] pipeline warm-up: %s (GPU tag %016" PRIX64 ")\n",
+			work.empty() ? "nothing to build" : "off", tag); // (Console lines don't reach kamite.log)
 		return;
 	}
 	const bool background = !fresh;
 	const unsigned threads = GSWarm::Threads(background);
 	Console.WriteLn("Pipeline warm-up: %zu pipelines on %u thread(s), %s (GPU tag %016" PRIX64 ")", work.size(), threads,
+		background ? "in the background" : "the game waits", tag);
+	std::fprintf(stderr, "[pcsx2-gs] pipeline warm-up: %zu pipelines, %s (GPU tag %016" PRIX64 ")\n", work.size(),
 		background ? "in the background" : "the game waits", tag);
 	m_warm_flushed = false;
 	m_warm_pool.Start(std::move(work), threads, background, [this](const std::string& entry) { WarmOne(entry); });

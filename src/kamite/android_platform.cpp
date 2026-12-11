@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -189,12 +190,20 @@ namespace kamite::android_platform
         setenv("KAMITE_HOME", home.c_str(), 1);
         log("play folder: " + home.string() + " (put the disc image in its game/ folder)");
         unpackResources(home);
-        // An instrumented build: Android ends an app without exit(), so the counts so far are written every 10 s to
-        // <play folder>/pgo/ghr.profraw (the runtime copies the name).
+        // An instrumented build: Android ends an app without exit(), so the counts so far are written every 10 s, each
+        // start to its own <play folder>/pgo/ghr-<start time>.profraw (the runtime copies the name): a tester's many
+        // short sessions all count, merged on the PC (llvm-profdata merge pgo/*.profraw). One file each, not LLVM's
+        // online merge (%m): that adds the counts to the file at every write, and these writes repeat.
         if (__llvm_profile_write_file && __llvm_profile_set_filename)
         {
             fs::create_directories(home / "pgo", error);
-            __llvm_profile_set_filename((home / "pgo" / "ghr.profraw").c_str());
+            char name[64];
+            const std::time_t now = std::time(nullptr);
+            std::tm local{};
+            localtime_r(&now, &local);
+            std::strftime(name, sizeof(name), "ghr-%Y%m%d-%H%M%S.profraw", &local);
+            const fs::path profile = home / "pgo" / name;
+            __llvm_profile_set_filename(profile.c_str());
             std::thread([] {
                 for (;;)
                 {
@@ -202,7 +211,7 @@ namespace kamite::android_platform
                     __llvm_profile_write_file();
                 }
             }).detach();
-            log("instrumented build: profile counts go to " + (home / "pgo" / "ghr.profraw").string());
+            log("instrumented build: profile counts go to " + profile.string());
         }
     }
 
