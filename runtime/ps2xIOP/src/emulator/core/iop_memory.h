@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include "ps2x/state_io.h"
+#include "ps2x/iop/iop_spu2_device.h"
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -13,7 +14,6 @@
 namespace ps2x::iop::detail
 {
     class IopSio2;
-    class IopSpu2;
 
     class IopMemory
     {
@@ -106,7 +106,7 @@ namespace ps2x::iop::detail
         [[nodiscard]] std::optional<DmaStart> takeDmaStart() noexcept;
         [[nodiscard]] bool hasDmaStart() const noexcept { return m_dmaStart.has_value(); }
         void attachSio2(IopSio2 *sio2) noexcept { m_sio2 = sio2; }
-        void attachSpu2(IopSpu2 *spu2, const uint64_t *clock) noexcept
+        void attachSpu2(Spu2Device *spu2, const uint64_t *clock) noexcept
         {
             m_spu2 = spu2;
             m_clock = clock;
@@ -143,7 +143,7 @@ namespace ps2x::iop::detail
         uint32_t m_interruptControl = 1;
         std::optional<DmaStart> m_dmaStart;
         IopSio2 *m_sio2 = nullptr;
-        IopSpu2 *m_spu2 = nullptr;
+        Spu2Device *m_spu2 = nullptr; // the native audio layer's model (iop_spu2_device.h)
         const uint64_t *m_clock = nullptr;
     };
 }

@@ -42,7 +42,7 @@
 // enemies'): Voices. NOT at the entry: the setters keep the asked volume on the node (+0x14 per channel), and a 0 kept
 // there stopped the music for good (K, Nov 13: Music at 0 %, then up again, stayed silent). At the entry each node's
 // asked volume is only noted, so a volume change re-applies at once (reapplyStreamVolumes). Sound effects are the SPU2's voices, not
-// streams: their volume is the IOP's voice gain (ps2x::iop::setVoiceGain). Movies use Sofdec's own ADXT handles.
+// streams: their volume is the SPU2 model's voice gain (kamite::audio::setVoiceGain). Movies use Sofdec's own ADXT handles.
 // KAMITE_TRACE=GAME logs the first calls (node, vtable, category, volume) to check the match.
 //
 // RouletteNoOrbs: R1 opens the roulette from Gene's action chooser (func_00123938 0x123B2C: cCoreSave_getGodItem, the
@@ -139,6 +139,7 @@
 // head is the mesh HD_00 (pl00.dat's scr; looked up like cModel_getMeshPtr 0x14B730: obj +0x25C list, +0x404 next,
 // +0x414 -> +8 = the name packed in a u64). Driven from the frame hook (deadPanFrame), host calls as debug_tools does.
 #include "kamite/game_options.h"
+#include "kamite/audio/spu2.h"
 #include "kamite/punter_plate.inc"
 #include "kamite/frame_patches.h"
 #include "kamite/game/frame_rate.h"
@@ -1719,7 +1720,7 @@ namespace kamite
         g_musicGain.store(gainOf(music), std::memory_order_relaxed);
         g_voicesGain.store(gainOf(voices), std::memory_order_relaxed);
         g_effectsGain.store(gainOf(effects), std::memory_order_relaxed);
-        ps2x::iop::setVoiceGain(gainOf(effects));
+        kamite::audio::setVoiceGain(gainOf(effects));
     }
 
     float effectsGain() { return g_effectsGain.load(std::memory_order_relaxed); }

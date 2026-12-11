@@ -41,6 +41,7 @@
 #include "kamite/hotkeys.h"
 #include "kamite/ini_file.h"
 #include "kamite/texture_slots.h"
+#include "kamite/audio/spu2.h"
 #include "kamite/model_detail.h"
 #include "kamite/jukebox.h"
 #include "kamite/message_guard.h"
@@ -1179,6 +1180,7 @@ int main(int argc, char *argv[])
 
     try
     {
+        kamite::audio::installSpu2(); // the IOP's SPU2 is the native audio layer's model: registered before the IOP is made
         // Never destroyed: the process ends (endProcess) while it is alive, so the time-limit thread can always use it.
         PS2Runtime &runtime = *new PS2Runtime();
         g_capRuntime.store(&runtime);

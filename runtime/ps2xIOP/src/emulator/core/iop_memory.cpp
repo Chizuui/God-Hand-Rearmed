@@ -5,7 +5,6 @@
 #include <cstdlib>
 
 #include "../devices/iop_sio2.h"
-#include "../devices/iop_spu2.h"
 #include "ps2x/iop/iop_native.h"
 
 #include <algorithm>
@@ -409,7 +408,7 @@ namespace ps2x::iop::detail
         const bool adma = admaTiming && m_spu2 && m_spu2->autoDma(secondCore ? 1u : 0u) && (value & 1u) != 0u;
         m_dmaStart = DmaStart{
             secondCore ? kDmaSpu1Irq : kDmaSpu0Irq,
-            adma ? transferWords * IopSpu2::kCyclesPerSample : std::max<uint64_t>(transferWords * 2u, 64u),
+            adma ? transferWords * kSpu2CyclesPerSample : std::max<uint64_t>(transferWords * 2u, 64u),
         };
         if (m_clock)
         {
@@ -428,7 +427,7 @@ namespace ps2x::iop::detail
 
     bool IopMemory::spu2Owns(uint32_t phys) const noexcept
     {
-        return m_spu2 && IopSpu2::owns(phys);
+        return m_spu2 && ps2x::iop::spu2Owns(phys);
     }
 
     uint16_t IopMemory::readSpu2(uint32_t phys) const
@@ -444,6 +443,19 @@ namespace ps2x::iop::detail
         dumpIopStackForSpu2Log(m_ram.data(), phys);
         if (const Spu2Observer observer = spu2Observer())
             observer(phys, value, true, g_iopLogCpu ? g_iopLogCpu->pc : 0u, g_iopLogCpu ? &g_iopLogCpu->gpr : nullptr);
+        // PS2X_SPU2_DMA_LOG=<n>: also the first n ADMAS changes, with the IOP pc / ra that wrote them.
+        static uint32_t admasLogLeft = [] { const char *v = std::getenv("PS2X_SPU2_DMA_LOG"); return v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u; }();
+        if (admasLogLeft != 0u)
+        {
+            const uint32_t offset = (phys - kSpu2Base) & 0x7FEu;
+            if ((offset == 0x1B0u || offset == 0x400u + 0x1B0u) && m_spu2->peek16(phys) != value)
+            {
+                --admasLogLeft;
+                std::fprintf(stderr, "[spu2-dma] core %u ADMAS %04x -> %04x cycle %llu iop pc=%06x ra=%06x\n", offset >= 0x400u ? 1u : 0u,
+                             m_spu2->peek16(phys), value, static_cast<unsigned long long>(m_clock ? *m_clock : 0u), g_iopLogCpu ? g_iopLogCpu->pc : 0u,
+                             g_iopLogCpu ? g_iopLogCpu->gpr[31] : 0u);
+            }
+        }
         m_spu2->write16(phys, value, m_clock ? *m_clock : 0u);
     }
 
@@ -475,7 +487,7 @@ namespace ps2x::iop::detail
         {
             // ADMA streaming (CRI ADX music/voices): played from IOP RAM as the core mixes it; the DMA completes when
             // the last block has been consumed (scheduled in writeHardware).
-            m_spu2->admaStart(core, m_ram.data() + madr, bytes, cycle);
+            m_spu2->admaStart(core, madr, bytes, cycle);
             return;
         }
         if ((chcr & 1u) != 0u)
