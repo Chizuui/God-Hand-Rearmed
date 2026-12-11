@@ -1,5 +1,6 @@
 // Android's on-screen controller (ps2_touch_pad.h).
 #include "ps2_touch_pad.h"
+#include "ps2_host_gamepads.h"
 #include "ps2_host_input.h"
 #include "runtime/ps2_input_options.h"
 
@@ -459,10 +460,11 @@ namespace ps2_touch_pad
 
         // The pad over the picture, all plain shapes: rounded boxes, lines, triangles and labels in the OSD's font.
         // Editing: the screen dimmed, the picked group outlined, the tools in the middle. Nothing while a real
-        // controller is there and nobody is editing (the fingers still work).
+        // controller is there, a mapped gamepad or a raw joystick (ps2_host_gamepads::realControllerPresent), and
+        // nobody is editing (the fingers still work); back when it goes.
         void draw(float width, float height, bool editing)
         {
-            if (SDL_HasGamepad() && !editing)
+            if (ps2_host_gamepads::realControllerPresent() && !editing)
             {
                 GSPcsx2Backend::SetTouchScreen(nullptr, 0u, nullptr, 0u);
                 return;

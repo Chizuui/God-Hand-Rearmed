@@ -55,6 +55,9 @@ namespace ps2_host_gamepads
     // Opens SDL on the first call, then handles controllers being plugged in and out.
     void update();
     [[nodiscard]] bool connected(int device);
+    // Android: a real controller is there, a mapped gamepad or any raw joystick with 4 buttons or more (a generic
+    // pad SDL has no mapping for). The touch controls hide while one is. Any thread.
+    [[nodiscard]] bool realControllerPresent();
     [[nodiscard]] bool button(int device, Button button);
     // Whether the controller reports that button at all (SDL3: SDL_GamepadHasButton; the back paddles of an Elite, a
     // DualSense Edge, a Steam pad). GLFW: only the standard buttons.

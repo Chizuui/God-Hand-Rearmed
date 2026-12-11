@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -79,6 +80,7 @@ namespace ps2_host_gamepads
         };
 
         std::array<Device, kMaxDevices> g_devices;
+        std::atomic<bool> g_realController{false}; // realControllerPresent: g_devices as update() last left them
         bool g_sdl = false; // SDL is open and owns the devices; false = GLFW's gamepads
 #if defined(__ANDROID__)
         // The touch pad (ps2_touch_pad.h) is controller 0 too: alone when no real one is there, merged into it when
@@ -368,6 +370,12 @@ namespace ps2_host_gamepads
                         addJoystick(ids[i]); // nothing for one already open; a joystick that became a gamepad moves up
                     SDL_free(ids);
                 }
+                // A raw joystick counts with 4 buttons or more: a phone's own odd input device (a D-pad source with a
+                // key or two) does not hide the touch controls for good.
+                bool real = false;
+                for (const Device &device : g_devices)
+                    real = real || device.gamepad || (device.joystick && SDL_GetNumJoystickButtons(device.joystick) >= 4);
+                g_realController.store(real, std::memory_order_relaxed);
             }
 #else
             SDL_Event event;
@@ -395,6 +403,8 @@ namespace ps2_host_gamepads
             updateGlfwNames();
         }
     }
+
+    bool realControllerPresent() { return g_realController.load(std::memory_order_relaxed); }
 
     bool connected(int device)
     {
