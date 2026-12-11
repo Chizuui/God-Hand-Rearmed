@@ -2495,8 +2495,8 @@ replace = true
 # 60 FPS: the enemies' SetMotion (func_002A8578, 856 callers) passes the speed rate +0x5A8 as the new motion's step: 0.5
 # at 60, then halved by moveMotion, so every enemy motion's first frame advanced a quarter frame (x2, as 0x290584 does
 # for the per-frame step; enemyRate30). Hook after the lwc1 f12,0x5A8(a0). Dec 11: also the objects off the list whose
-# rate is the per-update one (the halved-rate record, frame_patches.cpp motionFirstRate), but where the motion is set
-# again every update (src/kamite/fps60_motion_every_update.inc).
+# rate is the per-update one (the halved-rate record), and on a later update of the frame the share it came too late for
+# (frame_patches.cpp motionFirstRate).
 [[patches.hooks]]
 address = "0x002A85CC"
 hook = "km_fps60_motion_first_rate"

@@ -2546,29 +2546,17 @@ namespace kamite
         }
         // SetMotion's first frame (func_002A8578 0x2A85CC, after lwc1 f12,0x5A8(a0)): the new motion's step is the rate,
         // halved again by moveMotion, so a motion that moves in the update that set it advanced a quarter frame from a tick
-        // (the second half's integer snap 0x157F48 then truncates 0.75 to 0: a whole frame late). x k for the listed enemies
-        // (Nov 3; on a later update as below since Dec 11: the hit reactions set on a second half were a frame late) and for
-        // the objects whose record says their rate is the per-update one (Dec 11: the familiar, the claw, the weapons), except where the caller sets the motion again every update (the excluded sites: x k there makes the
-        // re-set's 0.25 a 0.5 / 0 jitter through the snap; F1's kind, claude/f1-map.md "Open"). An object's motion set on a
-        // later update of the frame takes the share of the frame it came too late for (K, Dec 11; F5's shareTo): x the
-        // updates up to the frame's end, so 1 at the frame's end as at 30 (x k alone: 0.5 there, snapped to 0, a frame
-        // late); its own per-update SetMotionStep (the census's stores) restores the step on the next update.
-        constexpr uint32_t kMotionSetEveryUpdate[] = {
-#include "kamite/fps60_motion_every_update.inc"
-        };
+        // (the second half's integer snap 0x157F48 then truncates 0.75 to 0: a whole frame late). For the listed enemies
+        // (Nov 3) and the objects whose record says their rate is the per-update one (Dec 11: the familiar, the claw, the
+        // weapons): x k on a tick, and a motion set on a later update of the frame takes the share of the frame it came too
+        // late for (K, Dec 11; F5's shareTo): x the updates up to the frame's end, so 1 at the frame's end as at 30 (x k
+        // alone: 0.5 there, snapped to 0, a frame late). The step goes back on the next update: the listed enemies' by
+        // cEmManage_Main's SetMotionStep (0x290588, every update), the others' by their own per-update SetMotionStep (the
+        // census's stores). A motion set again every update (the whip ladies' whips, 0x1CB0C0 / 0x1CB67C: the whip's state
+        // put back from outside) shows 30's frame 1 at every frame end (claude/f1-map.md "The halved rate").
         void motionFirstRate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            const uint32_t obj = GPR_U32(ctx, 4);
-            if (inEnemyList(rdram, obj)) // the manager's SetMotionStep (cEmManage_Main 0x290588, every update) puts the step back
-            {
-                ctx->f[12] *= updatesF() * static_cast<float>(game::rate::subStep(rdram) + 1u);
-                return;
-            }
-            uint32_t ra = 0; // saved at 0(sp) by the prologue (0x2A85AC; the jal 0x2A85B8 may have changed ra)
-            std::memcpy(&ra, &ram8(rdram, GPR_U32(ctx, 29)), sizeof(ra));
-            const uint32_t site = game::guest::siteOf(ra) - 8u;
-            if (!std::binary_search(std::begin(kMotionSetEveryUpdate), std::end(kMotionSetEveryUpdate), site) &&
-                game::rate::halved::halvedRate(rdram, obj))
+            if (game::rate::halved::halvedRate(rdram, GPR_U32(ctx, 4)))
                 ctx->f[12] *= updatesF() * static_cast<float>(game::rate::subStep(rdram) + 1u);
         }
         // cSndSeVoice_Play (0x2CE8BC: the owner's rate < 1.0) / _Update (0x2CDB68: < 0.5) lower a slow owner's voice: the

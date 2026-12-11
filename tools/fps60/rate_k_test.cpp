@@ -517,11 +517,11 @@ namespace
     // ---- the halved rate off the list (Dec 11, claude/f1-map.md "The halved rate"): SetMotion's first frame ----
     // An off-list object whose record says its rate is the per-update one sets a motion on update `sub` of a frame: the frame's
     // ends must show the motion's frames 1, 2, 3 as at 30 (moveMotion: frame += step / k, the PS2's snap on the frame's last
-    // update when the step is 1 / k; the class's own SetMotionStep puts the step back to 1.0 on the next update). An excluded
-    // site (set again every update) and the voices' rate x k only.
+    // update when the step is 1 / k; the class's own SetMotionStep puts the step back to 1.0 on the next update). A motion set
+    // again every update (Dec 11: no longer excluded) and the voices' rate x k only.
     void testHalvedRate()
     {
-        constexpr uint32_t obj = 0x1800000u, vt = 0x42AA98u, sp = 0x1F00000u, site = 0x1CB7F4u, excluded = 0x1CB67Cu;
+        constexpr uint32_t obj = 0x1800000u, vt = 0x42AA98u, sp = 0x1F00000u, site = 0x1CB7F4u, resetEveryUpdate = 0x1CB67Cu;
         wr(0x7474A0u + 0x568u, rd(0x7474A0u + 0x568u) | 0x100u); // GameWork +0x569 = 1: moveMotion's 60 Hz mode
         for (uint32_t k = 2u; k <= 8u; k *= 2u)
             for (uint32_t start = 0; start < k; ++start)
@@ -553,13 +553,25 @@ namespace
                 }
                 for (size_t i = 0; i < ends.size(); ++i)
                     CHECK(ends[i] == static_cast<float>(i + 1u), "first frame k %u start %u: frame end %zu = %g", k, start, i, ends[i]);
-                wr(sp, excluded + 8u);
-                SET_GPR_U32(ctx(), 4, obj);
-                SET_GPR_U32(ctx(), 29, sp);
-                ctx()->f[12] = rate;
-                wr(kCounter, startGrid(k) + start);
-                kamite::motionFirstRate(ram(), ctx(), nullptr);
-                CHECK(ctx()->f[12] == rate, "excluded site k %u", k);
+                // a motion set again every update (the whip's 0x1CB67C): 30's frame 1 at every frame end
+                c = startGrid(k) + start;
+                for (uint32_t u = start, n = 0; n < 3u; ++u, ++c)
+                {
+                    wr(kCounter, c);
+                    wr(sp, resetEveryUpdate + 8u);
+                    SET_GPR_U32(ctx(), 4, obj);
+                    SET_GPR_U32(ctx(), 29, sp);
+                    ctx()->f[12] = rate;
+                    kamite::motionFirstRate(ram(), ctx(), nullptr);
+                    ctx()->f[0] = 0.0f, ctx()->f[21] = ctx()->f[12] * rate, ctx()->f[1] = 1.0f;
+                    kamite::motionSnap(ram(), ctx(), nullptr);
+                    const float f = ctx()->f[21] == ctx()->f[1] ? std::trunc(ctx()->f[2] + 0.0001f) : ctx()->f[2];
+                    if (u % k == k - 1u)
+                    {
+                        CHECK(f == 1.0f, "set every update k %u start %u: frame end %u = %g", k, start, n, f);
+                        ++n;
+                    }
+                }
                 SET_GPR_U32(ctx(), 2, obj);
                 ctx()->f[1] = rate;
                 kamite::voiceOwnerRate<2, 1>(ram(), ctx(), nullptr);
