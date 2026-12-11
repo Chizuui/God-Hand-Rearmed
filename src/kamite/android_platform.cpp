@@ -18,7 +18,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -59,6 +58,7 @@ extern "C" int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *at
 // The profile runtime's writer: only an instrumented build (KAMITE_PGO=generate, CMakeLists.txt) has it.
 extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
 extern "C" void __llvm_profile_set_filename(const char *) __attribute__((weak));
+extern "C" void __llvm_profile_reset_counters(void) __attribute__((weak));
 
 extern "C" __attribute__((visibility("default"))) int GHR_main(int argc, char *argv[])
 {
@@ -190,25 +190,22 @@ namespace kamite::android_platform
         setenv("KAMITE_HOME", home.c_str(), 1);
         log("play folder: " + home.string() + " (put the disc image in its game/ folder)");
         unpackResources(home);
-        // An instrumented build: Android ends an app without exit(), so the counts so far are written every 10 s, each
-        // start to its own <play folder>/pgo/ghr-<start time>.profraw (the runtime copies the name): a tester's many
-        // short sessions all count, merged on the PC (llvm-profdata merge pgo/*.profraw). One file each, not LLVM's
-        // online merge (%m): that adds the counts to the file at every write, and these writes repeat.
-        if (__llvm_profile_write_file && __llvm_profile_set_filename)
+        // An instrumented build: Android ends an app without exit(), so the counts so far are written every 10 s into
+        // one <play folder>/pgo/ghr<build's signature>_0.profraw that every session adds to (LLVM's online merge, %m;
+        // the runtime copies the name). The counters are reset after each write, so a write adds only the counts since
+        // the last one (a few counted between the two calls are lost). One file per build, its size fixed (~200 MB):
+        // a file per session filled testers' phones (Dec 11).
+        if (__llvm_profile_write_file && __llvm_profile_set_filename && __llvm_profile_reset_counters)
         {
             fs::create_directories(home / "pgo", error);
-            char name[64];
-            const std::time_t now = std::time(nullptr);
-            std::tm local{};
-            localtime_r(&now, &local);
-            std::strftime(name, sizeof(name), "ghr-%Y%m%d-%H%M%S.profraw", &local);
-            const fs::path profile = home / "pgo" / name;
+            const fs::path profile = home / "pgo" / "ghr%m.profraw";
             __llvm_profile_set_filename(profile.c_str());
             std::thread([] {
                 for (;;)
                 {
                     std::this_thread::sleep_for(std::chrono::seconds(10));
-                    __llvm_profile_write_file();
+                    if (__llvm_profile_write_file() == 0)
+                        __llvm_profile_reset_counters();
                 }
             }).detach();
             log("instrumented build: profile counts go to " + profile.string());
