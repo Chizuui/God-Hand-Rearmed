@@ -68,6 +68,11 @@ namespace kamite::game::objects
             uint32_t part(uint32_t i) const { return i < obj().partNum() ? at32(obj().children() + 4u * i) : 0u; } // cOmBase_childAt
             uint32_t inPack(uint32_t offset) const { return at32(obj().pack() + offset) + obj().pack(); } // a file of the object's pack
 
+            void enterPhaseInto(uint8_t phase) const // enterPhase where the code runs straight on into it (F1)
+            {
+                fallInto(this->env, this->self, phase, true);
+                enterPhase(phase);
+            }
             void enterPhase(uint8_t phase) const
             {
                 obj().phase() = phase;
@@ -193,11 +198,13 @@ namespace kamite::game::objects
                 if (t.move2 != 0u)
                     start(t.move2, 2u, t.init2, t.shake2);
                 timer = int16_t{7};
-                h.enterPhase(1);
+                h.enterPhaseInto(1); // [fr] F1: runs on into it
                 [[fallthrough]];
             }
             case 1:
-                if (timer < 0)
+                // [fr] the guard phase 3 has (km_fps60_cd_guard_neg_*): the turn starts on the tick after the wait's last step, as
+                // at 30 (half a 30 FPS frame early before; Dec 10, claude/suspicions-map.md)
+                if (h.guardLoad(timer, 0, t.timer) < 0)
                 {
                     if (flap)
                         h.flatSound(t.startSe, t.startRa);
@@ -294,16 +301,16 @@ namespace kamite::game::objects
                 h.setLocalVec(0u, 0.0f, 0.0f, angle, 1.0f);
                 h.call(kInitMove, ra, {word(h.self + kArmMove), h.s(), word(part), word(frames), word(h.localAddress(0u)), word(0u)}, {0.0f, 0.0f});
             };
-            switch (obj.phase())
+            switch (dispatchState(h.self, obj.phase())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0:
                 wait = int16_t{10};
                 h.template f<uint32_t>(kSolidFlags) = h.template f<uint32_t>(kSolidFlags) & ~0x100u;
                 h.template f<uint8_t>(kThrowing) = uint8_t{1};
-                h.enterPhase(1);
+                h.enterPhaseInto(1); // [fr] F1: runs on into it
                 [[fallthrough]];
             case 1:
-                if (wait < 0)
+                if (h.guardLoad(wait, 0, kArmWait) < 0) // [fr] km_fps60_cd_guard_neg_s1_608: the throw on the tick after the wait (Dec 10)
                 {
                     turnArm(1u, 10u, 2.0943952f, 0x181374u);
                     h.sound(2u, 0xDCu, h.part(1u), 0x1813BCu);
@@ -383,7 +390,7 @@ namespace kamite::game::objects
             case 0:
                 h.indirect(h.slotFunction(16u), 0x19B514u, {word(h.slotThis(16u))});
                 timer = int16_t{15};
-                h.enterPhase(1);
+                h.enterPhaseInto(1); // [fr] F1: runs on into it
                 [[fallthrough]];
             case 1:
                 h.countDown(timer); // [fr]
@@ -421,7 +428,7 @@ namespace kamite::game::objects
                 h.followEffect(2u, 0x1A5634u);
                 volume(1u, 0x1A5648u);
                 timer = int16_t{12};
-                h.enterPhase(1);
+                h.enterPhaseInto(1); // [fr] F1: runs on into it
                 [[fallthrough]];
             case 1:
                 h.motionEnds(0x1A5664u);
@@ -466,7 +473,7 @@ namespace kamite::game::objects
         void breakApart(Om<Env> &h)
         {
             const auto timer = h.template f<int16_t>(0x600u);
-            switch (h.obj().phase())
+            switch (dispatchState(h.self, h.obj().phase())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0:
             {
@@ -483,7 +490,7 @@ namespace kamite::game::objects
                 h.call(kDropParts, 0x1AA824u, {h.s()});
                 h.call(kBreakFlags, 0x1AA82Cu, {h.s()});
                 timer = int16_t{30};
-                h.enterPhase(1);
+                h.enterPhaseInto(1); // [fr] F1: runs on into it
                 [[fallthrough]];
             }
             case 1:
@@ -525,7 +532,7 @@ namespace kamite::game::objects
             case 0:
                 flags = flags & 0xBFFFFFFFu;
                 h.call(kMotion, 0x1AB060u, {h.s(), word(h.inPack(0xCu)), word(h.inPack(0x6Cu)), word(10u), word(0u), word(0u)}, {0.0f});
-                h.nextStep();
+                h.nextStepInto(); // [fr] F1: runs on into it
                 [[fallthrough]];
             case 1:
                 if (h.motionEnds(0x1AB074u) && (flags & 0x80000000u) != 0u)
@@ -566,12 +573,12 @@ namespace kamite::game::objects
                 flags = flags & 0xBFFFFFFFu;
                 h.call(kSetMotionInfo, 0x1ABAC0u, {h.s(), word(h.inPack(0x40u)), word(h.inPack(0x68u)), word(0u), word(0u)}, {0.0f, 0.0f});
                 h.motionEnds(0x1ABAC8u);
-                h.nextStep();
+                h.nextStepInto(); // [fr] F1: runs on into it
                 [[fallthrough]];
             case 1:
                 return h.nullSpeeds(0x1ABAE8u, 0x1ABAF4u);
             case 2:
-                h.nextStep();
+                h.nextStepInto(); // [fr] F1: runs on into it
                 [[fallthrough]];
             case 3:
                 if (h.motionEnds(0x1ABB08u))
@@ -594,8 +601,10 @@ namespace kamite::game::objects
             h.countDown(count); // [fr]
         }
 
-        // func_001B54E8: while flag 0x10 is up, part 0 turns 6 degrees one way and back; at 0 its colour is put back. The turn has no
-        // hook: it runs on every update, the count's parity once a 30 FPS frame.
+        // func_001B54E8 (cOmb3, the blade machine, hit): while flag 0x10 is up, part 0 turns 6 degrees one way and back; at 0 its
+        // colour is put back. [fr] The turn once a 30 FPS frame (km_fps60_float_add_f0f1) and the end on the tick after the
+        // count's last step (km_fps60_cd_guard_s0_644): at 60 the turn ran on every update with the count's parity of the frame,
+        // so a hit left the part turned -6 degrees or swung it 12 (Dec 10, claude/suspicions-map.md).
         template <class Env>
         void jitter(Om<Env> &h)
         {
@@ -603,14 +612,15 @@ namespace kamite::game::objects
             const auto left = h.template f<uint16_t>(0x644u);
             if ((flags & 0x10u) == 0u)
                 return;
-            if (left == 0u)
+            if (h.guardLoad(static_cast<int16_t>(static_cast<uint16_t>(left)), 1, 0x644u) == 0) // [fr]
             {
                 h.call(kMeshColor, 0x1B5530u, {h.s(), word(0u)}, {1.0f, 1.0f, 1.0f});
                 flags = flags & ~0x10u;
                 return;
             }
             const auto rotY = h.template mem<float>(h.part(0u) + 0x104u);
-            rotY = fadd(rotY, (left & 1u) != 0u ? -0.10471976f : 0.10471976f);
+            if (!h.held()) // [fr]
+                rotY = fadd(rotY, (left & 1u) != 0u ? -0.10471976f : 0.10471976f);
             h.countDown(left); // [fr]
         }
 
@@ -624,17 +634,19 @@ namespace kamite::game::objects
             const auto obj = h.obj();
             const auto rotY = h.template f<float>(0x104u), baseRotY = h.template f<float>(0x640u);
             const auto left = h.template f<uint32_t>(0x63Cu);
-            switch (obj.phase())
+            switch (dispatchState(h.self, obj.phase())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0:
                 left = 30u;
                 baseRotY = rotY;
-                obj.phase() = uint8_t{1};
+                h.phaseInto(uint8_t{1}); // [fr] F1: runs on into it
                 [[fallthrough]];
             case 1:
-                if (left != 0u)
+                // [fr] the end on the tick after the count's last step (km_fps60_cd_guard_a0_63c; half a 30 FPS frame early before,
+                // Dec 10): the guarded count also gives the frame's yaw, as the original's andi in the beqz's delay slot
+                if (const uint32_t seen = static_cast<uint32_t>(h.guardLoad(static_cast<int32_t>(static_cast<uint32_t>(left)), 1, 0x63Cu)); seen != 0u)
                 {
-                    rotY = fadd(baseRotY, fmul((left & 1u) != 0u ? 1.0f : 0.0f, 0.06981317f));
+                    rotY = fadd(baseRotY, fmul((seen & 1u) != 0u ? 1.0f : 0.0f, 0.06981317f));
                     h.countDown(left); // [fr]
                 }
                 else

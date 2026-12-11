@@ -8984,8 +8984,18 @@ namespace
     {
         kamite::game::rate::hold::fallThroughStored(rdram, GPR_U32(ctx, 17), static_cast<uint8_t>(GPR_U32(ctx, Val)));
     }
+    // km_fps60_phase_ft_<base>_<val> (frame_patches.cpp phaseFallThrough, F1): an object's phase store that runs on into
+    // the new phase (the om_modes natives' fallInto).
+    template <int Base, int Val>
+    void phaseFallThrough(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        kamite::game::rate::hold::fallThroughStored(rdram, GPR_U32(ctx, Base), static_cast<uint8_t>(GPR_U32(ctx, Val)), true);
+    }
     void addHitHooks()
     {
+        ps2xRegisterHostHook("km_fps60_phase_ft_a0_v1", &phaseFallThrough<4, 3>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s1_s0", &phaseFallThrough<17, 16>);
+        ps2xRegisterHostHook("km_fps60_phase_ft_s0_v0", &phaseFallThrough<16, 2>);
         ps2xRegisterHostHook("km_fps60_countdown_v0a0", &hitCountdownPair);
         ps2xRegisterHostHook("km_fps60_em_cd_s1_5f0", &hitCountdownExact<0x5F0u>);
         ps2xRegisterHostHook("km_fps60_em_cd_s1_5f4", &hitCountdownExact<0x5F4u>);

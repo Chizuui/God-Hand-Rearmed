@@ -41,18 +41,34 @@ namespace kamite::audio::cri_layout
     inline constexpr uint32_t kAccumulator = 0xD840u;  // -> the 256 x s32 mix accumulator (module +0x113D0)
     inline constexpr uint32_t kIsrFlags = 0xD85Cu;     // [core]: the ADMA interrupt sets it (8 bytes)
     inline constexpr uint32_t kMixByCore = 0xDC08u;    // [core] -> PSMMIX
+    inline constexpr uint32_t kCallbackStamps = 0xED40u; // [3]: the PSMOUT callback (f_2030) stores f_2028's result (0) there
+    inline constexpr uint32_t kPsmoutCallback = 0x2030u; // the PSMOUT callback (PSMOUT +0x20; its argument: the core)
     inline constexpr uint32_t kPanTable = 0xD700u;     // [31] s32 pan factors 255..0, index pan + 15 / 15 - pan
     inline constexpr uint32_t kBalanceTable = 0xD77Cu; // [31] s32 balance factors, index balance + 15 / 15 - balance
     inline constexpr uint32_t kRcvErrorText = 0xDE50u; // the last RCV error message (f_B504: strncpy, n = 0xFF)
     inline constexpr uint32_t kRcvErrorCallback = 0xDB80u, kRcvErrorArg = 0xDB84u; // RCV error callback (0: none)
     // the SIF RPC server's buffer: the EE's sync RPCs write their arguments there between IOP batches
     inline constexpr uint32_t kRpcBuffer = 0xE590u, kRpcBufferEnd = 0xEB00u;
+    // step 1b part 3 (the RPC handlers)
+    inline constexpr uint32_t kBaseRate = 0xDBF4u;        // the base sample rate (RPC 0x40C stores it; new RCVs and PSMs take it)
+    inline constexpr uint32_t kPsmErrorText = 0x112D0u;   // the last PSM error message (f_32B4: strncpy, n = 0xFF)
+    inline constexpr uint32_t kPsmErrorCallback = 0xD830u, kPsmErrorArg = 0xD834u; // PSM error callback (0: none)
+    inline constexpr uint32_t kBufferCount = 0xDC00u;     // RPC 0x40A's temporary buffers: count,
+    inline constexpr uint32_t kBufferBase = 0xDC04u;      //   base (the word before kMixByCore: core -1 reads it),
+    inline constexpr uint32_t kBufferSize = 0xDC10u;      //   size
+    inline constexpr Table kBuffers{0x12550u, 8u, 64u};   // the temporary buffers (f_678C sets them, 0x400 bytes apart)
+    inline constexpr uint32_t kSjxChannel = 0xDC30u;      // RPC 0x403 keeps DTX channel 0 here
+    inline constexpr uint32_t kRnaChannel = 0xDBF0u;      // RPC 0x40A keeps DTX channel 1 here
+    inline constexpr uint32_t kRbfVtable = 0xD8F0u, kUniVtable = 0xD930u;              // what SJRBF / SJUNI_Create put at +0
+    inline constexpr uint32_t kRbfName = 0xCB70u, kUniName = 0xCD50u;                  // ... and at +8
+    inline constexpr uint32_t kRbfErrorCallback = 0x6A60u, kUniErrorCallback = 0x7D00u; // ... and as the error callback
 
     // ---- DTX channel (0x44): a ping-pong exchange of one 0x880-byte work area each way per vblank ----
     struct Dtx
     {
         static constexpr uint32_t used = 0x00u;      // s8: 1 = open
         static constexpr uint32_t state = 0x01u;     // s8: 1 = waiting for the EE, 0 = to send
+        static constexpr uint32_t eeFlag = 0x02u;    // s8: set to 1 by the open (the EE's copy of the struct uses it)
         static constexpr uint32_t seq = 0x08u;       // the last sequence number sent or received
         static constexpr uint32_t buffer = 0x0Cu;    // IOP work area (the EE's packets land here, replies leave from here)
         static constexpr uint32_t payload = 0x10u;   // work area length - 0x40 (the callbacks' size argument)
@@ -125,7 +141,8 @@ namespace kamite::audio::cri_layout
         static constexpr uint32_t input = 0x0Cu;   // [ch] input rings
         static constexpr uint32_t output = 0x14u;  // [ch] SJRBF (the RCV's 1 KB output)
         static constexpr uint32_t mixSlot = 0x1Cu; // [ch] the mixer slot (-1 none)
-        static constexpr uint32_t buffer = 0x24u;  // [ch] buffers (2 x 2 words)
+        static constexpr uint32_t buffer = 0x24u;  // [ch] its temporary buffer's entry (kBuffers)
+        static constexpr uint32_t bufferAddress = 0x2Cu; // [ch] that buffer's address (the SJRBF's memory)
         static constexpr uint32_t rate = 0x34u;    // input sample rate
         static constexpr uint32_t volume = 0x38u;  // [ch] 0..255
         static constexpr uint32_t pan = 0x40u;     // [ch]
@@ -205,6 +222,7 @@ namespace kamite::audio::cri_layout
     {
         static constexpr uint32_t vtable = 0x00u;
         static constexpr uint32_t valid = 0x04u;
+        static constexpr uint32_t name = 0x08u;
         static constexpr uint32_t data = 0x0Cu;     // DATA bytes
         static constexpr uint32_t free = 0x10u;     // FREE bytes
         static constexpr uint32_t writePos = 0x14u; // the FREE line's position
@@ -226,12 +244,18 @@ namespace kamite::audio::cri_layout
         static constexpr uint32_t vtable = 0x00u;
         static constexpr uint32_t valid = 0x04u;    // s8
         static constexpr uint32_t merge = 0x05u;    // s8: 1 = merge contiguous chunks, split on request
+        static constexpr uint32_t name = 0x08u;
         static constexpr uint32_t pool = 0x0Cu;
         static constexpr uint32_t nodes = 0x10u;
         static constexpr uint32_t freeNodes = 0x14u;
         static constexpr uint32_t lines = 0x18u;    // [4] node lists
         static constexpr uint32_t errorCallback = 0x28u;
         static constexpr uint32_t errorArg = 0x2Cu;
+    };
+    struct Tbuf // a temporary buffer entry (kBuffers)
+    {
+        static constexpr uint32_t taken = 0x00u;
+        static constexpr uint32_t address = 0x04u;
     };
     struct UniNode
     {
@@ -245,4 +269,32 @@ namespace kamite::audio::cri_layout
         static constexpr uint32_t get = 0x18u, unget = 0x1Cu, put = 0x20u, num = 0x24u;
     };
     inline constexpr uint32_t kFree = 0u, kData = 1u; // ring lines
+
+    // ---- libsd.irx (the SPU2 library, its own module): what the PSMOUT period reads of it ----
+    // sceSdBlockTransStatus (libsd export 20 = libsd +0x2024) narrows the core to s16 (sll / sra 16) and calls +0x2EB8,
+    // which returns (half[core] << 24) | (the core's ADMA MADR & 0xFFFFFF, 0 when ADMAS & 7 == 0); half[] is libsd's word
+    // pair (+0x5CA0) its ADMA interrupt flips 0 <-> 1. Both functions' words with no relocation are checked (the audio
+    // kit's libsd.irx listing and reloc table); the call's target and half[]'s address are decoded from the relocated
+    // words (the jal; the second lui / lw pair of +0x2EB8).
+    struct Libsd
+    {
+        static constexpr const char *library = "libsd";
+        static constexpr uint16_t blockTransStatus = 20u;
+        // the export (+0x2024): words, 0 = not checked (the jal at +0xC, relocated: its opcode checked, its target decoded;
+        // the nop)
+        static constexpr uint32_t exportWords = 9u, exportCall = 0x0Cu;
+        static constexpr uint32_t exportCode[exportWords] = {0x27BDFFE8u, 0x00042400u, 0xAFBF0010u, 0u,         0x00042403u,
+                                                             0x8FBF0010u, 0x00000000u, 0x03E00008u, 0x27BD0018u};
+        // the function it calls (+0x2EB8): words, 0 = not checked (the two lui / lw pairs, relocated: their opcode and
+        // registers checked below; the nops)
+        static constexpr uint32_t words = 37u;
+        static constexpr uint32_t code[words] = {
+            0x3C05BF80u, 0x34A510C0u, 0x00041880u, 0x00041100u, 0x00441021u, 0x00021180u, 0x00451021u, 0u,
+            0x00A32821u, 0u,          0x8C470000u, 0u,          0x01034021u, 0u,          0x00041A40u, 0x8C460000u,
+            0x14A80005u, 0x3C02BF90u, 0x10E60004u, 0x344201B0u, 0x00E03021u, 0x3C02BF90u, 0x344201B0u, 0x00031840u,
+            0x00621821u, 0x94620000u, 0x00000000u, 0x30420007u, 0x14400002u, 0x00000000u, 0x00003021u, 0x3C0200FFu,
+            0x3442FFFFu, 0x00081E00u, 0x00C21024u, 0x03E00008u, 0x00621025u};
+        static constexpr uint32_t relocated[4][2] = {{0x1Cu, 0x3C05u}, {0x24u, 0x8CA5u}, {0x2Cu, 0x3C08u}, {0x34u, 0x8D08u}};
+        static constexpr uint32_t halfHi = 0x2Cu, halfLo = 0x34u; // lui $t0, hi / lw $t0, lo($t0): the half the result takes
+    };
 }

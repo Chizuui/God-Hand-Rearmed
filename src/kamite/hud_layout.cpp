@@ -123,13 +123,14 @@ namespace kamite::hud
 
         // A movie plays, or ended a few frames ago (its last picture is still on its way): shown as a menu is, they are 4:3 (K, Dec 8).
         // Not a menu for the pad and the mouse. The credits film has black bars in its 4:3 picture (rows 60 to 388 of 448): the wide
-        // picture stays and filmShape() has the film drawn into it without them.
+        // picture stays and filmShape() has the film drawn into it without them, over any menu under it too (the gallery's: K, Dec 10).
         int g_movieHold = 0;
-        bool g_credits = false; // ... the credits film
+        bool g_credits = false; // ... the credits film (kept to the end of the hold: the last frame's track is freed already)
         constexpr uint32_t kMovie = 0x5E79D0u, kMoviePlayed = kMovie + 0x14u; // cMovie: a track played this frame (func_002B4A50)
 
+        bool creditsNow() { return g_movieHold > 0 && g_credits; }
         bool menuShown() { return g_menuSeen || g_menuHold > 0; }
-        bool menuNow() { return menuShown() || (g_movieHold > 0 && !g_credits); }
+        bool menuNow() { return (menuShown() || g_movieHold > 0) && !creditsNow(); }
         // A screen of the port's own (the OPTIONS screen, options_screen.cpp) lays its 2D out for the aspect ratio
         // itself: claimed before it draws (this frame's draws after it are left alone), and the next frame's start
         // keeps the picture its full shape (g_ownScreen).
@@ -229,19 +230,24 @@ namespace kamite::hud
             return value;
         }
 
-        bool creditsPlay(const uint8_t *rdram)
+        // The film playing: -1 none (or the GS draws it: it would stretch it), 0 another, 1 the credits.
+        int filmPlaying(const uint8_t *rdram)
         {
-            const uint32_t tracks = native::screen_draws::drawn() ? read32(rdram, kMovie) : 0u; // (the GS would stretch it)
+            const uint32_t tracks = native::screen_draws::drawn() ? read32(rdram, kMovie) : 0u;
+            int film = -1;
             for (uint32_t i = 0u; tracks != 0u && i < 3u; ++i)
             {
                 const uint32_t track = tracks + i * 0xACu; // cMovieTrack: +0 its player, 0 = free; +0x64 the file
+                if (read32(rdram, track) == 0u)
+                    continue;
                 char name[32] = {};
                 for (uint32_t c = 0u; c + 1u < sizeof(name); ++c)
                     name[c] = static_cast<char>(std::tolower(rdram[(track + 0x64u + c) & PS2_RAM_MASK]));
-                if (read32(rdram, track) != 0u && std::strstr(name, "staff") != nullptr) // staff.sfd, staff_us.sfd
-                    return true;
+                if (std::strstr(name, "staff") != nullptr) // staff.sfd, staff_us.sfd
+                    return 1;
+                film = 0;
             }
-            return false;
+            return film;
         }
 
         void write32(uint8_t *rdram, uint32_t address, uint32_t value)
@@ -1106,11 +1112,16 @@ namespace kamite::hud
         if (g_ownScreen)
             g_menuHold = 0; // the port's own screen: drawn for the aspect ratio, never pillarboxed
         if (rdram && rdram[kMoviePlayed] != 0u)
-            g_movieHold = 8, g_credits = creditsPlay(rdram);
+        {
+            const int film = filmPlaying(rdram);
+            if (film >= 0 || g_movieHold == 0)
+                g_credits = film > 0;
+            g_movieHold = 8;
+        }
         else
             g_movieHold = std::max(0, g_movieHold - 1);
         if (g_wide)
-            setMenuAspect((g_menuHold > 0 || (g_movieHold > 0 && !g_credits)) && g_menuMode == MenuMode::Pillarbox);
+            setMenuAspect((g_menuHold > 0 || g_movieHold > 0) && !creditsNow() && g_menuMode == MenuMode::Pillarbox);
         // F6: one frame's 2D primitives to the log, at 16:9 and at the PS2's 4:3 (there they take the "menu" path, as
         // drawn). Until Dec 2 the key was read below the 4:3 return: K's Continue-screen dump at 4:3 logged nothing.
         const auto dumpFrameEnd = [&]() {
@@ -1227,7 +1238,11 @@ namespace kamite::hud
             KM_INFO(Game, "HUD layout: " << layoutName(g_layout) << " (the HUD layout hotkey switches 16:9 / 4:3; the 2D dump hotkey writes one frame's 2D to the log)");
     }
 
-    float filmShape(const uint8_t *rdram) { return g_wide && !g_menuAspect && creditsPlay(rdram) ? g_k : 1.0f; }
+    float filmShape(const uint8_t *rdram)
+    {
+        const int film = filmPlaying(rdram); // (its first frame is drawn before onFrame() has seen it, its last after its track is freed)
+        return g_wide && !g_menuAspect && (film > 0 || (film < 0 && creditsNow())) ? g_k : 1.0f;
+    }
 
     void setAspect(bool wide, float k)
     {

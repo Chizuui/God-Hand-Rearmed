@@ -615,7 +615,7 @@ namespace kamite::game::events
                 next(kState);
             }
             bool keyPressed() const { return (word32(kMenuTrigger) & 0x30000000u) != 0u; } // MENU_KEY_OK | MENU_KEY_BACK
-            void payOut() // phase 3: 10 gold an update, the rest at once on a press
+            void payOut() // phase 3: 10 gold a 30 FPS frame, the rest at once on a press
             {
                 const uint32_t steps = u32(kPayoutSteps);
                 if (keyPressed() || steps == 0u)
@@ -654,7 +654,10 @@ namespace kamite::game::events
                     }
                     break;
                 case 3:
-                    payOut();
+                    // [fr] the payout rolls once a 30 FPS frame (km_fps60_dograce_payout_gate); a menu command on another update
+                    // still pays the rest at once
+                    if (!this->held() || (word32(kMenuTrigger) | word32(kMenuTrigger + 4u)) != 0u)
+                        payOut();
                     break;
                 case 4:
                     if (keyPressed())
@@ -818,9 +821,10 @@ namespace kamite::game::events
 
         // ---- the counters ----
 
-        // cEm00_stepCountedPause: plays a motion, waits about 10 frames, goes to mode 2.
-        // At 60 the wait never ends: both the load and the decrement are hooked, so a frame's second update puts back what its
-        // first took. The original's, kept.
+        // cEm00_stepCountedPause (cOme9's mode 1, the prize of a treasure chest): plays a motion, waits about 10 frames,
+        // goes to mode 2. The count's rule is its load (exactLoad: one more on the updates that don't count), so the
+        // decrement in its bgez's delay slot is plain: with a rule there too the count held at 60 and it never broke
+        // (Dec 10, claude/suspicions-map.md).
         template <class Env>
         bool countedPause(Env &env, R5900Context *ctx)
         {
@@ -830,13 +834,14 @@ namespace kamite::game::events
                 return false;
             const auto o = e.obj();
             const auto phase = [&](uint8_t n) { e.setState(o.mode(), n, 0, 0); };
-            switch (o.phase())
+            switch (dispatchState(e.self, o.phase())) // [fr] F1: 0xFF on a held update's tail
             {
             case 0:
             {
                 e.call(kSeCallAt, 0x1BE0E0u, {word(kSnd), word(2u), word(8u), e.s(), word(0u), word(0u), word(0u), word(0u)});
                 const uint32_t res = e.u32(0x304u); // EM_RES: the record's offset at +0xC
                 e.call(kSetMotion, 0x1BE108u, {e.s(), word(e.word32(res + 0xCu) + res), word(0u), word(0u), word(0u), word(0u)}, {0.0f});
+                fallInto(env, e.self, uint8_t{1}, true); // [fr] F1: runs on into it
                 phase(1);
             }
                 [[fallthrough]];
@@ -851,9 +856,11 @@ namespace kamite::game::events
             {
                 const uint32_t left = e.exactLoad(kWait); // [fr]
                 if (static_cast<int32_t>(left) >= 0)
-                    e.u32(kWait) = left;
-                else
-                    phase(3);
+                {
+                    e.u32(kWait) = left - 1u; // the delay slot's decrement: the load above is its rule
+                    break;
+                }
+                phase(3);
                 e.countDown(e.i32(kWait)); // [fr]
                 break;
             }
@@ -880,6 +887,7 @@ namespace kamite::game::events
                 e.method(e.u32(kVtable) + 0xA8u, 0x1C2C80u);
                 e.method(e.u32(kVtable) + 0xB8u, 0x1C2C94u);
                 e.i16(kCount) = int16_t{3};
+                fallInto(env, e.self, uint8_t{1}, true); // [fr] F1: runs on into it
                 e.setState(e.obj().mode(), 1, 0, 0);
             }
             if (phase <= 1u)

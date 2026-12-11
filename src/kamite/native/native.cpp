@@ -7,6 +7,7 @@
 #include "kamite/render/native_render.h"
 #include "kamite/native/dead_frames.h"
 #include "kamite/audio/cri_native.h"
+#include "kamite/audio/snd_native.h"
 
 #include "kamite/frame_patches.h"
 #include "kamite/function_hooks.h"
@@ -309,19 +310,20 @@ namespace kamite::native
         // Native audio steps 1a / 1b (kamite/audio/cri_native.h): KAMITE_NATIVE_AUDIO, KAMITE_NATIVE_AUDIO_TICK; IOP natives,
         // registered before the IOP boots.
 #if !defined(KAMITE_RELEASE)
-        const bool audioReplay = replayCase() != nullptr;
-        audio::cri_native::install(shadowOutput().c_str(), shadowHeader().c_str(), audioReplay);
+        audio::cri_native::install(shadowOutput().c_str(), shadowHeader().c_str(), replayCase() != nullptr);
+        // Native audio step 2 (kamite/audio/snd_native.h): KAMITE_NATIVE_AUDIO_SE, snddrv's worker pass + fno 0 / 3 / 6
+        audio::snd_native::install(shadowOutput().c_str(), shadowHeader().c_str(), replayCase() != nullptr);
 #else
-        const bool audioReplay = false;
         audio::cri_native::install(nullptr, nullptr, false);
+        audio::snd_native::install(nullptr, nullptr, false);
 #endif
         // Native audio step 1b (audio-map.md "Grilled (K, Dec 10): step 1b": the DTX replies reach the EE at a fixed game
         // time): the IOP is brought up to the EE's time as each EE DTX pass starts (func_00332778, at the end of
         // PS2RNA_ExecServer's DTR pass), so the EE reads exactly the replies the IOP made before that moment, whatever the IOP
-        // thread's timing. KAMITE_DTX_SYNC: unset = on in dev replays, off in play until K's go; 1 = on, 0 = off.
+        // thread's timing. KAMITE_DTX_SYNC: unset = on (K's go, Dec 10); 1 = on, 0 = off.
         {
             const char *value = std::getenv("KAMITE_DTX_SYNC");
-            if (value && *value ? *value != '0' : audioReplay)
+            if (value && *value ? *value != '0' : true)
             {
                 FunctionHooks::instance().observeEntry(0x00332778u, "dtx_sync",
                                                        [](uint8_t *, R5900Context *, PS2Runtime *rt) { PS2IopTransport::synchronize(rt); });
@@ -446,6 +448,7 @@ namespace kamite::native
     void flush()
     {
         audio::cri_native::end();
+        audio::snd_native::end();
 #if !defined(KAMITE_RELEASE)
         chain_digest::end();
         draw_list::end();

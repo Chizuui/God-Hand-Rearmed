@@ -271,6 +271,7 @@ namespace kamite::game::objects
                     call(kBreakFlags, 0x1BE244u, {s()});
                     setTimer(b.timer, b.wide, static_cast<uint32_t>(b.wait)); // before the effect, as retail
                     effect(0x1BE26Cu, 0x241u, 1u);
+                    fallInto(env, this->self, uint8_t{1}, true); // [fr] F1: runs on into the wait
                     phase(1);
                     return true;
                 case Start::Crusher:
@@ -287,6 +288,8 @@ namespace kamite::game::objects
                     break;
                 }
                 setTimer(b.timer, b.wide, static_cast<uint32_t>(b.wait));
+                if (b.start != Start::Slide)
+                    fallInto(env, this->self, uint8_t{1}, true); // [fr] F1: runs on into the wait (a slide's phase 1 waits for the next update)
                 phase(1);
                 return true;
             }
@@ -332,12 +335,29 @@ namespace kamite::game::objects
                 if (left <= 0)
                     phase(static_cast<uint8_t>(b.waitPhase + 2u));
             }
-            // cOmBreakSlide's phase 5 (hit, not broken): it slides and slows down, then it is whole again. Retail's lines: the move
-            // and the 0.9 have no frame-rate rule, only the timer has.
+            // cOmBreakSlide's phase 5 (hit, not broken): it slides and slows down, then it is whole again. At 30 retail's lines:
+            // pos += v, v *= 0.9 a frame. [fr] At k > 1 a decayed push (km_fps60_slide_push / km_fps60_root_t0_f0): v *= r =
+            // 0.9^(1/k) an update, the move v / (1 + r + .. + r^(k - 1)), so every tick is on the 30 FPS path (it slid twice
+            // as fast before: 0.87 m ahead after 5 frames; Dec 10, claude/suspicions-map.md).
             void slide(const Break &b)
             {
-                this->addXyz(obj().pos(), self + kSlideVel);
-                this->storeVec(self + kSlideVel, scaleXyz(this->loadVec(self + kSlideVel), 0.9f));
+                if (rate::k() == 1u)
+                {
+                    this->addXyz(obj().pos(), self + kSlideVel);
+                    this->storeVec(self + kSlideVel, scaleXyz(this->loadVec(self + kSlideVel), 0.9f));
+                }
+                else
+                {
+                    const float r = rate::root(0.9f), w = 1.0f / rate::geomSum(r);
+                    const uint32_t pos = obj().pos();
+                    alignas(16) float a[4], v[4];
+                    _mm_store_ps(a, this->loadVec(pos));
+                    _mm_store_ps(v, this->loadVec(self + kSlideVel));
+                    for (int i = 0; i < 3; ++i)
+                        a[i] += w * v[i];
+                    this->storeVec(pos, _mm_load_ps(a));
+                    this->storeVec(self + kSlideVel, scaleXyz(this->loadVec(self + kSlideVel), r));
+                }
                 if (countTimer(b.timer, b.wide, false) > 0) // [fr]
                     return;
                 obj().hp() = static_cast<int16_t>(obj().hpMax());
@@ -398,7 +418,7 @@ namespace kamite::game::objects
 
             void run(const Break &b)
             {
-                const uint32_t now = obj().phase();
+                const uint32_t now = dispatchState(self, obj().phase()); // [fr] F1: 0xFF on a held update's tail
                 const bool slides = b.start == Start::Slide;
                 if (now == 0u)
                 {
@@ -406,7 +426,9 @@ namespace kamite::game::objects
                         wait(b);
                 }
                 else if (slides && now == 1u)
+                {
                     phase(2);
+                }
                 else if (slides && now == 5u)
                     slide(b);
                 else if (now == b.waitPhase)
@@ -414,7 +436,9 @@ namespace kamite::game::objects
                 else if (now == b.waitPhase + 1u)
                     fade(b);
                 else if (now == b.waitPhase + 2u)
+                {
                     phase(b.nextMode, 0);
+                }
                 if (b.start == Start::Virtual)
                     flyCountedPieces(b.pieces);
                 else
@@ -451,12 +475,13 @@ namespace kamite::game::objects
             void press()
             {
                 const auto hits = this->template field<uint8_t>(kPressHits);
-                switch (static_cast<uint8_t>(obj().step()))
+                switch (dispatchState(self, obj().step())) // [fr] F1: 0xFF on a held update's tail
                 {
                 case 0:
                     if (const uint32_t p = part(2u); p != 0u)
                         this->template field<float>(kPressRestY) = static_cast<float>(partY(p));
                     setTimer(kPressTimer, false, 30u);
+                    fallInto(env, self, uint8_t{1}, false); // [fr] F1: runs on into step 1
                     pressStep(1, 0);
                     [[fallthrough]];
                 case 1:

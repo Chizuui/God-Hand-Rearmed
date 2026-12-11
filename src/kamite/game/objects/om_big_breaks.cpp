@@ -342,6 +342,7 @@ namespace kamite::game::objects
                 timer() = c.fall;
                 if (c.kind != Kind::Gimmick)
                     this->bodyActive(c.body, 1u, c.bodyOnRa);
+                fallInto(env, self, uint8_t{1}, true); // [fr] F1: runs on into phase 1
                 phase(1u);
                 return true;
             }
@@ -381,7 +382,7 @@ namespace kamite::game::objects
             void run()
             {
                 const uint32_t fall = c.kind == Kind::Coll ? 2u : 1u; // the fall's phase; the rest follow it
-                uint32_t now = obj().phase();
+                uint32_t now = dispatchState(self, obj().phase()); // [fr] F1: 0xFF on a held update's tail
                 if (now == 0u)
                 {
                     if (!breakUp())
@@ -396,7 +397,9 @@ namespace kamite::game::objects
                         phase(fall + 1u);
                 }
                 else if (now == fall + 1u)
+                {
                     shatter(fall + 2u);
+                }
                 else if (now == fall + 2u)
                 {
                     if (!this->timeUp())
@@ -409,7 +412,9 @@ namespace kamite::game::objects
                 else if (now == fall + 3u)
                     this->fade(fall + 4u);
                 else if (now == fall + 4u)
+                {
                     this->setState(3, 0, 0, 0);
+                }
             }
         };
 
@@ -484,6 +489,7 @@ namespace kamite::game::objects
                 this->knockUp();
                 timer() = int16_t{18};
                 this->bodyActive(kBody, 1u, 0x189E44u);
+                fallInto(env, self, uint8_t{1}, true); // [fr] F1: runs on into phase 1
                 phase(1u);
             }
             void shatter() // phase 2
@@ -504,7 +510,7 @@ namespace kamite::game::objects
             }
             void run()
             {
-                switch (obj().phase())
+                switch (dispatchState(self, obj().phase())) // [fr] F1: 0xFF on a held update's tail
                 {
                 case 0:
                     breakUp();
@@ -552,7 +558,7 @@ namespace kamite::game::objects
         struct PartsBox : Pieces<Env>
         {
             using P = Pieces<Env>;
-            using P::obj, P::s, P::env, P::call, P::timer, P::phase;
+            using P::obj, P::s, P::self, P::env, P::call, P::timer, P::phase;
             static constexpr uint32_t kFrame = 0x130u, kObjectSize = 0x648u;
             static constexpr uint32_t kPartCount = 0x624u, kDebrisTable = 0x628u, kColl = 0x644u;
 
@@ -584,11 +590,12 @@ namespace kamite::game::objects
                 call(kBreakFlags, 0x1BC8E0u, {s()});
                 this->releaseColl(kColl, 0x1BC8F8u);
                 timer() = int16_t{30};
+                fallInto(env, self, uint8_t{1}, true); // [fr] F1: runs on into phase 1
                 phase(1u);
             }
             void run()
             {
-                switch (obj().phase())
+                switch (dispatchState(self, obj().phase())) // [fr] F1: 0xFF on a held update's tail
                 {
                 case 0:
                     breakUp();

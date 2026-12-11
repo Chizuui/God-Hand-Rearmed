@@ -1,22 +1,22 @@
-// Native audio step 1a: CRI's PSMOUT callback work as IOP natives (cri_native.h). The reference is the audio kit's
-// find/S1a_tree.c (register-level C of the module's 45 functions, proven against the original words); module offsets
-// are the kit's find/S1a_c.md (section 4 the globals, section 3 the ring vtables). Every guest integer is u32 here, as
-// in a register: signed compares, shifts and divisions cast where the guest uses slt / sra / div.
+// Native audio steps 1a / 1b: CRI's IOP work as IOP natives (cri_native.h). The reference is the audio kit's
+// find/S1a_tree.c (1b: S1b_tree.c, S1c_tree.c: register-level C of the module's functions, proven against the original
+// words); module offsets are the kit's find/S1a_c.md (section 4 the globals, section 3 the ring vtables). Every guest
+// integer is u32 here, as in a register: signed compares, shifts and divisions cast where the guest uses slt / sra / div.
 
 #include "kamite/audio/cri_native.h"
 #include "kamite/audio/cri_layout.h"
+#include "kamite/audio/iop_guest.h"
+#include "kamite/audio/iop_report.h"
 
 #include "ps2x/iop/iop_native.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -38,7 +38,7 @@ namespace kamite::audio::cri_native
 
         // ---- cri_adxi.irx (module-relative) ----
         constexpr uint32_t kImageSize = 0x162D0u; // .text .. the end of .bss
-        constexpr uint32_t kRcvPass = 0x6398u, kMixer = 0x50ECu, kMainTick = 0x11B4u;
+        constexpr uint32_t kRcvPass = 0x6398u, kMixer = 0x50ECu, kMainTick = 0x11B4u, kPsmoutPeriod = 0x55F8u, kRpcServer = 0x0720u;
         constexpr uint32_t kSlots = L::kSlot.offset, kSlotSize = L::kSlot.stride, kSlotCount = L::kSlot.count; // PSMSLT
         constexpr uint32_t kPsmNest = L::kPsmLockNest, kPsmResult = L::kPsmLockResult, kPsmSaved = L::kPsmLockSaved; // f_3188 / f_31D4
         constexpr uint32_t kSjNest = L::kSjLockNest, kSjResult = L::kSjLockResult, kSjSaved = L::kSjLockSaved;       // f_69A8 / f_69F4
@@ -57,180 +57,19 @@ namespace kamite::audio::cri_native
         constexpr uint32_t kListLimit = 1u << 16; // a ring's node list longer than this is a cycle (the guest would hang)
         constexpr uint32_t kLoopLimit = 1u << 16; // RCV convert iterations (the guest has no progress guard)
 
-        // A native that cannot finish as the module would: what it wrote is put back and the original runs.
-        struct Decline
-        {
-            const char *why;
-            uint32_t value;
-        };
-        [[noreturn]] void decline(const char *why, uint32_t value = 0u)
-        {
-            throw Decline{why, value};
-        }
-
-        // ---- IOP RAM with an undo journal: 128-byte pages saved at their first write ----
-        class Journal
-        {
-        public:
-            static constexpr uint32_t kPageBits = 7u, kPage = 1u << kPageBits, kMaxPages = 4096u; // 512 KB
-
-            void attach(uint8_t *ram, uint32_t size)
-            {
-                if (m_ram == ram && m_size == size)
-                    return;
-                m_ram = ram;
-                m_size = size;
-                m_marks.assign(size >> kPageBits, 0u);
-                m_pages.clear();
-                m_saved.resize(static_cast<size_t>(kMaxPages) * kPage);
-            }
-            void touch(uint32_t phys, uint32_t bytes) // phys + bytes <= size (checked by the caller); bytes > 0
-            {
-                for (uint32_t page = phys >> kPageBits, last = (phys + bytes - 1u) >> kPageBits; page <= last; ++page)
-                {
-                    if (m_marks[page])
-                        continue;
-                    if (m_pages.size() == kMaxPages)
-                        decline("journal full");
-                    m_marks[page] = 1u;
-                    std::memcpy(m_saved.data() + m_pages.size() * kPage, m_ram + (static_cast<size_t>(page) << kPageBits), kPage);
-                    m_pages.push_back(page);
-                }
-            }
-            void rollback() // each page was saved once, before its first write: the order does not matter
-            {
-                for (size_t i = 0; i < m_pages.size(); ++i)
-                    std::memcpy(m_ram + (static_cast<size_t>(m_pages[i]) << kPageBits), m_saved.data() + i * kPage, kPage);
-                clear();
-            }
-            void clear()
-            {
-                for (const uint32_t page : m_pages)
-                    m_marks[page] = 0u;
-                m_pages.clear();
-            }
-            [[nodiscard]] const std::vector<uint32_t> &pages() const { return m_pages; }
-
-        private:
-            uint8_t *m_ram = nullptr;
-            uint32_t m_size = 0u;
-            std::vector<uint8_t> m_marks;
-            std::vector<uint32_t> m_pages;
-            std::vector<uint8_t> m_saved;
-        };
-
-        class Mem
-        {
-        public:
-            Mem(uint8_t *ram, uint32_t size, Journal &journal) : m_ram(ram), m_size(size), m_journal(journal) {}
-
-            // IopMemory::physicalAddress; anything outside RAM (or unaligned: an address error on the R3000) declines
-            uint32_t phys(uint32_t address, uint32_t bytes) const
-            {
-                const uint32_t p = address & 0x1FFFFFFFu;
-                if (p > m_size || bytes > m_size - p)
-                    decline("outside IOP RAM", address);
-                return p;
-            }
-            uint32_t r32(uint32_t a) const
-            {
-                if (a & 3u)
-                    decline("unaligned word", a);
-                uint32_t v;
-                std::memcpy(&v, m_ram + phys(a, 4u), 4u);
-                return v;
-            }
-            uint32_t rs8(uint32_t a) const // lb: sign-extended
-            {
-                return static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(m_ram[phys(a, 1u)])));
-            }
-            uint32_t ru8(uint32_t a) const // lbu
-            {
-                return m_ram[phys(a, 1u)];
-            }
-            uint32_t r16(uint32_t a) const // lhu
-            {
-                if (a & 1u)
-                    decline("unaligned halfword", a);
-                uint16_t v;
-                std::memcpy(&v, m_ram + phys(a, 2u), 2u);
-                return v;
-            }
-            void w8(uint32_t a, uint32_t v)
-            {
-                const uint32_t p = phys(a, 1u);
-                m_journal.touch(p, 1u);
-                m_ram[p] = static_cast<uint8_t>(v);
-            }
-            void w16(uint32_t a, uint32_t v)
-            {
-                if (a & 1u)
-                    decline("unaligned halfword", a);
-                const uint32_t p = phys(a, 2u);
-                m_journal.touch(p, 2u);
-                const auto h = static_cast<uint16_t>(v);
-                std::memcpy(m_ram + p, &h, 2u);
-            }
-            void w32(uint32_t a, uint32_t v)
-            {
-                if (a & 3u)
-                    decline("unaligned word", a);
-                const uint32_t p = phys(a, 4u);
-                m_journal.touch(p, 4u);
-                std::memcpy(m_ram + p, &v, 4u);
-            }
-            // bulk access: the range checked once (align = the guest's access size)
-            const uint8_t *readSpan(uint32_t a, uint32_t bytes, uint32_t align) const
-            {
-                if (a & (align - 1u))
-                    decline("unaligned span", a);
-                return m_ram + phys(a, bytes);
-            }
-            uint8_t *writeSpan(uint32_t a, uint32_t bytes, uint32_t align)
-            {
-                if (a & (align - 1u))
-                    decline("unaligned span", a);
-                const uint32_t p = phys(a, bytes);
-                if (bytes != 0u)
-                    m_journal.touch(p, bytes);
-                return m_ram + p;
-            }
-            static bool overlap(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
-            {
-                const uint32_t pa = a & 0x1FFFFFFFu, pb = b & 0x1FFFFFFFu;
-                return an != 0u && bn != 0u && pa < pb + bn && pb < pa + an;
-            }
-
-        private:
-            uint8_t *m_ram;
-            uint32_t m_size;
-            Journal &m_journal;
-        };
-
-        inline int32_t s32(uint32_t v) { return static_cast<int32_t>(v); }
-        inline uint32_t u32(int32_t v) { return static_cast<uint32_t>(v); }
-        inline uint16_t load16(const uint8_t *p) { uint16_t v; std::memcpy(&v, p, 2u); return v; }
-        inline uint32_t load32(const uint8_t *p) { uint32_t v; std::memcpy(&v, p, 4u); return v; }
-        inline void store16(uint8_t *p, uint32_t v) { const auto h = static_cast<uint16_t>(v); std::memcpy(p, &h, 2u); }
-        inline void store32(uint8_t *p, uint32_t v) { std::memcpy(p, &v, 4u); }
-
-        // div's remainder (hi); the guest traps (break 7 / 6) where C++ is undefined
-        uint32_t remainder(uint32_t a, uint32_t b)
-        {
-            if (b == 0u)
-                decline("division by 0 (break 7)");
-            if (b == 0xFFFFFFFFu && a == 0x80000000u)
-                decline("division overflow (break 6)");
-            return u32(s32(a) % s32(b));
-        }
-        uint32_t quotient(uint32_t a, uint32_t b)
-        {
-            if (b == 0u)
-                decline("division by 0 (break 7)");
-            if (b == 0xFFFFFFFFu && a == 0x80000000u)
-                decline("division overflow (break 6)");
-            return u32(s32(a) / s32(b));
-        }
+        // guest memory, declines and the integer helpers (iop_guest.h)
+        using iop_guest::Decline;
+        using iop_guest::decline;
+        using iop_guest::Journal;
+        using iop_guest::load16;
+        using iop_guest::load32;
+        using iop_guest::Mem;
+        using iop_guest::quotient;
+        using iop_guest::remainder;
+        using iop_guest::s32;
+        using iop_guest::store16;
+        using iop_guest::store32;
+        using iop_guest::u32;
 
         struct Chunk // {addr, len}: the guest keeps these on its stack
         {
@@ -913,6 +752,8 @@ namespace kamite::audio::cri_native
         private:
 #include "kamite/audio/cri_psm.inc"
 #include "kamite/audio/cri_tick.inc"
+#include "kamite/audio/cri_psmout.inc"
+#include "kamite/audio/cri_rpc.inc"
 
             Mem &m;
             uint32_t m_base;
@@ -946,6 +787,8 @@ namespace kamite::audio::cri_native
             kSiteRcv,
             kSiteMixer,
             kSiteTick,
+            kSitePsmout,
+            kSiteRpc,
         };
 
         struct DmaCopy // one SIF DMA transfer: where from, where to, its bytes
@@ -964,21 +807,30 @@ namespace kamite::audio::cri_native
             std::vector<uint8_t> entry;   // the module image at the entry
             std::vector<DmaCopy> dma;     // the main tick: the replies the native would send
             std::vector<uint32_t> dmaIds; // ... and where their ids are kept
-            uint64_t psmoutCalls = 0u;    // the main tick: the PSMOUT callback's calls at the entry (see compare)
+            uint64_t psmoutCalls = 0u;    // the main tick: the PSMOUT side's calls at the entry (see compare)
+            uint64_t tickCalls = 0u;      // the PSMOUT period: the main tick's calls at the entry (see compare)
+            uint64_t rpcCalls = 0u;       // the main tick / PSMOUT period: the RPC server's calls at the entry
+            uint32_t buffer = 0u;         // the RPC server: its argument buffer (the reply)
         };
 
-        std::string g_output, g_header;
-        std::mutex g_mutex; // the stats: written on the IOP thread, read at exit
-        std::array<Site, 3> g_sites{{{"cri_rcv_pass", kRcvPass, Mode::Off, {}, {}, 0, 0, {}},
+        std::mutex &g_mutex = iop_report::lock(); // the stats: written on the IOP thread, read at exit (shared, iop_report.h)
+        std::array<Site, 5> g_sites{{{"cri_rcv_pass", kRcvPass, Mode::Off, {}, {}, 0, 0, {}},
                                      {"cri_mixer", kMixer, Mode::Off, {}, {}, 0, 0, {}},
-                                     {"cri_main_tick", kMainTick, Mode::Off, {}, {}, 0, 0, {}}}};
+                                     {"cri_main_tick", kMainTick, Mode::Off, {}, {}, 0, 0, {}},
+                                     {"cri_psmout_period", kPsmoutPeriod, Mode::Off, {}, {}, 0, 0, {}},
+                                     {"cri_rpc_server", kRpcServer, Mode::Off, {}, {}, 0, 0, {}}}};
         Journal g_journal;
-        std::array<Pending, 3> g_pending;
+        std::array<Pending, 5> g_pending;
+        uint64_t g_rpcPassed = 0u; // RPC server calls left to the module's code (0x40C..0x40F: kernel / libsd)
+        // the PSMOUT side's calls (the period's, or the callback's natives when the period runs interpreted)
+        uint64_t psmoutSideCalls()
+        {
+            return g_sites[kSiteRcv].stats.calls + g_sites[kSiteMixer].stats.calls + g_sites[kSitePsmout].stats.calls;
+        }
         // the module's own sceSifSetDma transfers while a shadowed main tick runs interpreted (iop_native.h observer)
         bool g_observing = false;
         std::vector<DmaCopy> g_observed;
         std::vector<int32_t> g_pageIndex; // page -> index into Pending::pages during a compare
-        std::chrono::steady_clock::time_point g_lastWrite;
 
         bool shadowing()
         {
@@ -1023,18 +875,9 @@ namespace kamite::audio::cri_native
             }
         }
 
-        void writeSummary()
+        // the shared summary's section (iop_report.h; the caller holds the lock)
+        void reportRows(std::FILE *f)
         {
-            if (g_output.empty() || !shadowing())
-                return;
-            g_lastWrite = std::chrono::steady_clock::now();
-            const std::string path = g_output + ".iopnative.txt", temp = path + ".tmp";
-            std::FILE *f = std::fopen(temp.c_str(), "wb");
-            if (!f)
-                return;
-            std::fprintf(f, "# GHR native shadow v1 %s\n", g_header.c_str());
-            std::fprintf(f, "# function address calls checked matched declined skipped early_exits mismatches (context ram "
-                            "cycles) saved worst_ulps\n");
             for (const Site &site : g_sites)
             {
                 if (site.mode != Mode::Shadow)
@@ -1046,32 +889,54 @@ namespace kamite::audio::cri_native
                              static_cast<unsigned long long>(s.skipped), static_cast<unsigned long long>(s.mismatches),
                              static_cast<unsigned long long>(s.mismatches));
             }
+        }
+        void reportNotes(std::FILE *f)
+        {
             std::fprintf(f, "# IOP natives (cri_adxi.irx, native audio steps 1a / 1b): addresses are module offsets; compared over "
                             "what the native wrote and the module image, less the %u bytes below the entry sp, the ADMA "
                             "interrupt's flags (+0x%X, 8 bytes) and the RPC server's buffer (+0x%X, 0x%X bytes: the EE's "
-                            "sync RPCs), and for the main tick every SIF DMA reply (bytes and id); skipped = a state load "
-                            "between the entry and the return, or (the main tick) the PSMOUT callback ran inside it\n",
+                            "sync RPCs; the RPC server's own compare keeps it: its reply), and for the main tick every SIF DMA "
+                            "reply (bytes and id); skipped = a state load between the entry and the return, or the PSMOUT "
+                            "side ran inside the main tick or the main tick inside the PSMOUT period, or either inside the "
+                            "RPC server or it inside them\n",
                          kStackWindow, kIsrFlags, kRpcBuffer, kRpcBufferSize);
+            if (g_sites[kSiteRpc].mode == Mode::Shadow)
+                std::fprintf(f, "# cri_rpc_server left %llu calls to the module's own handlers (0x40C..0x40F: kernel / libsd)\n",
+                             static_cast<unsigned long long>(g_rpcPassed));
             for (const Site &site : g_sites)
                 for (const auto &[reason, count] : site.reasons)
                     std::fprintf(f, "# %s declined %llu x: %s\n", site.name, static_cast<unsigned long long>(count), reason.c_str());
+        }
+        void reportDetails(std::FILE *f)
+        {
             for (const Site &site : g_sites)
                 if (!site.details.empty())
                     std::fprintf(f, "\n%s 0x%08X mismatches:\n%s", site.name, site.offset, site.details.c_str());
-            std::fclose(f);
-            std::error_code ec;
-            std::filesystem::rename(temp, path, ec);
-            if (ec)
-            {
-                std::filesystem::remove(path, ec);
-                std::filesystem::rename(temp, path, ec);
-            }
         }
 
         NativeResult run(NativeCall &call, int which)
         {
             Site &site = g_sites[which];
             std::lock_guard<std::mutex> guard(g_mutex);
+            if (which == kSiteRpc) // a handler the natives leave to the module: its code runs, not counted
+            {
+                g_journal.attach(call.ram, call.ramSize);
+                Mem mem(call.ram, call.ramSize, g_journal);
+                Cri cri(mem, call.moduleBase, call.interruptControl);
+                bool native = false;
+                try
+                {
+                    native = cri.rpcNative(call.gpr[4]);
+                }
+                catch (const Decline &)
+                {
+                }
+                if (!native)
+                {
+                    ++g_rpcPassed;
+                    return NativeResult::RunOriginal;
+                }
+            }
             ++site.stats.calls;
             g_journal.attach(call.ram, call.ramSize);
             Pending &pending = g_pending[which];
@@ -1102,8 +967,12 @@ namespace kamite::audio::cri_native
                     cri.rcvPass();
                 else if (which == kSiteMixer)
                     cri.mixer(call.gpr[4]);
-                else
+                else if (which == kSiteTick)
                     cri.mainTick();
+                else if (which == kSitePsmout)
+                    cri.psmoutPeriod(call.gpr[4]);
+                else
+                    pending.buffer = cri.rpcServer(call.gpr[4], call.gpr[5]);
                 if (cri.interruptControl() != call.interruptControl)
                     decline("locks left unbalanced", cri.interruptControl());
             }
@@ -1133,8 +1002,13 @@ namespace kamite::audio::cri_native
                 {
                     g_observed.clear();
                     g_observing = true;
-                    pending.psmoutCalls = g_sites[kSiteRcv].stats.calls + g_sites[kSiteMixer].stats.calls;
+                    pending.psmoutCalls = psmoutSideCalls();
                 }
+                if (which == kSitePsmout || which == kSiteRpc)
+                    pending.tickCalls = g_sites[kSiteTick].stats.calls;
+                if (which == kSiteRpc)
+                    pending.psmoutCalls = psmoutSideCalls();
+                pending.rpcCalls = g_sites[kSiteRpc].stats.calls;
                 // keep what the native wrote, put the entry state back: the module's code runs on it, then compare
                 const auto &pages = g_journal.pages();
                 pending.pages = pages;
@@ -1160,7 +1034,10 @@ namespace kamite::audio::cri_native
                     std::memcpy(call.ram + ((request.channel + L::Dtx::dmaId) & (call.ramSize - 1u)), &id, 4u);
                 }
             }
-            call.gpr[2] = 0u; // $v0: no caller reads it (f_2030 calls f_2028 next; f_06F4's caller waits for the vblank)
+            call.gpr[2] = 0u; // $v0: no caller reads it (f_2030 calls f_2028 next; f_06F4's caller waits for the vblank;
+                              // the PSMOUT thread's loop waits on its semaphore)
+            if (which == kSiteRpc)
+                call.gpr[2] = pending.buffer; // the RPC server's result: where the reply is (its argument buffer)
             return NativeResult::Done;
         }
 
@@ -1184,7 +1061,7 @@ namespace kamite::audio::cri_native
                 g_observing = false;
                 // the PSMOUT thread ran inside the interpreted tick (an ADMA interrupt between its locked parts): the
                 // module then saw rings the native did not, so this call proves nothing either way
-                if (g_sites[kSiteRcv].stats.calls + g_sites[kSiteMixer].stats.calls != pending.psmoutCalls)
+                if (psmoutSideCalls() != pending.psmoutCalls)
                 {
                     --site.stats.checked;
                     ++site.stats.skipped;
@@ -1209,6 +1086,25 @@ namespace kamite::audio::cri_native
                     dmaNote += " replies native " + std::to_string(pending.dma.size()) + " module " + std::to_string(k) + ";";
                 g_observed.clear();
             }
+            // the main tick ran inside the interpreted period (the main thread has the PSMOUT thread's priority, 39:
+            // an interrupt between the period's locked parts can hand it the CPU): the same, the other way round
+            if (which == kSitePsmout && g_sites[kSiteTick].stats.calls != pending.tickCalls)
+            {
+                --site.stats.checked;
+                ++site.stats.skipped;
+                return;
+            }
+            // the RPC server: the main thread or the PSMOUT side ran while its interpreted handler did (its call thread can
+            // be preempted outside the handler's locks); and any site with an RPC native inside it: the same
+            if ((which == kSiteRpc && (g_sites[kSiteTick].stats.calls != pending.tickCalls || psmoutSideCalls() != pending.psmoutCalls)) ||
+                (which != kSiteRpc && g_sites[kSiteRpc].stats.calls != pending.rpcCalls))
+            {
+                --site.stats.checked;
+                ++site.stats.skipped;
+                if (which == kSiteTick)
+                    g_observed.clear();
+                return;
+            }
             const auto ignored = [&](uint32_t address)
             {
                 if (foreignDma)
@@ -1217,7 +1113,7 @@ namespace kamite::audio::cri_native
                             return true;
                 return (address < sp && sp - address <= kStackWindow) ||
                        (address >= base + kIsrFlags && address < base + kIsrFlags + 8u) ||
-                       (address >= base + kRpcBuffer && address < base + kRpcBuffer + kRpcBufferSize);
+                       (which != kSiteRpc && address >= base + kRpcBuffer && address < base + kRpcBuffer + kRpcBufferSize);
             };
             // the differing bytes, as runs of addresses
             struct Run
@@ -1295,16 +1191,19 @@ namespace kamite::audio::cri_native
             }
             for (const uint32_t page : pending.pages)
                 g_pageIndex[page] = -1;
-            if (std::chrono::steady_clock::now() - g_lastWrite > std::chrono::seconds(5))
-                writeSummary();
+            iop_report::writeIfDue();
         }
 
         NativeResult rcvEntry(NativeCall &call) { return run(call, kSiteRcv); }
         NativeResult mixerEntry(NativeCall &call) { return run(call, kSiteMixer); }
         NativeResult tickEntry(NativeCall &call) { return run(call, kSiteTick); }
+        NativeResult psmoutEntry(NativeCall &call) { return run(call, kSitePsmout); }
         void rcvReturn(NativeCall &call) { compare(call, kSiteRcv); }
         void mixerReturn(NativeCall &call) { compare(call, kSiteMixer); }
         void tickReturn(NativeCall &call) { compare(call, kSiteTick); }
+        void psmoutReturn(NativeCall &call) { compare(call, kSitePsmout); }
+        NativeResult rpcEntry(NativeCall &call) { return run(call, kSiteRpc); }
+        void rpcReturn(NativeCall &call) { compare(call, kSiteRpc); }
         void dmaObserver(uint32_t source, uint32_t destination, const uint8_t *bytes, uint32_t size)
         {
             observeDma(source, destination, bytes, size);
@@ -1332,25 +1231,41 @@ namespace kamite::audio::cri_native
         // 0 declined; his Twice of 0cdf245: 0 declined, ram =)
         std::string text, tickText;
         const Mode audio = parseMode("KAMITE_NATIVE_AUDIO", Mode::Live, text);
-        // step 1b part 1 (the main tick): KAMITE_NATIVE_AUDIO_TICK; unset = live in dev replays (K's shadow run of 7d7bccd:
-        // 75,163 calls, 75,163 matched, 0 declined), off in play until K's go
-        const Mode tick = parseMode("KAMITE_NATIVE_AUDIO_TICK", replaying ? Mode::Live : Mode::Off, tickText);
+        // step 1b part 1 (the main tick): KAMITE_NATIVE_AUDIO_TICK; unset = live (K's shadow run of 7d7bccd: 75,163 calls,
+        // 75,163 matched, 0 declined; his Twice of 85e1e11: runs equal; his go for play, Dec 10)
+        const Mode tick = parseMode("KAMITE_NATIVE_AUDIO_TICK", Mode::Live, tickText);
+        // step 1b part 2 (the PSMOUT thread's period: the block frees, then the callback's work): KAMITE_NATIVE_AUDIO_PSMOUT;
+        // unset = live (K's go, Dec 10, after his shadow run of 2838468: 123,265 calls matched, and his Twice of 4f8998f: ram
+        // moved nowhere); off with the RCV pass + mixer off (its callback is their code)
+        std::string psmoutText;
+        Mode psmout = parseMode("KAMITE_NATIVE_AUDIO_PSMOUT", Mode::Live, psmoutText);
+        if (audio == Mode::Off)
+            psmout = Mode::Off;
+        // step 1b part 3 (the RPC server f_0720 and its memory-only handlers): KAMITE_NATIVE_AUDIO_RPC; unset = live (K's go,
+        // Dec 11, after his shadow run of e75b7c9 (3,252 calls, all matched) and his Twice of 7778310)
+        std::string rpcText;
+        const Mode rpc = parseMode("KAMITE_NATIVE_AUDIO_RPC", Mode::Live, rpcText);
+        (void)replaying;
         g_sites[kSiteRcv].mode = g_sites[kSiteMixer].mode = audio;
         g_sites[kSiteTick].mode = tick;
+        g_sites[kSitePsmout].mode = psmout;
+        g_sites[kSiteRpc].mode = rpc;
         if (!text.empty() && audio == Mode::Off)
             std::fprintf(stderr, "[native-audio] RCV pass + mixer off (KAMITE_NATIVE_AUDIO=%s)\n", text.c_str());
         if (!anyOn())
             return;
-        g_output = output ? output : "";
-        g_header = header ? header : "";
-        g_lastWrite = std::chrono::steady_clock::now();
+        iop_report::setOutput(output, header);
+        iop_report::add({&reportRows, &reportNotes, &reportDetails, &shadowing});
         ps2x::iop::NativeModule module;
-        module.name = "cri_adxi (CRI ADX 9.67): PSMOUT RCV pass + mixer, main tick";
+        module.name = "cri_adxi (CRI ADX 9.67): PSMOUT RCV pass + mixer, main tick, PSMOUT period, RPC server";
         // prologues and the digital-out message of this build (the natives' own entries left out: a marker sits there)
         module.signature = {{0x2030u, 0x27BDFFE0u}, {0x639Cu, 0xAFB20018u}, {0x50F0u, 0xAFB20018u}, {0x33B4u, 0x27BDFCC0u},
                             {0x632Cu, 0x27BDFFE8u}, {0xA1C4u, 0x27BDFFA8u}, {0xA6D4u, 0x8FA90010u}, {0xA7C4u, 0x8FAF0010u},
                             {0x8B90u, 0x8C880000u}, {0xCA40u, 0x746C754Du}, {0x0B2Cu, 0x27BDFFE8u}, {0x0E14u, 0x27BDFFE0u},
-                            {0x0EA0u, 0x27BDFFD0u}, {0x9360u, 0x27BDFFD8u}, {0x940Cu, 0x27BDFFC0u}, {0x11B8u, 0xAFB20018u}};
+                            {0x0EA0u, 0x27BDFFD0u}, {0x9360u, 0x27BDFFD8u}, {0x940Cu, 0x27BDFFC0u}, {0x11B8u, 0xAFB20018u},
+                            {0x55FCu, 0xAFB30024u}, {0x5638u, 0x00022602u}, {0x0724u, 0xAFB00010u}, {0x0728u, 0x00A08021u},
+                            {0x1240u, 0x00A08821u}, {0x25E4u, 0xAFB50024u}, {0x2814u, 0xAFB20018u}, {0x9554u, 0x00A08821u},
+                            {0x8F64u, 0x00A08021u}, {0x6C24u, 0x00001821u}};
         if (audio != Mode::Off)
         {
             const bool compared = audio == Mode::Shadow;
@@ -1363,11 +1278,18 @@ namespace kamite::audio::cri_native
             if (tick == Mode::Shadow)
                 ps2x::iop::setSifDmaObserver(&dmaObserver);
         }
+        if (psmout != Mode::Off)
+            module.entries.push_back({kPsmoutPeriod, &psmoutEntry, psmout == Mode::Shadow ? &psmoutReturn : nullptr,
+                                      "cri PSMOUT period"});
+        if (rpc != Mode::Off)
+            module.entries.push_back({kRpcServer, &rpcEntry, rpc == Mode::Shadow ? &rpcReturn : nullptr, "cri RPC server"});
         ps2x::iop::registerNativeModule(std::move(module));
         std::fprintf(stderr, "[native-audio] CRI's RCV pass + mixer: %s (KAMITE_NATIVE_AUDIO=%s); main tick: %s "
-                             "(KAMITE_NATIVE_AUDIO_TICK=%s)\n",
+                             "(KAMITE_NATIVE_AUDIO_TICK=%s); PSMOUT period: %s (KAMITE_NATIVE_AUDIO_PSMOUT=%s); RPC server: %s "
+                             "(KAMITE_NATIVE_AUDIO_RPC=%s)\n",
                      modeName(audio), text.empty() ? "unset" : text.c_str(), modeName(tick),
-                     tickText.empty() ? "unset" : tickText.c_str());
+                     tickText.empty() ? "unset" : tickText.c_str(), modeName(psmout),
+                     psmoutText.empty() ? "unset" : psmoutText.c_str(), modeName(rpc), rpcText.empty() ? "unset" : rpcText.c_str());
     }
 
     void end()
@@ -1375,7 +1297,7 @@ namespace kamite::audio::cri_native
         if (!anyOn())
             return;
         std::lock_guard<std::mutex> guard(g_mutex);
-        writeSummary();
+        iop_report::write();
         for (const Site &site : g_sites)
         {
             if (site.mode == Mode::Off)
@@ -1389,5 +1311,8 @@ namespace kamite::audio::cri_native
                              static_cast<unsigned long long>(s.mismatches), static_cast<unsigned long long>(s.skipped));
             std::fprintf(stderr, "\n");
         }
+        if (g_sites[kSiteRpc].mode != Mode::Off)
+            std::fprintf(stderr, "[native-audio] cri_rpc_server: %llu calls left to the module's own handlers (0x40C..0x40F)\n",
+                         static_cast<unsigned long long>(g_rpcPassed));
     }
 }

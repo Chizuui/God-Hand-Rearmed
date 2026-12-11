@@ -444,14 +444,40 @@ namespace ps2x::iop::detail
         // what a native may ask of the kernel (iop_native.h NativeServices)
         struct ServicesForNatives final : NativeServices
         {
-            explicit ServicesForNatives(IopRpcBridge &bridge) : rpc(bridge) {}
+            ServicesForNatives(IopRpcBridge &bridge, const IopImportRegistry &registry, IopMemory &mem, const IopKernel &k)
+                : rpc(bridge), imports(registry), memory(mem), kernel(k)
+            {
+            }
             uint32_t sifSetDma(uint32_t descriptors, uint32_t count) override { return rpc.nativeSetDma(descriptors, count); }
             [[nodiscard]] uint32_t sifNextDmaId() const override { return rpc.nextDmaId(); }
             [[nodiscard]] bool sifDmaAccepts(uint32_t descriptors, uint32_t count) const override
             {
                 return rpc.dmaAccepts(descriptors, count);
             }
+            [[nodiscard]] uint32_t importTarget(const char *library, uint16_t ordinal) const override
+            {
+                return imports.resolve(library, ordinal);
+            }
+            // the guest's own lhu / sh at the address (IopMemory's SPU2 window), only inside that window
+            [[nodiscard]] bool spu2Read16(uint32_t address, uint16_t &value) override
+            {
+                if (!IopSpu2::owns(address & 0x1FFFFFFFu) || (address & 1u) != 0u)
+                    return false;
+                value = memory.read16(address);
+                return true;
+            }
+            [[nodiscard]] bool spu2Write16(uint32_t address, uint16_t value) override
+            {
+                if (!IopSpu2::owns(address & 0x1FFFFFFFu) || (address & 1u) != 0u)
+                    return false;
+                memory.write16(address, value);
+                return true;
+            }
+            [[nodiscard]] int32_t semaphoreCount(int32_t id) const override { return kernel.semaphoreCount(id); }
             IopRpcBridge &rpc;
+            const IopImportRegistry &imports;
+            IopMemory &memory;
+            const IopKernel &kernel;
         };
 
         void applyNatives(const Module &module)
@@ -488,7 +514,7 @@ namespace ps2x::iop::detail
 
         bool runNative(CpuState &cpu, const NativeSite &site)
         {
-            ServicesForNatives services(rpc);
+            ServicesForNatives services(rpc, imports, memory, kernel);
             NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site.base, totalCycles, memory.interruptControl(), &services};
             const NativeResult result = site.entry->fn(call);
             ++totalInstructions;
@@ -520,7 +546,7 @@ namespace ps2x::iop::detail
                 returnWatches.erase(returnWatches.begin() + static_cast<std::ptrdiff_t>(i));
                 if (const auto site = nativeSites.find(watch.pc); site != nativeSites.end() && site->second.entry->onReturn)
                 {
-                    ServicesForNatives services(rpc);
+                    ServicesForNatives services(rpc, imports, memory, kernel);
                     NativeCall call{cpu.gpr, memory.ramData(), IopMemory::RamSize, site->second.base, totalCycles,
                                     memory.interruptControl(), &services};
                     site->second.entry->onReturn(call);
@@ -535,6 +561,10 @@ namespace ps2x::iop::detail
                 return false;
             if (cpu.pc == kThreadReturnSentinel || cpu.pc == kCallReturnSentinel)
             {
+                // a shadowed native whose function returns to the sentinel (an RPC server function on its call thread:
+                // native audio step 1b part 3) is compared here, before the thread stops
+                if (!returnWatches.empty())
+                    checkReturnWatches(cpu);
                 cpu.stopped = true;
                 return false;
             }
