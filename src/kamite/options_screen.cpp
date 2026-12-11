@@ -57,6 +57,7 @@
 #include "kamite/presets.h"
 #include "kamite/prompt_art.h"
 #include "kamite/prompt_hd.h"
+#include "kamite/debug_tools.h"
 #include "kamite/settings_table.h"
 #include "kamite/sprint_traversal.h"
 #include "kamite/style_presets.h"
@@ -1028,6 +1029,8 @@ namespace kamite::options_screen
                 prompt_hd::setChoice(static_cast<prompt_hd::Choice>(std::max(settings::choiceIndex(s, value), 0)));
                 button_prompts::requestRebuild();
             }
+            else if (std::strcmp(s.section, "Cheats") == 0)
+                debug_tools::applyCheatSettings(); // syncEnv above set its variable
             else if (id == "Fps60")
                 requestFps60(on);
             else if (id == "L3Dash")

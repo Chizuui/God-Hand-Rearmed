@@ -654,8 +654,34 @@ namespace kamite::debug_tools
 #endif
     }
 
+    void applyCheatSettings()
+    {
+        const auto on = [](const char *variable) {
+            const char *value = std::getenv(variable);
+            return value && value[0] == '1';
+        };
+        const auto bit = [](uint32_t word, uint32_t mask, bool set) {
+            std::atomic<uint32_t> &wanted = g_dbg[word].wanted;
+            uint32_t want = wanted.load();
+            while (!wanted.compare_exchange_weak(want, set ? (want | mask) : (want & ~mask)))
+            {
+            }
+        };
+        g_godMode = on("KAMITE_CHEAT_GOD_MODE");
+        g_oneHitKills = on("KAMITE_CHEAT_ONE_HIT_KILLS");
+        g_enemiesDizzy = on("KAMITE_CHEAT_INSTANT_DIZZY");
+        bit(0, Dbg::kPlMuteki, on("KAMITE_CHEAT_INVINCIBLE"));
+        bit(0, Dbg::kGhCostZero, on("KAMITE_CHEAT_FREE_GOD_HAND"));
+        bit(2, Dbg::kAllGodReel, on("KAMITE_CHEAT_ALL_REELS"));
+        bit(2, Dbg::kWazaFullOpen, on("KAMITE_CHEAT_ALL_TECHNIQUES"));
+        bit(2, Dbg::kMaxGold, on("KAMITE_CHEAT_MAX_GOLD"));
+        bit(3, Dbg::kHpTpMax, on("KAMITE_CHEAT_MAX_HEALTH_TENSION"));
+        bit(2, Dbg::kWazaComboMax, on("KAMITE_CHEAT_MAX_COMBO"));
+    }
+
     void install(PS2Runtime &)
     {
+        applyCheatSettings();
         loadPoints();
         KM_INFO(Game, "debug tools: " << g_points.size() << " room jump points");
         ps2xRegisterHostHook("km_dbg_muteki", &mutekiHook);

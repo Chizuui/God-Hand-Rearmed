@@ -418,6 +418,17 @@ namespace
         const char *variable;
     };
     constexpr IniSetting kIniSettings[] = {
+        // OPTIONS > GAMEPLAY > CHEATS (debug_tools::applyCheatSettings reads them).
+        {"cheats", "godmode", "KAMITE_CHEAT_GOD_MODE"},
+        {"cheats", "invincible", "KAMITE_CHEAT_INVINCIBLE"},
+        {"cheats", "freegodhand", "KAMITE_CHEAT_FREE_GOD_HAND"},
+        {"cheats", "onehitkills", "KAMITE_CHEAT_ONE_HIT_KILLS"},
+        {"cheats", "instantdizzy", "KAMITE_CHEAT_INSTANT_DIZZY"},
+        {"cheats", "allreels", "KAMITE_CHEAT_ALL_REELS"},
+        {"cheats", "alltechniques", "KAMITE_CHEAT_ALL_TECHNIQUES"},
+        {"cheats", "maxgold", "KAMITE_CHEAT_MAX_GOLD"},
+        {"cheats", "maxhealthtension", "KAMITE_CHEAT_MAX_HEALTH_TENSION"},
+        {"cheats", "maxcombo", "KAMITE_CHEAT_MAX_COMBO"},
         {"game", "iso", "KAMITE_ISO"},
         {"game", "fps60", "KAMITE_FPS60"},
         {"game", "l3dash", "KAMITE_L3_DASH"},

@@ -24,6 +24,9 @@ namespace kamite::debug_tools
     // for a test case's meta ("god=1 nodeath=0 onehit=0 dizzy=0 dbg=0,0,0,0"), and back: a replay runs as recorded.
     std::string cheatState();
     void applyCheatState(const std::string &text);
+    // OPTIONS > GAMEPLAY > CHEATS ([Cheats] in GHR.ini, through their KAMITE_CHEAT_* variables): the same switches as
+    // F2 > Debug, set from the settings. At install and whenever one of them changes; touches only its own switches.
+    void applyCheatSettings();
 
     bool pathfindingOff();
     // F2 > Debug "Every technique owned" (DBG_WAZA_FULL_OPEN) switched on (the switch, not the guest word).
