@@ -19,6 +19,7 @@ there); an older install's /sdcard/Android/data/io.github.god_hand_rearmed.ghr/f
 import hashlib
 import os
 import re
+import struct
 import shutil
 import subprocess
 import sys
@@ -43,7 +44,7 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <!-- the play folder /sdcard/GodHand (SetupActivity): All files access from Android 11, the old permission on 10 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
-    <application android:label="God Hand: Rearmed" android:hasCode="true" android:isGame="true"
+    <application android:label="God Hand: Rearmed" android:icon="@mipmap/ic_launcher" android:hasCode="true" android:isGame="true"
                  android:appCategory="game" android:extractNativeLibs="true" android:allowBackup="false"
                  android:requestLegacyExternalStorage="true">
         <activity android:name=".SetupActivity" android:exported="true"
@@ -195,6 +196,19 @@ def dex(work, platform, tools, env):
     return work / "classes.dex"
 
 
+def launcher_icon(work, tools):
+    """The PC build's icon (src/kamite/ghr.ico, its largest PNG) as the launcher's, compiled for aapt2 link -R."""
+    ico = (ROOT / "src" / "kamite" / "ghr.ico").read_bytes()
+    entries = [struct.unpack_from("<BBxxxxxxII", ico, 6 + 16 * i) for i in range(struct.unpack_from("<H", ico, 4)[0])]
+    w, h, size, offset = max(entries, key=lambda e: e[0] or 256)
+    icon = work / "res" / "mipmap-xxxhdpi" / "ic_launcher.png"
+    icon.parent.mkdir(parents=True)
+    icon.write_bytes(ico[offset:offset + size])
+    compiled = work / "res.zip"
+    run([tool(tools, "aapt2"), "compile", "--dir", work / "res", "-o", compiled])
+    return compiled
+
+
 def package():
     library = BIN / "libGHR.so"
     if not library.exists():
@@ -215,7 +229,7 @@ def package():
     (work / "AndroidManifest.xml").write_text(MANIFEST.format(package=PACKAGE), encoding="utf-8")
     unaligned = work / "unaligned.apk"
     run([tool(tools, "aapt2"), "link", "-o", unaligned, "--manifest", work / "AndroidManifest.xml", "-I", platform,
-         "-A", work / "assets", "--min-sdk-version", MIN_SDK, "--target-sdk-version", TARGET_SDK,
+         "-A", work / "assets", "-R", launcher_icon(work, tools), "--min-sdk-version", MIN_SDK, "--target-sdk-version", TARGET_SDK,
          "--version-code", code, "--version-name", name])
 
     classes = dex(work, platform, tools, env)
