@@ -564,7 +564,17 @@ namespace
         const float sr = tp::stickRadius(tp::kLeftStick, edited, h);
         tp::Tracker far, edge;
         const tp::Finger away{3, stick[0] + 2.0f * sr, stick[1]}, onEdge{4, stick[0] + sr, stick[1]};
-        CHECK_EQ(far.update(&away, 1, w, h, edited).axes[0], 0.0f);
+        const tp::Pad open = far.update(&away, 1, w, h, edited);
+        CHECK_EQ(open.axes[0], 0.0f);
+        // ... it is the swipe finger (the touchpad Trackpad Tango turns the camera by), in view fractions.
+        CHECK(open.look && std::fabs(open.lookX - away.x / w) < 1e-6f && std::fabs(open.lookY - away.y / h) < 1e-6f);
+        // L3 sits above the stick, inwards, and moves with it (GLFW button 9).
+        float l3[2], halfW, halfH;
+        tp::buttonBox(tp::kButtons[10], edited, w, h, l3, halfW, halfH);
+        tp::Tracker click;
+        const tp::Finger onL3{5, l3[0], l3[1]};
+        const tp::Pad clicked = click.update(&onL3, 1, w, h, edited);
+        CHECK(clicked.buttons[9] == 1u && !clicked.look && clicked.axes[0] == 0.0f);
         CHECK(std::fabs(edge.update(&onEdge, 1, w, h, edited).axes[0] - 1.0f) < 1e-5f);
 
         // A stick pushed past its edge is full tilt in that direction.
@@ -580,6 +590,7 @@ namespace
         namespace gp = ps2_host_gamepads;
         pr::Snapshot mapping;
         CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 8)), static_cast<int>(pr::Cross));
+        CHECK_EQ(static_cast<int>(tp::shownInput(mapping, 11)), static_cast<int>(pr::R3));
         const auto bind = [&](pr::Input input, pr::Type type, int16_t code, int8_t sign) {
             mapping.controller[input].type = type;
             mapping.controller[input].code = code;

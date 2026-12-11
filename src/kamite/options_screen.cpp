@@ -979,7 +979,7 @@ namespace kamite::options_screen
             // PadStrafingTiger) applied.
             if (std::strcmp(s.id, "PadStyle") == 0 || std::strcmp(s.id, "Switching") == 0)
             {
-                for (const char *data : {"ControlStyle", "HoldMode", "PadStrafingTiger"})
+                for (const char *data : {"ControlStyle", "HoldMode", "PadStrafingTiger", "TrackpadTango"})
                     if (const settings::Setting *d = settings::find(data))
                         apply(*d);
                 return;
@@ -1084,6 +1084,8 @@ namespace kamite::options_screen
                 modern::setMouseCamera(on);
             else if (id == "TrackpadTango")
                 modern::setTrackpadTango(on);
+            else if (id == "TouchpadSensitivity")
+                modern::setTouchSensitivity(static_cast<float>(std::atof(value.c_str())));
             else if (id == "CameraInvertY")
                 modern::setInvertY(on);
             else if (id == "BallBusterWomen")

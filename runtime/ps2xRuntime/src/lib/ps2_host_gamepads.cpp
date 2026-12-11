@@ -548,12 +548,16 @@ namespace ps2_host_gamepads
         {
             SDL_Gamepad *gamepad = g_devices[static_cast<size_t>(device)].gamepad;
             const int pads = gamepad ? SDL_GetNumGamepadTouchpads(gamepad) : 0;
-            if (pads < 1)
-                return false;
             bool down = false;
             float px = 0.0f, py = 0.0f, pressure = 0.0f;
-            if (!SDL_GetGamepadTouchpadFinger(gamepad, pads - 1, 0, &down, &px, &py, &pressure) || !down)
-                return false;
+            if (pads < 1 || !SDL_GetGamepadTouchpadFinger(gamepad, pads - 1, 0, &down, &px, &py, &pressure) || !down)
+            {
+                // Android: the on-screen pad's swipe finger is pad 0's touchpad when a real one has none.
+                if (!touchPad(device) || !ps2_touch_pad::pad().look)
+                    return false;
+                px = ps2_touch_pad::pad().lookX;
+                py = ps2_touch_pad::pad().lookY;
+            }
             x = px;
             y = py;
             return true;

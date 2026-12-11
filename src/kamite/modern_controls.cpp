@@ -1138,6 +1138,7 @@ namespace kamite::modern
     void setKbmAuto(bool on) { g_kbmAuto = on; }
     void setMouseCamera(bool on) { g_mouseCamera = on; }
     void setTrackpadTango(bool on) { g_tango = on; }
+    void setTouchSensitivity(float degrees) { g_touchSensitivity = std::fmin(std::fmax(degrees, 30.0f), 720.0f); }
     void setInvertY(bool on) { g_invertY = on; }
 
     bool autoEnabled() { return autoNow(); }

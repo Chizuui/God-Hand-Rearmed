@@ -53,6 +53,8 @@ namespace kamite::modern
     // Trackpad Tango ([Game] TrackpadTango): the controller's free camera on the trackpad / mouse, its right stick the
     // dodge. Any thread.
     void setTrackpadTango(bool on);
+    // ... and its speed, degrees per touchpad width ([Game] TouchpadSensitivity; the Options' Tango Sensitivity).
+    void setTouchSensitivity(float degrees);
     // The free camera's up / down, stick and mouse ([Game] CameraInvertY; the Options' Invert Camera Y-Axis).
     void setInvertY(bool on);
     // The keyboard & mouse's own Control Style and Auto ([Game] KbmControlStyle / KbmModernAuto; K, Nov 16). enabled()

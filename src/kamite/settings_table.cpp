@@ -108,6 +108,8 @@ namespace kamite::settings
         constexpr int kVolumes[] = {0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 69, 70, 75, 80, 85, 90, 95, 100};
         // Stick deadzones (K, Nov 20: stick drift): 0-50% of the stick's reach in 5s.
         constexpr int kDeadzones[] = {0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50};
+        // Trackpad Tango's speed: degrees the camera turns for a finger across the touchpad's (or screen's) width.
+        constexpr int kTouchSpeeds[] = {30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 360, 420, 480, 540, 600, 660, 720};
 
         // ---- builders -------------------------------------------------------------------------------------------
         constexpr Setting base(const char *id, Tab tab, const char *category, const char *name, const char *description,
@@ -141,6 +143,14 @@ namespace kamite::settings
         {
             Setting s = base(key, Tab::Controls, "Controller", name, description, "Game", key, "0", Kind::Slider);
             s.values = kDeadzones, s.valueCount = static_cast<int>(std::size(kDeadzones)), s.unit = "%";
+            return s;
+        }
+        constexpr Setting touchSpeed()
+        {
+            Setting s = base("TouchpadSensitivity", Tab::Controls, "Control Style", "Tango Sensitivity",
+                             "How far the camera turns for a swipe across the\ntouchpad (or the screen on a phone).",
+                             "Game", "TouchpadSensitivity", "180", Kind::Slider);
+            s.values = kTouchSpeeds, s.valueCount = static_cast<int>(std::size(kTouchSpeeds)), s.unit = "\xC2\xB0";
             return s;
         }
         constexpr Setting brightness(const char *description)
@@ -261,8 +271,9 @@ namespace kamite::settings
                                       "For Steam pads, Steam Deck & PlayStation touchpads.",
                                       "Game", "TrackpadTango", false),
                                "PadStyle", "modern|tiger"),
-                           "F2 > Controls sets the touchpad speed."),
+                           "On a phone: swipe an empty part of the screen."),
                       kPad)),
+        live(onDevice(sub(touchSpeed(), "TrackpadTango"), kPad)),
         live(onDevice(gameList(choice(Tab::Controls, "Control Style", "Control Style: KBM",
                                       "Classic tank controls, modern freecam, or strafing.\n"
                                       "NOTE: If not Classic, Switching is important! READ!!!",
@@ -695,7 +706,8 @@ namespace kamite::settings
         if (std::strcmp(setting.id, "PadStyle") == 0)
         {
             // Modern Rambler and Strafing Tiger keep the switching they had; from Classic they start on Hold to Brawl
-            // (the controller's default Modern; K, Nov 19).
+            // (the controller's default Modern; K, Nov 19). On a phone Trackpad Tango comes on with it: a swipe turns the
+            // camera and the on-screen right stick stays the dodge (Dec 11).
             const Setting *style = find("ControlStyle");
             const std::string now = style ? settings::value(ini, *style) : std::string("classic");
             if (same(value, "classic"))
@@ -704,6 +716,9 @@ namespace kamite::settings
             {
                 ini.set("Game", "ControlStyle", "hold");
                 ini.set("Game", "HoldMode", "brawl");
+#if defined(__ANDROID__)
+                ini.setBool("Game", "TrackpadTango", true);
+#endif
             }
             ini.setBool("Game", "PadStrafingTiger", same(value, "tiger"));
             return;

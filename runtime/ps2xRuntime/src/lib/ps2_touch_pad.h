@@ -25,6 +25,10 @@ namespace ps2_touch_pad
     {
         std::array<unsigned char, 15> buttons{};
         std::array<float, 6> axes{0.0f, 0.0f, 0.0f, 0.0f, -1.0f, -1.0f};
+        // A finger that landed on none of the controls: the pad's touchpad (0..1 of the view), so Trackpad Tango's
+        // free camera turns by a swipe and the right stick stays the dodge.
+        bool look = false;
+        float lookX = 0.0f, lookY = 0.0f;
     };
 
     struct Finger
@@ -91,7 +95,8 @@ namespace ps2_touch_pad
     };
 
     extern const std::array<GroupHome, GroupCount> kGroups;
-    extern const std::array<Button, 10> kButtons;
+    constexpr size_t kButtonCount = 12;
+    extern const std::array<Button, kButtonCount> kButtons;
     extern const Stick kLeftStick;
     extern const Stick kRightStick;
     extern const Stick kDpad;
@@ -139,7 +144,7 @@ namespace ps2_touch_pad
 
         // For drawing, after update: each button held, the d-pad's directions (dpadDirections) and each stick's knob
         // (view pixels), and whether a finger holds the d-pad and each stick.
-        std::array<bool, 10> held{};
+        std::array<bool, kButtonCount> held{};
         uint8_t dpad = 0;
         float leftKnob[2] = {}, rightKnob[2] = {};
         bool dpadHeld = false, leftHeld = false, rightHeld = false;
@@ -148,7 +153,7 @@ namespace ps2_touch_pad
         struct Owner
         {
             int32_t id;
-            uint8_t role; // 0: buttons, 1: left stick, 2: right stick, 3: d-pad
+            uint8_t role; // 0: buttons, 1: left stick, 2: right stick, 3: d-pad, 4: the touchpad (Pad::look)
         };
         std::array<Owner, 10> m_owners{};
         int m_count = 0;

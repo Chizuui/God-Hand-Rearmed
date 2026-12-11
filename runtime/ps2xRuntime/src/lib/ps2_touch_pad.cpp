@@ -27,9 +27,9 @@ namespace ps2_touch_pad
         {"LSTICK", Left, 0.22f, 0.78f},
         {"RSTICK", Right, -0.22f, 0.78f},
     }};
-    // GLFW buttons: 0 cross, 1 circle, 2 square, 3 triangle, 4 L1, 5 R1, 6 select, 7 start, 11-14 d-pad up right down
-    // left.
-    const std::array<Button, 10> kButtons = {{
+    // GLFW buttons: 0 cross, 1 circle, 2 square, 3 triangle, 4 L1, 5 R1, 6 select, 7 start, 9 L3, 10 R3, 11-14 d-pad
+    // up right down left. L3 / R3 sit above each stick, inwards, and move with it.
+    const std::array<Button, kButtonCount> kButtons = {{
         {Pill, -1, 4, GroupL2, 0.0f, 0.0f, 0.17f, 0.08f},
         {Pill, 4, -1, GroupL1, 0.0f, 0.0f, 0.17f, 0.08f},
         {Pill, 5, -1, GroupR1, 0.0f, 0.0f, 0.17f, 0.08f},
@@ -40,6 +40,8 @@ namespace ps2_touch_pad
         {Disc, 1, -1, GroupFace, 0.10f, 0.0f, 0.115f, 0.115f},
         {Disc, 0, -1, GroupFace, 0.0f, 0.10f, 0.115f, 0.115f},
         {Disc, 2, -1, GroupFace, -0.10f, 0.0f, 0.115f, 0.115f},
+        {Pill, 9, -1, GroupLeftStick, 0.17f, -0.16f, 0.12f, 0.06f},
+        {Pill, 10, -1, GroupRightStick, -0.17f, -0.16f, 0.12f, 0.06f},
     }};
     const Stick kLeftStick = {GroupLeftStick, 0.12f};
     const Stick kRightStick = {GroupRightStick, 0.10f}; // God Hand's dodges
@@ -55,7 +57,8 @@ namespace ps2_touch_pad
     {
         namespace pr = ps2_host_input::prompts;
         // The button's own PS2 button, from what it presses (GLFW: cross circle square triangle L1 R1 select start).
-        static constexpr uint8_t kByGlfw[8] = {pr::Cross, pr::Circle, pr::Square, pr::Triangle, pr::L1, pr::R1, pr::Select, pr::Start};
+        static constexpr uint8_t kByGlfw[11] = {pr::Cross, pr::Circle, pr::Square, pr::Triangle, pr::L1, pr::R1,
+                                                pr::Select, pr::Start, pr::Cross, pr::L3, pr::R3}; // 8 (guide): none
         const Button &button = kButtons[index];
         const uint8_t own = button.trigger >= 0 ? (button.trigger == 4 ? pr::L2 : pr::R2) : kByGlfw[button.button];
         const uint8_t on = pr::inputOnPlace(snapshot, own);
@@ -246,11 +249,22 @@ namespace ps2_touch_pad
                     owner.role = 1u;
                 else if (std::hypot(finger.x - cross[0], finger.y - cross[1]) <= crossRadius * kButtonReach)
                     owner.role = 3u;
+                else
+                    owner.role = 4u; // the open screen: a swipe (it no longer slides onto a button)
             }
             // One finger per stick and d-pad: a second one on it presses buttons (none there) instead.
-            if ((owner.role == 1u && leftHeld) || (owner.role == 2u && rightHeld) || (owner.role == 3u && dpadHeld))
+            if ((owner.role == 1u && leftHeld) || (owner.role == 2u && rightHeld) || (owner.role == 3u && dpadHeld) ||
+                (owner.role == 4u && pad.look))
                 owner.role = 0u;
             owners[static_cast<size_t>(owned++)] = owner;
+
+            if (owner.role == 4u)
+            {
+                pad.look = true;
+                pad.lookX = finger.x / width;
+                pad.lookY = finger.y / height;
+                continue;
+            }
 
             if (owner.role == 0u)
             {
@@ -535,7 +549,7 @@ namespace ps2_touch_pad
             // What each button shows, read again when the bindings change (CONTROLS > BUTTON MAPPING).
             namespace pr = ps2_host_input::prompts;
             static uint32_t shownFor = ~0u;
-            static std::array<uint8_t, 10> shown{};
+            static std::array<uint8_t, kButtonCount> shown{};
             if (const uint32_t generation = pr::generation(); generation != shownFor)
             {
                 shownFor = generation;
