@@ -2571,6 +2571,15 @@ namespace kamite
                 game::rate::halved::halvedRate(rdram, obj))
                 ctx->f[12] *= updatesF() * static_cast<float>(game::rate::subStep(rdram) + 1u);
         }
+        // cSndSeVoice_Play (0x2CE8BC: the owner's rate < 1.0) / _Update (0x2CDB68: < 0.5) lower a slow owner's voice: the
+        // 30 FPS rate for the listed enemies and the objects whose rate is the per-update one (the familiar's, the claw's,
+        // the item drops' sounds: lowered at 60 before Dec 11).
+        template <int ObjReg, int FReg>
+        void voiceOwnerRate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            if (game::rate::halved::halvedRate(rdram, GPR_U32(ctx, ObjReg)))
+                ctx->f[FReg] *= updatesF();
+        }
         // func_00256898 step 1 (a flung enemy's knock-down start, 0x257238 / 0x257260): the step leaves once the enemy is
         // not slowed (1.0 <= rate), after one 30 FPS frame of fall at the PS2's speed. Read on the frame's first update, it
         // left half a frame early at 60 with half the fall (lab em0_1_11: 0.16 m up against 0.33 m at 30, kept through the
@@ -3268,7 +3277,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_em_rate_f1_s0", &enemyRate30<16, 1>);
         ps2xRegisterHostHook("km_fps60_em_rate_f1_s1", &enemyRate30<17, 1>);
         ps2xRegisterHostHook("km_fps60_em_rate_f0_s2", &enemyRate30Last<18, 0>); // its two sites: func_00256898's step 1
-        ps2xRegisterHostHook("km_fps60_em_rate_f1_v0", &enemyRate30<2, 1>);
+        ps2xRegisterHostHook("km_fps60_voice_owner_rate", &voiceOwnerRate<2, 1>);
         ps2xRegisterHostHook("km_fps60_halved_store", &halvedStore);
         ps2xRegisterHostHook("km_fps60_effect_world_slow", &effectWorldSlow);
         ps2xRegisterHostHook("km_fps60_effect_slow_rate", &effectSlowRate);

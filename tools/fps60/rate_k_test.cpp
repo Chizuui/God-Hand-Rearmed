@@ -518,7 +518,7 @@ namespace
     // An off-list object whose record says its rate is the per-update one sets a motion on update `sub` of a frame: the frame's
     // ends must show the motion's frames 1, 2, 3 as at 30 (moveMotion: frame += step / k, the PS2's snap on the frame's last
     // update when the step is 1 / k; the class's own SetMotionStep puts the step back to 1.0 on the next update). An excluded
-    // site (set again every update): the rate as it is.
+    // site (set again every update) and the voices' rate x k only.
     void testHalvedRate()
     {
         constexpr uint32_t obj = 0x1800000u, vt = 0x42AA98u, sp = 0x1F00000u, site = 0x1CB7F4u, excluded = 0x1CB67Cu;
@@ -560,6 +560,10 @@ namespace
                 wr(kCounter, startGrid(k) + start);
                 kamite::motionFirstRate(ram(), ctx(), nullptr);
                 CHECK(ctx()->f[12] == rate, "excluded site k %u", k);
+                SET_GPR_U32(ctx(), 2, obj);
+                ctx()->f[1] = rate;
+                kamite::voiceOwnerRate<2, 1>(ram(), ctx(), nullptr);
+                CHECK(ctx()->f[1] == rate * static_cast<float>(k), "voice owner k %u: %g", k, ctx()->f[1]);
                 wr(obj + 0x5A8u, std::bit_cast<uint32_t>(1.0f)); // another value there (a constructor's 1.0): not the record's
                 CHECK(!rate::halved::halvedRate(ram(), obj), "stale record k %u", k);
             }

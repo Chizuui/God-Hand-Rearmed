@@ -1138,13 +1138,13 @@ hook = "km_fps60_map_scroll_phase"
 flag = "fps60"
 # Enemies' speed rate +0x5A8 read as a state ("slowed"), not a step: x2 for cEmManage's list at 60 (frame_patches.cpp
 # enemyRate30). Hooks right after the lwc1 (or on the compare when the load sits in a delay slot).
-[[patches.hooks]] # cSndSeVoice_Play: owner rate < 1.0 -> lowered voice
+[[patches.hooks]] # cSndSeVoice_Play: owner rate < 1.0 -> lowered voice (also the halved rate off the list, Dec 11)
 address = "0x002CE8BC"
-hook = "km_fps60_em_rate_f1_v0"
+hook = "km_fps60_voice_owner_rate"
 flag = "fps60"
-[[patches.hooks]] # cSndSeVoice_Update: owner rate < 0.5 -> lowered voice
+[[patches.hooks]] # cSndSeVoice_Update: owner rate < 0.5 -> lowered voice (also the halved rate off the list, Dec 11)
 address = "0x002CDB68"
-hook = "km_fps60_em_rate_f1_v0"
+hook = "km_fps60_voice_owner_rate"
 flag = "fps60"
 # Gene's charged attacks (frame_patches.cpp floatSubParity / floatAddParity; case charged_punch): the charge drain and the
 # power build-up, a full step every other frame at 60 (the 30 FPS values exactly).
