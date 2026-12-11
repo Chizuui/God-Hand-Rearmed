@@ -63,6 +63,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     add_compile_definitions(SSE2NEON_PRECISE_MINMAX=1)
     add_compile_options(-ffp-contract=off)
 endif()
+# Android: no stack canaries (the NDK's -fstack-protector-strong, on every generated function with a local array) and
+# no frame pointer (one more register for the recompiled code). Crash logs still unwind: -funwind-tables stays.
+if(ANDROID)
+    add_compile_options(-fno-stack-protector -fomit-frame-pointer)
+endif()
 
 # No build machine's folders in the shipped binaries (issue #22's assert showed the builder's user folder): __FILE__
 # (assert messages) relative to the repository, and GHR.exe / pcsx2gs.dll naming their .pdb without its folder.
@@ -182,7 +187,10 @@ if((KAMITE_LINUX_PORTABLE OR ANDROID) AND KAMITE_LINUX_LTO AND TARGET kamite)
         if(KAMITE_PGO STREQUAL "generate")
             set(KAMITE_PGO_FLAGS -fprofile-generate)
         else()
-            set(KAMITE_PGO_FLAGS "-fprofile-use=${KAMITE_PGO}" -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+            # -fsplit-machine-functions: the cold blocks the profile shows go to .text.split.*; keep-text-section-prefix
+            # (below) has lld group them, and .text.hot / .text.unlikely, apart from the hot code.
+            set(KAMITE_PGO_FLAGS "-fprofile-use=${KAMITE_PGO}" -fsplit-machine-functions -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+            target_link_options(kamite PRIVATE "-Wl,-z,keep-text-section-prefix")
         endif()
         foreach(target ps2_runtime ps2_iop kamite kamite_game_code kamite_game_code_huge kamite_modules)
             if(TARGET ${target})
