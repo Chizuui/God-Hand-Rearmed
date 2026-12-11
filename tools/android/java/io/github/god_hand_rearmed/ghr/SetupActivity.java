@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.MediaScannerConnection;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -37,6 +38,7 @@ public class SetupActivity extends Activity {
 
     private LinearLayout layout;
     private boolean busy; // a move or copy is running on its thread: onResume leaves the screen alone
+    private boolean reporting; // the crash report's dialogs or share sheet are up: onResume after them goes on
 
     // The play folder (KAMITE_HOME, set by GHRActivity): /sdcard/GodHand with All files access, the app's own external
     // folder (no permission needed) without it.
@@ -54,6 +56,7 @@ public class SetupActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        BugReport.catchCrashes(this);
         layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setGravity(Gravity.CENTER);
@@ -65,8 +68,20 @@ public class SetupActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (!busy)
-            next();
+        if (busy)
+            return;
+        final long crash = reporting ? 0 : BugReport.unreportedCrash(this);
+        if (crash != 0) {
+            reporting = true;
+            BugReport.offerAfterCrash(this, crash, () -> {
+                reporting = false;
+                next();
+            });
+            return;
+        }
+        if (reporting)
+            reporting = false; // back from the share sheet
+        next();
     }
 
     private void next() {
@@ -87,6 +102,7 @@ public class SetupActivity extends Activity {
             work("Moving your files to " + home + "…", () -> moveTree(old, home));
             return;
         }
+        hideFromGallery(home);
         if (!hasDisc(new File(home, "game"))) {
             show("Choose your God Hand disc image (USA, SLUS-21503; .iso or .chd). It is copied into " + new File(home, "game")
                  + ".", "Choose disc image", this::pickDisc, null, null);
@@ -94,6 +110,21 @@ public class SetupActivity extends Activity {
         }
         startActivity(new Intent(this, GHRActivity.class));
         finish();
+    }
+
+    // The play folder's pictures (the resources' textures and art, the reports' screenshots) out of the phone's gallery:
+    // a .nomedia in it, and a scan once so what the gallery already listed goes from it.
+    private void hideFromGallery(File home) {
+        final File marker = new File(home, ".nomedia");
+        if (marker.exists() || !home.isDirectory())
+            return;
+        try {
+            if (!marker.createNewFile())
+                return;
+        } catch (IOException e) {
+            return;
+        }
+        MediaScannerConnection.scanFile(this, new String[] {home.getPath(), marker.getPath()}, null, null);
     }
 
     private void askAccess() {

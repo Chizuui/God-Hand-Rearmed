@@ -1646,6 +1646,13 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	if (gs.conf && static_cast<bool>(gs.conf->blend.enable) != (blend != B_NONE))
 		check(C_BLEND);
 
+	// A draw that reads its target goes back to the GS where it reads it better (kMostReadParts). Here, before Precise
+	// Depth commits its plan below: a decline after that commit left it learned twice, the GS's Draw learning it again
+	// (a phone with Mali-G57 crashed on the memory card screens, Dec 11).
+	if (gs.live && (blend == B_OVER || blend == B_BACK) &&
+		(g_gs_device->Features().framebuffer_fetch || ReadParts(verts, idx, kMostReadParts + 1) > kMostReadParts))
+		return Declined(D_READ_PARTS);
+
 	// depth (GSRendererHW's depth clamp and floor)
 	const bool flat_z = eq_z;
 	const bool large_z = zmax > 0xFFFFu;
@@ -1863,8 +1870,6 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 	if (gs.live)
 	{
 		const bool reads = blend == B_OVER || blend == B_BACK;
-		if (reads && (g_gs_device->Features().framebuffer_fetch || ReadParts(verts, idx, kMostReadParts + 1) > kMostReadParts))
-			return Declined(D_READ_PARTS);
 		// every decline is behind it: the targets get the draw's bookkeeping, then Submit draws the plan
 		State::LivePlan& p = s.plan;
 		p.verts.swap(verts);

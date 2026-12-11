@@ -20,6 +20,7 @@ namespace kamite::crash_posix
 #if !defined(__ANDROID__)
 #include <execinfo.h>
 #endif
+#include <fcntl.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -118,6 +119,79 @@ namespace kamite::crash_posix
 #endif
         }
 
+#if defined(__ANDROID__) && defined(__aarch64__)
+        // "[crash] <what> <address> in <mapping's file> +<offset in it>", the mapping found in /proc/self/maps with
+        // open/read only (no loader lock: the chained debuggerd must still run). The offset is the file offset, which
+        // llvm-symbolizer / addr2line take as is for an unstripped copy of the .so.
+        uint64_t hexAt(const char *&c)
+        {
+            uint64_t v = 0;
+            for (;; ++c)
+            {
+                const char h = *c;
+                const int d = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : -1;
+                if (d < 0)
+                    return v;
+                v = v << 4 | static_cast<uint64_t>(d);
+            }
+        }
+
+        void putWhere(const char *what, uint64_t address)
+        {
+            put("[crash] ");
+            put(what);
+            put(" ");
+            putHex(address);
+            const int fd = ::open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+            if (fd >= 0)
+            {
+                static char buf[4096];
+                size_t have = 0;
+                for (;;)
+                {
+                    const ssize_t got = ::read(fd, buf + have, sizeof(buf) - 1 - have);
+                    if (got <= 0)
+                        break;
+                    have += static_cast<size_t>(got);
+                    buf[have] = 0;
+                    char *line = buf, *end;
+                    bool found = false;
+                    while ((end = std::strchr(line, '\n')) != nullptr)
+                    {
+                        *end = 0;
+                        // "start-end perms offset dev inode   path"
+                        const char *c = line;
+                        const uint64_t lo = hexAt(c);
+                        ++c;
+                        const uint64_t hi = hexAt(c);
+                        if (address >= lo && address < hi)
+                        {
+                            c = std::strchr(c, ' ');
+                            c = c ? std::strchr(c + 1, ' ') : nullptr; // past the permissions
+                            const uint64_t off = c ? hexAt(++c) : 0;
+                            const char *path = std::strchr(line, '/');
+                            put(" in ");
+                            put(path ? path : "(anonymous)");
+                            put(" +");
+                            putHex(address - lo + off);
+                            found = true;
+                            break;
+                        }
+                        line = end + 1;
+                    }
+                    if (found)
+                        break;
+                    have = static_cast<size_t>(buf + have - line);
+                    std::memmove(buf, line, have);
+                    if (have >= sizeof(buf) - 1)
+                        have = 0; // a line longer than the buffer: drop it
+                }
+                ::close(fd);
+            }
+            put("\n");
+        }
+#endif
+
         void putGuest()
         {
             uint32_t pc = 0, ra = 0, sp = 0;
@@ -164,6 +238,14 @@ namespace kamite::crash_posix
             }
             else
                 put("\n");
+#elif defined(__ANDROID__) && defined(__aarch64__)
+            put("\n");
+            if (context != nullptr && signal != SIGABRT)
+            {
+                const auto *uc = static_cast<const ucontext_t *>(context);
+                putWhere("instruction", uc->uc_mcontext.pc);
+                putWhere("return (lr)", uc->uc_mcontext.regs[30]);
+            }
 #else
             (void)context;
             put("\n");

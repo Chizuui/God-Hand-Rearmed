@@ -42,40 +42,97 @@ final class BugReport {
     // The play folder's files that go in, by their path under it. The last three runs' logs: a crash ends a run, and the
     // tester sends the report from the next one (main.cpp's rotateLog keeps kamite.1.log .. kamite.4.log).
     private static final String[] FILES = {
-        "logs/kamite.log", "logs/kamite.1.log", "logs/kamite.2.log", "logs/dll_loads.csv",
+        "logs/kamite.log", "logs/kamite.1.log", "logs/kamite.2.log", "logs/dll_loads.csv", "logs/java_crash.txt",
         "GHR.ini", "controls.ini", "touch_layout.ini",
     };
     // The game's RAM dumps (an unknown function, a timeout): 32 MB each, so only one from the last day.
     private static final String[] DUMPS = {"logs/missing_ram.bin", "logs/timeout_ram.bin"};
     private static final long DAY_MS = 24L * 60 * 60 * 1000;
 
+    // A crash of the app's Java (the setup screen, SDL's activity) into <play folder>/logs/java_crash.txt for the next
+    // report, then the system's own handler (its "stopped" dialog). Once per process.
+    private static boolean handling;
+    static synchronized void catchCrashes(Context context) {
+        if (handling)
+            return;
+        handling = true;
+        final Context app = context.getApplicationContext();
+        final Thread.UncaughtExceptionHandler system = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            try {
+                final File logs = new File(SetupActivity.home(app), "logs");
+                logs.mkdirs();
+                try (java.io.PrintWriter out = new java.io.PrintWriter(new FileOutputStream(new File(logs, "java_crash.txt")))) {
+                    out.println(new Date() + " on thread " + thread.getName() + ", " + Build.MANUFACTURER + " " + Build.MODEL
+                                + ", Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
+                    error.printStackTrace(out);
+                }
+            } catch (Throwable ignored) {
+            }
+            if (system != null)
+                system.uncaughtException(thread, error);
+        });
+    }
+
+    // One of the app's last runs ended in a crash (Java or native) or "not responding" not offered yet: its time, else 0.
+    // The last five, not the last one: an update's install (the tester installing a fixed APK) ends a run after it.
+    static long unreportedCrash(Context context) {
+        if (Build.VERSION.SDK_INT < 30)
+            return 0;
+        final ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        final long seen = context.getSharedPreferences("report", Context.MODE_PRIVATE).getLong("crashSeen", 0);
+        for (ApplicationExitInfo e : am.getHistoricalProcessExitReasons(null, 0, 5)) { // newest first
+            if (e.getTimestamp() <= seen)
+                break;
+            final int r = e.getReason();
+            if (r == ApplicationExitInfo.REASON_CRASH || r == ApplicationExitInfo.REASON_CRASH_NATIVE || r == ApplicationExitInfo.REASON_ANR)
+                return e.getTimestamp();
+        }
+        return 0;
+    }
+
+    // The next start after a crash (SetupActivity): offer a report before the game starts; `then` goes on either way.
+    static void offerAfterCrash(Activity activity, long when, Runnable then) {
+        activity.getSharedPreferences("report", Context.MODE_PRIVATE).edit().putLong("crashSeen", when).apply();
+        new AlertDialog.Builder(activity)
+            .setTitle("The game closed with an error")
+            .setMessage("Send a bug report so it can be fixed? It has the logs of that run.")
+            .setPositiveButton("Make report", (dialog, which) -> askNote(activity, null, then))
+            .setNegativeButton("Not now", (dialog, which) -> then.run())
+            .setOnCancelListener(dialog -> then.run())
+            .show();
+    }
+
     // The game's picture as the button was pressed (PixelCopy: the Vulkan surface, which a view's drawing misses), then
     // the note. No picture (the surface not there, a copy that failed): the report goes without one.
     static void ask(Activity activity, SurfaceView surface) {
         final int w = surface != null ? surface.getWidth() : 0, h = surface != null ? surface.getHeight() : 0;
         if (w <= 0 || h <= 0 || !surface.getHolder().getSurface().isValid()) {
-            askNote(activity, null);
+            askNote(activity, null, null);
             return;
         }
         final Bitmap picture = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         try {
             PixelCopy.request(surface, picture, result -> {
                 if (result != PixelCopy.SUCCESS) {
-                    askNote(activity, null);
+                    askNote(activity, null, null);
                     return;
                 }
                 // JPEG on this thread: a 1080p PNG takes a second; this is a tenth of that and a tenth of the size.
                 final java.io.ByteArrayOutputStream jpeg = new java.io.ByteArrayOutputStream();
                 picture.compress(Bitmap.CompressFormat.JPEG, 90, jpeg);
                 picture.recycle();
-                askNote(activity, jpeg.toByteArray());
+                askNote(activity, jpeg.toByteArray(), null);
             }, new Handler(Looper.getMainLooper()));
         } catch (IllegalArgumentException e) {
-            askNote(activity, null);
+            askNote(activity, null, null);
         }
     }
 
-    private static void askNote(Activity activity, byte[] screenshot) {
+    // `then` (may be null): runs when no share sheet comes (Cancel, a report that failed); after the share sheet the
+    // activity's onResume goes on.
+    private static void askNote(Activity activity, byte[] screenshot, Runnable then) {
+        final Runnable after = then != null ? then : () -> {};
         final EditText note = new EditText(activity);
         note.setHint("What happened? (where, what you did, what you saw)");
         note.setMinLines(3);
@@ -84,12 +141,13 @@ final class BugReport {
             .setMessage("The game's logs, settings, a screenshot and this phone's details are zipped into GodHand/reports "
                         + "and shared where you choose. No saves, no disc image.")
             .setView(note)
-            .setPositiveButton("Make report", (dialog, which) -> make(activity, note.getText().toString(), screenshot))
-            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Make report", (dialog, which) -> make(activity, note.getText().toString(), screenshot, after))
+            .setNegativeButton("Cancel", (dialog, which) -> after.run())
+            .setOnCancelListener(dialog -> after.run())
             .show();
     }
 
-    private static void make(Activity activity, String note, byte[] screenshot) {
+    private static void make(Activity activity, String note, byte[] screenshot, Runnable after) {
         Toast.makeText(activity, "Making the bug report…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             File zip = null;
@@ -104,7 +162,8 @@ final class BugReport {
             activity.runOnUiThread(() -> {
                 if (failed != null) {
                     new AlertDialog.Builder(activity).setTitle("Bug report")
-                        .setMessage("The report could not be made: " + failed).setPositiveButton("OK", null).show();
+                        .setMessage("The report could not be made: " + failed)
+                        .setPositiveButton("OK", (dialog, which) -> after.run()).setOnCancelListener(dialog -> after.run()).show();
                     return;
                 }
                 share(activity, made);

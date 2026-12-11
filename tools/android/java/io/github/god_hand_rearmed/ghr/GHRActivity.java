@@ -34,6 +34,7 @@ public class GHRActivity extends SDLActivity {
             // prepare() falls back to the app's own folder
         }
         super.onCreate(state);
+        BugReport.catchCrashes(this);
         addReportButton();
     }
 
