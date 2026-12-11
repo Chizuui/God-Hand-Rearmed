@@ -7662,3 +7662,20 @@ flag = "fps60"
 address = "0x00289F5C"
 hook = "km_fps60_hold_handler_end"
 flag = "fps60"
+
+# 60 FPS, the halved-rate record (Dec 11, claude/f1-map.md "The halved rate"): every store to +0x5A8 outside
+# Gene's states, cEm00 and cEmManage_Main, noted with where the value came from (frame_patches.cpp halvedStore,
+# the sites in src/kamite/fps60_halved_rate_sites.inc). Generated: python3 tools/fps60/halved_rate_census.py
+# <SLUS_215.03> recomp/kamite_functions.csv --toml (and --inc)
+[[patches.hooks]] # func_001A5540 (gsr)
+address = "0x001A5574"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_002808D8 (copy)
+address = "0x00280904"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_00282BB0 (copy)
+address = "0x00282BDC"
+hook = "km_fps60_halved_store"
+flag = "fps60"

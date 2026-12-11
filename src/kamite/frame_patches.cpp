@@ -35,6 +35,7 @@
 #include "kamite/frame_patches.h"
 #include "kamite/game/countdown_notes.h"
 #include "kamite/game/frame_rate.h"
+#include "kamite/game/halved_rate.h"
 #include "kamite/game/guest_call.h" // guest::siteOf: a native's call shows its original site to the caller tests
 #include "kamite/game/enemies/enemy_steps.h"
 #include "kamite/game/step_hold.h"
@@ -2440,21 +2441,7 @@ namespace kamite
         // evade checks) always said no, func_00217980 0x218B9C took the slowed branch, func_00256898 never saw its rate
         // back at 1.0, and cSndSeVoice_Play / _Update lowered the owner's voice. Hook after the load: the rate the 30 FPS
         // game would see (x2 for an object in cEmManage's list; Gene and objects off the manager's rate are left alone).
-        bool inEnemyList(uint8_t *rdram, uint32_t obj)
-        {
-            uint32_t slot = 0;
-            std::memcpy(&slot, &ram8(rdram, 0x5864F0u + 0x500u), sizeof(slot));
-            for (int guard = 0; guard < 128 && slot >= 0x100000u && slot < PS2_RDRAM_SIZE - 16u; ++guard)
-            {
-                uint32_t object = 0, next = 0;
-                std::memcpy(&object, &ram8(rdram, slot + 8u), sizeof(object));
-                std::memcpy(&next, &ram8(rdram, slot + 4u), sizeof(next));
-                if (object == obj)
-                    return obj != 0u;
-                slot = next;
-            }
-            return false;
-        }
+        bool inEnemyList(uint8_t *rdram, uint32_t obj) { return game::rate::halved::listed(rdram, obj); }
         // cEmManage_SetSpeedRate (0x292F38, called every frame by Gene's slow-motion states: the dodge's slow-mo, his
         // techniques' slow parts): manager +0x548 = f12 (0.1, 0.05, 0.029...), then every enemy's rate = +0x548 x
         // GameWork +0x574 and +0x548 back to 1.0 (0.5 at 60, the 0x29059C patch). The slow value replaced the 0.5, so at
@@ -2534,6 +2521,55 @@ namespace kamite
         {
             if (inEnemyList(rdram, GPR_U32(ctx, ObjReg)))
                 ctx->f[FReg] *= updatesF();
+        }
+        // The halved rate off the list (Dec 11, game/halved_rate.h; claude/f1-map.md "The halved rate"): before every store
+        // into +0x5A8 that tools/fps60/halved_rate_census.py found outside Gene's, cEm00's and the manager's code (the sites
+        // in fps60_halved_rate_sites.inc), the record notes the value and whether it is the per-update rate.
+        struct HalvedStoreSite
+        {
+            uint32_t site;
+            uint8_t obj, value, kind, source; // registers; kind: 0 GetSpeedRate, 1 source's +0x5A8, 2 the same or 0 = GetSpeedRate, 3 neither
+        };
+#include "kamite/fps60_halved_rate_sites.inc"
+        void halvedStore(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // km_fps60_halved_store, before the swc1
+        {
+            const uint32_t pc = ctx->pc;
+            const auto it = std::lower_bound(std::begin(kHalvedStoreSites), std::end(kHalvedStoreSites), pc,
+                                             [](const HalvedStoreSite &s, uint32_t a) { return s.site < a; });
+            if (it == std::end(kHalvedStoreSites) || it->site != pc)
+                return;
+            const uint32_t obj = GPR_U32(ctx, it->obj), bits = std::bit_cast<uint32_t>(ctx->f[it->value]);
+            if (it->kind == 1u || it->kind == 2u)
+                game::rate::halved::copied(rdram, obj, bits, GPR_U32(ctx, it->source), it->kind == 2u);
+            else
+                game::rate::halved::stored(rdram, obj, bits, it->kind == 0u);
+        }
+        // SetMotion's first frame (func_002A8578 0x2A85CC, after lwc1 f12,0x5A8(a0)): the new motion's step is the rate,
+        // halved again by moveMotion, so a motion that moves in the update that set it advanced a quarter frame from a tick
+        // (the second half's integer snap 0x157F48 then truncates 0.75 to 0: a whole frame late). x k for the listed enemies
+        // (Nov 3) and for the objects whose record says their rate is the per-update one (Dec 11: the familiar, the claw, the
+        // weapons), except where the caller sets the motion again every update (the excluded sites: x k there makes the
+        // re-set's 0.25 a 0.5 / 0 jitter through the snap; F1's kind, claude/f1-map.md "Open"). An object's motion set on a
+        // later update of the frame takes the share of the frame it came too late for (K, Dec 11; F5's shareTo): x the
+        // updates up to the frame's end, so 1 at the frame's end as at 30 (x k alone: 0.5 there, snapped to 0, a frame
+        // late); its own per-update SetMotionStep (the census's stores) restores the step on the next update.
+        constexpr uint32_t kMotionSetEveryUpdate[] = {
+#include "kamite/fps60_motion_every_update.inc"
+        };
+        void motionFirstRate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            const uint32_t obj = GPR_U32(ctx, 4);
+            if (inEnemyList(rdram, obj))
+            {
+                ctx->f[12] *= updatesF();
+                return;
+            }
+            uint32_t ra = 0; // saved at 0(sp) by the prologue (0x2A85AC; the jal 0x2A85B8 may have changed ra)
+            std::memcpy(&ra, &ram8(rdram, GPR_U32(ctx, 29)), sizeof(ra));
+            const uint32_t site = game::guest::siteOf(ra) - 8u;
+            if (!std::binary_search(std::begin(kMotionSetEveryUpdate), std::end(kMotionSetEveryUpdate), site) &&
+                game::rate::halved::halvedRate(rdram, obj))
+                ctx->f[12] *= updatesF() * static_cast<float>(game::rate::subStep(rdram) + 1u);
         }
         // func_00256898 step 1 (a flung enemy's knock-down start, 0x257238 / 0x257260): the step leaves once the enemy is
         // not slowed (1.0 <= rate), after one 30 FPS frame of fall at the PS2's speed. Read on the frame's first update, it
@@ -3233,6 +3269,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_em_rate_f1_s1", &enemyRate30<17, 1>);
         ps2xRegisterHostHook("km_fps60_em_rate_f0_s2", &enemyRate30Last<18, 0>); // its two sites: func_00256898's step 1
         ps2xRegisterHostHook("km_fps60_em_rate_f1_v0", &enemyRate30<2, 1>);
+        ps2xRegisterHostHook("km_fps60_halved_store", &halvedStore);
         ps2xRegisterHostHook("km_fps60_effect_world_slow", &effectWorldSlow);
         ps2xRegisterHostHook("km_fps60_effect_slow_rate", &effectSlowRate);
         ps2xRegisterHostHook("km_fps60_effect_rate_for_flag", &effectRateForFlag);
@@ -3329,7 +3366,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_gene_fall_y_f1", &geneFallY<1, 0>);
         ps2xRegisterHostHook("km_fps60_air_step_f0_s2", &airStep<0, 18>);
         ps2xRegisterHostHook("km_fps60_air_step_f2_s2", &airStep<2, 18>);
-        ps2xRegisterHostHook("km_fps60_em_rate_f12_a0", &enemyRate30<4, 12>);
+        ps2xRegisterHostHook("km_fps60_motion_first_rate", &motionFirstRate);
         ps2xRegisterHostHook("km_fps60_grab_rate_copy", &grabRateCopy);
         ps2xRegisterHostHook("km_fps60_pummel_holder_seq", &pummelHolderSeq);
         ps2xRegisterHostHook("km_fps60_think_a0_v0", &thinkFrame<4, 2>);

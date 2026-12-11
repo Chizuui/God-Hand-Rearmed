@@ -4,12 +4,14 @@
 // the native's env, retail's cycle charges as marked lines, and the return to the guest caller.
 
 #include "kamite/game/frame_rate.h"
+#include "kamite/game/halved_rate.h"
 #include "kamite/game/step_hold.h"
 #include "kamite/game/view/view.h"
 #include "kamite/game_layout.h"
 #include "kamite/native/ee_ctx.h"
 #include "kamite/native/native_function.h"
 
+#include <bit>
 #include <initializer_list>
 #include <type_traits>
 
@@ -34,6 +36,22 @@ namespace kamite::game
         if constexpr (std::is_same_v<Env, kamite::native::RealEnv>)
             if (rate::k() > 1u)
                 rate::hold::fallThroughStored(env.ram, self, value, phase);
+    }
+    // The halved-rate record (halved_rate.h) is told of a store into `self` +0x5A8 the census found in the native's
+    // original (tools/fps60/halved_rate_census.py): `value` per update or not (rateStored), or `source`'s +0x5A8 (rateCopied).
+    template <class Env>
+    KM_NATIVE_INLINE void rateStored(Env &env, uint32_t self, float value, bool perUpdate)
+    {
+        if constexpr (std::is_same_v<Env, kamite::native::RealEnv>)
+            if (rate::k() > 1u)
+                rate::halved::stored(env.ram, self, std::bit_cast<uint32_t>(value), perUpdate);
+    }
+    template <class Env>
+    KM_NATIVE_INLINE void rateCopied(Env &env, uint32_t self, float value, uint32_t source, bool zeroIsSpeedRate)
+    {
+        if constexpr (std::is_same_v<Env, kamite::native::RealEnv>)
+            if (rate::k() > 1u)
+                rate::halved::copied(env.ram, self, std::bit_cast<uint32_t>(value), source, zeroIsSpeedRate);
     }
     // A handler's state as its dispatch reads it: 0xFF on a held update's tail (F1, step_hold.h tailHandler: the switch is
     // skipped, the work after it runs; km_fps60_held_tail_*).

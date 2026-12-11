@@ -418,6 +418,7 @@ namespace kamite::game::objects
             h.call(kGetSpeedRate, 0x1A5564u, {word(kEmManage)});
             const float rate = h.f0();
             obj.speedRate() = rate;
+            rateStored(h.env, h.self, rate, true); // [fr] km_fps60_halved_store 0x1A5574: per update
             h.call(kSetMotionStep, 0x1A5578u, {h.s()}, {rate});
             switch (obj.phase())
             {

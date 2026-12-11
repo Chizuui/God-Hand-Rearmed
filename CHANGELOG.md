@@ -4,6 +4,7 @@ Newest first, one line per change; the code comments say how.
 
 ## December 11, 2026
 
+- 60 FPS: Shannon's familiar, the claw, the whip ladies' whips, the item drops and the other objects that move at the enemies' speed start each new motion on the same frame as at 30 FPS (a frame late before).
 - The sound driver's per-frame sound-effect work (voices starting and stopping, volumes, pitch) now runs as the port's own code.
 - 60 FPS: eight enemy kinds that run their own behaviour tables (Shannon's familiar among them) start each new state on the same frame as at 30 FPS (half a frame early before).
 - Mash Assistic: holding Circle now wins Azel's hold (the kick exchange); it couldn't even start it.

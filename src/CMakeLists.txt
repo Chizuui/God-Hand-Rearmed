@@ -44,6 +44,7 @@ set(KAMITE_HOST_SOURCES
     kamite/game/frame_rate.cpp
     kamite/game/step_hold.cpp
     kamite/game/countdown_notes.cpp
+    kamite/game/halved_rate.cpp
     kamite/game/objects/om_modes.cpp
     kamite/game/objects/cOmDoor.cpp
     kamite/game/enemies/cEmManage.cpp

@@ -207,6 +207,7 @@ namespace kamite::game::enemies
                     const uint32_t gene = this->call(kGetPlayer, M.raPlayer, {});
                     const float rate = this->template mem<float>(gene + 0x5A8u);
                     this->em().speedRate() = rate;
+                    rateCopied(this->env, this->self, rate, gene, false); // [fr] km_fps60_halved_store (0x280904 / 0x282BDC): Gene's
                     this->call(kSetMotionStep, M.raStep, {this->s()}, {rate});
                 }
                 const uint32_t step = this->em().step();
