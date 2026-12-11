@@ -28,6 +28,7 @@
 #include "imgui.h"
 
 #include <bit>
+#include <cstdio>
 #include <limits>
 #include <mutex>
 #include <sstream>
@@ -853,8 +854,14 @@ bool GSDeviceVK::ProcessDeviceExtensions()
 			NUM_TFX_TEXTURES);
 		m_optional_extensions.vk_khr_push_descriptor = false;
 	}
+	// God Hand: Rearmed: not on Mali either: the driver of a Mali-G57 (MT6789, Android 16) faults in
+	// vkCmdPushDescriptorSetKHR on the memory card screens (Dec 11); the pools are the path Mali-G52 (no push
+	// descriptors) runs every day.
+	if (m_optional_extensions.vk_khr_push_descriptor && properties2.properties.vendorID == 0x13B5)
+		m_optional_extensions.vk_khr_push_descriptor = false;
 	if (!m_optional_extensions.vk_khr_push_descriptor)
 		Console.WriteLn("VK: no push descriptors: texture descriptor sets come from per-frame pools");
+	std::fprintf(stderr, "[pcsx2-gs] push descriptors: %s\n", m_optional_extensions.vk_khr_push_descriptor ? "on" : "off (pools)");
 
 	if (m_optional_extensions.vk_ext_line_rasterization && !line_rasterization_feature.bresenhamLines)
 	{
