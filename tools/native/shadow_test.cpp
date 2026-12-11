@@ -8991,8 +8991,23 @@ namespace
     {
         kamite::game::rate::hold::fallThroughStored(rdram, GPR_U32(ctx, Base), static_cast<uint8_t>(GPR_U32(ctx, Val)), true);
     }
+    // km_fps60_held_tail_<base>_<offset> (frame_patches.cpp heldTailLoad, F1; replace = true): a held update's tail reads the
+    // handler's state as 0xFF (the om_modes natives' dispatchState). Unregistered, the original's load never ran (Dec 11).
+    template <int Base, uint32_t Offset, int Dst>
+    void heldTailLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        const uint32_t obj = GPR_U32(ctx, Base);
+        const uint8_t state = rdram[(obj + Offset) & PS2_RAM_MASK];
+        SET_GPR_U32(ctx, Dst, kamite::game::rate::hold::heldTail(obj) ? 0xFFu : state);
+    }
     void addHitHooks()
     {
+        ps2xRegisterHostHook("km_fps60_held_tail_s0_2f5", &heldTailLoad<16, 0x2F5u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_s1_2f5", &heldTailLoad<17, 0x2F5u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_s2_2f5", &heldTailLoad<18, 0x2F5u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_a0_2f5", &heldTailLoad<4, 0x2F5u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_s0_2f6", &heldTailLoad<16, 0x2F6u, 3>);
+        ps2xRegisterHostHook("km_fps60_held_tail_s1_2f6", &heldTailLoad<17, 0x2F6u, 3>);
         ps2xRegisterHostHook("km_fps60_phase_ft_a0_v1", &phaseFallThrough<4, 3>);
         ps2xRegisterHostHook("km_fps60_phase_ft_s1_s0", &phaseFallThrough<17, 16>);
         ps2xRegisterHostHook("km_fps60_phase_ft_s0_v0", &phaseFallThrough<16, 2>);
