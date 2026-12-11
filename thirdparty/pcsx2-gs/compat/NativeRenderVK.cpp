@@ -107,12 +107,13 @@ namespace
 		D_SPLIT,
 		D_PIPELINE,
 		D_TFX,
+		D_READ_PARTS,
 		D_COUNT
 	};
 	const char* const kDeclineNames[D_COUNT] = {"not Vulkan", "no PRIM in the tag", "no colour target", "no depth target",
 		"no texture bound", "target / texture format", "scratch copies failed", "texture path", "not textured STQ triangles", "blend 1001", "other blend", "alpha-only", "alpha over 0x80",
 		"alpha test", "depth", "frame", "PABE / DTHE / COLCLAMP / FBA", "flat with different colours", "nothing to draw",
-		"packet split into 2+ GS draws", "pipeline failed", "texture function"};
+		"packet split into 2+ GS draws", "pipeline failed", "texture function", "reads its target in too many parts"};
 
 	enum Check : u32
 	{
@@ -721,6 +722,24 @@ namespace
 		}
 		return end;
 	}
+
+	// How many parts Submit splits a draw that reads its target into (each one a copy of the target and a render pass of
+	// its own), counted the same way; stops counting at `cap`.
+	size_t ReadParts(const std::vector<GSVertex>& verts, const std::vector<u16>& idx, size_t cap)
+	{
+		size_t parts = 0;
+		for (size_t first = 0; first < idx.size() && parts < cap; ++parts)
+			first = std::min(std::max(ApartFrom(verts, idx, first), first + 3), idx.size());
+		return parts;
+	}
+
+	// A draw that reads its target, natively: Submit draws it part by part, each part after a copy of the target and in
+	// a render pass over the whole target. On a tiled GPU every such pass loads and stores the whole target (the memory
+	// card screens: ~105 parts a frame, 108 render passes, Arm's driver 28% speed; the GS draws the same in 8 passes with
+	// framebuffer fetch or barriers). Each draw costs that, even in one part: those screens are ~105 one-part draws. With
+	// framebuffer fetch (phones: Mali, Adreno) the GS reads the target inside its open pass, so every such draw goes back
+	// to it; without (most PCs) only a draw of over this many parts.
+	constexpr size_t kMostReadParts = 4;
 
 	// ---- device objects ----
 
@@ -1843,6 +1862,9 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_NOTHING);
 	if (gs.live)
 	{
+		const bool reads = blend == B_OVER || blend == B_BACK;
+		if (reads && (g_gs_device->Features().framebuffer_fetch || ReadParts(verts, idx, kMostReadParts + 1) > kMostReadParts))
+			return Declined(D_READ_PARTS);
 		// every decline is behind it: the targets get the draw's bookkeeping, then Submit draws the plan
 		State::LivePlan& p = s.plan;
 		p.verts.swap(verts);
@@ -1854,7 +1876,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		p.npass = npass;
 		p.max_depth = max_depth;
 		p.depth_scale = depth_scale;
-		p.read = blend == B_OVER || blend == B_BACK ? rect : GSVector4i::zero();
+		p.read = reads ? rect : GSVector4i::zero();
 		p.ready = true;
 		return DrawResult::Planned;
 	}

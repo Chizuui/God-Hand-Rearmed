@@ -559,6 +559,12 @@ namespace
             return 0;
         }
         g_open = true;
+        if (g_gs_device)
+        {
+            const GSDevice::FeatureSupport f = g_gs_device->Features();
+            std::fprintf(stderr, "[pcsx2-gs] device features: texture_barrier %d, framebuffer_fetch %d, stencil_buffer %d, depth_feedback %d\n",
+                         f.texture_barrier, f.framebuffer_fetch, f.stencil_buffer, f.depth_feedback);
+        }
         int w = 0, h = 0;
         GSgetInternalResolution(&w, &h);
         std::fprintf(stderr, "[pcsx2-gs] %s, scale %.0f (%dx%d), window %ux%u, options: %s\n",
@@ -764,6 +770,12 @@ namespace
         pcsx2gs::frame::GsVSync();
         GSvsync((regs->csr & 0x2000u) ? 0u : 1u, true);
         WritePresentStats();
+        // PS2X_PCSX2_PERF_STATS=1: PCSX2's per-frame counters (averaged over its last 32 frames), every 64 fields.
+        static const bool perfStats = [] { const char *v = std::getenv("PS2X_PCSX2_PERF_STATS"); return v && *v == '1'; }();
+        if (perfStats && (pcsx2gs::g_frame.load(std::memory_order_relaxed) & 63u) == 0u)
+            std::fprintf(stderr, "[pcsx2-perf] per frame: draws %.1f, render passes %.1f, copies %.1f, uploads %.1f, barriers %.1f, readbacks %.1f\n",
+                         g_perfmon.Get(GSPerfMon::DrawCalls), g_perfmon.Get(GSPerfMon::RenderPasses), g_perfmon.Get(GSPerfMon::TextureCopies),
+                         g_perfmon.Get(GSPerfMon::TextureUploads), g_perfmon.Get(GSPerfMon::Barriers), g_perfmon.Get(GSPerfMon::Readbacks));
     }
 
     void Reset()
