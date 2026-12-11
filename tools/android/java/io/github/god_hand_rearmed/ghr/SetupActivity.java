@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Locale;
+import java.util.zip.CRC32;
 
 // The launcher icon's activity, before the game (GHRActivity): asks for All files access, so the play folder can be
 // /sdcard/GodHand (kept when the app is uninstalled, reachable from any file manager); moves an older install's play
@@ -39,6 +40,11 @@ public class SetupActivity extends Activity {
     private LinearLayout layout;
     private boolean busy; // a move or copy is running on its thread: onResume leaves the screen alone
     private boolean reporting; // the crash report's dialogs or share sheet are up: onResume after them goes on
+    private File replacing; // a disc image that failed the check, deleted once the one picked to replace it is copied
+
+    // The retail USA image as Redump lists it (DISC_HASHES.md; kRetailImageCrc32 in src/kamite/game_disc.h).
+    private static final long RETAIL_SIZE = 1567686656L;
+    private static final long RETAIL_CRC = 0x07220AD2L;
 
     // The play folder (KAMITE_HOME, set by GHRActivity): /sdcard/GodHand with All files access, the app's own external
     // folder (no permission needed) without it.
@@ -108,8 +114,82 @@ public class SetupActivity extends Activity {
                  + ".", "Choose disc image", this::pickDisc, null, null);
             return;
         }
+        // Each .iso's CRC once per copy, before the game: a damaged copy (testers, Dec 11 2026: a block near 1 GB read
+        // wrong, the retail boot ELF intact) booted to a black screen or stopped, with nothing to say why.
+        final File game = new File(home, "game");
+        final File unchecked = uncheckedIso(game);
+        if (unchecked != null) {
+            work("Checking " + unchecked.getName() + "…", () -> checkIso(unchecked, this::progress));
+            return;
+        }
+        final File bad = badIso(game);
+        if (bad != null) {
+            show(bad.getName() + " is not the retail USA disc image (" + discCheck(bad).split(" ")[2] + "; the retail one is "
+                 + String.format(Locale.ROOT, "%08x", RETAIL_CRC) + ", " + mb(RETAIL_SIZE) + "). A damaged copy plays a black "
+                 + "screen or stops. Copy the .iso again.",
+                 "Replace it", () -> {
+                     replacing = bad;
+                     pickDisc();
+                 },
+                 "Play anyway", () -> {
+                     getPreferences(MODE_PRIVATE).edit().putBoolean("playAnyway:" + bad.getPath(), true).apply();
+                     next();
+                 });
+            return;
+        }
         startActivity(new Intent(this, GHRActivity.class));
         finish();
+    }
+
+    // "<size> <lastModified> <crc>" of a checked .iso, "" when this copy has not been checked.
+    private String discCheck(File iso) {
+        final String stored = getPreferences(MODE_PRIVATE).getString("disc:" + iso.getPath(), "");
+        return stored.startsWith(iso.length() + " " + iso.lastModified() + " ") ? stored : "";
+    }
+
+    private File uncheckedIso(File game) {
+        for (File file : discs(game))
+            if (file.getName().toLowerCase(Locale.ROOT).endsWith(".iso") && discCheck(file).isEmpty())
+                return file;
+        return null;
+    }
+
+    private File badIso(File game) {
+        final String retail = RETAIL_SIZE + " ";
+        for (File file : discs(game)) {
+            final String check = discCheck(file);
+            if (check.isEmpty() || getPreferences(MODE_PRIVATE).getBoolean("playAnyway:" + file.getPath(), false))
+                continue;
+            if (!(check.startsWith(retail) && check.endsWith(String.format(Locale.ROOT, " %08x", RETAIL_CRC))))
+                return file;
+        }
+        return null;
+    }
+
+    private void checkIso(File iso, Progress progress) throws IOException {
+        final CRC32 crc = new CRC32();
+        final byte[] buffer = new byte[1 << 20];
+        final long size = iso.length();
+        long done = 0, shown = 0;
+        try (InputStream in = new FileInputStream(iso)) {
+            for (int n; (n = in.read(buffer)) > 0;) {
+                crc.update(buffer, 0, n);
+                done += n;
+                if (done - shown >= (64 << 20)) {
+                    shown = done;
+                    progress.show("Checking " + iso.getName() + "…\n" + mb(done) + " of " + mb(size));
+                }
+            }
+        }
+        getPreferences(MODE_PRIVATE).edit()
+            .putString("disc:" + iso.getPath(), size + " " + iso.lastModified() + " " + String.format(Locale.ROOT, "%08x", crc.getValue()))
+            .remove("playAnyway:" + iso.getPath())
+            .apply();
+    }
+
+    private static File[] discs(File folder) {
+        final File[] files = folder.listFiles((dir, name) -> isDiscName(name));
+        return files != null ? files : new File[0];
     }
 
     // The play folder's pictures (the resources' textures and art, the reports' screenshots) out of the phone's gallery:
@@ -158,7 +238,13 @@ public class SetupActivity extends Activity {
             return;
         }
         final File target = new File(new File(home(this), "game"), name);
-        work("Copying " + name + "…", () -> copy(this, uri, target, this::progress));
+        final File old = replacing;
+        replacing = null;
+        work("Copying " + name + "…", () -> {
+            copy(this, uri, target, this::progress);
+            if (old != null && !old.equals(target))
+                old.delete(); // the player chose to replace it, and its replacement is whole
+        });
     }
 
     // A picked file's name (its provider's DISPLAY_NAME), `fallback` when it gives none.
