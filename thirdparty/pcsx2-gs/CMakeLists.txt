@@ -46,12 +46,13 @@ else()
     if(ANDROID)
         # Android (arm64-v8a): PCSX2's own ARM64 code (GSVector*_arm64.h, the software rasterizer's vixl JIT; its
         # Apple/Linux ARM64 build), presenting into the activity's window (VK_KHR_android_surface, VKLoader.h).
-        # ARMv8.1 as PCSX2's ARM64 Linux build asks; Cortex-A cache lines are 64 bytes; the page size stays PCSX2's
-        # ARM64 16 KB, a whole number of 4 KB pages too.
+        # ARMv8.0, Android's arm64-v8a floor (Dec 11: PCSX2's ARMv8.1 put LSE atomics in VMA's allocator, SIGILL on a
+        # Snapdragon 680's Cortex-A73/A53); -moutline-atomics still takes LSE where the CPU has it. Cortex-A cache
+        # lines are 64 bytes; the page size stays PCSX2's ARM64 16 KB, a whole number of 4 KB pages too.
         target_compile_definitions(pcsx2_flags INTERFACE
             ENABLE_VULKAN PCSX2GS_LIBRARY OVERRIDE_HOST_CACHE_LINE_SIZE=64
             IMGUI_USER_CONFIG="pcsx2gs_imconfig.h")
-        target_compile_options(pcsx2_flags INTERFACE -march=armv8.1-a -fno-strict-aliasing -w)
+        target_compile_options(pcsx2_flags INTERFACE -march=armv8-a -moutline-atomics -fno-strict-aliasing -w)
     else()
     target_compile_definitions(pcsx2_flags INTERFACE
         _M_X86=1 ENABLE_VULKAN X11_API PCSX2GS_LIBRARY
