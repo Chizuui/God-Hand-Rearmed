@@ -45,4 +45,9 @@ namespace kamite::android_platform
     std::string gpuDriverName();
     // A web address in the system's browser (OPTIONS > CREDITS). Returns at once; the game goes to the background.
     void openUrl(const char *url);
+
+    // A start that cannot go on (no USA disc image, or one that fails the check): the desktop's launcher says why, but
+    // Android has none, and the app closing by itself looked like a crash to testers (Dec 11 2026). A system dialog
+    // with `text`, before the window exists; returns once the player dismisses it.
+    void showStartError(const std::string &text);
 }

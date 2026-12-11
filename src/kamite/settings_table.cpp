@@ -54,7 +54,7 @@ namespace kamite::settings
         constexpr Choice kGraphicsApis[] = {{"vulkan", "Vulkan", "VULKAN"}};
         constexpr const char *kGraphicsApiHelp = "Vulkan: the renderer on Linux";
 #endif
-        constexpr Choice kResolutions[] = {{"1", "1x  native (512x448)", "1X"}, {"2", "2x  1024x896", "2X"},
+        constexpr Choice kResolutions[] = {{"1", "1x  native (512x448)", "1X"}, {"1.5", "1.5x  768x672", "1.5X"}, {"2", "2x  1024x896", "2X"},
                                            {"3", "3x  1536x1344", "3X"},        {"4", "4x  2048x1792", "4X"},
                                            {"5", "5x  2560x2240", "5X"},        {"6", "6x  3072x2688", "6X"},
                                            {"8", "8x  4096x3584", "8X"}};
@@ -379,7 +379,7 @@ namespace kamite::settings
                                          "Video", "GpuDriver", false),
                                   "\nApplies at the next start."))),
         live(onLeave(gameNote(choice(Tab::Graphics, "Renderer", "Internal Resolution",
-                                     "1x: 448p | 2x: 896p | 3x: 1344p | 4x: 1792p", "Video", "InternalResolution", "3",
+                                     "1x: 448p | 1.5x: 672p | 2x: 896p | 3x: 1344p | 4x: 1792p", "Video", "InternalResolution", "3",
                                      kResolutions),
                               kOnLeaveNote))),
         // The mods' and texture packs' textures, switched live (K, Nov 22; the T hotkey: "[T]" shows its binding). The

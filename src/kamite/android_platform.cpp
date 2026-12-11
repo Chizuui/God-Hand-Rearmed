@@ -390,4 +390,10 @@ namespace kamite::android_platform
         if (!SDL_OpenURL(url))
             std::fprintf(stderr, "[android] could not open %s: %s\n", url, SDL_GetError());
     }
+
+    void showStartError(const std::string &text)
+    {
+        if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "God Hand: Rearmed", text.c_str(), nullptr))
+            std::fprintf(stderr, "[android] could not show the start error: %s\n", SDL_GetError());
+    }
 }

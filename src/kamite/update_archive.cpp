@@ -1,5 +1,6 @@
 // Release downloads and the tar.gz (update_archive.h).
 #include "kamite/update_archive.h"
+#include "kamite/crc32.h"
 
 #include <algorithm>
 #include <cctype>
@@ -182,25 +183,7 @@ namespace kamite::launcher::update::archive
 
     uint32_t crc32(const uint8_t *data, size_t size)
     {
-        static const auto table = []
-        {
-            struct Table
-            {
-                uint32_t v[256];
-            } t{};
-            for (uint32_t n = 0; n < 256; ++n)
-            {
-                uint32_t c = n;
-                for (int k = 0; k < 8; ++k)
-                    c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-                t.v[n] = c;
-            }
-            return t;
-        }();
-        uint32_t crc = 0xFFFFFFFFu;
-        for (size_t i = 0; i < size; ++i)
-            crc = table.v[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
-        return ~crc;
+        return kamite::crc32(0, data, size);
     }
 
     bool gunzip(const std::vector<uint8_t> &gz, std::vector<uint8_t> &out, size_t maxBytes, std::string &error)

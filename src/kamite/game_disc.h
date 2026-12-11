@@ -51,4 +51,16 @@ namespace kamite
     // Mounts the image (PS2CdImage singleton), checks SYSTEM.CNF, the disc files above and the boot ELF's SHA-256, and
     // writes the boot ELF to cacheDir/SLUS_215.03 for PS2Runtime::loadELF.
     DiscCheckResult verifyDiscAndPrepare(const std::filesystem::path &image, const std::filesystem::path &cacheDir);
+
+    // The retail image as Redump lists it (DISC_HASHES.md; recomplauncher.json's dumps).
+    inline constexpr uint64_t kRetailImageSize = 1567686656u;
+    inline constexpr uint32_t kRetailImageCrc32 = 0x07220AD2u;
+
+    // The disc prefetch (a background thread): reads the whole image once, so the game's disc reads come from the OS
+    // file cache. An .iso is also checked against the retail image: verifyDiscAndPrepare only checks the boot ELF, so a
+    // damaged or modified copy with the retail ELF boots and then reads wrong files (a tester's, Dec 11 2026: no OPTIONS
+    // pictures, no taunts, a black screen where the intro movie plays). Its CRC-32 is computed once per copy (kept in
+    // cacheDir/disc_check.txt by the file's size and time). Returns "" when the image matches or can't be checked, else
+    // a short message for the player.
+    std::string prefetchAndCheckDiscImage(const std::filesystem::path &image, const std::filesystem::path &cacheDir);
 }

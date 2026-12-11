@@ -1,6 +1,7 @@
 // GHR's unit tests: the pure logic of the operating-system layer (paths, the Steam Deck, update downloads and the
 // tar.gz, Steam's shortcut list). One plain program, no framework: each CHECK prints the failures, the exit code is
 // the number of them. Needs neither the game code nor a display. Run: ctest (or the ghr_unit_tests program itself).
+#include "kamite/crc32.h"
 #include "kamite/mod_zip.h"
 #include "kamite/paths.h"
 #include "kamite/portal_file_chooser.h"
@@ -348,6 +349,9 @@ namespace
     void testTarGz()
     {
         CHECK_EQ(archive::crc32(reinterpret_cast<const uint8_t *>("123456789"), 9), 0xCBF43926u);
+        // Carried over chunks, as the disc prefetch computes the image's CRC (game_disc.cpp).
+        const auto *digits = reinterpret_cast<const uint8_t *>("123456789");
+        CHECK_EQ(kamite::crc32(kamite::crc32(0, digits, 4), digits + 4, 5), 0xCBF43926u);
         checkGoodArchive(kGnuTarGz, sizeof(kGnuTarGz), "GNU tar --format=gnu");
         checkGoodArchive(kPaxTarGz, sizeof(kPaxTarGz), "GNU tar --format=pax");
 

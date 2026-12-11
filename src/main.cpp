@@ -117,8 +117,12 @@
 #include <cwchar>
 #else
 #include <pthread.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #endif
+
+#include "runtime/ps2_game_menu.h"
 
 #if KAMITE_HAS_VU1_PROGRAMS
 void registerGeneratedVu1Programs(); // generated/vu1/vu1_programs.cpp (VU1 microcode compiled ahead of time)
@@ -1127,6 +1131,12 @@ int main(int argc, char *argv[])
                 KM_ERROR(Boot, "no disc image found. Pass --iso <path> (or [Game] Iso=) to your own " << kamite::kGameTitle
                                                                                                      << " (" << kamite::kSerial << ") disc image.");
                 printUsage();
+#if defined(__ANDROID__)
+                // SetupActivity starts the game once game/ holds any .iso / .chd: another release's (Europe, Japan) too.
+                kamite::android_platform::showStartError(std::string("No ") + kamite::kGameTitle + " disc image of the USA release (" +
+                                                         kamite::kSerial + ") in " + (exeDir / "game").string() +
+                                                         ".\n\nOther releases (Europe, Japan) do not play: copy the USA .iso there.");
+#endif
                 return kExitNoDisc;
             }
             if (!showLauncher("Choose your disc image (USA, SLUS-21503)."))
@@ -1139,7 +1149,14 @@ int main(int argc, char *argv[])
             break;
         KM_ERROR(Boot, disc.error);
         if (!launcherAllowed)
+        {
+#if defined(__ANDROID__)
+            kamite::android_platform::showStartError(iso.filename().string() + " cannot be used.\n\n" + disc.error +
+                                                     "\n\nPut the retail USA disc image in " + iso.parent_path().string() +
+                                                     " in place of this one.");
+#endif
             return kExitBadDisc;
+        }
         if (!showLauncher("The disc image " + iso.string() + " cannot be used: " + disc.error))
             return kExitOk;
     }
@@ -1158,24 +1175,18 @@ int main(int argc, char *argv[])
     // Disc image prefetch (2026-10-18): the game's disc reads are synchronous here (sceCdRead on the EE thread), so a
     // read that misses the OS file cache stalls the game; one took 1.2 s in stage 3. Reading the whole image once in
     // the background, at the lowest thread priority, puts it in the OS cache. KAMITE_ISO_PREFETCH=0 turns it off.
+    // The same read checks an .iso against the retail image once per copy (a damaged copy's notice).
     if (!headless && envFlag("KAMITE_ISO_PREFETCH", true))
     {
-        std::thread([image = paths.cdImage]
+        std::thread([image = paths.cdImage, cacheDir]
         {
 #if defined(_WIN32)
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#elif defined(__linux__)
+            setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 19); // this thread only (Linux, Android)
 #endif
-            const auto started = std::chrono::steady_clock::now();
-            std::ifstream file(image, std::ios::binary);
-            std::vector<char> chunk(8u << 20u);
-            uint64_t total = 0;
-            while (file)
-            {
-                file.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-                total += static_cast<uint64_t>(file.gcount());
-            }
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
-            KM_INFO(Boot, "disc image prefetched into the OS file cache: " << (total >> 20) << " MB in " << ms << " ms");
+            if (const std::string warning = kamite::prefetchAndCheckDiscImage(image, cacheDir); !warning.empty())
+                ps2x::menu::notify(warning, 30.0f);
         }).detach();
     }
     std::error_code error;

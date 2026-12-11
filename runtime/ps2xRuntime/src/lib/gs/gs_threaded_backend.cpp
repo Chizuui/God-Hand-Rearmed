@@ -234,7 +234,12 @@ namespace
 {
     // PS2X_GS_WAIT_STATS=1 (round 10 diagnostic): every 2 s, how long producers waited for the GS worker: in
     // PublishLocked for a free chunk slot (queue full) and in Drain (synchronous calls: readbacks, RunOnWorker).
-    const bool g_gsWaitStats = [] { const char *v = std::getenv("PS2X_GS_WAIT_STATS"); return v && *v == '1'; }();
+    // Read at the first use, not at load: GHR.ini's switches are put in the environment by main(), after static init.
+    bool gsWaitStats()
+    {
+        static const bool enabled = [] { const char *v = std::getenv("PS2X_GS_WAIT_STATS"); return v && *v == '1'; }();
+        return enabled;
+    }
     std::atomic<uint64_t> g_publishWaits{0}, g_publishWaitNs{0}, g_publishes{0}, g_drains{0}, g_drainWaitNs{0};
     std::atomic<int64_t> g_gsWaitWindowNs{0};
     std::atomic<int64_t> g_gsWaitEpochNs{0};
@@ -272,7 +277,7 @@ void GSThreadedBackend::PublishLocked()
     std::vector<uint8_t> next;
     {
         std::unique_lock<std::mutex> lock(m_queueMutex);
-        if (g_gsWaitStats)
+        if (gsWaitStats())
         {
             g_publishes.fetch_add(1, std::memory_order_relaxed);
             if (!(m_stop || m_pending.size() < m_queueChunkLimit))
@@ -295,7 +300,7 @@ void GSThreadedBackend::PublishLocked()
         }
     }
     m_workCv.notify_one();
-    if (g_gsWaitStats)
+    if (gsWaitStats())
         gsWaitStatsMaybePrint();
     next.clear();
     m_open = std::move(next);
@@ -314,7 +319,7 @@ void GSThreadedBackend::Drain() const
         target = m_published;
     }
     std::unique_lock<std::mutex> lock(m_queueMutex);
-    if (g_gsWaitStats)
+    if (gsWaitStats())
     {
         const int64_t t0 = gsWaitNowNs();
         m_doneCv.wait(lock, [&]

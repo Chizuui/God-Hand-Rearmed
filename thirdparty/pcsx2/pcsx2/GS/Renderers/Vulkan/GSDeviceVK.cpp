@@ -2520,6 +2520,7 @@ void GSDeviceVK::DestroySurface()
 {
 	WaitForGPUIdle();
 	m_swap_chain.reset();
+	SaveNewPipelines(); // pcsx2gs (Kamite): Android takes the window as the app leaves; it may be killed next
 }
 
 std::string GSDeviceVK::GetDriverInfo() const
@@ -2686,6 +2687,7 @@ void GSDeviceVK::EndPresent()
 
 	InvalidateCachedState();
 	FinishWarmup(false); // pcsx2gs (Kamite): a background warm-up's end saves the pipeline cache
+	SaveNewPipelinesWhenQuiet();
 }
 
 bool GSDeviceVK::IsPresenting() const
@@ -5387,7 +5389,11 @@ VkPipeline GSDeviceVK::GetTFXPipeline(const PipelineSelector& p)
 	VkPipeline pipeline = CreateTFXPipeline(p);
 	m_tfx_pipelines.emplace(p, pipeline);
 	if (pipeline != VK_NULL_HANDLE)
-		m_warm_list.Learn(&p); // pcsx2gs (Kamite): now in the caches
+	{
+		m_warm_list.Learn(&p); // pcsx2gs (Kamite): now in the caches (on disk once SaveNewPipelines has run)
+		++m_unsaved_pipelines;
+		m_presents_since_new_pipeline = 0;
+	}
 	return pipeline;
 }
 
@@ -5462,6 +5468,30 @@ void GSDeviceVK::FinishWarmup(bool wait)
 	m_warm_flushed = true;
 	g_vulkan_shader_cache->FlushPipelineCache();
 	Console.WriteLn("Pipeline warm-up: done (%zu of %zu)", m_warm_pool.Done(), m_warm_pool.Total());
+}
+
+// pcsx2gs (Kamite): writes the pipeline cache when the game built pipelines since the last write. Not while a
+// background warm-up still builds into it (FinishWarmup writes it when that ends, the game's pipelines included).
+void GSDeviceVK::SaveNewPipelines()
+{
+	if (m_unsaved_pipelines == 0 || m_warm_pool.Running() || !g_vulkan_shader_cache)
+		return;
+	g_vulkan_shader_cache->FlushPipelineCache();
+	m_unsaved_pipelines = 0;
+}
+
+// Each present: the cache is written once the game has stopped building new pipelines for a while (the write, about
+// a megabyte, happens on the GS thread: one stall then instead of one per new pipeline at every start).
+void GSDeviceVK::SaveNewPipelinesWhenQuiet()
+{
+	if (m_unsaved_pipelines == 0)
+		return;
+	++m_presents_since_new_pipeline;
+	// An effect's first sight builds several pipelines in a row: wait about 5 s (300 presents at 60) without a new one,
+	// or 1 s once 32 are waiting, so a crash loses little. A game that never pauses building is saved by DestroySurface.
+	if (m_presents_since_new_pipeline < (m_unsaved_pipelines >= 32u ? 60u : 300u))
+		return;
+	SaveNewPipelines();
 }
 
 bool GSDeviceVK::BindDrawPipeline(const PipelineSelector& p)

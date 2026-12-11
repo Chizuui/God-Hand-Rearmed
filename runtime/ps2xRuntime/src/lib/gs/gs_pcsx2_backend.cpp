@@ -1124,7 +1124,11 @@ bool GSPcsx2Backend::EnsureOpen()
     params.hwnd = g_child;
     params.width = m_width;
     params.height = m_height;
-    params.scale = static_cast<float>(std::clamp(envInt("PS2X_GS_SCALE", 1), 1, 8));
+    // A fraction too (1.5: OPTIONS > Internal Resolution); PCSX2's upscale multiplier is a float.
+    {
+        const char *scaleText = std::getenv("PS2X_GS_SCALE");
+        params.scale = std::clamp(scaleText && *scaleText ? static_cast<float>(std::atof(scaleText)) : 1.0f, 1.0f, 8.0f);
+    }
     params.resources = resources.c_str();
     params.cache = cache.c_str();
     params.vsync = static_cast<uint32_t>(std::clamp(envInt("PS2X_PCSX2_VSYNC", 2), 0, 2)); // mailbox: no tearing, no wait

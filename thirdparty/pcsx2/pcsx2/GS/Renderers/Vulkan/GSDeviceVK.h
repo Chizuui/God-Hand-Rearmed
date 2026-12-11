@@ -533,6 +533,13 @@ private:
 	GSWarm::List m_warm_list;
 	GSWarm::Pool m_warm_pool;
 	bool m_warm_flushed = true;
+	// pcsx2gs (Kamite): pipelines the game built since the pipeline cache was last written. The cache was only
+	// written at a clean shutdown, which Android rarely gives (the app is killed), while m_warm_list already counts
+	// them as built: every start compiled them again, in the middle of play.
+	void SaveNewPipelines();
+	void SaveNewPipelinesWhenQuiet();
+	u32 m_unsaved_pipelines = 0;
+	u32 m_presents_since_new_pipeline = 0;
 
 	VkShaderModule GetUtilityVertexShader(const std::string& source, const char* replace_main);
 	VkShaderModule GetUtilityFragmentShader(const std::string& source, const char* replace_main);

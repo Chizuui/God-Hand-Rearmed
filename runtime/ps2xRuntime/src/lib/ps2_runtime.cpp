@@ -1462,8 +1462,8 @@ void ps2_host_display::openHostWindow(const char *title)
                 // auto: the internal resolution's height (448 per step of PS2X_GS_SCALE), at most 9/10 of the monitor.
                 const float aspect = std::max(0.5f, ps2_host_display::aspect());
                 const char *scaleText = std::getenv("PS2X_GS_SCALE");
-                const int scale = std::clamp(scaleText && *scaleText ? std::atoi(scaleText) : 3, 1, 8);
-                height = std::min(448 * scale, monitorHeight * 9 / 10);
+                const float scale = std::clamp(scaleText && *scaleText ? static_cast<float>(std::atof(scaleText)) : 3.0f, 1.0f, 8.0f);
+                height = std::min(static_cast<int>(448.0f * scale), monitorHeight * 9 / 10);
                 width = static_cast<int>(static_cast<float>(height) * aspect + 0.5f);
                 if (width > monitorWidth * 9 / 10)
                 {
