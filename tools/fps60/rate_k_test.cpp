@@ -567,6 +567,39 @@ namespace
                 wr(obj + 0x5A8u, std::bit_cast<uint32_t>(1.0f)); // another value there (a constructor's 1.0): not the record's
                 CHECK(!rate::halved::halvedRate(ram(), obj), "stale record k %u", k);
             }
+        // A listed enemy (cEmManage's list) the same, its step put back by the manager's SetMotionStep every update (Dec 11: the
+        // hit reactions set on a second half were a frame late with x k alone).
+        constexpr uint32_t slot = 0x1820000u;
+        for (uint32_t k = 2u; k <= 8u; k *= 2u)
+            for (uint32_t start = 0; start < k; ++start)
+            {
+                uint32_t c = startGrid(k) + start;
+                wr(kCounter, c);
+                const float rate = rate::perUpdate();
+                rate::halved::state() = {};
+                wr(0x5864F0u + 0x500u, slot), wr(slot + 4u, 0u), wr(slot + 8u, obj);
+                wr(obj + 0x214u, 0x4479C8u), wr(obj + 0x5A8u, std::bit_cast<uint32_t>(rate));
+                wr(sp, 0x24E028u + 8u);
+                *ctx() = R5900Context{};
+                SET_GPR_U32(ctx(), 4, obj);
+                SET_GPR_U32(ctx(), 29, sp);
+                ctx()->f[12] = rate;
+                kamite::motionFirstRate(ram(), ctx(), nullptr);
+                float step = ctx()->f[12], frame = 0.0f;
+                std::vector<float> ends;
+                for (uint32_t u = start; ends.size() < 4u; ++u, ++c, step = 1.0f)
+                {
+                    wr(kCounter, c);
+                    ctx()->f[0] = frame, ctx()->f[21] = step * rate, ctx()->f[1] = 1.0f;
+                    kamite::motionSnap(ram(), ctx(), nullptr);
+                    frame = ctx()->f[21] == ctx()->f[1] ? std::trunc(ctx()->f[2] + 0.0001f) : ctx()->f[2];
+                    if (u % k == k - 1u)
+                        ends.push_back(frame);
+                }
+                for (size_t i = 0; i < ends.size(); ++i)
+                    CHECK(ends[i] == static_cast<float>(i + 1u), "listed first frame k %u start %u: frame end %zu = %g", k, start, i, ends[i]);
+                wr(0x5864F0u + 0x500u, 0u);
+            }
         // The store hook (km_fps60_halved_store) at every census site: GetSpeedRate per update; a copy of a recorded object per
         // update, of a fresh one not, of none only where the code tested it (copy0); a constant drops the record.
         constexpr uint32_t src = 0x1810000u;
