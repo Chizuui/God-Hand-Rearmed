@@ -78,7 +78,15 @@ namespace ps2x::iop
                 p.spinOnly = spin && *spin == '1';
 #endif
                 // 5 us (was 20): at ~17k batches/s the 20 us spin was ~6-8 points of a core with no FPS effect (PROGRESS §75).
+                // ARM: 60 us. With 5 the worker slept between almost every batch of the intro movie (~6k/s, one every
+                // ~170 us): the EE paid a futex wake per batch and the worker came back cold, 39 us a batch against 17
+                // (Redmi 13C, Dec 11: the movie's first seconds 86 -> 89% speed, join wait 5.5 -> 3%, gameplay no worse;
+                // 250 us froze one run for 1.5 s).
+#if defined(_WIN32)
                 p.workerSpinUs = envMicros("PS2X_IOP_WORKER_SPIN_US", 5u);
+#else
+                p.workerSpinUs = envMicros("PS2X_IOP_WORKER_SPIN_US", 60u);
+#endif
                 p.joinSpinUs = envMicros("PS2X_IOP_JOIN_SPIN_US", 200u);
                 p.eeTakesBatch = envMicros("PS2X_IOP_EE_TAKES", 1u) != 0u;
                 std::fprintf(stderr, "[iop-thread] wait policy: %s (worker spin %u us, join spin %u us)%s\n",
