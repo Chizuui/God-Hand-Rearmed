@@ -17,7 +17,8 @@
 // camera's fov and from 0x586B88, the value the camera-width hook sets (a 1.6x margin around the visible screen, on
 // the PS2 too). It decides only whether a model is drawn and animated: the enemies' decisions to attack never look at
 // the camera (they go by Gene's facing, docs/enemy-ai.md); camera.cpp widens their facing cones with what the picture
-// shows. The rest of the 2D (HUD widgets, menus, button prompts) is narrowed by hud_layout.cpp, which
+// shows. The models' own clip test (camera +0xC0) keeps the PS2's height, or wider screens wrap them across the GS's
+// range (modelClipHeight). The rest of the 2D (HUD widgets, menus, button prompts) is narrowed by hud_layout.cpp, which
 // also decides whether the font and gauge hooks still narrow (HudLayout=off: only they do, as in the pnach).
 #include "kamite/widescreen.h"
 #include "kamite/camera.h"
@@ -169,6 +170,21 @@ namespace kamite
         // camera's cut the fade short at 21:9, K Nov 16).
         void fadeScale(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[4] = asFloat(kCameraWidth); }
 
+        // The models' clip test (cCamera_update's matrix at camera +0xC0, which func_0014C7E8 hands every model: the
+        // character programs drop a triangle with a corner outside it and never cut one; their positions come from
+        // another matrix) reaches 1600 x 0x586B88 pixels above and below the centre: 1493 on the PS2, inside the GS's
+        // 2048. Its height grows with the camera hook's wider value while the picture's does not: past 2048 from
+        // 1.83:1 (2495 at a 20:9 phone), and the corners between wrapped round the GS's 16-bit range, so props near
+        // the camera (curtains, posts, walls) were drawn as long vertical streaks across the screen (report r111111,
+        // Dec 12). [1][1] (0x138B10 swc1 $f24,0xD4(s4)) gets the PS2's height; [0][0], the width, keeps the wider one.
+        void modelClipHeight(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            uint32_t bits;
+            std::memcpy(&bits, rdram + (0x586B88u & PS2_RAM_MASK), sizeof(bits));
+            const float value = ctx->f[24] * asFloat(bits) / asFloat(kCameraWidth);
+            std::memcpy(rdram + ((GPR_U32(ctx, 20) + 0xD4u) & PS2_RAM_MASK), &value, sizeof(value));
+        }
+
         void fontWidth(uint8_t *, R5900Context *ctx, PS2Runtime *) { setAt(ctx, hud::narrowFont() ? g_font : kFontWidth); }
         void gaugeWidth(uint8_t *, R5900Context *ctx, PS2Runtime *) { setAt(ctx, hud::narrowGauge() ? g_gauge : 0x3F800000u); }
 
@@ -211,6 +227,7 @@ namespace kamite
         const float wider = aspect / kNative;
         ps2xRegisterHostHook("km_ws_camera_width", &cameraWidth);
         ps2xRegisterHostHook("km_ws_fade_scale", &fadeScale);
+        ps2xRegisterHostHook("km_ws_model_clip_height", &modelClipHeight);
         installCamera(aspect); // the field of view and framing (camera.cpp): the enemies' cones use the aspect
         ps2xRegisterHostHook("km_ws_font_width", &fontWidth);
         ps2xRegisterHostHook("km_ws_gauge_width", &gaugeWidth);

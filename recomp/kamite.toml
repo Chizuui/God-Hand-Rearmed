@@ -1649,6 +1649,15 @@ hook = "km_ws_fade_scale"
 flag = "widescreen"
 replace = true
 
+# The models' clip test height (cCamera_update, the matrix at camera +0xC0: swc1 $f24,0xD4(s4) = its [1][1]; $f24 goes
+# to [0][0] unchanged after it). It reached 1600 x 0x586B88 pixels above and below the centre, past the GS's 2048 from
+# 1.83:1 with the camera hook's wider value; the store gets the height of the PS2's 0.9333 (widescreen.cpp).
+[[patches.hooks]]
+address = "0x00138B10"
+hook = "km_ws_model_clip_height"
+flag = "widescreen"
+replace = true
+
 # Font width (lui at,0x3F66 / ori at,at,0x6666 = 0.9).
 [[patches.hooks]]
 address = "0x002AF4FC"
