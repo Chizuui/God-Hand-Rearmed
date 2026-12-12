@@ -37,9 +37,31 @@ enum VIFCmd : uint8_t
 // Defined in gs/gs_frontend.cpp: true unless PS2X_GIF_CONTINUATION=0.
 bool ps2xGsGifContinuationEnabled();
 
+#if defined(_MSC_VER)
+#define VIF_NOINLINE __declspec(noinline)
+#else
+#define VIF_NOINLINE __attribute__((noinline))
+#endif
+
 namespace
 {
     constexpr uint8_t kGifFmtImage = 2u;
+
+    // A new VU1 code generation makes the next MSCAL compare the whole 16 KB image with the image cache
+    // (findCompiledVu1Image): 3.2% of the VU thread at a busy street of stage 1 on a Redmi 13C (Dec 12), 0.7% once
+    // MPGs that re-send the code already there keep the generation. The upload hook patches only the uploaded range,
+    // so that range before and after the MPG says whether the code changed. Out of line, and called without a branch,
+    // so that PS2Memory::vif1Command keeps the control flow its PGO profile was taken with (a changed function loses
+    // its counts). ponytail: fold back into the MPG case when the profile is taken again.
+    VIF_NOINLINE void keepVu1Code(uint8_t *before, const uint8_t *code, uint32_t bytes)
+    {
+        std::memcpy(before, code, bytes);
+    }
+    VIF_NOINLINE void markVu1CodeIfChanged(PS2Memory &memory, const uint8_t *before, const uint8_t *code, uint32_t bytes)
+    {
+        if (std::memcmp(before, code, bytes) != 0)
+            memory.markVU1CodeModified();
+    }
 
     uint32_t pendingGifImageQwc(const uint8_t *data, uint32_t sizeBytes)
     {
@@ -795,11 +817,15 @@ bool PS2Memory::vif1Command(uint32_t cmd, const uint8_t *data, uint32_t &pos, ui
                 copyBytes = PS2_VU1_CODE_SIZE - destAddr;
             if (pos + copyBytes <= sizeBytes)
             {
+                // An MPG that puts back the code already there leaves the code generation as it is (see
+                // keepVu1Code): the game often re-sends the program already there.
+                uint8_t before[256u * 8u];
+                keepVu1Code(before, m_vu1Code + destAddr, copyBytes);
                 std::memcpy(m_vu1Code + destAddr, data + pos, copyBytes);
                 // The game's own patches of what was just uploaded (ps2_vu1_hooks.h); the capture keeps the
                 // upload as the disc has it.
                 ps2x::vu1hooks::runUploadHook(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, copyBytes);
-                markVU1CodeModified();
+                markVu1CodeIfChanged(*this, before, m_vu1Code + destAddr, copyBytes);
                 ps2xNoteVu1Upload(destAddr, data + pos, copyBytes);
             }
         }
