@@ -552,11 +552,15 @@ namespace ps2_host_gamepads
             float px = 0.0f, py = 0.0f, pressure = 0.0f;
             if (pads < 1 || !SDL_GetGamepadTouchpadFinger(gamepad, pads - 1, 0, &down, &px, &py, &pressure) || !down)
             {
+#if defined(__ANDROID__)
                 // Android: the on-screen pad's swipe finger is pad 0's touchpad when a real one has none.
                 if (!touchPad(device) || !ps2_touch_pad::pad().look)
                     return false;
                 px = ps2_touch_pad::pad().lookX;
                 py = ps2_touch_pad::pad().lookY;
+#else
+                return false;
+#endif
             }
             x = px;
             y = py;
