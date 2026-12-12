@@ -59,7 +59,6 @@
 #include "kamite/log.h"
 #include "kamite/game_layout.h"
 #include "ps2_runtime_macros.h" // FPU_CVT_W_S (the recompiled CVT.W.S)
-#include "runtime/audio_stretch_control.h" // ps2xEmulatedTimeLostNs: the 60 FPS mode's auto step down (Android)
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_async_vif.h"
 #include "runtime/ps2_display_options.h"
@@ -69,7 +68,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -375,93 +373,6 @@ namespace kamite
             }
             KM_INFO(Game, "frame rate switched: " << (on ? "60 FPS mode" : "30 FPS, as on the PS2") << (why ? why : ""));
         }
-
-#if defined(__ANDROID__)
-        // Android: the 60 FPS mode steps down to the PS2's 30 while the phone cannot keep 60 up, and the game keeps its
-        // speed instead of running in slow motion. On the Redmi 13C (Helio G85: two big cores for the EE, VU1 and GS
-        // threads) the bench scene ran 80% at 60 against 95% at 30; fights at 60 ran 59-85%, the EE alone needing
-        // ~20 ms a field. The switch is the one cutscenes and the player make (setFps60, between two frames).
-        // KAMITE_FPS60_AUTO=0 (GHR.ini) keeps 60 whatever the speed.
-        struct Fps60Auto
-        {
-            bool down = false;          // at 30 because of this rule, not the player or a cutscene
-            uint32_t secondsInMode = 0; // whole seconds measured since this rule's last switch
-            uint32_t slowSeconds = 0;   // free for the rule: e.g. seconds in a row behind
-            uint32_t retryAfter = 10;   // free for the rule: e.g. seconds down before 60 is tried again
-            std::chrono::steady_clock::time_point windowStart{};
-            int64_t lostAtStart = 0;
-        };
-        Fps60Auto g_fps60Auto;
-
-        // Once a second of real time while the player's 60 FPS mode applies (no cutscene, no casino game). lostPercent:
-        // how much of that second the game fell behind real time (0 = full speed, 20 = it ran at 80%; single stalls over
-        // 50 ms, loads and shader compiles, are left out). The mode now: a.down (30) or not (60). a.secondsInMode
-        // counts the seconds since the last switch (this one included). Returns true to run the next second at 60.
-        // Down: two seconds in a row under 92% (normal play at 60 loses 0-2%, the phone's fights 15-40%; one heavy
-        // effect is not a fight). Up: after retryAfter seconds at 30, a try at 60; the 30's own losses (~5% on the
-        // bench) say nothing about 60, so only a try tells. A try that fails within 15 s doubles the wait (at most
-        // 2 minutes: a long fight is not slowed every 10 s); 30 s held at 60 brings it back to 10.
-        bool autoWants60(Fps60Auto &a, double lostPercent)
-        {
-            constexpr double kBehindPercent = 8.0;
-            constexpr uint32_t kQuickFailSeconds = 15u, kSteadySeconds = 30u, kFirstRetry = 10u, kLongestRetry = 120u;
-            if (a.down)
-                return a.secondsInMode >= a.retryAfter;
-            if (a.secondsInMode == kSteadySeconds)
-                a.retryAfter = kFirstRetry;
-            a.slowSeconds = lostPercent > kBehindPercent ? a.slowSeconds + 1u : 0u;
-            if (a.slowSeconds < 2u)
-                return true;
-            a.slowSeconds = 0u;
-            if (a.secondsInMode < kQuickFailSeconds)
-                a.retryAfter = std::min(a.retryAfter * 2u, kLongestRetry);
-            return false;
-        }
-
-        // At each frame start: whether the auto rule holds the game at 30 now. eligible: the 60 FPS mode would apply.
-        bool fps60AutoDown(bool eligible)
-        {
-            static const bool enabled = []
-            {
-                const char *value = std::getenv("KAMITE_FPS60_AUTO");
-                return !(value && *value == '0');
-            }();
-            Fps60Auto &a = g_fps60Auto;
-            if (!enabled)
-                return false;
-            if (!g_fps60User)
-                a = Fps60Auto{}; // the player turned 60 off: their next 60 starts afresh
-            const auto now = std::chrono::steady_clock::now();
-            const int64_t lost = ps2xEmulatedTimeLostNs();
-            if (!eligible || a.windowStart == std::chrono::steady_clock::time_point{})
-            {
-                // Not measured: a cutscene's or casino game's own rate, or the first frame.
-                a.windowStart = now;
-                a.lostAtStart = lost;
-                return a.down;
-            }
-            const int64_t elapsedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(now - a.windowStart).count();
-            if (elapsedNs < 1000000000)
-                return a.down;
-            const double lostPercent = 100.0 * static_cast<double>(lost - a.lostAtStart) / static_cast<double>(elapsedNs);
-            a.windowStart = now;
-            a.lostAtStart = lost;
-            ++a.secondsInMode;
-            const bool down = !autoWants60(a, lostPercent);
-            if (down != a.down)
-            {
-                KM_INFO(Game, "60 FPS auto: " << (down ? "down to 30" : "trying 60 again") << " after " << a.secondsInMode
-                                              << " s (last second " << static_cast<int>(100.0 - lostPercent + 0.5) << "% speed)");
-                a.down = down;
-                a.secondsInMode = 0;
-            }
-            return a.down;
-        }
-        constexpr const char *kFps60BackWhy = " (cutscene over, or the auto rule's try)";
-#else
-        bool fps60AutoDown(bool) { return false; }
-        constexpr const char *kFps60BackWhy = " (cutscene over)";
-#endif
 
         // Random rolls made every frame (claude/fps60-notes.md family 8). The game draws from one Mersenne twister
         // (func_30F348) through irand 0x31CFE0 (u32), frand 0x31D000 (0..1) and 0x31D020 (frand - 0.5). Hundreds of AI
@@ -2011,14 +1922,9 @@ namespace kamite
                 if (g_ownDivider1Room != roomNow(rdram))
                     g_ownDivider1Room = 0xFFFFFFFFu;
                 const bool own = g_ownDivider1Room != 0xFFFFFFFFu;
-                const bool eligible = g_fps60User && !cutscene && !own;
-                const bool autoDown = fps60AutoDown(eligible); // Android: the phone fell behind at 60
-                const bool want = eligible && !autoDown;
+                const bool want = g_fps60User && !cutscene && !own;
                 if (want != g_fps60)
-                    setFps60(want, cutscene ? " (cutscene: the game's own 30 FPS wait)" : own ? " (a casino game: the game's own 60)"
-                                   : autoDown                                          ? " (auto: the phone fell behind at 60)"
-                                   : g_fps60User                                       ? kFps60BackWhy
-                                                                                       : "");
+                    setFps60(want, cutscene ? " (cutscene: the game's own 30 FPS wait)" : own ? " (a casino game: the game's own 60)" : (g_fps60User ? " (cutscene over)" : ""));
             }
             if (g_rouletteRequest.exchange(0) != 0)
                 applyRoulettePeriod();
