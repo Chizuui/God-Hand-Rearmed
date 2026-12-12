@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -624,10 +625,12 @@ bool VKSwapChain::CreateSwapChain()
 	}
 
 	m_current_semaphore = 0;
-	for (u32 i = 0; i < NUM_SEMAPHORES; i++)
+#if defined(__ANDROID__)
+	// The acquire ring must cover in-flight submissions, the present semaphores all actual images.
+	m_semaphores.resize(std::max(NUM_SEMAPHORES, image_count));
+#endif
+	for (ImageSemaphores& sema : m_semaphores)
 	{
-		ImageSemaphores& sema = m_semaphores[i];
-
 		const VkSemaphoreCreateInfo semaphore_info = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
 		res = vkCreateSemaphore(
 			GSDeviceVK::GetInstance()->GetDevice(), &semaphore_info, nullptr, &sema.available_semaphore);
@@ -708,6 +711,29 @@ VkFormat VKSwapChain::GetTextureFormat() const
 	return m_images[m_current_image]->GetVkFormat();
 }
 
+#if defined(__ANDROID__)
+// Android's compositor can block either call. Log only stalls (and at most once a second per call site).
+template <typename F>
+static VkResult TimedWSI(const char* name, F call)
+{
+	using Clock = std::chrono::steady_clock;
+	const auto start = Clock::now();
+	const VkResult res = call();
+	const auto end = Clock::now();
+	if (end - start >= std::chrono::milliseconds(25) || res == VK_TIMEOUT || res == VK_NOT_READY)
+	{
+		static thread_local Clock::time_point last_log{};
+		if (last_log == Clock::time_point{} || end - last_log >= std::chrono::seconds(1))
+		{
+			last_log = end;
+			std::fprintf(stderr, "[pcsx2-gs] %s: %.1f ms, result %d\n", name,
+				std::chrono::duration<double, std::milli>(end - start).count(), static_cast<int>(res));
+		}
+	}
+	return res;
+}
+#endif
+
 VkResult VKSwapChain::AcquireNextImage()
 {
 	if (m_image_acquire_result.has_value())
@@ -731,13 +757,54 @@ VkResult VKSwapChain::AcquireNextImage()
 	if (!m_swap_chain)
 		return VK_ERROR_SURFACE_LOST_KHR;
 
-	// Use a different semaphore for each image.
-	m_current_semaphore = (m_current_semaphore + 1) % static_cast<u32>(m_semaphores.size());
+	const u32 next_semaphore = (m_current_semaphore + 1) % static_cast<u32>(m_semaphores.size());
+#if defined(__ANDROID__)
+	// About two 60 Hz refreshes. Give the GS thread a chance to service SDL's window change on the
+	// next field instead of waiting indefinitely for a buffer from a disappearing window.
+	constexpr u64 timeout_ns = 34'000'000;
+	u32 image;
+	const VkResult res = TimedWSI("vkAcquireNextImageKHR", [&] {
+		return vkAcquireNextImageKHR(GSDeviceVK::GetInstance()->GetDevice(), m_swap_chain, timeout_ns,
+			m_semaphores[next_semaphore].available_semaphore, VK_NULL_HANDLE, &image);
+	});
+	// A failed acquire signals nothing. Don't cache a timeout or burn through the semaphore ring.
+	if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+		return res;
 
+	// SUBOPTIMAL is an acquired image too. Consume its semaphore normally; HostTick handles size
+	// changes and OUT_OF_DATE still forces a rebuild. Don't recreate on every rotated frame.
+	m_current_image = image;
+	m_current_semaphore = next_semaphore;
+	m_image_acquire_result = VK_SUCCESS;
+	return VK_SUCCESS;
+#else
+	m_current_semaphore = next_semaphore;
 	const VkResult res = vkAcquireNextImageKHR(GSDeviceVK::GetInstance()->GetDevice(), m_swap_chain, UINT64_MAX,
 		m_semaphores[m_current_semaphore].available_semaphore, VK_NULL_HANDLE, &m_current_image);
 	m_image_acquire_result = res;
 	return res;
+#endif
+}
+
+VkResult VKSwapChain::QueuePresent(VkQueue queue)
+{
+	VkPresentInfoKHR info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+	info.waitSemaphoreCount = 1;
+	info.pWaitSemaphores = GetRenderingFinishedSemaphorePtr();
+	info.swapchainCount = 1;
+	info.pSwapchains = GetSwapChainPtr();
+	info.pImageIndices = GetCurrentImageIndexPtr();
+
+	ResetImageAcquireResult();
+#if defined(__ANDROID__)
+	const VkResult res = TimedWSI("vkQueuePresentKHR", [&] { return vkQueuePresentKHR(queue, &info); });
+	// Defer to BeginPresent's recovery after the next field's lifecycle events, without another dequeue.
+	if (res == VK_ERROR_SURFACE_LOST_KHR)
+		m_image_acquire_result = res;
+	return res;
+#else
+	return vkQueuePresentKHR(queue, &info);
+#endif
 }
 
 void VKSwapChain::ReleaseCurrentImage()

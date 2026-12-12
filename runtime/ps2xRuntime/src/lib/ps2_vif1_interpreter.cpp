@@ -192,12 +192,16 @@ namespace
         // claude/vu1-performance.md). The rest (0..3 vectors) goes through the loop below.
         if constexpr (((Vl == 2u && Components == 4u) || (Vl == 1u && Components == 2u)) && Mode != 2u)
         {
-            if ((wl == 1u || wl == 2u || wl == 4u) && count >= 4u && vuAddr + ((count + wl - 1u) / wl) * cl <= 0x400u)
+            // For WL = 1, 2, 4 the shift is 0, 1, 2. Only use it behind the WL guard below.
+            const uint32_t shift = wl >> 1u;
+            if ((wl == 1u || wl == 2u || wl == 4u) && count >= 4u && vuAddr + ((count + wl - 1u) >> shift) * cl <= 0x400u)
             {
                 // Element e of a block of four lands (e / WL) * CL + e % WL vectors after the block's first; a block
                 // is 4 / WL cycles of CL vectors.
-                const uint32_t o1 = (1u / wl) * cl + 1u % wl, o2 = (2u / wl) * cl + 2u % wl, o3 = (3u / wl) * cl + 3u % wl;
-                const uint32_t blockStep = (4u / wl) * cl;
+                const uint32_t o1 = wl == 1u ? cl : 1u;
+                const uint32_t o2 = (2u >> shift) * cl + (2u & (wl - 1u));
+                const uint32_t o3 = o1 + o2;
+                const uint32_t blockStep = (4u >> shift) * cl;
                 const __m128i add = _mm_loadu_si128(reinterpret_cast<const __m128i *>(row));
                 auto widen = [](__m128i raw)
                 {
@@ -208,16 +212,28 @@ namespace
                 };
                 auto *out = reinterpret_cast<__m128i *>(vuData + vuAddr * 16u);
                 uint32_t done = 0;
-                for (; done + 4u <= count; done += 4u, out += blockStep)
+                for (; done + 4u <= count; done += 4u, out += blockStep, src += 4u * bytes)
                 {
-                    const __m128i raw = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + done * bytes));
+                    const __m128i raw = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
                     __m128i v0, v1, v2, v3;
                     if constexpr (Vl == 2u)
                     {
+#if defined(__aarch64__)
+                        // V4-8: expand eight bytes at once. On NEON each 8->32 widening takes two instructions,
+                        // so share the 8->16 stage between adjacent vertices; high halves use [us]shll2.
+                        auto to16 = [](__m128i x) { return ZeroExtend ? _mm_cvtepu8_epi16(x) : _mm_cvtepi8_epi16(x); };
+                        auto to32 = [](__m128i x) { return ZeroExtend ? _mm_cvtepu16_epi32(x) : _mm_cvtepi16_epi32(x); };
+                        const __m128i lo = to16(raw), hi = to16(_mm_srli_si128(raw, 8));
+                        v0 = to32(lo);
+                        v1 = to32(_mm_srli_si128(lo, 8));
+                        v2 = to32(hi);
+                        v3 = to32(_mm_srli_si128(hi, 8));
+#else
                         v0 = widen(raw);
                         v1 = widen(_mm_srli_si128(raw, 4));
                         v2 = widen(_mm_srli_si128(raw, 8));
                         v3 = widen(_mm_srli_si128(raw, 12));
+#endif
                     }
                     else
                     {
@@ -239,8 +255,7 @@ namespace
                     _mm_storeu_si128(out + o2, v2);
                     _mm_storeu_si128(out + o3, v3);
                 }
-                vuAddr += (done / wl) * cl; // done is a whole number of cycles: the loop below starts a cycle
-                src += done * bytes;
+                vuAddr += (done >> shift) * cl; // a whole number of cycles: the loop below starts a cycle
                 count -= done;
             }
         }

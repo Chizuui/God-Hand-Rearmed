@@ -28,7 +28,7 @@
 
 std::unique_ptr<VKShaderCache> g_vulkan_shader_cache;
 
-static u32 s_next_bad_shader_id = 0;
+static std::atomic<u32> s_next_bad_shader_id{0};
 
 namespace
 {
@@ -117,7 +117,7 @@ static void FillPipelineCacheHeader(VK_PIPELINE_CACHE_HEADER* header)
 	X(shaderc_result_get_error_message) \
 	X(shaderc_result_get_compilation_status)
 
-// TODO: NOT thread safe, yet.
+// shaderc_compile_into_spv supports concurrent calls. The dynamic loader still needs serialized initialization.
 namespace dyn_shaderc
 {
 	static bool Open();
@@ -134,6 +134,9 @@ namespace dyn_shaderc
 
 bool dyn_shaderc::Open()
 {
+	// A warm disk cache can leave shaderc unopened until the renderer and a worker both miss.
+	static std::mutex open_mutex;
+	std::lock_guard lock(open_mutex);
 	if (s_library.IsOpen())
 		return true;
 

@@ -56,8 +56,8 @@ namespace kamite
     inline constexpr uint64_t kRetailImageSize = 1567686656u;
     inline constexpr uint32_t kRetailImageCrc32 = 0x07220AD2u;
 
-    // The disc prefetch (a background thread): reads the whole image once, so the game's disc reads come from the OS
-    // file cache. An .iso is also checked against the retail image: verifyDiscAndPrepare only checks the boot ELF, so a
+    // Background scan: desktop warms the OS file cache on each boot. Android does that only if explicitly requested;
+    // by default it reads only for a missing CRC, in small bursts. verifyDiscAndPrepare only checks the boot ELF, so a
     // damaged or modified copy with the retail ELF boots and then reads wrong files (a tester's, Dec 11 2026: no OPTIONS
     // pictures, no taunts, a black screen where the intro movie plays). Its CRC-32 is computed once per copy (kept in
     // cacheDir/disc_check.txt by the file's size and time). Returns "" when the image matches or can't be checked, else

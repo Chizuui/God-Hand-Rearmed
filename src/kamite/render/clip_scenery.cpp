@@ -627,6 +627,8 @@ namespace kamite::render
             bool lastNegative = false;
             uint32_t clipped = 0;
             uint64_t bound = (st.pc != 0x00C8u ? kCyclesMscnt : 0u) + kCyclesPrologue;
+            // prev2 gets the previous raw prev1. Reuse its normalized operand for the next triangle.
+            Vec4 previousP1 = norm(prev2);
             for (int32_t i = 0; i < count; ++i)
             {
                 Placed &v = placed[i];
@@ -648,7 +650,7 @@ namespace kamite::render
                 v.flags = s16(static_cast<int32_t>(mem.word(at, 3)));
 
                 // ADC: flagged in the data, then the clip tests, then the facing (the branch taken sets the cost).
-                const Vec4 p1 = norm(prev1), p2 = norm(prev2);
+                const Vec4 p1 = norm(prev1), p2 = previousP1;
                 const Vec4 a = sub(p2, p1);       // vf20 = prev2 - prev1
                 const Vec4 b = sub(v.screen, p1); // vf22 = this - prev1
                 const bool reversed = (v.flags & k.countMask) != 0;
@@ -681,6 +683,7 @@ namespace kamite::render
                 bound += vertexCycles(v.path);
 
                 lastPrev1 = prev1, lastPrev2 = prev2, lastA = a, lastB = b, lastNegative = negative, lastVi11 = vi11;
+                previousP1 = p1;
                 prev2 = prev1;
                 prev1 = v.screen;
                 out2 = out1;

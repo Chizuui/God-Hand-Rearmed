@@ -295,6 +295,8 @@ namespace kamite::render
             NativeDrawVertex drawn[341];
             const Vec4 header = mem.load(top + 1);
 
+            // prev2 gets the previous raw prev1. Reuse its normalized operand for the next triangle.
+            Vec4 previousP1 = norm(prev2);
             for (int32_t i = 0; i < count; ++i)
             {
                 const InVertex in = mem.vertex(base + 3 * i);
@@ -306,7 +308,7 @@ namespace kamite::render
                 uint32_t flagWord;
                 std::memcpy(&flagWord, mem.qw(base + 3 * i) + 12, 4);
                 const int32_t flags = s16(static_cast<int32_t>(flagWord));
-                const Vec4 p1 = norm(prev1), p2 = norm(prev2);
+                const Vec4 p1 = norm(prev1), p2 = previousP1;
                 const Vec4 a = sub(p2, p1);       // vf20 = prev2 - prev1
                 const Vec4 b = sub(v.screen, p1); // vf22 = this - prev1
                 const bool reversed = (flags & k.countMask) != 0;
@@ -326,6 +328,7 @@ namespace kamite::render
 
                 loadedPrev1 = prev1;
                 loadedPrev2 = prev2;
+                previousP1 = p1;
                 prev2 = prev1;           // data[21] <- vf18 (w: vf18.w)
                 prev1 = v.screen;        // data[20].xyz <- the screen position
                 lastA = a;

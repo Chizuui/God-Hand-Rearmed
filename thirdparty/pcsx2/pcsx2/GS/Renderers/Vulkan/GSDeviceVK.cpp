@@ -1413,7 +1413,7 @@ void GSDeviceVK::WaitForCommandBufferCompletion(u32 index)
 	m_completed_fence_counter = now_completed_counter;
 }
 
-void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
+void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain, VkPipelineStageFlags wait_bits)
 {
 	FrameResources& resources = m_frame_resources[m_current_frame];
 
@@ -1486,7 +1486,6 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 	if (spin_enabled && m_optional_extensions.vk_ext_calibrated_timestamps)
 		resources.submit_timestamp = GetCPUTimestamp();
 
-	uint32_t wait_bits = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 	VkSemaphore semas[2];
 	VkSubmitInfo submit_info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
 	submit_info.commandBufferCount = resources.init_buffer_used ? 2u : 1u;
@@ -1556,16 +1555,7 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 
 	if (present_swap_chain)
 	{
-		VkPresentInfoKHR present_info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-		present_info.waitSemaphoreCount = 1;
-		present_info.pWaitSemaphores = present_swap_chain->GetRenderingFinishedSemaphorePtr();
-		present_info.swapchainCount  = 1;
-		present_info.pSwapchains     = present_swap_chain->GetSwapChainPtr();
-		present_info.pImageIndices   = present_swap_chain->GetCurrentImageIndexPtr();
-
-		present_swap_chain->ResetImageAcquireResult();
-
-		res = vkQueuePresentKHR(m_present_queue, &present_info);
+		res = present_swap_chain->QueuePresent(m_present_queue);
 		if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
 		{
 			// VK_ERROR_OUT_OF_DATE_KHR is not fatal, just means we need to recreate our swap chain.
@@ -1578,10 +1568,12 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 			return;
 		}
 
+#if !defined(__ANDROID__)
 		// Grab the next image as soon as possible, that way we spend less time blocked on the next
 		// submission. Don't care if it fails, we'll deal with that at the presentation call site.
 		// Credit to dxvk for the idea.
 		present_swap_chain->AcquireNextImage();
+#endif // Android: let the next field service SDL's window changes before asking for another buffer.
 	}
 }
 
@@ -2400,6 +2392,10 @@ void GSDeviceVK::Destroy()
 	std::unique_lock lock(s_instance_mutex);
 
 	m_warm_pool.Stop(); // pcsx2gs (Kamite): the warm-up's threads use the device and the shader cache
+#if defined(__ANDROID__)
+	m_warm_handles.Close([this](VkPipeline handle) { vkDestroyPipeline(m_device, handle, nullptr); });
+	std::fprintf(stderr, "[pcsx2-gs] TFX pipelines: %u reused from warm-up, %u built in play\n", m_warm_hits, m_play_builds);
+#endif
 	m_warm_list.Close();
 
 	pcsx2gs::native::ReleaseDevice(this, false); // pcsx2gs (Kamite): rung 5's scratch copies back to the pool
@@ -2520,6 +2516,9 @@ bool GSDeviceVK::SupportsExclusiveFullscreen() const
 
 void GSDeviceVK::DestroySurface()
 {
+#if defined(__ANDROID__)
+	m_resize_requested = false; // An OUT_OF_DATE from the old window doesn't apply to the new one.
+#endif
 	WaitForGPUIdle();
 	m_swap_chain.reset();
 	SaveNewPipelines(); // pcsx2gs (Kamite): Android takes the window as the app leaves; it may be killed next
@@ -2627,6 +2626,10 @@ GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 		else if (res == VK_ERROR_SURFACE_LOST_KHR)
 		{
 			Console.Warning("VK: Surface lost, attempting to recreate");
+#if defined(__ANDROID__)
+			// RecreateSurface destroys images and semaphores that earlier submits may still use.
+			WaitForGPUIdle();
+#endif
 			if (!m_swap_chain->RecreateSurface(m_window_info))
 			{
 				Console.Error("VK: Failed to recreate surface after loss");
@@ -2636,14 +2639,13 @@ GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 
 			res = m_swap_chain->AcquireNextImage();
 		}
-		else
+		else if (res != VK_TIMEOUT && res != VK_NOT_READY)
 			LOG_VULKAN_ERROR(res, "vkAcquireNextImageKHR() failed: ");
 
-		// This can happen when multiple resize events happen in quick succession.
-		// In this case, just wait until the next frame to try again.
+		// Multiple resizes or a temporary lack of Android buffers: submit the non-present work once
+		// without swap-chain semaphores, then try again on the next field (never poll in a loop).
 		if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
 		{
-			// Still submit the command buffer, otherwise we'll end up with several frames waiting.
 			ExecuteCommandBuffer(false);
 			return PresentResult::FrameSkipped;
 		}
@@ -4972,7 +4974,8 @@ void GSDeviceVK::RenderBlankFrame()
 	VkResult res = m_swap_chain->AcquireNextImage();
 	if (res != VK_SUCCESS)
 	{
-		Console.Error("VK: Failed to acquire image for blank frame present");
+		if (res != VK_TIMEOUT && res != VK_NOT_READY)
+			Console.Error("VK: Failed to acquire image for blank frame present");
 		return;
 	}
 
@@ -4988,7 +4991,12 @@ void GSDeviceVK::RenderBlankFrame()
 		cmdbuffer, sctex->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &s_present_clear_color.color, 1, &srr);
 
 	m_swap_chain->EndImage(cmdbuffer); // pcsx2gs (Kamite): DXGI-aware PresentSrc
+#if defined(__ANDROID__)
+	// The first use of the acquired image at startup/resume is a transfer, not a color attachment.
+	SubmitCommandBuffer(m_swap_chain.get(), VK_PIPELINE_STAGE_TRANSFER_BIT);
+#else
 	SubmitCommandBuffer(m_swap_chain.get());
+#endif
 	ActivateCommandBuffer((m_current_frame + 1) % NUM_COMMAND_BUFFERS);
 }
 
@@ -5430,16 +5438,33 @@ VkPipeline GSDeviceVK::GetTFXPipeline(const PipelineSelector& p)
 	if (it != m_tfx_pipelines.end())
 		return it->second;
 
+#if defined(__ANDROID__)
+	// A driver cache hit can still mean a costly vkCreateGraphicsPipelines. Reuse the object itself.
+	// Claiming a pending job returns null immediately: draw normally, never skip a draw or wait on a worker.
+	if (VkPipeline ready = m_warm_handles.Claim(std::string(reinterpret_cast<const char*>(&p), sizeof(p))))
+	{
+		m_tfx_pipelines.emplace(p, ready);
+		// Android often kills the process without Destroy(). Emit a few checkpoints, not one line per draw.
+		++m_warm_hits;
+		if (m_warm_hits == 1 || m_warm_hits % 32 == 0)
+			std::fprintf(stderr, "[pcsx2-gs] TFX pipelines: %u reused from warm-up, %u built in play\n", m_warm_hits, m_play_builds);
+		return ready;
+	}
+#endif
+
 	// pcsx2gs (Kamite): a build in play stalls the GS (and the game behind it): the slow ones to the log, so a stall in
 	// the fps lines can be told from a disc read (a warm-up list that held this pipeline would have spared it)
 	const auto start = std::chrono::steady_clock::now();
 	VkPipeline pipeline = CreateTFXPipeline(p);
 	const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 	if (ms >= 30)
-		std::fprintf(stderr, "[pcsx2-gs] pipeline built in play: %lld ms (%zu built so far)\n", ms, m_tfx_pipelines.size() + 1);
+		std::fprintf(stderr, "[pcsx2-gs] pipeline built in play: %lld ms (%zu live selectors)\n", ms, m_tfx_pipelines.size() + 1);
 	m_tfx_pipelines.emplace(p, pipeline);
 	if (pipeline != VK_NULL_HANDLE)
 	{
+#if defined(__ANDROID__)
+		++m_play_builds;
+#endif
 		m_warm_list.Learn(&p); // pcsx2gs (Kamite): now in the caches (on disk once SaveNewPipelines has run)
 		++m_unsaved_pipelines;
 		m_presents_since_new_pipeline = 0;
@@ -5451,8 +5476,8 @@ VkPipeline GSDeviceVK::GetTFXPipeline(const PipelineSelector& p)
 // on a fresh cache (no cache yet, another GPU or driver) every pipeline of the shipped list and of this install's own
 // list is built on all cores but one while the device's creation waits (the "Preparing shaders" notice counts the
 // shaders); otherwise only shipped pipelines this install hasn't built yet, on one or two low-priority threads while
-// the game runs. Each is built into the shader and pipeline caches and thrown away: the game's own first use then
-// comes from the caches, as on a second run. PS2X_GS_WARMUP=0: off.
+// the game runs. Android also replays a bounded prefix of learned selectors on later starts and holds their
+// successful builds for GetTFXPipeline. The rest warm the disk caches only. PS2X_GS_WARMUP=0: off.
 void GSDeviceVK::StartWarmup()
 {
 	// The GPU's tag: the features the selectors depend on.
@@ -5467,23 +5492,35 @@ void GSDeviceVK::StartWarmup()
 	                       (m_optional_extensions.vk_ext_fragment_shader_interlock ? 8u : 0u) |
 	                       (m_optional_extensions.vk_ext_provoking_vertex ? 16u : 0u) | (UseFeedbackLoopLayout() ? 32u : 0u);
 	tag = GSWarm::Hash(&extensions, sizeof(extensions), tag);
+#if defined(__ANDROID__)
+	// Keep the extra resident set bounded even for a long play history. No Vulkan handles cross device lifetimes.
+	constexpr size_t keep = 128;
+#else
+	constexpr size_t keep = 0;
+#endif
 	m_warm_list.Open(1, sizeof(PipelineSelector), tag, Path::Combine(EmuFolders::Resources, "gs_warm/vulkan.bin"),
-		Path::Combine(EmuFolders::Cache, "ghr_warm_vulkan.bin"));
+		Path::Combine(EmuFolders::Cache, "ghr_warm_vulkan.bin"), keep);
 	if (GSConfig.DisableShaderCache || !g_vulkan_shader_cache)
 		return;
 
 	const bool fresh = g_vulkan_shader_cache->IsFresh();
-	std::vector<std::string> work = m_warm_list.Missing(fresh ? m_warm_list.Forget() : std::vector<std::string>{});
-	if (work.empty() || !GSWarm::Enabled())
+	std::vector<std::string> work = m_warm_list.StartupWork(fresh);
+	if (work.empty())
 	{
+		const bool enabled = GSWarm::Enabled();
 		Console.WriteLn("Pipeline warm-up: %s (GPU tag %016" PRIX64 ")",
-			work.empty() ? "nothing to build" : "off (PS2X_GS_WARMUP=0)", tag);
+			enabled ? "nothing to build" : "off (PS2X_GS_WARMUP=0)", tag);
 		std::fprintf(stderr, "[pcsx2-gs] pipeline warm-up: %s (GPU tag %016" PRIX64 ")\n",
-			work.empty() ? "nothing to build" : "off", tag); // (Console lines don't reach kamite.log)
+			enabled ? "nothing to build" : "off", tag); // (Console lines don't reach kamite.log)
 		return;
 	}
 	const bool background = !fresh;
+#if defined(__ANDROID__)
+	m_warm_handles.Prepare(work, keep);
+	const unsigned threads = background ? 1u : GSWarm::Threads(false);
+#else
 	const unsigned threads = GSWarm::Threads(background);
+#endif
 	Console.WriteLn("Pipeline warm-up: %zu pipelines on %u thread(s), %s (GPU tag %016" PRIX64 ")", work.size(), threads,
 		background ? "in the background" : "the game waits", tag);
 	std::fprintf(stderr, "[pcsx2-gs] pipeline warm-up: %zu pipelines, %s (GPU tag %016" PRIX64 ")\n", work.size(),
@@ -5496,6 +5533,10 @@ void GSDeviceVK::StartWarmup()
 
 void GSDeviceVK::WarmOne(const std::string& entry)
 {
+#if defined(__ANDROID__)
+	if (!m_warm_handles.Needed(entry))
+		return;
+#endif
 	PipelineSelector p;
 	std::memcpy(&p, entry.data(), sizeof(p));
 	if (p.topology >= 3 || p.bs.op >= 3) // not a selector the GS makes (a damaged list): BuildTFXPipeline's tables
@@ -5506,7 +5547,10 @@ void GSDeviceVK::WarmOne(const std::string& entry)
 	{
 		if (VkPipeline pipeline = BuildTFXPipeline(p, vs, fs); pipeline != VK_NULL_HANDLE)
 		{
-			vkDestroyPipeline(m_device, pipeline, nullptr);
+#if defined(__ANDROID__)
+			if (!m_warm_handles.Publish(entry, pipeline))
+#endif
+				vkDestroyPipeline(m_device, pipeline, nullptr);
 			m_warm_list.Learn(&p);
 		}
 	}
@@ -5517,19 +5561,29 @@ void GSDeviceVK::WarmOne(const std::string& entry)
 }
 
 // wait: until every pipeline is built (the fresh-cache start); else only when the background warm-up has ended.
-// Either way the pipeline cache is written then, so a crash later doesn't lose the work.
+// Save immediately except for Android background builds, folded into SaveNewPipelinesWhenQuiet below.
 void GSDeviceVK::FinishWarmup(bool wait)
 {
 	if (m_warm_flushed || (!wait && m_warm_pool.Running()))
 		return;
 	m_warm_pool.Wait();
 	m_warm_flushed = true;
-	g_vulkan_shader_cache->FlushPipelineCache();
+#if defined(__ANDROID__)
+	if (!wait)
+	{
+		// Replaying learned selectors is routine on Android. Don't serialize a driver cache from EndPresent
+		// as soon as the worker finishes; coalesce it with in-game builds at the existing quiet checkpoint.
+		m_unsaved_pipelines = std::max(m_unsaved_pipelines, 1u);
+		m_presents_since_new_pipeline = 0;
+	}
+	else
+#endif
+		g_vulkan_shader_cache->FlushPipelineCache();
 	Console.WriteLn("Pipeline warm-up: done (%zu of %zu)", m_warm_pool.Done(), m_warm_pool.Total());
 }
 
 // pcsx2gs (Kamite): writes the pipeline cache when the game built pipelines since the last write. Not while a
-// background warm-up still builds into it (FinishWarmup writes it when that ends, the game's pipelines included).
+// background warm-up still builds into it. FinishWarmup writes or queues a save once the workers are joined.
 void GSDeviceVK::SaveNewPipelines()
 {
 	if (m_unsaved_pipelines == 0 || m_warm_pool.Running() || !g_vulkan_shader_cache)

@@ -73,7 +73,13 @@ public:
 		if (m_dxgi)
 			return m_dxgi->RenderDonePtr();
 #endif
+#if defined(__ANDROID__)
+		// A submit fence does not retire presentation. Wait for this particular image to return before
+		// signaling its render-finished semaphore again, even when Android dequeues out of order.
+		return &m_semaphores[m_current_image].rendering_finished_semaphore;
+#else
 		return &m_semaphores[m_current_semaphore].rendering_finished_semaphore;
+#endif
 	}
 
 	// pcsx2gs (Kamite): the frames shown through a DXGI swap chain instead of a VkSwapchainKHR (VKDxgiPresent.h).
@@ -97,6 +103,7 @@ public:
 
 	VkFormat GetTextureFormat() const;
 	VkResult AcquireNextImage();
+	VkResult QueuePresent(VkQueue queue);
 	void ReleaseCurrentImage();
 	void ResetImageAcquireResult();
 
@@ -132,7 +139,11 @@ private:
 	VkSwapchainKHR m_swap_chain = VK_NULL_HANDLE;
 
 	std::vector<std::unique_ptr<GSTextureVK>> m_images;
+#if defined(__ANDROID__)
+	std::vector<ImageSemaphores> m_semaphores;
+#else
 	std::array<ImageSemaphores, NUM_SEMAPHORES> m_semaphores = {};
+#endif
 
 	u32 m_current_image = 0;
 	u32 m_current_semaphore = 0;

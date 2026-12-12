@@ -2,6 +2,7 @@
 
 #include <smmintrin.h> // SSE4.1: blendps / blendvps (blendDestK, vnorm)
 #include "runtime/ps2_vu1_native.h"
+#include "runtime/ps2_native_draw_stream.h"
 #include "ps2x/state_io.h"
 #include "runtime/ps2_vu1.h"
 #include "runtime/ps2_vu1_hooks.h"
@@ -1087,8 +1088,7 @@ inline void VU1Interpreter::finishXgkick()
                m_xgkick.kickPc, before, extra);
     if (native || read)
     {
-        if (!filter || (before.empty() && extra.empty() &&
-                        std::memcmp(original.data(), m_xgkick.packet.data(), m_xgkick.totalBytes) == 0))
+        if (!filter || ps2x::drawstream::unchanged(original, m_xgkick.packet.data(), m_xgkick.totalBytes, before, extra))
         {
             // The side packet and the packet as one submit: nothing can come between them. Step 6b: the side packet
             // alone, marked, when the GS side applies records itself (setNativeDrawOmit; the tag shape the record
@@ -1097,9 +1097,15 @@ inline void VU1Interpreter::finishXgkick()
                               m_xgkick.totalBytes == 16u + 48u * pending.draw.count &&
                               std::memcmp(m_xgkick.packet.data(), pending.draw.tag, 16) == 0;
             std::vector<uint8_t> &joined = scratch.joined;
-            joined.clear();
-            pending.draw.packetOmitted = omit;
-            appendNativeDrawPacket(joined, pending.draw);
+            // A native callback already staged its vertices. AOT records are
+            // decoded only here and always keep the following GIF packet.
+            if (read)
+            {
+                joined.clear();
+                appendNativeDrawPacket(joined, pending.draw);
+            }
+            else if (omit)
+                ps2x::drawstream::markOmitted(joined, pending.draw);
             if (omit)
                 g_nativeDrawsOmitted.fetch_add(1u, std::memory_order_relaxed);
             else

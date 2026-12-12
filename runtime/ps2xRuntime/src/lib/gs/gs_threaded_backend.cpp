@@ -1,4 +1,5 @@
 #include "runtime/gs/gs_threaded_backend.h"
+#include "../android_stage_stats.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_gpu_backend.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
@@ -334,6 +335,10 @@ void GSThreadedBackend::Drain() const
                   { return m_completed >= target || m_stop; });
 }
 
+#if defined(__ANDROID__)
+static thread_local ps2x::diagnostics::Window g_gsWindow;
+#endif
+
 void GSThreadedBackend::WorkerLoop()
 {
     ThreadNaming::SetCurrentThreadName("GSThread");
@@ -358,6 +363,10 @@ void GSThreadedBackend::WorkerLoop()
             std::lock_guard<std::mutex> exec(m_execMutex);
             Execute(chunk, draw);
         }
+#if defined(__ANDROID__)
+        if (gsWaitStats())
+            g_gsWindow.chunk("GS", "vsyncCall");
+#endif
         {
             std::lock_guard<std::mutex> lock(m_queueMutex);
             ++m_completed;
@@ -439,6 +448,16 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
                 m_inner->RawGif(payload, length);
             break;
         case Op::VSync:
+#if defined(__ANDROID__)
+            if (gsWaitStats())
+            {
+                // Includes backend work on the calling thread, not a GPU timestamp.
+                const auto start = std::chrono::steady_clock::now();
+                m_inner->VSync(readAt<GSVSyncRegs>(payload));
+                g_gsWindow.waitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                break;
+            }
+#endif
             m_inner->VSync(readAt<GSVSyncRegs>(payload));
             break;
         case Op::GsReset:

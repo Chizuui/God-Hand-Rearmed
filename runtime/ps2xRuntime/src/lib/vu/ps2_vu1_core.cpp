@@ -4,6 +4,7 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_vu1_detail.h"
+#include "../android_stage_stats.h"
 #define VU1_FORCE_INLINE inline
 #include "ps2_vu1_impl.inl"
 
@@ -1662,7 +1663,13 @@ bool VU1InterpreterAccess::runLoop(VU1Interpreter &vu, uint8_t *vuCode, uint32_t
             if (slot.pc == vu.m_state.pc)
             {
                 if (runNative(vu, slot.program, vuCode, vuData, dataSize, gs, memory, maxCycles))
+                {
+#if defined(__ANDROID__)
+                    if (auto *paths = ps2x::diagnostics::activeVu)
+                        ++paths->native;
+#endif
                     return true;
+                }
                 if (slot.entry < kVu1DeclineEntries && t_vu1LastDecline < kVu1DeclineCount)
                     g_vu1Declines[slot.entry][t_vu1LastDecline].fetch_add(1u, std::memory_order_relaxed);
                 break;
@@ -1718,11 +1725,13 @@ bool VU1InterpreterAccess::runNative(VU1Interpreter &vu, Vu1NativeProgram progra
         // rung 5: keep the record for the kick it stands for (finishXgkick sends it in front of the packet)
         run.draw = [](void *, const NativeDraw &d)
         {
-            PendingNativeDraw &p = t_xgkick.pending;
-            p.vertices.assign(d.vertices, d.vertices + d.count);
-            p.draw = d;
-            p.draw.vertices = p.vertices.data();
-            p.valid = true;
+            XgkickScratch &scratch = t_xgkick;
+            ps2x::drawstream::stage(scratch.joined, scratch.pending.draw, d);
+            scratch.pending.valid = true;
+#if defined(__ANDROID__)
+            if (auto *paths = ps2x::diagnostics::activeVu)
+                paths->vertices += d.count;
+#endif
         };
         run.drawUser = nullptr;
     }
@@ -1789,11 +1798,21 @@ bool VU1InterpreterAccess::runLoopWith(VU1Interpreter &vu, uint8_t *vuCode, uint
     bool programEnded = false;
     const Vu1RunArgs compiledArgs{vuData, dataSize, &gs, memory, codeSize, budgetEnd};
     bool interpretNextPair = false;
+#if defined(__ANDROID__)
+    uint32_t interpreted = 0;
+    bool ranAot = false;
+#endif
     while (vu.m_cycle < budgetEnd && !vu.m_stopRequested)
     {
         if (compiled && !interpretNextPair)
         {
+#if defined(__ANDROID__)
+            const uint64_t before = vu.m_cycle;
+#endif
             const StepResult result = compiled(vu, compiledArgs);
+#if defined(__ANDROID__)
+            ranAot |= vu.m_cycle > before;
+#endif
             if (result == StepResult::Budget)
                 break;
             if (result == StepResult::Ended)
@@ -1827,6 +1846,9 @@ bool VU1InterpreterAccess::runLoopWith(VU1Interpreter &vu, uint8_t *vuCode, uint
         const StepResult step = stepPair(vu, decoded, vuData, dataSize, gs, memory, codeSize, budgetEnd);
         if (step == StepResult::Budget)
             break;
+#if defined(__ANDROID__)
+        ++interpreted;
+#endif
         if (step == StepResult::Ended)
         {
             programEnded = true;
@@ -1834,6 +1856,14 @@ bool VU1InterpreterAccess::runLoopWith(VU1Interpreter &vu, uint8_t *vuCode, uint
         }
     }
 
+#if defined(__ANDROID__)
+    if (vu.m_unit == VU1Interpreter::Unit::VU1)
+        if (auto *paths = ps2x::diagnostics::activeVu)
+        {
+            paths->aot += ranAot;
+            paths->pairs += interpreted;
+        }
+#endif
     if (programEnded)
     {
         vu.flushPipelines();

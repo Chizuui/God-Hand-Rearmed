@@ -157,7 +157,8 @@ private:
 	bool EnableDebugUtils();
 	void DisableDebugUtils();
 
-	void SubmitCommandBuffer(VKSwapChain* present_swap_chain);
+	void SubmitCommandBuffer(VKSwapChain* present_swap_chain,
+		VkPipelineStageFlags wait_bits = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 	void MoveToNextCommandBuffer();
 
 	enum class WaitType
@@ -531,6 +532,11 @@ private:
 	void WarmOne(const std::string& entry);
 	void FinishWarmup(bool wait);
 	GSWarm::List m_warm_list;
+#if defined(__ANDROID__)
+	GSWarm::Handoff<VkPipeline> m_warm_handles;
+	u32 m_warm_hits = 0;
+	u32 m_play_builds = 0;
+#endif
 	GSWarm::Pool m_warm_pool;
 	bool m_warm_flushed = true;
 	// pcsx2gs (Kamite): pipelines the game built since the pipeline cache was last written. The cache was only

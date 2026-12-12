@@ -21,7 +21,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -77,7 +79,9 @@ namespace GSWarm
 		~List() { Close(); }
 
 		// tag: the device's feature hash. Reads the shipped and learned entries with that tag.
-		void Open(uint32_t api, uint32_t entry_size, uint64_t tag, const std::string& shipped, const std::string& learned)
+		// Optionally remember a bounded prefix of this install's selectors in file order (first seen, not hash order).
+		void Open(uint32_t api, uint32_t entry_size, uint64_t tag, const std::string& shipped,
+			const std::string& learned, size_t replay_limit = 0)
 		{
 			Close();
 			m_api = api;
@@ -87,7 +91,11 @@ namespace GSWarm
 			std::vector<std::string> mine;
 			const bool learned_ok = Read(learned, mine, &m_foreign);
 			for (std::string& entry : mine)
-				m_learned.insert(std::move(entry));
+			{
+				const auto [it, inserted] = m_learned.insert(std::move(entry));
+				if (inserted && m_replay.size() < replay_limit)
+					m_replay.push_back(*it);
+			}
 			std::vector<std::string> theirs;
 			Read(shipped, theirs, nullptr);
 			for (std::string& entry : theirs)
@@ -105,6 +113,7 @@ namespace GSWarm
 			m_learned.clear();
 			m_shipped.clear();
 			m_foreign.clear();
+			m_replay.clear();
 		}
 
 		// The caches were started again (fresh cache, new driver): nothing this install learned is built any more.
@@ -128,6 +137,19 @@ namespace GSWarm
 			std::sort(extra.begin(), extra.end());
 			extra.erase(std::unique(extra.begin(), extra.end()), extra.end());
 			return extra;
+		}
+
+		// At startup, before starting workers. A fresh cache needs everything exactly once; otherwise
+		// Missing() excludes learned entries, so the replay prefix and new shipped entries are disjoint.
+		std::vector<std::string> StartupWork(bool fresh)
+		{
+			if (!Enabled())
+				return {};
+			if (fresh)
+				return Missing(Forget());
+			auto work = Missing();
+			work.insert(work.begin(), m_replay.begin(), m_replay.end());
+			return work;
 		}
 
 		// A pipeline / shader now in the caches: appended once (any thread).
@@ -193,7 +215,68 @@ namespace GSWarm
 		uint32_t m_size = 0;
 		uint64_t m_tag = 0;
 		std::unordered_set<std::string> m_learned, m_shipped;
-		std::vector<std::string> m_foreign;
+		std::vector<std::string> m_foreign, m_replay;
+	};
+
+	// Android Vulkan: a bounded hand-off from warm-up workers to the render thread. Only the render thread
+	// owns its live map. Claim never waits for a build; if it gets there first the regular draw path wins.
+	template <typename Handle>
+	class Handoff
+	{
+	public:
+		// Prepare before starting workers, and release unused handles only after joining them.
+		void Prepare(const std::vector<std::string>& entries, size_t limit)
+		{
+			for (size_t i = 0; i < std::min(limit, entries.size()); ++i)
+				m_slots.try_emplace(entries[i]);
+		}
+
+		template <typename Release>
+		void Close(Release release)
+		{
+			for (const auto& [entry, slot] : m_slots)
+				if (slot.handle)
+					release(slot.handle);
+			m_slots.clear();
+		}
+
+		// Beyond the limit, still warm the disk caches as before, without holding a live handle.
+		bool Needed(const std::string& entry)
+		{
+			std::lock_guard lock(m_mutex);
+			const auto it = m_slots.find(entry);
+			return it == m_slots.end() || !it->second.claimed;
+		}
+
+		// False: the worker still owns the handle (out of budget or the draw beat us to it).
+		bool Publish(const std::string& entry, Handle handle)
+		{
+			std::lock_guard lock(m_mutex);
+			const auto it = m_slots.find(entry);
+			if (it == m_slots.end() || it->second.claimed || it->second.handle)
+				return false;
+			it->second.handle = handle;
+			return true;
+		}
+
+		Handle Claim(const std::string& entry)
+		{
+			std::lock_guard lock(m_mutex);
+			const auto it = m_slots.find(entry);
+			if (it == m_slots.end())
+				return {};
+			it->second.claimed = true;
+			return std::exchange(it->second.handle, Handle{});
+		}
+
+	private:
+		struct Slot
+		{
+			Handle handle{};
+			bool claimed = false;
+		};
+		std::mutex m_mutex;
+		std::unordered_map<std::string, Slot> m_slots;
 	};
 
 	// Runs `work(item)` for every item on `threads` worker threads; Wait() joins them, Stop() makes them stop early.

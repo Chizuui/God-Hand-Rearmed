@@ -1,4 +1,5 @@
 #include "runtime/ps2_async_vif.h"
+#include "android_stage_stats.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
@@ -75,8 +76,17 @@ namespace ps2x::asyncvif
             GifChunk next;
             {
                 std::unique_lock<std::mutex> lock(stage.mutex);
-                stage.idleCv.wait(lock, [&]
-                                  { return stage.queuedBytes < kMaxQueuedGifBytes; });
+                if (stage.queuedBytes >= kMaxQueuedGifBytes)
+                {
+#if defined(__ANDROID__)
+                    const auto start = std::chrono::steady_clock::now();
+#endif
+                    stage.idleCv.wait(lock, [&] { return stage.queuedBytes < kMaxQueuedGifBytes; });
+#if defined(__ANDROID__)
+                    if (auto *paths = ps2x::diagnostics::activeVu)
+                        paths->gifFullMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+#endif
+                }
                 stage.queuedBytes += stage.current.data.size();
                 stage.chunks.push_back(std::move(stage.current));
                 if (!stage.spare.empty())
@@ -137,6 +147,10 @@ namespace ps2x::asyncvif
             ThreadNaming::SetCurrentThreadName("GIFThread");
             ThreadPriority::RaiseCurrentThread(ThreadPriority::Level::AboveNormal);
             t_onGifStage = true;
+#if defined(__ANDROID__)
+            const char *value = std::getenv("PS2X_MTVU_STATS");
+            const bool stats = value && *value && *value != '0';
+#endif
             for (;;)
             {
                 GifChunk chunk;
@@ -184,6 +198,9 @@ namespace ps2x::asyncvif
                     stage.busy = true;
                 }
                 stage.idleCv.notify_all();
+#if defined(__ANDROID__)
+                const auto gifStart = stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+#endif
                 traceEvent('g', static_cast<uint32_t>(chunk.packets.size()));
                 for (const GifPacketRef &packet : chunk.packets)
                 {
@@ -194,6 +211,14 @@ namespace ps2x::asyncvif
                 }
                 g_gsTracePath = -1;
                 traceEvent('G');
+#if defined(__ANDROID__)
+                if (stats)
+                {
+                    static thread_local ps2x::diagnostics::Window gifStats;
+                    gifStats.waitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gifStart).count();
+                    gifStats.chunk("GIF", "packetsWall");
+                }
+#endif
                 {
                     std::lock_guard<std::mutex> lock(stage.mutex);
                     if (stage.spare.size() < 8u)
@@ -216,6 +241,11 @@ namespace ps2x::asyncvif
             Clock::time_point windowStart = Clock::now();
             uint64_t windowField = worker.memory->gs().vsyncTick.load();
             uint64_t windowCycles = 0u;
+#if defined(__ANDROID__)
+            static thread_local ps2x::diagnostics::VuPaths paths;
+            if (stats)
+                ps2x::diagnostics::activeVu = &paths;
+#endif
             for (;;)
             {
                 Job job;
@@ -267,6 +297,11 @@ namespace ps2x::asyncvif
                 {
                     const Clock::time_point now = Clock::now();
                     busyTime += now - jobStart;
+#if defined(__ANDROID__)
+                    static thread_local ps2x::diagnostics::Window vuStats;
+                    if ((vuStats.items++ & 7u) == 0u)
+                        vuStats.sample();
+#endif
                     if (now - windowStart >= std::chrono::seconds(2))
                     {
                         const uint64_t field = worker.memory->gs().vsyncTick.load();
@@ -278,6 +313,15 @@ namespace ps2x::asyncvif
                                      static_cast<unsigned long long>(field), fields / window, 100.0 * busy / window, 1000.0 * busy / fields,
                                      static_cast<double>(cycles >= windowCycles ? cycles - windowCycles : cycles) / fields / 1000000.0);
                         std::fflush(stderr);
+#if defined(__ANDROID__)
+                        std::fprintf(stderr, "[vu-path] field=%llu nativeRuns=%llu vertices=%llu aotRuns=%llu interpretedPairs=%llu\n",
+                                     static_cast<unsigned long long>(field), static_cast<unsigned long long>(paths.native),
+                                     static_cast<unsigned long long>(paths.vertices), static_cast<unsigned long long>(paths.aot),
+                                     static_cast<unsigned long long>(paths.pairs));
+                        vuStats.waitMs = paths.gifFullMs;
+                        vuStats.report("VU", now, "gifFull");
+                        paths = {};
+#endif
                         busyTime = {};
                         windowStart = now;
                         windowField = field;

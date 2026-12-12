@@ -55,11 +55,22 @@ endif()
 
 add_test(NAME ghr_unit_tests COMMAND ghr_unit_tests)
 
+add_executable(vu_draw_stream_test vu_draw_stream_test.cpp)
+target_include_directories(vu_draw_stream_test PRIVATE "${KAMITE_UNIT_ROOT}/runtime/ps2xRuntime/include")
+add_test(NAME vu_draw_stream COMMAND vu_draw_stream_test)
+
 # The file chooser portal's D-Bus side (src/kamite/portal_file_chooser.cpp, the Flatpak's picker): portal_pick_test asks
 # through libdbus-1 as the launcher does, against a fake org.freedesktop.portal.Desktop on a private dbus-daemon
 # (portal_bus.py, python3 + jeepney). Skipped (77) without dbus-daemon or jeepney; a failure under
 # KAMITE_REQUIRE_ALL_TESTS=1 (the Nix check).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    # Android's Vulkan warm-up list and handle ownership, using fake handles on the host.
+    find_package(Threads REQUIRED)
+    add_executable(gs_warm_test gs_warm_test.cpp)
+    target_include_directories(gs_warm_test PRIVATE "${KAMITE_UNIT_ROOT}/thirdparty/pcsx2-gs/compat")
+    target_link_libraries(gs_warm_test PRIVATE Threads::Threads)
+    add_test(NAME gs_warm COMMAND gs_warm_test)
+
     add_executable(portal_pick_test portal_pick_test.cpp "${KAMITE_UNIT_ROOT}/src/kamite/portal_file_chooser.cpp")
     target_include_directories(portal_pick_test PRIVATE "${KAMITE_UNIT_ROOT}/src")
     target_compile_options(portal_pick_test PRIVATE -Wall -Wextra)

@@ -494,8 +494,7 @@ bool GSTextureVK::Update(const GSVector4i& r, const void* data, int pitch, int l
 	{
 		if (!r.eq(GSVector4i(0, 0, m_size.x, m_size.y)))
 			CommitClear(cmdbuf);
-		else
-			m_state = State::Dirty;
+		m_state = State::Dirty;
 	}
 
 	UpdateFromBuffer(cmdbuf, layer, r.x, r.y, width, height, Common::AlignUpPow2(height, GetCompressedBlockSize()),
@@ -576,8 +575,7 @@ void GSTextureVK::Unmap()
 	{
 		if (!m_map_area.eq(GSVector4i(0, 0, m_size.x, m_size.y)))
 			CommitClear(cmdbuf);
-		else
-			m_state = State::Dirty;
+		m_state = State::Dirty;
 	}
 
 	UpdateFromBuffer(cmdbuf, m_map_level, m_map_area.x, m_map_area.y, width, height,
@@ -650,6 +648,10 @@ void GSTextureVK::CommitClear()
 
 void GSTextureVK::CommitClear(VkCommandBuffer cmdbuf)
 {
+	// A partial upload must preserve an already rendered target outside the upload rectangle.
+	if (m_state != GSTexture::State::Cleared)
+		return;
+
 	TransitionToLayout(cmdbuf, Layout::ClearDst);
 
 	if (IsDepthStencil())

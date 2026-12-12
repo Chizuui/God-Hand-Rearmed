@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -16,6 +17,40 @@
 
 namespace
 {
+    // The usual EE/IOP path is through PS2CdImage, not readHostRange's slow-read log. Contention can turn up
+    // in either of the checks before read() too. Keep logging outside the lock, and off the fast path.
+    using DiscClock = std::chrono::steady_clock;
+    const auto g_discStart = DiscClock::now();
+
+    class ImageReadLock
+    {
+        const DiscClock::time_point start = DiscClock::now();
+        std::unique_lock<std::mutex> lock;
+        const DiscClock::time_point acquired = DiscClock::now();
+        const char *operation;
+        uint64_t offset;
+        size_t size;
+
+    public:
+        ImageReadLock(std::mutex &mutex, const char *op, uint64_t at = 0, size_t bytes = 0)
+            : lock(mutex), operation(op), offset(at), size(bytes) {}
+
+        ~ImageReadLock()
+        {
+            const auto end = DiscClock::now();
+            lock.unlock();
+            if (end - start < std::chrono::milliseconds(16))
+                return;
+            static std::atomic<unsigned> logged{0};
+            if (logged.fetch_add(1u, std::memory_order_relaxed) >= 32u)
+                return;
+            using Ms = std::chrono::duration<double, std::milli>;
+            std::fprintf(stderr, "[cd-read] t=%.3f slow image %s: %.1f ms (lock %.1f ms, work %.1f ms), %zu bytes at 0x%llx\n",
+                         std::chrono::duration<double>(end - g_discStart).count(), operation, Ms(end - start).count(),
+                         Ms(acquired - start).count(), Ms(end - acquired).count(), size, static_cast<unsigned long long>(offset));
+        }
+    };
+
     uint32_t le32(const uint8_t *p)
     {
         return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
@@ -412,7 +447,7 @@ bool PS2CdImage::isOpen() const
 bool PS2CdImage::ensureOpenFromIoPaths()
 {
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        ImageReadLock lock(m_mutex, "open check");
         if (m_image.isOpen())
         {
             return true;
@@ -534,7 +569,7 @@ void PS2DiscOverlay::apply(uint64_t offset, void *destination, size_t size)
 
 bool PS2CdImage::read(uint64_t offset, void *destination, size_t size) const
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    ImageReadLock lock(m_mutex, "read", offset, size);
     return readUnlocked(offset, destination, size);
 }
 
@@ -545,7 +580,7 @@ bool PS2CdImage::readSectors(uint32_t lba, uint32_t count, void *destination) co
 
 uint64_t PS2CdImage::sizeBytes() const
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    ImageReadLock lock(m_mutex, "size check");
     return m_size;
 }
 

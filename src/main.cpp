@@ -1174,9 +1174,9 @@ int main(int argc, char *argv[])
     setDefaultEnv("PS2X_GS_SHADER_CACHE_DIR", (cacheDir / "gs_shaders").string());
     paths.cdImage = fs::absolute(iso);
     // Disc image prefetch (2026-10-18): the game's disc reads are synchronous here (sceCdRead on the EE thread), so a
-    // read that misses the OS file cache stalls the game; one took 1.2 s in stage 3. Reading the whole image once in
-    // the background, at the lowest thread priority, puts it in the OS cache. KAMITE_ISO_PREFETCH=0 turns it off.
-    // The same read checks an .iso against the retail image once per copy (a damaged copy's notice).
+    // read that misses the OS file cache stalls the game; one took 1.2 s in stage 3. Desktop warms the whole file
+    // cache; Android only checks a new .iso, in bursts (KAMITE_ISO_PREFETCH=1 to warm the whole file on every boot).
+    // Both check an .iso against the retail image once per copy. KAMITE_ISO_PREFETCH=0 disables the background task.
     if (!headless && envFlag("KAMITE_ISO_PREFETCH", true))
     {
         std::thread([image = paths.cdImage, cacheDir]

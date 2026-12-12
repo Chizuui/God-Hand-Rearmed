@@ -1,5 +1,5 @@
 #include "kamite/game_disc.h"
-#include "kamite/crc32.h"
+#include "kamite/disc_scan.h"
 #include "kamite/log.h"
 #include "kamite/sha256.h"
 #include "runtime/ps2_cd_image.h"
@@ -197,61 +197,23 @@ namespace kamite
 
     std::string prefetchAndCheckDiscImage(const std::filesystem::path &image, const std::filesystem::path &cacheDir)
     {
-        namespace fs = std::filesystem;
-        std::error_code error;
-        std::string extension = image.extension().string();
-        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        const bool iso = extension == ".iso"; // a .chd's own bytes say nothing about the disc's
-        const uint64_t size = fs::file_size(image, error);
-        const long long stamp = error ? 0 : static_cast<long long>(fs::last_write_time(image, error).time_since_epoch().count());
-
-        // This copy's CRC from an earlier start (same size and time), else computed while prefetching.
-        const fs::path stampPath = cacheDir / "disc_check.txt";
-        bool known = false;
-        uint32_t crc = 0;
-        if (std::ifstream in(stampPath); in)
-        {
-            uint64_t oldSize = 0;
-            long long oldStamp = 0;
-            std::string oldCrc;
-            if (in >> oldSize >> oldStamp >> oldCrc && oldSize == size && oldStamp == stamp)
-            {
-                crc = static_cast<uint32_t>(std::strtoul(oldCrc.c_str(), nullptr, 16));
-                known = true;
-            }
-        }
-        const bool compute = iso && !error && !known;
-
+#if defined(__ANDROID__)
+        // An explicit 1 restores the full sweep. By default don't compete with gameplay for storage on every start.
+        const char *requested = std::getenv("KAMITE_ISO_PREFETCH");
+        const bool fullPrefetch = requested && *requested == '1';
+#else
+        constexpr bool fullPrefetch = true;
+#endif
         const auto started = std::chrono::steady_clock::now();
-        std::ifstream file(image, std::ios::binary);
-        std::vector<char> chunk(8u << 20u);
-        uint64_t total = 0;
-        while (file)
-        {
-            file.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-            const size_t got = static_cast<size_t>(file.gcount());
-            if (compute)
-                crc = crc32(crc, reinterpret_cast<const uint8_t *>(chunk.data()), got);
-            total += got;
-        }
+        const DiscScan scan = scanDiscImage(image, cacheDir, fullPrefetch);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
-        KM_INFO(Boot, "disc image prefetched into the OS file cache: " << (total >> 20) << " MB in " << ms << " ms"
-                                                                       << (compute ? " (CRC-32 computed)" : ""));
-        if (compute)
-        {
-            if (total != size)
-                return {}; // the read stopped short: nothing to tell
-            known = true;
-            if (std::ofstream out(stampPath, std::ios::trunc); out)
-            {
-                char hex[16];
-                std::snprintf(hex, sizeof(hex), "%08x", crc);
-                out << size << ' ' << stamp << ' ' << hex << '\n';
-            }
-        }
-        if (!iso || !known)
+        KM_INFO(Boot, (fullPrefetch ? "disc image prefetch" : "disc image check") << ": " << scan.bytesRead << " bytes in " << ms
+                      << " ms" << (scan.cached ? " (CRC-32 cached)" : scan.crc ? " (CRC-32 computed)" : ""));
+        if (!scan.crc)
             return {};
 
+        const uint32_t crc = *scan.crc;
+        const uint64_t size = scan.size;
         char text[160];
         if (crc == kRetailImageCrc32 && size == kRetailImageSize)
         {

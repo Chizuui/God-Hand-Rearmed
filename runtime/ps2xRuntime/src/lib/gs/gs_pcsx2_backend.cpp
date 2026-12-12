@@ -637,6 +637,23 @@ namespace
                                                                    SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr));
     }
 
+    // Guest fields continue at 59.94 Hz even when the game produces a new image every other field.
+    // Ask Android to choose a compatible display mode; never change guest speed or force a mode switch.
+    // Resolve at runtime because Android versions before API 30 do not export this function.
+    void hintAndroidPresentRate(ANativeWindow *window)
+    {
+        const char *setting = std::getenv("PS2X_ANDROID_FRAME_RATE_HINT");
+        if (setting && std::strcmp(setting, "0") == 0)
+            return;
+        using SetFrameRate = int32_t (*)(ANativeWindow *, float, int8_t);
+        static const auto setFrameRate = reinterpret_cast<SetFrameRate>(dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate"));
+        if (!setFrameRate)
+            return;
+        const int32_t result = setFrameRate(window, 60000.0f / 1001.0f, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
+        if (result != 0)
+            std::fprintf(stderr, "[pcsx2-gs] Android frame-rate hint failed: %d\n", result);
+    }
+
     // The activity window's size in pixels.
     void parentSize(uint32_t &width, uint32_t &height)
     {
@@ -670,6 +687,7 @@ namespace
             }
             eglDestroySurface(display, surface);
         }
+        hintAndroidPresentRate(window);
         parentSize(width, height);
         return window;
     }

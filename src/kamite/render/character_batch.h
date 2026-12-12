@@ -531,6 +531,8 @@ namespace kamite::render::chr
         float firstReciprocalLength = 0.0f;
         if constexpr (!Specular)
             firstReciprocalLength = reciprocalLength(placed.normal); // ERLENG p, vf31 (vertex 0)
+        // prev2 gets the previous raw prev1. Reuse its normalized operand for the next triangle.
+        Vec4 previousP1 = norm(prev2);
         for (int32_t i = 0; i < count; ++i)
         {
             const int32_t at = base + kVertexQwords * i;
@@ -545,7 +547,7 @@ namespace kamite::render::chr
             clipFlags = ((clipFlags << 6) | clipCode(placed.clip)) & 0xFFFFFFu;
             const uint32_t clipHit = (clipFlags & k.clipMask) != 0u ? 1u : 0u;
             const int32_t flags = mem.word16(at, 3);
-            const Vec4 p1 = norm(prev1), p2 = norm(prev2);
+            const Vec4 p1 = norm(prev1), p2 = previousP1;
             const Vec4 a = sub(p2, p1);       // vf20 = prev2 - prev1
             const Vec4 b = sub(v.screen, p1); // vf21 = this - prev1
             const bool reversed = (flags & k.countMask) != 0;
@@ -558,6 +560,7 @@ namespace kamite::render::chr
                 drawn[i] = drawVertex(v, adc, k.adcBit);
 
             loadedPrev1 = prev1;
+            previousP1 = p1;
             prev2 = prev1;     // data[216].xyz <- data[215].xyz
             prev1 = v.screen;  // data[215].xyz <- the screen position
             lastA = a;

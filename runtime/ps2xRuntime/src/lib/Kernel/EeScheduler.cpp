@@ -1,4 +1,5 @@
 #include "runtime/ee_scheduler.h"
+#include "../android_stage_stats.h"
 #include "runtime/vsync_lock.h"
 #include "runtime/audio_stretch_control.h"
 
@@ -2639,6 +2640,10 @@ void EeScheduler::processPendingEvents()
     applyPendingPreemption();
 }
 
+#if defined(__ANDROID__)
+static thread_local double g_vuGifWaitMs = 0.0;
+#endif
+
 void EeScheduler::processDueDeadlines()
 {
     for (;;)
@@ -2683,6 +2688,11 @@ void EeScheduler::processDueDeadlines()
                     }
                     ps2x::asyncvif::waitPipelineIdle(m_runtime.memory(), std::chrono::microseconds(250));
                 }
+#if defined(__ANDROID__)
+                // From the EE: time spent waiting for both VU/GIF stages before
+                // vblank, including retries and deferrals, excluding pacing sleep.
+                g_vuGifWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waitStart).count();
+#endif
                 lock.lock();
                 if (deferred)
                 {
@@ -2887,6 +2897,11 @@ void EeScheduler::processDueDeadlines()
                     lateSumMs += lateMs;
                     lateMaxMs = std::max(lateMaxMs, lateMs);
                     droppedMs += std::chrono::duration<double, std::milli>(hostStart - scheduled.hostDeadline).count();
+#if defined(__ANDROID__)
+                    static thread_local ps2x::diagnostics::Window eeStats;
+                    eeStats.sample();
+                    ++eeStats.items;
+#endif
                     const int coreClass = ps2xCurrentCoreClass();
                     if (coreClass >= 0 && coreClass < 4)
                         ++classSamples[coreClass];
@@ -2903,6 +2918,11 @@ void EeScheduler::processDueDeadlines()
                                      100.0 * (cpuMs - cpuStartMs) / windowMs, static_cast<unsigned long long>(classSamples[0]),
                                      static_cast<unsigned long long>(classSamples[1]), static_cast<unsigned long long>(classSamples[2]),
                                      static_cast<unsigned long long>(classSamples[3]), static_cast<unsigned long long>(classOther));
+#if defined(__ANDROID__)
+                        eeStats.waitMs = g_vuGifWaitMs;
+                        eeStats.report("EE", firedAt, "vuGifWait");
+                        g_vuGifWaitMs = 0.0;
+#endif
                         fields = classOther = 0u;
                         classSamples[0] = classSamples[1] = classSamples[2] = classSamples[3] = 0u;
                         lateSumMs = lateMaxMs = droppedMs = g_vbSleptMs = 0.0;

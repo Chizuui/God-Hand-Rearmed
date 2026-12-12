@@ -2,6 +2,7 @@
 // tar.gz, Steam's shortcut list). One plain program, no framework: each CHECK prints the failures, the exit code is
 // the number of them. Needs neither the game code nor a display. Run: ctest (or the ghr_unit_tests program itself).
 #include "kamite/crc32.h"
+#include "kamite/disc_scan.h"
 #include "kamite/mod_zip.h"
 #include "kamite/paths.h"
 #include "kamite/portal_file_chooser.h"
@@ -344,6 +345,55 @@ namespace
         CHECK_EQ(contents(tar, entry(entries, longName)), std::string("long name\n"));
         const archive::TarEntry *folder = entry(entries, "resources");
         CHECK(folder && folder->folder && folder->size == 0);
+    }
+
+    void testDiscScan()
+    {
+        TempDir tmp;
+        const auto image = tmp.path / "sample.ISO";
+        const auto stamp = tmp.path / "disc_check.txt";
+        // More than one Android burst, with a partial final chunk. The CRC is for the whole image.
+        std::string data((512u << 10) + 17u, 'a');
+        data.back() = 'z';
+        writeText(image, data);
+        const auto crc = [&] { return kamite::crc32(0, reinterpret_cast<const uint8_t *>(data.data()), data.size()); };
+        auto scan = kamite::scanDiscImage(image, tmp.path, false);
+        CHECK(!scan.cached && scan.crc == crc());
+        CHECK_EQ(scan.bytesRead, data.size());
+        CHECK(fs::exists(stamp));
+
+        // Cached on Android: no image I/O. The saved CRC is still available to warn about a bad dump.
+        scan = kamite::scanDiscImage(image, tmp.path, false);
+        CHECK(scan.cached && scan.crc == crc());
+        CHECK_EQ(scan.bytesRead, 0u);
+        scan = kamite::scanDiscImage(image, tmp.path, true); // desktop / explicit prefetch
+        CHECK(scan.cached && scan.crc == crc());
+        CHECK_EQ(scan.bytesRead, data.size());
+
+        // Invalidate by timestamp alone, then by size alone.
+        const auto modified = fs::last_write_time(image) - std::chrono::seconds(10);
+        data.back() = 'b';
+        writeText(image, data);
+        fs::last_write_time(image, modified);
+        scan = kamite::scanDiscImage(image, tmp.path, false);
+        CHECK(!scan.cached && scan.crc == crc());
+        data.push_back('c');
+        writeText(image, data);
+        fs::last_write_time(image, modified);
+        scan = kamite::scanDiscImage(image, tmp.path, false);
+        CHECK(!scan.cached && scan.crc == crc());
+        fs::resize_file(stamp, fs::file_size(stamp) - 4); // interrupted stamp write
+        scan = kamite::scanDiscImage(image, tmp.path, false);
+        CHECK(!scan.cached && scan.crc == crc());
+
+        const auto chd = tmp.path / "compressed.chd";
+        writeText(chd, "compressed data");
+        scan = kamite::scanDiscImage(chd, tmp.path, false);
+        CHECK(!scan.crc && scan.bytesRead == 0u);
+        scan = kamite::scanDiscImage(chd, tmp.path, true);
+        CHECK(!scan.crc && scan.bytesRead == fs::file_size(chd));
+        CHECK(!kamite::scanDiscImage(tmp.path / "missing.iso", tmp.path, false).crc);
+        CHECK(kamite::scanDiscImage(image, tmp.path, false).cached);
     }
 
     void testTarGz()
@@ -762,6 +812,7 @@ int main()
     } tests[] = {
         {"paths", testPaths},
         {"disc search folders", testDiscSearchFolders},
+        {"background disc scan", testDiscScan},
         {"steam deck", testSteamDeck},
         {"update asset selection", testPickAsset},
         {"file chooser portal", testPortalFileChooser},
