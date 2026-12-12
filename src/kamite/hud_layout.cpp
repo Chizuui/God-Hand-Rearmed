@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cctype>
 #include <cstdio>
 #include <cmath>
@@ -110,16 +111,8 @@ namespace kamite::hud
         bool g_continueSeen = false;           // the Continue screen's 2D this frame
         std::atomic<int> g_continueHold{0};    // continueScreen(): frames it counts as up without its 2D
         int g_subScreenFrames = 0; // frames a sub screen has been open
+        bool g_playerBarSeen = false; // the player's health bar drew this frame: the game view is up (menu state or not)
         constexpr int kSubScreenAlone = 40; // ... after which it counts as a menu without a background
-        bool g_menuAspect = false; // the picture is forced to 4:3 now
-
-        void setMenuAspect(bool on)
-        {
-            if (on == g_menuAspect)
-                return;
-            g_menuAspect = on;
-            ps2x::gs::setAspect(on ? ps2x::gs::Aspect::Force4_3 : ps2x::gs::Aspect::R4_3);
-        }
 
         // A movie plays, or ended a few frames ago (its last picture is still on its way): shown as a menu is, they are 4:3 (K, Dec 8).
         // Not a menu for the pad and the mouse. The credits film has black bars in its 4:3 picture (rows 60 to 388 of 448): the wide
@@ -215,6 +208,49 @@ namespace kamite::hud
         bool g_inIdTrans = false;
         uint32_t g_idCaller = 0u; // the return address of the cIDBase_trans being drawn
         uint32_t g_curLayout = 0u; // the cIDBase being drawn (every caller)
+
+        bool g_menuAspect = false; // the picture is forced to 4:3 now
+        // For the log: when it went 4:3, and the frames since that kept it so (a picture that stayed 4:3 for seconds
+        // into a stage left nothing in the log, Dec 12).
+        uint64_t g_menuAspectFrame = 0;
+        std::chrono::steady_clock::time_point g_menuAspectSince;
+        struct HeldBy
+        {
+            int background = 0, subScreen = 0, movie = 0;
+            uint32_t caller = 0u, layout = 0u; // the last background's cIDBase_trans return address and layout
+            std::chrono::steady_clock::time_point last; // the last frame with one of them (the hold's 8 frames run from it)
+        } g_heldBy;
+
+        long long millis(std::chrono::steady_clock::duration d)
+        {
+            return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
+        }
+
+        void setMenuAspect(bool on, const char *why)
+        {
+            if (on == g_menuAspect)
+                return;
+            g_menuAspect = on;
+            ps2x::gs::setAspect(on ? ps2x::gs::Aspect::Force4_3 : ps2x::gs::Aspect::R4_3);
+            const auto now = std::chrono::steady_clock::now();
+            char line[320];
+            if (on)
+            {
+                g_menuAspectFrame = g_frame;
+                g_menuAspectSince = now;
+                g_heldBy = HeldBy{};
+                g_heldBy.last = now;
+                std::snprintf(line, sizeof(line), "HUD: picture 4:3 (%s; layout %08X from %08X)", why, g_curLayout, g_idCaller);
+            }
+            else
+                std::snprintf(line, sizeof(line),
+                              "HUD: picture wide again (%s) after %llu frames, %lld ms, %lld ms of them after the last frame that held it; "
+                              "held by a menu background %d frames (last layout %08X from %08X), an open sub screen %d, a movie %d",
+                              why, static_cast<unsigned long long>(g_frame - g_menuAspectFrame), millis(now - g_menuAspectSince),
+                              millis(now - g_heldBy.last), g_heldBy.background, g_heldBy.layout, g_heldBy.caller, g_heldBy.subScreen,
+                              g_heldBy.movie);
+            KM_INFO(Game, line);
+        }
 
         struct Loose
         {
@@ -494,8 +530,10 @@ namespace kamite::hud
             {
                 g_menuSeen = true;
                 if (g_wide && g_menuMode == MenuMode::Pillarbox)
-                    setMenuAspect(true);
+                    setMenuAspect(true, "the Continue screen");
             }
+            if (g_ctx.active && g_ctx.key == kPlayerBar)
+                g_playerBarSeen = true;
             // The minimap's right edge, for the gold counter (at every aspect and layout: both use the same mapping).
             if (g_ctx.active && g_ctx.key == kRadar && x1 - x0 < 0.9f * width && !menuNow())
                 g_radarRightSeen = std::max(g_radarRightSeen, x1);
@@ -559,7 +597,9 @@ namespace kamite::hud
                 {
                     g_menuSeen = true; // a menu's background (fades are drawn outside any layout)
                     if (g_wide && g_menuMode == MenuMode::Pillarbox)
-                        setMenuAspect(true);
+                        setMenuAspect(true, "a menu background");
+                    g_heldBy.caller = g_idCaller;
+                    g_heldBy.layout = g_curLayout;
                 }
                 dumpPrim(tag, caller, x0, x1, y0, y1, "fullwidth", none);
                 drawnAt(x0, x1, y0, y1);
@@ -1105,7 +1145,14 @@ namespace kamite::hud
         // gets it after kSubScreenAlone frames.
         g_subScreenFrames = subScreen ? g_subScreenFrames + 1 : 0;
         const bool keep = subScreen && (g_menuHold > 0 || g_subScreenFrames >= kSubScreenAlone);
+        const bool background = g_menuSeen;
         g_menuHold = (g_menuSeen || keep) ? 8 : std::max(0, g_menuHold - 1);
+        // The hold bridges a menu's frames without its background. Once the game view is back (the health bar drawn,
+        // no menu background, no sub screen open) it is not waited out: after a load its 8 frames, slow ones at a
+        // stage's start, kept the stage 4:3 for up to seconds (Dec 12).
+        if (g_playerBarSeen && !background && !keep)
+            g_menuHold = 0;
+        g_playerBarSeen = false;
         g_menuSeen = false;
         g_ownScreen = g_ownClaimed;
         g_ownClaimed = false;
@@ -1120,8 +1167,18 @@ namespace kamite::hud
         }
         else
             g_movieHold = std::max(0, g_movieHold - 1);
+        const bool movie = g_movieHold == 8;
         if (g_wide)
-            setMenuAspect((g_menuHold > 0 || g_movieHold > 0) && !creditsNow() && g_menuMode == MenuMode::Pillarbox);
+            setMenuAspect((g_menuHold > 0 || g_movieHold > 0) && !creditsNow() && g_menuMode == MenuMode::Pillarbox,
+                          g_menuHold == 0 && g_movieHold > 0 ? "a movie" : keep ? "an open sub screen" : g_menuHold > 0 ? "a menu" : "no menu or movie left");
+        if (g_menuAspect)
+        {
+            g_heldBy.background += background ? 1 : 0;
+            g_heldBy.subScreen += keep && !background ? 1 : 0;
+            g_heldBy.movie += movie ? 1 : 0;
+            if (background || keep || movie)
+                g_heldBy.last = std::chrono::steady_clock::now();
+        }
         // F6: one frame's 2D primitives to the log, at 16:9 and at the PS2's 4:3 (there they take the "menu" path, as
         // drawn). Until Dec 2 the key was read below the 4:3 return: K's Continue-screen dump at 4:3 logged nothing.
         const auto dumpFrameEnd = [&]() {
@@ -1247,7 +1304,7 @@ namespace kamite::hud
     void setAspect(bool wide, float k)
     {
         if (!wide)
-            setMenuAspect(false); // the picture's 4:3 again, not a menu's forced one
+            setMenuAspect(false, "the PS2's 4:3 chosen"); // the picture's 4:3 again, not a menu's forced one
         g_wide = wide;
         g_k = k;
         const float aspect = (4.0f / 3.0f) / k;
