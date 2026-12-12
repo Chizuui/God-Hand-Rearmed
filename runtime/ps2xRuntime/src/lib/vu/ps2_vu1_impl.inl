@@ -961,7 +961,15 @@ struct PendingNativeDraw
     NativeDraw draw;
     std::vector<NativeDrawVertex> vertices;
 };
-inline thread_local PendingNativeDraw t_pendingNativeDraw;
+// What finishXgkick keeps between kicks, in one thread_local taken once per kick. libGHR.so is dlopen'd on Android, so
+// each access to a thread_local is a TLS descriptor call (tlsdesc_resolver_dynamic); with the record and four
+// vectors apart that was a dozen a kick, ~4% of the VU thread (Redmi 13C, Dec 12).
+struct XgkickScratch
+{
+    PendingNativeDraw pending;
+    std::vector<uint8_t> original, before, extra, joined;
+};
+inline thread_local XgkickScratch t_xgkick;
 inline std::atomic<bool> g_nativeDrawTransport{false};
 inline std::atomic<bool> g_nativeDrawOmit{false}; // step 6b: the record alone, no packet behind it (setNativeDrawOmit)
 inline std::atomic<uint64_t> g_nativeDrawsOmitted{0};
@@ -1037,10 +1045,12 @@ inline void VU1Interpreter::finishXgkick()
             return;
         }
     }
+    XgkickScratch &scratch = t_xgkick; // the kick's one TLS lookup (XgkickScratch)
+    PendingNativeDraw &pending = scratch.pending;
+    std::vector<uint8_t> &original = scratch.original, &before = scratch.before, &extra = scratch.extra;
     // A native draw for this kick (rung 5): kept only while the PATH1 filter leaves the packet as the program made it.
-    const bool native = t_pendingNativeDraw.valid && t_pendingNativeDraw.draw.kickPc == m_xgkick.kickPc;
-    t_pendingNativeDraw.valid = false;
-    thread_local std::vector<uint8_t> original;
+    const bool native = pending.valid && pending.draw.kickPc == m_xgkick.kickPc;
+    pending.valid = false;
     // The game's PATH1 filter (ps2_vu1_hooks.h): may change the packet in place and add packets after it.
     const ps2x::vu1hooks::Path1Filter filter = m_activeVuData ? ps2x::vu1hooks::path1Filter() : nullptr;
     if (native && filter) // with no filter the packet stays as the program made it: nothing to compare
@@ -1061,7 +1071,7 @@ inline void VU1Interpreter::finishXgkick()
     if (!native && !filter && g_nativeDrawTransport.load(std::memory_order_relaxed) &&
         g_nativeDrawRead.load(std::memory_order_relaxed))
     {
-        read = readNativeDraw(m_xgkick.packet.data(), m_xgkick.totalBytes, m_xgkick.kickPc, t_pendingNativeDraw);
+        read = readNativeDraw(m_xgkick.packet.data(), m_xgkick.totalBytes, m_xgkick.kickPc, pending);
         if (read)
         {
             g_nativeReads.fetch_add(1u, std::memory_order_relaxed);
@@ -1070,7 +1080,6 @@ inline void VU1Interpreter::finishXgkick()
         else
             g_nativeReadOther.fetch_add(1u, std::memory_order_relaxed);
     }
-    thread_local std::vector<uint8_t> before, extra;
     before.clear();
     extra.clear();
     if (filter)
@@ -1085,18 +1094,18 @@ inline void VU1Interpreter::finishXgkick()
             // alone, marked, when the GS side applies records itself (setNativeDrawOmit; the tag shape the record
             // already guarantees, and the record's tag being this packet's).
             const bool omit = !read && g_nativeDrawOmit.load(std::memory_order_relaxed) &&
-                              m_xgkick.totalBytes == 16u + 48u * t_pendingNativeDraw.draw.count &&
-                              std::memcmp(m_xgkick.packet.data(), t_pendingNativeDraw.draw.tag, 16) == 0;
-            thread_local std::vector<uint8_t> joined;
+                              m_xgkick.totalBytes == 16u + 48u * pending.draw.count &&
+                              std::memcmp(m_xgkick.packet.data(), pending.draw.tag, 16) == 0;
+            std::vector<uint8_t> &joined = scratch.joined;
             joined.clear();
-            t_pendingNativeDraw.draw.packetOmitted = omit;
-            appendNativeDrawPacket(joined, t_pendingNativeDraw.draw);
+            pending.draw.packetOmitted = omit;
+            appendNativeDrawPacket(joined, pending.draw);
             if (omit)
                 g_nativeDrawsOmitted.fetch_add(1u, std::memory_order_relaxed);
             else
                 joined.insert(joined.end(), m_xgkick.packet.data(), m_xgkick.packet.data() + m_xgkick.totalBytes);
             g_nativeDrawsSent.fetch_add(1u, std::memory_order_relaxed);
-            g_nativeDrawsSentBy[t_pendingNativeDraw.draw.program & 7u].fetch_add(1u, std::memory_order_relaxed);
+            g_nativeDrawsSentBy[pending.draw.program & 7u].fetch_add(1u, std::memory_order_relaxed);
             if (m_activeMemory)
                 m_activeMemory->submitGifPacket(GifPathId::Path1, joined.data(), static_cast<uint32_t>(joined.size()));
             else if (m_activeGs)
@@ -1105,7 +1114,7 @@ inline void VU1Interpreter::finishXgkick()
             return;
         }
         g_nativeDrawsCut.fetch_add(1u, std::memory_order_relaxed);
-        g_nativeDrawsCutBy[t_pendingNativeDraw.draw.program & 7u].fetch_add(1u, std::memory_order_relaxed);
+        g_nativeDrawsCutBy[pending.draw.program & 7u].fetch_add(1u, std::memory_order_relaxed);
     }
     if (m_activeMemory)
     {

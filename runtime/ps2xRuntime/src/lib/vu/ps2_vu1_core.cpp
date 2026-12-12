@@ -1718,7 +1718,7 @@ bool VU1InterpreterAccess::runNative(VU1Interpreter &vu, Vu1NativeProgram progra
         // rung 5: keep the record for the kick it stands for (finishXgkick sends it in front of the packet)
         run.draw = [](void *, const NativeDraw &d)
         {
-            PendingNativeDraw &p = t_pendingNativeDraw;
+            PendingNativeDraw &p = t_xgkick.pending;
             p.vertices.assign(d.vertices, d.vertices + d.count);
             p.draw = d;
             p.draw.vertices = p.vertices.data();
