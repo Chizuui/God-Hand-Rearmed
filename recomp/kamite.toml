@@ -1138,13 +1138,13 @@ hook = "km_fps60_map_scroll_phase"
 flag = "fps60"
 # Enemies' speed rate +0x5A8 read as a state ("slowed"), not a step: x2 for cEmManage's list at 60 (frame_patches.cpp
 # enemyRate30). Hooks right after the lwc1 (or on the compare when the load sits in a delay slot).
-[[patches.hooks]] # cSndSeVoice_Play: owner rate < 1.0 -> lowered voice
+[[patches.hooks]] # cSndSeVoice_Play: owner rate < 1.0 -> lowered voice (also the halved rate off the list, Dec 11)
 address = "0x002CE8BC"
-hook = "km_fps60_em_rate_f1_v0"
+hook = "km_fps60_voice_owner_rate"
 flag = "fps60"
-[[patches.hooks]] # cSndSeVoice_Update: owner rate < 0.5 -> lowered voice
+[[patches.hooks]] # cSndSeVoice_Update: owner rate < 0.5 -> lowered voice (also the halved rate off the list, Dec 11)
 address = "0x002CDB68"
-hook = "km_fps60_em_rate_f1_v0"
+hook = "km_fps60_voice_owner_rate"
 flag = "fps60"
 # Gene's charged attacks (frame_patches.cpp floatSubParity / floatAddParity; case charged_punch): the charge drain and the
 # power build-up, a full step every other frame at 60 (the 30 FPS values exactly).
@@ -2494,10 +2494,101 @@ replace = true
 
 # 60 FPS: the enemies' SetMotion (func_002A8578, 856 callers) passes the speed rate +0x5A8 as the new motion's step: 0.5
 # at 60, then halved by moveMotion, so every enemy motion's first frame advanced a quarter frame (x2, as 0x290584 does
-# for the per-frame step; enemyRate30). Hook after the lwc1 f12,0x5A8(a0).
+# for the per-frame step; enemyRate30). Hook after the lwc1 f12,0x5A8(a0). Dec 11: also the objects off the list whose
+# rate is the per-update one (the halved-rate record, frame_patches.cpp motionFirstRate), but where the motion is set
+# again every update (src/kamite/fps60_motion_every_update.inc).
 [[patches.hooks]]
 address = "0x002A85CC"
-hook = "km_fps60_em_rate_f12_a0"
+hook = "km_fps60_motion_first_rate"
+flag = "fps60"
+
+# 60 FPS, the halved-rate record (Dec 11, claude/f1-map.md "The halved rate"): every store to +0x5A8 outside
+# Gene's states, cEm00 and cEmManage_Main, noted with where the value came from (frame_patches.cpp halvedStore,
+# the sites in src/kamite/fps60_halved_rate_sites.inc). Generated: python3 tools/fps60/halved_rate_census.py
+# <SLUS_215.03> recomp/kamite_functions.csv --toml (and --inc)
+[[patches.hooks]] # func_001AA188 (gsr)
+address = "0x001AA1FC"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # EmPhaseScroll_update (gsr)
+address = "0x001ADC88"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # UpdatePhaseWithScroll (gsr)
+address = "0x001AEE68"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001AF098 (gsr)
+address = "0x001AF0C4"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # ModeDispatch_tickWithHitStop (gsr)
+address = "0x001B0FCC"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001B8338 (gsr)
+address = "0x001B837C"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # EmPhaseCollOff_update (gsr)
+address = "0x001B9358"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001C8020 (copy)
+address = "0x001C80C4"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001C9860 (gsr)
+address = "0x001C98E8"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001CB030 (copy0)
+address = "0x001CB05C"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001CB400 (copy0)
+address = "0x001CB42C"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001CB828 (gsr)
+address = "0x001CB850"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001CB8C0 (gsr)
+address = "0x001CB8E8"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001CB990 (gsr)
+address = "0x001CB9B8"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_001CEF28 (gsr)
+address = "0x001CEF54"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_0027BB78 (copy0)
+address = "0x0027BBC4"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # EmPhase_updateNearPlayer (gsr)
+address = "0x0027E0F0"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_0027F1B0 (gsr)
+address = "0x0027F1F4"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_00281968 (gsr)
+address = "0x002819AC"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # cGameObj (plain)
+address = "0x002A7398"
+hook = "km_fps60_halved_store"
+flag = "fps60"
+[[patches.hooks]] # func_002A73F0 (plain)
+address = "0x002A7430"
+hook = "km_fps60_halved_store"
 flag = "fps60"
 
 # 60 FPS: cGameObj_SetTgtTurn already halves its step at 60 (GameWork +0x55C); the 182 callers that pass the enemy's

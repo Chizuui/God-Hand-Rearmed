@@ -27,11 +27,21 @@ namespace ps2x::gs::frame
             R_TRXREG = 0x52, R_TRXDIR = 0x53,
         };
         constexpr uint64_t kTex0NoCld = ~(7ull << 61);
+        // GSState::GIFRegHandlerZBUF / FRAME: ZBUF's PSM keeps 4 bits; its top two follow FRAME's format (a Z format: 0,
+        // else 0x30), set when either is written
+        uint64_t zbufAsGs(uint64_t zbuf, uint64_t frame)
+        {
+            uint64_t psm = (zbuf >> 24) & 0x3Fu;
+            psm = (((frame >> 24) & 0x30u) == 0x30u) ? (psm & ~0x30ull) : (psm | 0x30u);
+            return (zbuf & ~(0x3Full << 24)) | (psm << 24);
+        }
         // TEX2 writes PSM, CBP, CPSM, CSM, CSA and CLD of TEX0
         constexpr uint64_t kTex2Bits = (0x3Full << 20) | (0x3FFFull << 37) | (0xFull << 51) | (1ull << 55) | (0x1Full << 56) | (7ull << 61);
-        enum Ended : uint8_t { E_STATE, E_TRANSFER, E_PALETTE, E_SCREEN, E_VSYNC, E_RESET, E_READ };
+        enum : uint8_t { E_STATE = kEndedState, E_TRANSFER = kEndedTransfer, E_PALETTE = kEndedPalette, E_SCREEN = kEndedScreen,
+                         E_VSYNC = kEndedVsync, E_RESET = kEndedReset, E_READ = kEndedRead };
 
         std::atomic<bool> g_on{false};
+        std::atomic<Tap> g_tap{nullptr};
 
         uint32_t primClass(uint64_t prim)
         {
@@ -86,13 +96,16 @@ namespace ps2x::gs::frame
             // the GS's vertex queue (PCSX2's VertexKick: restarted by every PRIM write)
             Vertex queue[3] = {};
             uint32_t queued = 0;
+            bool restart = true;    // a PRIM write since the last kick: the GS's queue starts again there (step 3)
+            uint8_t program = 0;    // the native program whose record is being read (0: a packet's vertices)
             bool inRecord = false;
-            // the open draw
+            // the open draw: its kicks (step 3: every vertex the GS's queue takes, Vertex::pad[0] = kKick* flags)
             bool open = false;
             State state{};
             uint32_t cls = 0;
+            uint8_t programs = 0;   // bit 1 << program of the records in it (bit 0: a packet's vertices)
+            uint64_t prims = 0;
             std::vector<Vertex> vertices;
-            std::vector<uint32_t> indices;
             Span tex{}, target{}, depth{};
             bool usesTex = false, usesTarget = false, usesDepth = false, paletted = false;
             // the GS's palette (GSClut: a load happens only when it would change what the palette holds)
@@ -100,6 +113,9 @@ namespace ps2x::gs::frame
             uint64_t clutTex0 = 0, clutTexclut = 0;
             uint32_t nextCbp = 0;
             bool clutDirty = true;
+            // a read back whose TRXDIR came: the GS flushes its pending draw for it when the read reaches it (readStarts)
+            bool readPending = false;
+            uint64_t readRegs[3] = {};
             std::vector<uint8_t> out;
             Stats stats;
             // the buffers drawn to so far (FRAME / ZBUF and their spans): a texture on one is a target's picture
@@ -132,15 +148,13 @@ namespace ps2x::gs::frame
                 }
                 if ((prim >> 5) & 1u) // FGE
                     s.fogcol = r[R_FOGCOL];
-                const uint64_t ate = test & 1u, atst = (test >> 1) & 7u, afail = (test >> 12) & 3u, date = (test >> 14) & 1u;
-                if (atst != 0u || !ate || (afail & 1u) || date)
-                {
-                    s.frame = ctxReg(R_FRAME_1);
-                    s.colclamp = r[R_COLCLAMP];
-                    s.fba = ctxReg(R_FBA_1);
-                }
-                if (atst != 0u || !ate || afail == 2u)
-                    s.zbuf = ctxReg(R_ZBUF_1);
+                // FRAME / COLCLAMP / FBA and ZBUF as the context holds them, also where the frame or the depth isn't written:
+                // the GS draws with its context (m_prev_env), and a no-colour draw's depth target takes FRAME's FBW (step 3);
+                // sameDraw ignores a change of them where the GS's TestDrawChanged does
+                s.frame = ctxReg(R_FRAME_1);
+                s.colclamp = r[R_COLCLAMP];
+                s.fba = ctxReg(R_FBA_1);
+                s.zbuf = ctxReg(R_ZBUF_1);
                 if ((prim >> 4) & 1u) // TME
                 {
                     s.tex0 = ctxReg(R_TEX0_1) & kTex0NoCld;
@@ -256,26 +270,28 @@ namespace ps2x::gs::frame
                 if (!open)
                     return;
                 open = false;
+                if (prims == 0u) // kicks that made no primitive: the GS draws nothing (step 3)
+                {
+                    vertices.clear();
+                    return;
+                }
                 ++stats.draws;
                 ++stats.endedBy[why & 7u];
-                {
-                    static constexpr uint32_t per[4] = {1, 2, 3, 2};
-                    census(state, cls, indices.size() / per[cls & 3u]);
-                }
+                census(state, cls, prims);
                 put<uint8_t>(K_DRAW);
                 put(state);
                 put<uint8_t>(static_cast<uint8_t>(cls));
-                const uint8_t pad[3] = {};
+                put<uint8_t>(programs);
+                const uint8_t pad[2] = {why, 0u}; // why it ended (Ended; the renderer: one ended by a vsync may stay the GS's pending draw)
                 for (uint8_t b : pad)
                     put(b);
                 put<uint32_t>(static_cast<uint32_t>(vertices.size()));
-                put<uint32_t>(static_cast<uint32_t>(indices.size()));
+                put<uint32_t>(0u); // step 2's index list: none since step 3 (the kicks say it)
                 const size_t at = out.size();
-                out.resize(at + vertices.size() * sizeof(Vertex) + indices.size() * 4u);
+                out.resize(at + vertices.size() * sizeof(Vertex));
                 std::memcpy(out.data() + at, vertices.data(), vertices.size() * sizeof(Vertex));
-                std::memcpy(out.data() + at + vertices.size() * sizeof(Vertex), indices.data(), indices.size() * 4u);
                 vertices.clear();
-                indices.clear();
+                prims = 0;
             }
 
             void openDraw(const State &s)
@@ -283,6 +299,8 @@ namespace ps2x::gs::frame
                 open = true;
                 state = s;
                 cls = primClass(s.prim);
+                programs = 0;
+                prims = 0;
                 usesTex = (s.prim >> 4) & 1u;
                 const uint64_t t0 = s.tex0;
                 const uint32_t psm = static_cast<uint32_t>((t0 >> 20) & 0x3Fu);
@@ -323,30 +341,22 @@ namespace ps2x::gs::frame
                     if (targets.size() < 32u)
                         targets.push_back({reg, sp});
                 };
-                if (s.frame)
+                if (s.frameWritten())
                     remember(f & 0x3F3F01FFull, target);
-                if (s.zbuf)
+                if (s.zbufUsed())
                     remember((z & 0x0F0001FFull) | (1ull << 63), depth);
             }
 
             void primitive(const Vertex *v, uint32_t n)
             {
-                const State s = current();
-                if (!open || !s.sameDraw(state))
-                {
-                    close(E_STATE);
-                    openDraw(s);
-                }
-                for (uint32_t i = 0; i < n; ++i)
-                {
-                    indices.push_back(static_cast<uint32_t>(vertices.size()));
-                    vertices.push_back(v[i]);
-                }
+                (void)v, (void)n;
+                ++prims;
                 ++stats.primitives;
                 ++(fromRecord ? stats.fromRecords : stats.fromPackets);
             }
 
-            // PCSX2's VertexKick: the queue, then a primitive unless the vertex is ADC's
+            // PCSX2's VertexKick: the queue, then a primitive unless the vertex is ADC's. The draw takes every kick (step 3):
+            // the GS's queue holds them all, its culled triangles' and ADC's too, and Precise Depth reads them.
             void kick(const Vertex &v, bool adc)
             {
                 const uint64_t type = prim & 7u;
@@ -354,6 +364,21 @@ namespace ps2x::gs::frame
                 if (n == 0u)
                     return;
                 ++stats.vertices;
+                {
+                    const State s = current();
+                    if (!open || !s.sameDraw(state))
+                    {
+                        // a draw that never made a primitive leaves nothing (its kicks would only start the GS's next queue,
+                        // and every native packet restarts it)
+                        close(E_STATE);
+                        openDraw(s);
+                    }
+                    Vertex k = v;
+                    k.pad[0] = static_cast<uint8_t>((adc ? kKickAdc : 0u) | (restart ? kKickRestart : 0u) | (type << kKickTypeShift));
+                    restart = false;
+                    vertices.push_back(k);
+                    programs |= static_cast<uint8_t>(1u << (program & 7u));
+                }
                 Vertex p[3];
                 switch (type)
                 {
@@ -421,6 +446,7 @@ namespace ps2x::gs::frame
                 else
                     prim = (prim & ~7ull) | (value & 7u);
                 queued = 0;
+                restart = true;
             }
 
             static uint32_t paletteSize(uint32_t psm) { return (psm & 7u) == 3u ? 256u : (psm & 7u) >= 4u ? 16u : 0u; }
@@ -464,9 +490,24 @@ namespace ps2x::gs::frame
             void transfer(uint8_t dir)
             {
                 const uint64_t blit = r[R_BITBLTBUF], pos = r[R_TRXPOS], reg = r[R_TRXREG];
+                if (readPending) // another transfer before the read reached the GS: its record alone (the GS never reads it)
+                {
+                    ++stats.readsAt[2];
+                    read(false);
+                }
+                if (dir == 1u)
+                {
+                    // A read back: the GS flushes its pending draw where the read reaches it (GSState::InitReadFIFO when
+                    // the EE reads the FIFO; a cache hit's refresh where the TRXDIR goes in: gs_threaded_backend.cpp), not
+                    // at the TRXDIR. The GIF stage parses the TRXDIR, the EE thread reads (and runs the vblank): a vsync
+                    // can come in between. So the draw stays open and the record waits for readStarts().
+                    readPending = true;
+                    readRegs[0] = blit, readRegs[1] = pos, readRegs[2] = reg;
+                    return;
+                }
                 if (open && dir != 3u)
                 {
-                    bool hit = dir == 1u; // a read back: everything drawn first
+                    bool hit = false;
                     const uint32_t w = static_cast<uint32_t>(reg & 0xFFFu), h = static_cast<uint32_t>((reg >> 32) & 0xFFFu);
                     const auto touches = [&](uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint32_t y)
                     {
@@ -483,7 +524,7 @@ namespace ps2x::gs::frame
                                              static_cast<uint32_t>((blit >> 24) & 0x3Fu), static_cast<uint32_t>(pos & 0x7FFu),
                                              static_cast<uint32_t>((pos >> 16) & 0x7FFu));
                     if (hit)
-                        close(dir == 1u ? E_READ : E_TRANSFER);
+                        close(E_TRANSFER);
                 }
                 // an upload or copy over the palette's next blocks: the next load reloads it (GSClut::InvalidateRange)
                 if (dir == 0u || dir == 2u)
@@ -501,6 +542,20 @@ namespace ps2x::gs::frame
                 put(pos);
                 put(reg);
                 put(dir);
+            }
+
+            // the read back's record; flush: the GS reaches the read (its pending draw drawn first)
+            void read(bool flush)
+            {
+                readPending = false;
+                if (flush && open)
+                    close(E_READ);
+                ++stats.transfers;
+                put<uint8_t>(K_TRANSFER);
+                put(readRegs[0]);
+                put(readRegs[1]);
+                put(readRegs[2]);
+                put<uint8_t>(1u);
             }
 
             void write(uint8_t addr, uint64_t value)
@@ -544,6 +599,19 @@ namespace ps2x::gs::frame
                     r[addr] = value;
                     transfer(static_cast<uint8_t>(value & 3u));
                     return;
+                // the values the GS keeps (GSState's handlers): the draws' state is the GS's
+                case R_ZBUF_1: case R_ZBUF_2:
+                    value = zbufAsGs(value, r[R_FRAME_1 + (addr - R_ZBUF_1)]);
+                    break;
+                case R_FRAME_1: case R_FRAME_2:
+                {
+                    if (((value >> 16) & 0x3Fu) > 32u) // FBW clamped to 32
+                        value = (value & ~(0x3Full << 16)) | (32ull << 16);
+                    const uint8_t z = static_cast<uint8_t>(R_ZBUF_1 + (addr - R_FRAME_1));
+                    r[z] = zbufAsGs(r[z], value);
+                    break;
+                }
+                case R_XYOFFSET_1: case R_XYOFFSET_2: value &= 0x0000FFFF0000FFFFull; break;
                 default: break;
                 }
                 if (addr < 0x80u)
@@ -564,11 +632,38 @@ namespace ps2x::gs::frame
     }
 
     bool State::operator==(const State &o) const { return std::memcmp(this, &o, sizeof(State)) == 0; }
+    // GSState::TestDrawChanged: FRAME / COLCLAMP / FBA split a draw only when its frame may be written, ZBUF only when its
+    // depth may be (the draw's TEST: a change of TEST itself always splits)
+    bool State::frameWritten() const
+    {
+        const uint64_t ate = test & 1u, atst = (test >> 1) & 7u, afail = (test >> 12) & 3u, date = (test >> 14) & 1u;
+        return atst != 0u || !ate || (afail & 1u) || date;
+    }
+    bool State::zbufUsed() const
+    {
+        const uint64_t ate = test & 1u, atst = (test >> 1) & 7u, afail = (test >> 12) & 3u;
+        return atst != 0u || !ate || afail == 2u;
+    }
     bool State::sameDraw(const State &o) const
     {
         if (primClass(prim) != primClass(o.prim) || ((prim ^ o.prim) & ~7ull))
             return false;
-        return std::memcmp(&frame, &o.frame, sizeof(State) - sizeof(uint64_t)) == 0;
+        State a = *this, b = o;
+        if (!frameWritten())
+            a.frame = b.frame = a.colclamp = b.colclamp = a.fba = b.fba = 0u;
+        if (!zbufUsed())
+            a.zbuf = b.zbuf = 0u;
+        // each register under the GS's own dirty mask (GSState.h *_REG_MASK; the handlers' tests): bits it doesn't keep
+        // or doesn't draw with change no draw (a game's junk in ZBUF's unused bits split a draw the GS kept whole)
+        const uint64_t tex0 = 0x1FFFFFFFFFull | (((a.tex0 >> 20) & 7u) >= 3u ? 0x1F78000000000000ull : 0u); // CBP, CSM, CLD not
+        const uint64_t mask[19] = {0xFFFFFFFF3F3F01FFull, 0x10F0001FFull, 0x7FFFFull, 0xFF000000FFull, tex0, 0xFFF001803FDull,
+                                   (1ull << 44) - 1u, (1ull << 60) - 1u, (1ull << 60) - 1u, 0x7FF07FF07FF07FFull, 0x0000FFFF0000FFFFull,
+                                   1u, 0xFF000080FFull, 0xFFFFFFu, 1u, 1u, 0x7777777777777777ull, 1u, 3u};
+        const uint64_t *x = &a.frame, *y = &b.frame;
+        for (int i = 0; i < 19; ++i)
+            if ((x[i] ^ y[i]) & mask[i])
+                return false;
+        return true;
     }
 
     void enable(bool on)
@@ -635,6 +730,7 @@ namespace ps2x::gs::frame
             return;
         Timer t;
         g.fromRecord = true;
+        g.program = static_cast<uint8_t>(draw.program & 7u);
         // the record's packet: its tag (Q = 1, PRE's PRIM), then PACKED ST, RGBAQ, XYZF2 per vertex
         g.mq = 0x3F800000u;
         if (draw.hasPrim)
@@ -654,6 +750,7 @@ namespace ps2x::gs::frame
             g.kick(g.vertex(r.x, r.y, r.z & 0xFFFFFFu), r.adc != 0u);
         }
         g.fromRecord = false;
+        g.program = 0;
     }
 
     void recordPacket(bool inside) { g.inRecord = inside && on(); }
@@ -681,10 +778,22 @@ namespace ps2x::gs::frame
             g.put(value);
             return;
         }
-        g.put(bytes);
+        const bool own = kind == kScreenShow || kind == kScreenClear || kind == kScreenFill;
+        ScreenRegs regs{};
+        if (own)
+        {
+            regs.magic = kScreenRegsMagic;
+            regs.ac = g.ac ? 1u : 0u;
+            regs.prim = g.prim;
+            std::memcpy(regs.r, g.r, sizeof(regs.r));
+        }
+        const uint32_t extra = own ? static_cast<uint32_t>(sizeof(regs)) : 0u;
+        g.put(bytes + extra);
         const size_t at = g.out.size();
-        g.out.resize(at + bytes);
+        g.out.resize(at + bytes + extra);
         std::memcpy(g.out.data() + at, draw.vertices, bytes);
+        if (own)
+            std::memcpy(g.out.data() + at + bytes, &regs, sizeof(regs));
     }
 
     void vsync(const uint64_t *regset1, uint64_t csr)
@@ -700,17 +809,34 @@ namespace ps2x::gs::frame
         g.put(csr);
     }
 
+    void readStarts(bool cached)
+    {
+        if (!on() || !g.readPending)
+            return;
+        Timer t;
+        // an empty rectangle: the back end never reads the GS for it (GSPcsx2Backend: no bytes left; InitReadFIFO: len 0)
+        const bool empty = (g.readRegs[2] & 0xFFFu) == 0u || ((g.readRegs[2] >> 32) & 0xFFFu) == 0u;
+        ++g.stats.readsAt[empty ? 2 : cached ? 1 : 0];
+        g.read(!empty);
+    }
+
     void reset()
     {
         if (!on())
             return;
+        if (g.readPending) // a state load before the read reached the GS
+        {
+            g.readPending = false;
+            ++g.stats.readsAt[2];
+        }
         g.close(E_RESET);
         ++g.stats.resets;
         g.put<uint8_t>(K_RESET);
         std::memset(g.r, 0, sizeof(g.r));
         g.prim = 0;
-        g.ac = true;
+        g.ac = false; // GSState::Reset: GSDrawingEnvironment::Reset zeroes PRMODECONT too (only the GS's constructor sets AC)
         g.queued = 0;
+        g.restart = true;
         g.cbp[0] = g.cbp[1] = 0u; // GSClut::Reset
         g.clutTex0 = g.clutTexclut = 0u;
         g.nextCbp = 0u;
@@ -762,6 +888,8 @@ namespace ps2x::gs::frame
         std::memcpy(out.data() + 16, &kMagic, 8);
         std::memcpy(out.data() + 24, &size, 8);
         std::memcpy(out.data() + 32, g.out.data(), bytes);
+        if (const Tap tap = g_tap.load(std::memory_order_acquire))
+            tap(g.out.data(), bytes);
         g.out.erase(g.out.begin(), g.out.begin() + static_cast<std::ptrdiff_t>(bytes));
         g.stats.bytes += bytes;
         ++g.stats.chunks;
@@ -769,4 +897,17 @@ namespace ps2x::gs::frame
     }
 
     Stats stats() { return g.stats; }
+
+    void setTap(Tap tap) { g_tap.store(tap, std::memory_order_release); }
+
+    namespace
+    {
+        std::atomic<OptionTap> g_optionTap{nullptr};
+    }
+    void setOptionTap(OptionTap tap) { g_optionTap.store(tap, std::memory_order_release); }
+    void option(const char *key, const char *value)
+    {
+        if (const OptionTap tap = g_optionTap.load(std::memory_order_acquire); tap && key && value)
+            tap(key, value);
+    }
 }

@@ -1,4 +1,5 @@
 #include "ps2x/iop/iop_native.h"
+#include "ps2x/iop/iop_spu2_device.h"
 
 namespace ps2x::iop
 {
@@ -11,6 +12,17 @@ namespace ps2x::iop
         }
         SifDmaObserver g_sifDmaObserver = nullptr; // set before the guest boots (the shadow's switch)
         Spu2Observer g_spu2Observer = nullptr;     // the same
+        Spu2Device *g_spu2Device = nullptr;        // registered before the IOP is made (iop_spu2_device.h)
+    }
+
+    void registerSpu2Device(Spu2Device *device)
+    {
+        g_spu2Device = device;
+    }
+
+    Spu2Device *spu2Device()
+    {
+        return g_spu2Device;
     }
 
     void setSpu2Observer(Spu2Observer observer)

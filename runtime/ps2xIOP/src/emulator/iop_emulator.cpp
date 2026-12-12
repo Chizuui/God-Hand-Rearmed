@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include "imports/iop_cdvd.h"
 #include "devices/iop_sio2.h"
-#include "devices/iop_spu2.h"
+#include "ps2x/iop/iop_spu2_device.h"
 #include "core/iop_cpu.h"
 #include "imports/iop_heaplib.h"
 #include "imports/iop_imports.h"
@@ -155,10 +155,16 @@ namespace ps2x::iop::detail
             ioman.reset();
             sio2.reset();
             memory.attachSio2(&sio2);
-            spu2.reset();
-            spu2.setAudioSink([this](std::span<const int16_t> samples) { host.submitAudio(samples); });
+            // The SPU2 is the native audio layer's model (iop_spu2_device.h): the IOP forwards to it until IOP-off.
+            spu2 = spu2Device();
+            if (spu2)
+            {
+                spu2->reset();
+                spu2->attachIopRam(memory.ramData(), IopMemory::RamSize);
+                spu2->setAudioSink([this](std::span<const int16_t> samples) { host.submitAudio(samples); });
+            }
             host.resetAudio();
-            memory.attachSpu2(&spu2, &totalCycles);
+            memory.attachSpu2(spu2, &totalCycles);
             pendingDmaInterrupts.clear();
             nextDmaDue = 0u;
             pendingGuestCallbacks.clear();
@@ -461,14 +467,14 @@ namespace ps2x::iop::detail
             // the guest's own lhu / sh at the address (IopMemory's SPU2 window), only inside that window
             [[nodiscard]] bool spu2Read16(uint32_t address, uint16_t &value) override
             {
-                if (!IopSpu2::owns(address & 0x1FFFFFFFu) || (address & 1u) != 0u)
+                if (!ps2x::iop::spu2Owns(address & 0x1FFFFFFFu) || (address & 1u) != 0u)
                     return false;
                 value = memory.read16(address);
                 return true;
             }
             [[nodiscard]] bool spu2Write16(uint32_t address, uint16_t value) override
             {
-                if (!IopSpu2::owns(address & 0x1FFFFFFFu) || (address & 1u) != 0u)
+                if (!ps2x::iop::spu2Owns(address & 0x1FFFFFFFu) || (address & 1u) != 0u)
                     return false;
                 memory.write16(address, value);
                 return true;
@@ -1344,7 +1350,8 @@ namespace ps2x::iop::detail
                     if (totalCycles == before)
                         ++totalCycles;
                 }
-                spu2.advanceTo(totalCycles);
+                if (spu2)
+                    spu2->advanceTo(totalCycles);
             }
             catch (...)
             {
@@ -1550,8 +1557,18 @@ namespace ps2x::iop::detail
                 ar.section(fourcc("IMTP"));
                 sio2.serializeMultitap(ar);
             }
-            ar.section(fourcc("ISPU"));
-            spu2.serialize(ar);
+            // The SPU2 saves its whole state in its own section (the native audio layer's "kamite.spu2"); a state saved
+            // before the move has it here (ISPU): the model imports it.
+            if constexpr (Ar::kLoading)
+            {
+                if (ar.nextSectionIs(fourcc("ISPU")))
+                {
+                    ar.section(fourcc("ISPU"));
+                    if (!spu2)
+                        throw ps2x::state::Error("the state has an SPU2 section and this build has no SPU2");
+                    spu2->importIopSection(ar);
+                }
+            }
             ar.section(fourcc("IIMP"));
             imports.serialize(ar);
             // The vblank edges are counted from the IOP time of the last one serviced. It was not saved: after a load
@@ -1594,6 +1611,8 @@ namespace ps2x::iop::detail
             if constexpr (Ar::kLoading)
             {
                 eeSyncCycle = totalCycles;
+                if (spu2)
+                    spu2->attachIopRam(memory.ramData(), IopMemory::RamSize);
                 pendingServerCalls.clear(); // a state is never saved with one (save blocker); threads come from the file
                 host.resetAudio();
                 activeCpu = nullptr;
@@ -1617,7 +1636,7 @@ namespace ps2x::iop::detail
         IopTimrman timrman;
         IopIoman ioman;
         IopSio2 sio2;
-        IopSpu2 spu2;
+        Spu2Device *spu2 = nullptr; // the native audio layer's model (iop_spu2_device.h), taken at each reset
         IopCpuCore cpuCore;
         IopImportRegistry imports;
         IopLoadcore loadcore;

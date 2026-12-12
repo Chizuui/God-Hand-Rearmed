@@ -1763,9 +1763,12 @@ namespace kamite::test_mode
         // setting, yet the chain and GS-input digests hold what they draw (K, Nov 28: Cash 115 -> 130 in GHR.ini moved
         // 7 cases' chains and took 3 replay batches to find). 115 each: what the 13:49 Nov 28 replay ran with when it
         // matched the 07:20 reference on all 44 lines; above 100, so the women's detailed bust and seat (body_detail)
-        // stay in the digests.
+        // stay in the digests. The button prompts too (prompt_hd.cpp: the port writes its own prompt sheets into game
+        // memory and hands the GS their art, so the choice moves the chains and pictures of every case that shows a
+        // prompt; K, Dec 11): xbox, what the 07:06 Dec 11 reference ran with.
         for (const auto &[name, pinned] : {std::pair<const char *, const char *>{"KAMITE_MONEY", "115"},
-                                           std::pair<const char *, const char *>{"KAMITE_CASH", "115"}})
+                                           std::pair<const char *, const char *>{"KAMITE_CASH", "115"},
+                                           std::pair<const char *, const char *>{"KAMITE_BUTTON_PROMPTS", "xbox"}})
         {
 #if defined(_WIN32)
             _putenv_s(name, pinned);

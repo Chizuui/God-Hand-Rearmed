@@ -44,6 +44,7 @@ set(KAMITE_HOST_SOURCES
     kamite/game/frame_rate.cpp
     kamite/game/step_hold.cpp
     kamite/game/countdown_notes.cpp
+    kamite/game/halved_rate.cpp
     kamite/game/objects/om_modes.cpp
     kamite/game/objects/cOmDoor.cpp
     kamite/game/enemies/cEmManage.cpp
@@ -151,6 +152,7 @@ set(KAMITE_HOST_SOURCES
     kamite/audio/cri_native.cpp
     kamite/audio/iop_report.cpp
     kamite/audio/snd_native.cpp
+    kamite/audio/spu2.cpp
     kamite/native/shadow.cpp
     kamite/native/libvu0.cpp
     kamite/native/packet.cpp
@@ -562,6 +564,21 @@ if(MSVC)
     target_link_libraries(kamite PRIVATE dbghelp winmm)
 elseif(MINGW)
     target_link_libraries(kamite PRIVATE dbghelp wevtapi synchronization winmm)
+endif()
+
+# The new renderer (KAMITE_GPU, the SDL_GPU swap's step 3: src/kamite/render/gpu): its shaders are built by the top-level
+# CMakeLists.txt (gpu_shaders.h); SDL3 from the runtime's FetchContent (PS2X_ENABLE_SDL_GPU)
+if(KAMITE_GPU)
+    if(NOT TARGET SDL3::SDL3-shared)
+        message(FATAL_ERROR "KAMITE_GPU needs SDL3 (runtime/ps2xRuntime/CMakeLists.txt, PS2X_ENABLE_SDL_GPU)")
+    endif()
+    target_sources(kamite PRIVATE kamite/render/gpu/draw_plan.cpp kamite/render/gpu/renderer.cpp
+        kamite/render/textures/gs_memory.cpp kamite/render/textures/gs_clut.cpp kamite/render/textures/texture.cpp)
+    target_link_libraries(kamite PRIVATE SDL3::SDL3-shared)
+    # XXH3 for texture.cpp (pack names): PCSX2's copy, the one the GS's cache names with
+    set_source_files_properties(kamite/render/textures/texture.cpp PROPERTIES INCLUDE_DIRECTORIES
+        "${CMAKE_SOURCE_DIR}/thirdparty/pcsx2/3rdparty/include")
+    target_compile_definitions(kamite PRIVATE KAMITE_HAS_GPU=1)
 endif()
 
 if(UNIX AND NOT APPLE AND NOT ANDROID)

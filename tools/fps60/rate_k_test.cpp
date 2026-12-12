@@ -12,6 +12,7 @@
 #include "../../src/kamite/game/countdown_notes.cpp"
 #include "../../src/kamite/game/step_hold.cpp"
 #include "../../src/kamite/game/guest_call.cpp"
+#include "../../src/kamite/game/halved_rate.cpp"
 #include "kamite/cloth_pace.h"
 
 #include <cstdio>
@@ -20,6 +21,10 @@
 #include <vector>
 
 std::atomic<uint32_t> g_ps2xRateK{1u}; // the runtime's (ps2_runtime.cpp), set by rate::setK
+namespace ps2x::savestate
+{
+    uint32_t loadCount() { return 0u; } // the runtime's save states (the halved-rate record drops its records on a load)
+}
 
 namespace
 {
@@ -508,6 +513,86 @@ namespace
         _mm_setcsr(saved);
         rate::setK(1u);
     }
+
+    // ---- the halved rate off the list (Dec 11, claude/f1-map.md "The halved rate"): SetMotion's first frame ----
+    // An off-list object whose record says its rate is the per-update one sets a motion on update `sub` of a frame: the frame's
+    // ends must show the motion's frames 1, 2, 3 as at 30 (moveMotion: frame += step / k, the PS2's snap on the frame's last
+    // update when the step is 1 / k; the class's own SetMotionStep puts the step back to 1.0 on the next update). An excluded
+    // site (set again every update) and the voices' rate x k only.
+    void testHalvedRate()
+    {
+        constexpr uint32_t obj = 0x1800000u, vt = 0x42AA98u, sp = 0x1F00000u, site = 0x1CB7F4u, excluded = 0x1CB67Cu;
+        wr(0x7474A0u + 0x568u, rd(0x7474A0u + 0x568u) | 0x100u); // GameWork +0x569 = 1: moveMotion's 60 Hz mode
+        for (uint32_t k = 2u; k <= 8u; k *= 2u)
+            for (uint32_t start = 0; start < k; ++start)
+            {
+                uint32_t c = startGrid(k) + start;
+                wr(kCounter, c);
+                const float rate = rate::perUpdate();
+                wr(obj + 0x214u, vt);
+                wr(obj + 0x5A8u, std::bit_cast<uint32_t>(rate));
+                rate::halved::state() = {};
+                rate::halved::stored(ram(), obj, std::bit_cast<uint32_t>(rate), true);
+                CHECK(rate::halved::halvedRate(ram(), obj), "record k %u", k);
+                wr(sp, site + 8u);
+                *ctx() = R5900Context{};
+                SET_GPR_U32(ctx(), 4, obj);
+                SET_GPR_U32(ctx(), 29, sp);
+                ctx()->f[12] = rate;
+                kamite::motionFirstRate(ram(), ctx(), nullptr);
+                float step = ctx()->f[12], frame = 0.0f;
+                std::vector<float> ends;
+                for (uint32_t u = start; ends.size() < 4u; ++u, ++c, step = 1.0f)
+                {
+                    wr(kCounter, c);
+                    ctx()->f[0] = frame, ctx()->f[21] = step * rate, ctx()->f[1] = 1.0f;
+                    kamite::motionSnap(ram(), ctx(), nullptr);
+                    frame = ctx()->f[21] == ctx()->f[1] ? std::trunc(ctx()->f[2] + 0.0001f) : ctx()->f[2];
+                    if (u % k == k - 1u)
+                        ends.push_back(frame);
+                }
+                for (size_t i = 0; i < ends.size(); ++i)
+                    CHECK(ends[i] == static_cast<float>(i + 1u), "first frame k %u start %u: frame end %zu = %g", k, start, i, ends[i]);
+                wr(sp, excluded + 8u);
+                SET_GPR_U32(ctx(), 4, obj);
+                SET_GPR_U32(ctx(), 29, sp);
+                ctx()->f[12] = rate;
+                wr(kCounter, startGrid(k) + start);
+                kamite::motionFirstRate(ram(), ctx(), nullptr);
+                CHECK(ctx()->f[12] == rate, "excluded site k %u", k);
+                SET_GPR_U32(ctx(), 2, obj);
+                ctx()->f[1] = rate;
+                kamite::voiceOwnerRate<2, 1>(ram(), ctx(), nullptr);
+                CHECK(ctx()->f[1] == rate * static_cast<float>(k), "voice owner k %u: %g", k, ctx()->f[1]);
+                wr(obj + 0x5A8u, std::bit_cast<uint32_t>(1.0f)); // another value there (a constructor's 1.0): not the record's
+                CHECK(!rate::halved::halvedRate(ram(), obj), "stale record k %u", k);
+            }
+        // The store hook (km_fps60_halved_store) at every census site: GetSpeedRate per update; a copy of a recorded object per
+        // update, of a fresh one not, of none only where the code tested it (copy0); a constant drops the record.
+        constexpr uint32_t src = 0x1810000u;
+        for (const kamite::HalvedStoreSite &site : kamite::kHalvedStoreSites)
+            for (int from = 0; from < 3; ++from) // the source: none, recorded, fresh
+            {
+                rate::setK(2u);
+                rate::halved::state() = {};
+                wr(obj + 0x214u, vt), wr(src + 0x214u, vt + 0x40u);
+                const float v = rate::perUpdate();
+                wr(src + 0x5A8u, std::bit_cast<uint32_t>(v));
+                if (from == 1)
+                    rate::halved::stored(ram(), src, std::bit_cast<uint32_t>(v), true);
+                *ctx() = R5900Context{};
+                ctx()->pc = site.site;
+                SET_GPR_U32(ctx(), site.obj, obj);
+                if (site.kind == 1u || site.kind == 2u)
+                    SET_GPR_U32(ctx(), site.source, from == 0 ? 0u : src);
+                ctx()->f[site.value] = v;
+                kamite::halvedStore(ram(), ctx(), nullptr);
+                wr(obj + 0x5A8u, std::bit_cast<uint32_t>(v)); // the swc1 after the hook
+                const bool want = site.kind == 0u || (site.kind != 3u && (from == 1 || (from == 0 && site.kind == 2u)));
+                CHECK(rate::halved::halvedRate(ram(), obj) == want, "store %06X kind %u source %d", site.site, site.kind, from);
+            }
+        rate::setK(1u);
+    }
 }
 
 int main()
@@ -520,6 +605,7 @@ int main()
     testGuard();
     testToggle();
     testHold();
+    testHalvedRate();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -26,6 +26,7 @@
 #include "kamite/frame_patches.h"
 #include "kamite/function_hooks.h"
 #include "kamite/game/countdown_notes.h"
+#include "kamite/game/halved_rate.h"
 #include "kamite/game/frame_rate.h"
 #include "kamite/game/guest_call.h"
 #include "kamite/game/step_hold.h"
@@ -435,6 +436,7 @@ namespace kamite::native_fuzz
             hold::State holdState;
             cd::State cdState;
             kamite::game::rate::toggle::State toggleState;
+            kamite::game::rate::halved::State halvedState;
             bool ran = true;
         };
         struct Case
@@ -512,6 +514,7 @@ namespace kamite::native_fuzz
             hold::state() = hold::State{};
             cd::state() = cd::State{};
             kamite::game::rate::toggle::state() = {};
+            kamite::game::rate::halved::state().perUpdate.clear();
             mash_assist::forgetPresses();
             if (g_options)
                 kamite::enemy_view::setForTests(true, rnd() % 4u != 0u, rndFloat(-3.2f, 3.2f));
@@ -578,6 +581,7 @@ namespace kamite::native_fuzz
             o.holdState = hold::state();
             o.cdState = cd::state();
             o.toggleState = kamite::game::rate::toggle::state();
+            o.halvedState = kamite::game::rate::halved::state();
             takePages(&o.pages);
             return o;
         }
@@ -671,6 +675,8 @@ namespace kamite::native_fuzz
                 return "the toggles' notes differ";
             if (!(a.cdState == b.cdState))
                 return "the countdowns' notes differ";
+            if (!(a.halvedState == b.halvedState))
+                return "the halved-rate records differ";
             if (a.cycles != b.cycles)
             {
                 std::snprintf(t, sizeof(t), "cycles %llu / native %llu", static_cast<unsigned long long>(a.cycles), static_cast<unsigned long long>(b.cycles));
