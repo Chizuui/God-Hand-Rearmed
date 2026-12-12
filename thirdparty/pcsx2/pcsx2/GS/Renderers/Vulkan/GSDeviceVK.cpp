@@ -2933,12 +2933,18 @@ bool GSDeviceVK::CheckFeatures()
 	// database: vk-turnip-attachment-self-read, vk-qualcomm-proprietary); teal streaks over stage 1 on an Adreno 610
 	// with Turnip (Dec 12). No barriers there, so no framebuffer fetch either. Mali-G57 on Arm's driver: the
 	// rasterization-order read returns zero or stale colour (vk-arm-g57-roaa-destination-read; likely the G57's white
-	// head, Dec 11): barriers, no fetch. PS2X_PCSX2_BARRIERS / PS2X_PCSX2_FBFETCH = 0 or 1 overrule them (a tester's A/B).
+	// head, Dec 11): barriers, no fetch. The barrier read is wrong there too: both G57 reports on Arm's driver drew on
+	// barriers without fetch (the white head with a green streak, Infinix X6837, Dec 11; black specks over a whole
+	// cutscene, Samsung A16, Dec 12), while a Mali-G52 on the same road draws those scenes right: a copy there too.
+	// PS2X_PCSX2_BARRIERS / PS2X_PCSX2_FBFETCH = 0 or 1 overrule them (a tester's A/B).
 	const bool adreno = m_device_properties.vendorID == 0x5143;
 	const bool turnip = adreno && std::strstr(m_device_properties.deviceName, "Turnip");
-	if (adreno)
+	const bool g57 = m_device_properties.vendorID == 0x13B5 && std::strstr(m_device_properties.deviceName, "G57");
+	const bool armDriver = m_optional_extensions.vk_khr_driver_properties &&
+	                       m_device_driver_properties.driverID == VK_DRIVER_ID_ARM_PROPRIETARY;
+	if (adreno || (g57 && armDriver))
 		m_features.texture_barrier = false;
-	if (m_device_properties.vendorID == 0x13B5 && std::strstr(m_device_properties.deviceName, "G57"))
+	if (g57)
 		m_features.framebuffer_fetch = false;
 	if (const char* v = std::getenv("PS2X_PCSX2_BARRIERS"); v && (*v == '0' || *v == '1'))
 		m_features.texture_barrier = *v == '1';
@@ -2983,9 +2989,14 @@ bool GSDeviceVK::CheckFeatures()
 	// ARMSX2's vk-turnip-d32s8-early-z-late-z-hang). Its destination-alpha test then takes the primitive-ID road.
 	if (turnip && m_device_properties.driverVersion < VK_MAKE_API_VERSION(0, 26, 2, 0))
 		m_features.stencil_buffer = false;
-	std::fprintf(stderr, "[pcsx2-gs] self-read: %s%s\n",
+	std::fprintf(stderr, "[pcsx2-gs] self-read: %s%s; feedback-loop layout %s\n",
 		m_features.framebuffer_fetch ? "framebuffer fetch" : m_features.texture_barrier ? "texture barriers" : "a copy of the target",
-		adreno ? " (Adreno: the in-pass read is stale there)" : "");
+		adreno ? " (Adreno: the in-pass read is stale there)" : g57 && armDriver ? " (Mali-G57, Arm's driver: the in-pass read is wrong there)" : "",
+		UseFeedbackLoopLayout() ? "used" : "not used");
+	if (m_optional_extensions.vk_khr_driver_properties)
+		std::fprintf(stderr, "[pcsx2-gs] driver: %s (%s), id %d, version 0x%x\n", m_device_driver_properties.driverName,
+			m_device_driver_properties.driverInfo, static_cast<int>(m_device_driver_properties.driverID),
+			m_device_properties.driverVersion);
 #endif
 
 	// whether we can do point/line expand depends on the range of the device
