@@ -30,6 +30,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <sstream>
@@ -2925,6 +2926,25 @@ bool GSDeviceVK::CheckFeatures()
 
 	m_features.framebuffer_fetch = m_optional_extensions.vk_ext_rasterization_order_attachment_access && !GSConfig.DisableFramebufferFetch;
 	m_features.texture_barrier = GSConfig.OverrideTextureBarriers != 0;
+#if defined(__ANDROID__)
+	// God Hand: Rearmed: a draw that reads its own target (blending, destination alpha) reads it inside the pass only
+	// where the phone's driver gets that right; elsewhere the GS draws it from a copy of the target (draw_rt_clone).
+	// Adreno, Turnip and Qualcomm's driver alike: the read returns the target as the pass began (ARMSX2's driver-bug
+	// database: vk-turnip-attachment-self-read, vk-qualcomm-proprietary); teal streaks over stage 1 on an Adreno 610
+	// with Turnip (Dec 12). No barriers there, so no framebuffer fetch either. Mali-G57 on Arm's driver: the
+	// rasterization-order read returns zero or stale colour (vk-arm-g57-roaa-destination-read; likely the G57's white
+	// head, Dec 11): barriers, no fetch. PS2X_PCSX2_BARRIERS / PS2X_PCSX2_FBFETCH = 0 or 1 overrule them (a tester's A/B).
+	const bool adreno = m_device_properties.vendorID == 0x5143;
+	const bool turnip = adreno && std::strstr(m_device_properties.deviceName, "Turnip");
+	if (adreno)
+		m_features.texture_barrier = false;
+	if (m_device_properties.vendorID == 0x13B5 && std::strstr(m_device_properties.deviceName, "G57"))
+		m_features.framebuffer_fetch = false;
+	if (const char* v = std::getenv("PS2X_PCSX2_BARRIERS"); v && (*v == '0' || *v == '1'))
+		m_features.texture_barrier = *v == '1';
+	if (const char* v = std::getenv("PS2X_PCSX2_FBFETCH"); v && (*v == '0' || *v == '1'))
+		m_features.framebuffer_fetch = *v == '1' && m_optional_extensions.vk_ext_rasterization_order_attachment_access;
+#endif
 	m_features.multidraw_fb_copy = false;
 	m_features.broken_point_sampler = false;
 
@@ -2957,6 +2977,16 @@ bool GSDeviceVK::CheckFeatures()
 
 	// Use D32F depth instead of D32S8 when we have framebuffer fetch.
 	m_features.stencil_buffer &= !m_features.framebuffer_fetch;
+#if defined(__ANDROID__)
+	// God Hand: Rearmed: with the fetch off above, Adreno gets the D32S8 target, and Turnip before Mesa 26.2 hangs the
+	// GPU on the destination-alpha stencil pass (early-z/late-z with D32S8 and a discarding shader; fixed in 26.2,
+	// ARMSX2's vk-turnip-d32s8-early-z-late-z-hang). Its destination-alpha test then takes the primitive-ID road.
+	if (turnip && m_device_properties.driverVersion < VK_MAKE_API_VERSION(0, 26, 2, 0))
+		m_features.stencil_buffer = false;
+	std::fprintf(stderr, "[pcsx2-gs] self-read: %s%s\n",
+		m_features.framebuffer_fetch ? "framebuffer fetch" : m_features.texture_barrier ? "texture barriers" : "a copy of the target",
+		adreno ? " (Adreno: the in-pass read is stale there)" : "");
+#endif
 
 	// whether we can do point/line expand depends on the range of the device
 	const float f_upscale = static_cast<float>(GSConfig.UpscaleMultiplier);
