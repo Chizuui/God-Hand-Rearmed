@@ -5,8 +5,147 @@
 #include <cstdio>
 #include <system_error>
 
+#if defined(__ANDROID__)
+#include <chrono>
+#include <condition_variable>
+#include <fcntl.h>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#endif
+
 namespace ps2x::iop::detail
 {
+#if defined(__ANDROID__)
+    // Android: the card lives in RAM and a thread of its own writes the changed pages back to the file. The game's card
+    // I/O comes 128 bytes at a time (~1 500 writes for a save, hundreds of reads to open the save menu) on the EE's time,
+    // since the IOP runs in step with it, and the card file sits on /sdcard, which is FUSE. An Infinix X6815D (MT6877,
+    // Android 13) ran at 6 FPS while saving, players saw saves stop at 0 FPS, and a card the player killed in mid-save
+    // came back corrupt (Dec 12). On a Redmi 13C (kernel 6.6) the same I/O took 7 ms a save, with no lag. Now the game's
+    // reads and writes are memcpy; the thread writes the changed pages in contiguous runs while the game goes on, so the
+    // file trails RAM by the time those writes take, not by seconds of play. "[SIO2] memory card ...: saved" logs each burst.
+    struct VirtualMemoryCard::RamImage
+    {
+        std::vector<uint8_t> bytes;
+        std::vector<uint8_t> dirty = std::vector<uint8_t>(kPageCount, uint8_t{0u}); // per raw page
+        std::mutex mutex;
+        std::condition_variable wake;
+        bool pending = false;
+        bool stop = false;
+        uint64_t gameWrites = 0u; // the game's card writes since the last burst was logged
+        int fd = -1;
+        std::string name;
+        std::thread thread;
+
+        ~RamImage()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stop = true;
+            }
+            wake.notify_one();
+            if (thread.joinable())
+                thread.join(); // writes what is still pending first
+            if (fd >= 0)
+                ::close(fd);
+        }
+
+        void write(uint64_t address, const uint8_t *source, size_t size)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                std::copy_n(source, size, bytes.begin() + static_cast<std::ptrdiff_t>(address));
+                const uint64_t last = std::min<uint64_t>((address + size - 1u) / kRawPageSize, kPageCount - 1u);
+                for (uint64_t page = address / kRawPageSize; page <= last; ++page)
+                    dirty[page] = 1u;
+                ++gameWrites;
+                pending = true;
+            }
+            wake.notify_one();
+        }
+
+        void run()
+        {
+            std::vector<uint8_t> copy;
+            std::vector<std::pair<uint64_t, uint64_t>> runs; // file offset, bytes
+            uint64_t burstBytes = 0u, burstWrites = 0u, burstGameWrites = 0u, ioErrors = 0u;
+            double burstMs = 0.0;
+            const auto logBurst = [&]
+            {
+                std::fprintf(stderr, "[SIO2] memory card %s: saved (%llu card writes, %llu KB to the file in %llu writes, %.1f ms, in the background)\n",
+                             name.c_str(), static_cast<unsigned long long>(burstGameWrites),
+                             static_cast<unsigned long long>(burstBytes / 1024u), static_cast<unsigned long long>(burstWrites), burstMs);
+                burstBytes = burstWrites = burstGameWrites = 0u;
+                burstMs = 0.0;
+            };
+            std::unique_lock<std::mutex> lock(mutex);
+            for (;;)
+            {
+                if (!pending)
+                {
+                    if (stop)
+                        break;
+                    // A burst is over once no write came for a second: log it then.
+                    if (burstWrites != 0u && !wake.wait_for(lock, std::chrono::seconds(1), [this] { return pending || stop; }))
+                        logBurst();
+                    else if (burstWrites == 0u)
+                        wake.wait(lock, [this] { return pending || stop; });
+                    continue;
+                }
+                // Gather for 100 ms first: a save is ~5 700 card writes (Redmi 13C, Dec 12), 1 476 file writes when
+                // taken as they came; a slow /sdcard pays for each one.
+                wake.wait_for(lock, std::chrono::milliseconds(100), [this] { return stop; });
+                pending = false;
+                burstGameWrites += gameWrites;
+                gameWrites = 0u;
+                runs.clear();
+                copy.clear();
+                for (uint64_t page = 0u; page < kPageCount;)
+                {
+                    if (dirty[page] == 0u)
+                    {
+                        ++page;
+                        continue;
+                    }
+                    const uint64_t first = page;
+                    while (page < kPageCount && dirty[page] != 0u)
+                        dirty[page++] = 0u;
+                    runs.emplace_back(first * kRawPageSize, (page - first) * kRawPageSize);
+                    copy.insert(copy.end(), bytes.begin() + static_cast<std::ptrdiff_t>(first * kRawPageSize),
+                                bytes.begin() + static_cast<std::ptrdiff_t>(page * kRawPageSize));
+                }
+                lock.unlock();
+                const auto start = std::chrono::steady_clock::now();
+                const uint8_t *from = copy.data();
+                for (const auto &[offset, size] : runs)
+                {
+                    for (uint64_t done = 0u; done < size;)
+                    {
+                        const ssize_t wrote = ::pwrite(fd, from + done, size - done, static_cast<off_t>(offset + done));
+                        if (wrote <= 0)
+                        {
+                            if (ioErrors++ < 8u)
+                                std::fprintf(stderr, "[SIO2] ERROR: memory card %s: host write of %llu bytes at 0x%llx failed\n",
+                                             name.c_str(), static_cast<unsigned long long>(size - done),
+                                             static_cast<unsigned long long>(offset + done));
+                            break;
+                        }
+                        done += static_cast<uint64_t>(wrote);
+                    }
+                    from += size;
+                    ++burstWrites;
+                    burstBytes += size;
+                }
+                burstMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                lock.lock();
+            }
+            if (burstWrites != 0u)
+                logBurst();
+        }
+    };
+#endif
+
     namespace
     {
         constexpr uint8_t kDeviceMemoryCard = 0x81u;
@@ -34,6 +173,9 @@ namespace ps2x::iop::detail
     {
         if (m_file.is_open())
             m_file.close();
+#if defined(__ANDROID__)
+        m_ram.reset(); // the old file gets what is still pending first
+#endif
         m_path = std::move(path);
         m_create = createIfMissing;
         m_opened = false;
@@ -86,8 +228,25 @@ namespace ps2x::iop::detail
         {
             return false;
         }
+#if defined(__ANDROID__)
+        const auto start = std::chrono::steady_clock::now();
+        auto ram = std::make_shared<RamImage>();
+        ram->name = m_path.filename().string();
+        ram->bytes.resize(kImageSize);
+        std::ifstream in(m_path, std::ios::binary);
+        in.read(reinterpret_cast<char *>(ram->bytes.data()), static_cast<std::streamsize>(kImageSize));
+        ram->fd = ::open(m_path.c_str(), O_RDWR | O_CLOEXEC);
+        if (!in || ram->fd < 0)
+            return false;
+        ram->thread = std::thread([r = ram.get()] { r->run(); });
+        m_ram = std::move(ram);
+        std::fprintf(stderr, "[SIO2] memory card %s: in RAM (read in %.1f ms), written back to the file in the background\n",
+                     m_ram->name.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        return true;
+#else
         m_file.open(m_path, std::ios::binary | std::ios::in | std::ios::out);
         return m_file.is_open();
+#endif
     }
 
     void VirtualMemoryCard::read(uint64_t address, uint8_t *destination, size_t size)
@@ -96,6 +255,11 @@ namespace ps2x::iop::detail
         if (address >= kImageSize)
             return;
         const size_t available = static_cast<size_t>(std::min<uint64_t>(size, kImageSize - address));
+#if defined(__ANDROID__)
+        // Only this (the IOP's) thread changes the bytes; the writer thread only reads them.
+        std::copy_n(m_ram->bytes.begin() + static_cast<std::ptrdiff_t>(address), available, destination);
+        return;
+#endif
         m_file.clear();
         m_file.seekg(static_cast<std::streamoff>(address));
         m_file.read(reinterpret_cast<char *>(destination), static_cast<std::streamsize>(available));
@@ -106,6 +270,11 @@ namespace ps2x::iop::detail
         if (address >= kImageSize)
             return;
         const size_t available = static_cast<size_t>(std::min<uint64_t>(size, kImageSize - address));
+#if defined(__ANDROID__)
+        if (available != 0u)
+            m_ram->write(address, source, available);
+        return;
+#endif
         m_file.clear();
         m_file.seekp(static_cast<std::streamoff>(address));
         m_file.write(reinterpret_cast<const char *>(source), static_cast<std::streamsize>(available));

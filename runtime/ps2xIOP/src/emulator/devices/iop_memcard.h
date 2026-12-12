@@ -55,5 +55,10 @@ namespace ps2x::iop::detail
         uint64_t m_transferAddress = 0u;
         uint32_t m_absentProbes = 0u;   // after a savestate load: probes (0x11) still to fail; every card command fails until then
         uint32_t m_ioErrors = 0u;       // host file errors logged so far (capped)
+#if defined(__ANDROID__)
+        // Android: the card in RAM, written back to its file by a thread of its own (iop_memcard.cpp). m_file is unused.
+        struct RamImage;
+        std::shared_ptr<RamImage> m_ram; // shared_ptr: its deleter is bound where RamImage is complete
+#endif
     };
 }
