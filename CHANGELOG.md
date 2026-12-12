@@ -2,6 +2,12 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 12, 2026
+
+- 60 FPS: broken props' flying pieces fall along the same arc as at 30 FPS (they fell faster and further).
+- 60 FPS: the whip ladies' whips show the same pose as at 30 FPS where they are set every frame (a frame behind before).
+- 60 FPS: an enemy's hit reaction that starts between two 30 FPS frames plays from the same frame as at 30 FPS (a frame late before).
+
 ## December 11, 2026
 
 - Internal: the new renderer (SDL_GPU, Vulkan) draws every test case beside the old one, picture for picture the same (dev replays only).

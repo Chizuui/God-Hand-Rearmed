@@ -191,8 +191,7 @@ namespace kamite::game::objects
             }
             case 2: {
                 const int16_t was = timer;
-                // [fr] one step per 30 FPS frame; a 0 still steps (km_fps60_om_cd_s1_654_2's rule until F3)
-                const int16_t n = static_cast<int16_t>(tick(env) || was == 0 ? was - 1 : was);
+                const int16_t n = static_cast<int16_t>(tick(env) ? was - 1 : was); // [fr] one step per 30 FPS frame (F3: a 0 too)
                 timer = n;
                 const float alpha = fdiv(FPU_CVT_S_W(static_cast<int32_t>(n)), 15.0f);
                 view::raw<float>(self, kTintW) = alpha;
@@ -237,7 +236,11 @@ namespace kamite::game::objects
                     ee::write128(env, spRam + 0x20u, step);
                     ee::write128(env, spRam + 0x10u, step);
                     const Vec4 pos = ee::read128(env, rec + kDebrisPos);
-                    ee::write128(env, rec + kDebrisPos, blend<7>(pos, Vec4{PS2_VADD(pos.v, step.v)}));
+                    const uint32_t gravityBits = ee::read32(env, rec + kDebrisGravity);
+                    float gravity;
+                    std::memcpy(&gravity, &gravityBits, 4);
+                    // [fr] F2: the y on the 30 FPS frame's arc (frame_patches.cpp debrisArc)
+                    ee::write128(env, rec + kDebrisPos, Vec4{debrisArc(blend<7>(pos, Vec4{PS2_VADD(pos.v, step.v)}).v, gravity, rate)});
                     // rot += spin x rate
                     const Vec4 spin = ee::read128(env, rec + kDebrisSpin);
                     step = blend<7>(spin, Vec4{PS2_VMUL(spin.v, r.v)});

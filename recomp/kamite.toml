@@ -2495,8 +2495,8 @@ replace = true
 # 60 FPS: the enemies' SetMotion (func_002A8578, 856 callers) passes the speed rate +0x5A8 as the new motion's step: 0.5
 # at 60, then halved by moveMotion, so every enemy motion's first frame advanced a quarter frame (x2, as 0x290584 does
 # for the per-frame step; enemyRate30). Hook after the lwc1 f12,0x5A8(a0). Dec 11: also the objects off the list whose
-# rate is the per-update one (the halved-rate record, frame_patches.cpp motionFirstRate), but where the motion is set
-# again every update (src/kamite/fps60_motion_every_update.inc).
+# rate is the per-update one (the halved-rate record), and on a later update of the frame the share it came too late for
+# (frame_patches.cpp motionFirstRate).
 [[patches.hooks]]
 address = "0x002A85CC"
 hook = "km_fps60_motion_first_rate"
@@ -4384,3 +4384,103 @@ address = "0x001E4C8C"
 hook = "km_own_divider"
 flag = "test_cases"
 replace = false
+
+# 60 FPS, the flying pieces (F2, Dec 11; frame_patches.cpp debrisArc): before the position's sqc2, its y on the
+# 30 FPS frame's arc. Generated: tools/fps60/debris_census.py <SLUS_215.03> recomp/kamite_functions.csv --toml
+# (and --inc)
+[[patches.hooks]] # func_001721D0
+address = "0x0017237C"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_00174C88
+address = "0x00174EA4"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_00175B58
+address = "0x00175CEC"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_001771E0
+address = "0x00177374"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_00179470
+address = "0x0017968C"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_0017A1E0
+address = "0x0017A3FC"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_0017CAF0
+address = "0x0017CD0C"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_00181CF8
+address = "0x00181F14"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_001842B0
+address = "0x001845D4"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_00186E68
+address = "0x00187084"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_0018B778
+address = "0x0018B994"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_0018D370
+address = "0x0018D58C"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_0018E128
+address = "0x0018E344"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_00190948
+address = "0x00190ADC"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_001965F8
+address = "0x0019678C"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_00197C20
+address = "0x00197DB4"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_001994A0
+address = "0x001996BC"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # UpdatePartsScrollAndRetire
+address = "0x0019B33C"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_0019CA58
+address = "0x0019CC74"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_0019F588
+address = "0x0019F7A4"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_001A13E8
+address = "0x001A157C"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_001A2AA8
+address = "0x001A2C3C"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_001A6558
+address = "0x001A67B0"
+hook = "km_fps60_debris_arc"
+flag = "fps60"
+[[patches.hooks]] # func_001AA188
+address = "0x001AA354"
+hook = "km_fps60_debris_arc"
+flag = "fps60"

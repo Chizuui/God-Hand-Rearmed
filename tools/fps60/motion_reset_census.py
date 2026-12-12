@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """SetMotion sites that set their object's motion again on every update (Dec 11, claude/f1-map.md "The halved rate"): the
-sites the halved rate's first-frame rule must leave alone (frame_patches.cpp motionFirstRate, the excluded sites in
-src/kamite/fps60_motion_every_update.inc).
+sites any first-frame rule of SetMotion has to be checked on (frame_patches.cpp motionFirstRate).
 
-A motion set again every update starts over every update: at 30 frame 1 for ever, at 60 the rule's x k would make the
-re-set's quarter a half that the second half's snap truncates to 0 (a jitter). The code shows one kind of candidate: "stays"
+A motion set again every update starts over every update: at 30 frame 1 for ever. The rule's x k alone made the re-set's
+quarter a half that the second half's snap truncates to 0; x k x (sub + 1) gives 1 at every frame end as at 30, so no site
+is excluded any more (the whip ladies' 0x1CB0C0 / 0x1CB67C, proven in the Conchita case's S / M lines). The code shows one kind of candidate: "stays"
 (the handler's path from the SetMotion (func_002A8578) to its return stores no new step / phase, so every update its object
 stays in that state runs the SetMotion again, unless a test guards it). The other kind, a holder or owner that puts the state
 back every frame from outside (cOmWeapon's: its own small setters Obj1D00_ClearState_6 / _7 ... 0x1D04D0 - 0x1D07C8, called by

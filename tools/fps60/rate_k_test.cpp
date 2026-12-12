@@ -517,11 +517,11 @@ namespace
     // ---- the halved rate off the list (Dec 11, claude/f1-map.md "The halved rate"): SetMotion's first frame ----
     // An off-list object whose record says its rate is the per-update one sets a motion on update `sub` of a frame: the frame's
     // ends must show the motion's frames 1, 2, 3 as at 30 (moveMotion: frame += step / k, the PS2's snap on the frame's last
-    // update when the step is 1 / k; the class's own SetMotionStep puts the step back to 1.0 on the next update). An excluded
-    // site (set again every update) and the voices' rate x k only.
+    // update when the step is 1 / k; the class's own SetMotionStep puts the step back to 1.0 on the next update). A motion set
+    // again every update (Dec 11: no longer excluded) and the voices' rate x k only.
     void testHalvedRate()
     {
-        constexpr uint32_t obj = 0x1800000u, vt = 0x42AA98u, sp = 0x1F00000u, site = 0x1CB7F4u, excluded = 0x1CB67Cu;
+        constexpr uint32_t obj = 0x1800000u, vt = 0x42AA98u, sp = 0x1F00000u, site = 0x1CB7F4u, resetEveryUpdate = 0x1CB67Cu;
         wr(0x7474A0u + 0x568u, rd(0x7474A0u + 0x568u) | 0x100u); // GameWork +0x569 = 1: moveMotion's 60 Hz mode
         for (uint32_t k = 2u; k <= 8u; k *= 2u)
             for (uint32_t start = 0; start < k; ++start)
@@ -553,19 +553,64 @@ namespace
                 }
                 for (size_t i = 0; i < ends.size(); ++i)
                     CHECK(ends[i] == static_cast<float>(i + 1u), "first frame k %u start %u: frame end %zu = %g", k, start, i, ends[i]);
-                wr(sp, excluded + 8u);
-                SET_GPR_U32(ctx(), 4, obj);
-                SET_GPR_U32(ctx(), 29, sp);
-                ctx()->f[12] = rate;
-                wr(kCounter, startGrid(k) + start);
-                kamite::motionFirstRate(ram(), ctx(), nullptr);
-                CHECK(ctx()->f[12] == rate, "excluded site k %u", k);
+                // a motion set again every update (the whip's 0x1CB67C): 30's frame 1 at every frame end
+                c = startGrid(k) + start;
+                for (uint32_t u = start, n = 0; n < 3u; ++u, ++c)
+                {
+                    wr(kCounter, c);
+                    wr(sp, resetEveryUpdate + 8u);
+                    SET_GPR_U32(ctx(), 4, obj);
+                    SET_GPR_U32(ctx(), 29, sp);
+                    ctx()->f[12] = rate;
+                    kamite::motionFirstRate(ram(), ctx(), nullptr);
+                    ctx()->f[0] = 0.0f, ctx()->f[21] = ctx()->f[12] * rate, ctx()->f[1] = 1.0f;
+                    kamite::motionSnap(ram(), ctx(), nullptr);
+                    const float f = ctx()->f[21] == ctx()->f[1] ? std::trunc(ctx()->f[2] + 0.0001f) : ctx()->f[2];
+                    if (u % k == k - 1u)
+                    {
+                        CHECK(f == 1.0f, "set every update k %u start %u: frame end %u = %g", k, start, n, f);
+                        ++n;
+                    }
+                }
                 SET_GPR_U32(ctx(), 2, obj);
                 ctx()->f[1] = rate;
                 kamite::voiceOwnerRate<2, 1>(ram(), ctx(), nullptr);
                 CHECK(ctx()->f[1] == rate * static_cast<float>(k), "voice owner k %u: %g", k, ctx()->f[1]);
                 wr(obj + 0x5A8u, std::bit_cast<uint32_t>(1.0f)); // another value there (a constructor's 1.0): not the record's
                 CHECK(!rate::halved::halvedRate(ram(), obj), "stale record k %u", k);
+            }
+        // A listed enemy (cEmManage's list) the same, its step put back by the manager's SetMotionStep every update (Dec 11: the
+        // hit reactions set on a second half were a frame late with x k alone).
+        constexpr uint32_t slot = 0x1820000u;
+        for (uint32_t k = 2u; k <= 8u; k *= 2u)
+            for (uint32_t start = 0; start < k; ++start)
+            {
+                uint32_t c = startGrid(k) + start;
+                wr(kCounter, c);
+                const float rate = rate::perUpdate();
+                rate::halved::state() = {};
+                wr(0x5864F0u + 0x500u, slot), wr(slot + 4u, 0u), wr(slot + 8u, obj);
+                wr(obj + 0x214u, 0x4479C8u), wr(obj + 0x5A8u, std::bit_cast<uint32_t>(rate));
+                wr(sp, 0x24E028u + 8u);
+                *ctx() = R5900Context{};
+                SET_GPR_U32(ctx(), 4, obj);
+                SET_GPR_U32(ctx(), 29, sp);
+                ctx()->f[12] = rate;
+                kamite::motionFirstRate(ram(), ctx(), nullptr);
+                float step = ctx()->f[12], frame = 0.0f;
+                std::vector<float> ends;
+                for (uint32_t u = start; ends.size() < 4u; ++u, ++c, step = 1.0f)
+                {
+                    wr(kCounter, c);
+                    ctx()->f[0] = frame, ctx()->f[21] = step * rate, ctx()->f[1] = 1.0f;
+                    kamite::motionSnap(ram(), ctx(), nullptr);
+                    frame = ctx()->f[21] == ctx()->f[1] ? std::trunc(ctx()->f[2] + 0.0001f) : ctx()->f[2];
+                    if (u % k == k - 1u)
+                        ends.push_back(frame);
+                }
+                for (size_t i = 0; i < ends.size(); ++i)
+                    CHECK(ends[i] == static_cast<float>(i + 1u), "listed first frame k %u start %u: frame end %zu = %g", k, start, i, ends[i]);
+                wr(0x5864F0u + 0x500u, 0u);
             }
         // The store hook (km_fps60_halved_store) at every census site: GetSpeedRate per update; a copy of a recorded object per
         // update, of a fresh one not, of none only where the code tested it (copy0); a constant drops the record.
@@ -593,6 +638,43 @@ namespace
             }
         rate::setK(1u);
     }
+    // ---- the flying pieces (F2, Dec 11, claude/f1-map.md "The debris fall"): pos += vel x rate, the hook's arc term on y, then
+    // vel.y += g x rate, every update: every update on the 30 FPS frame's arc (pos + v t + g t (t - 1) / 2 at t = the frames gone
+    // by, a fraction between frame ends), exact at the frame ends, at every site, every k and slowed rates.
+    void testDebrisArc()
+    {
+        constexpr uint32_t rec = 0x1840000u;
+        const float speeds[] = {1.0f, 0.5f, 0.1f}, gravities[] = {-0.02f, -0.0125f, -0.035f}, vys[] = {0.3f, 0.0f, -0.2f};
+        for (const kamite::DebrisSite &site : kamite::kDebrisSites)
+            for (uint32_t k = 2u; k <= 8u; k *= 2u)
+                for (const float ts : speeds)
+                    for (int gi = 0; gi < 3; ++gi)
+                    {
+                        startGrid(k);
+                        const float g = gravities[gi], r = ts / static_cast<float>(k);
+                        wr(rec + 0x58u, std::bit_cast<uint32_t>(g));
+                        float y = 1.0f, vy = vys[gi];
+                        const double y0 = y, v0 = vy;
+                        for (uint32_t u = 1; u <= 3u * k; ++u)
+                        {
+                            *ctx() = R5900Context{};
+                            ctx()->pc = site.site;
+                            SET_GPR_U32(ctx(), site.base, rec - static_cast<uint32_t>(static_cast<int32_t>(site.pos)));
+                            ctx()->f[site.rate] = r;
+                            ctx()->vu0_vf[site.vf] = _mm_set_ps(1.0f, 0.0f, y + vy * r, 0.0f);
+                            kamite::debrisArc(ram(), ctx(), nullptr);
+                            alignas(16) float v[4];
+                            _mm_store_ps(v, ctx()->vu0_vf[site.vf]);
+                            y = v[1];
+                            vy = vy + g * r;
+                            const double t = static_cast<double>(u) / k * ts; // the 30 FPS frames gone by, x the speed
+                            const double want = y0 + v0 * t + static_cast<double>(g) * t * (t - ts) / 2.0;
+                            CHECK(std::fabs(y - want) < 2e-5, "debris %06X k %u speed %g g %g update %u: %g, arc %g", site.site, k, ts, g,
+                                  u, y, want);
+                        }
+                    }
+        rate::setK(1u);
+    }
 }
 
 int main()
@@ -606,6 +688,7 @@ int main()
     testToggle();
     testHold();
     testHalvedRate();
+    testDebrisArc();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

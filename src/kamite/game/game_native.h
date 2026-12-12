@@ -28,6 +28,19 @@ namespace kamite::game
         return ee::read32(env, counter);
     }
 
+    // F2 (Dec 11): a flying piece's position (pos += vel x rate just added, its gravity g, the per-update rate) with its y on
+    // the 30 FPS frame's arc, as frame_patches.cpp debrisArc does before the originals' sqc2 (the debris records: om_modes,
+    // om_breaks, om_big_breaks). At 30 the position as it is.
+    KM_NATIVE_INLINE __m128 debrisArc(__m128 pos, float g, float rate)
+    {
+        if (rate::k() == 1u)
+            return pos;
+        alignas(16) float v[4];
+        _mm_store_ps(v, pos);
+        v[1] = v[1] + rate::rateArcTerm(g, rate);
+        return _mm_load_ps(v);
+    }
+
     // The step hold is told of a phase (`phase`) or step store that runs straight on into the new state (km_fps60_phase_ft_*,
     // km_fps60_step_ft_*, F1): the update after it isn't held. Leaf natives; handler.h's stepInto / phaseInto.
     template <class Env>

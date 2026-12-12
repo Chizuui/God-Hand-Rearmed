@@ -1029,6 +1029,34 @@ namespace kamite
             }
             ctx->vu0_vf[4] = _mm_load_ps(a);
         }
+        // The flying pieces (F2, Dec 11; claude/f1-map.md "The debris fall"): a broken prop's debris records (pos +0x00, vel
+        // +0x20, gravity +0x58) fly every update by pos += vel x rate, then vel.y += gravity x rate (rate = cEmManage's per-update
+        // speed rate), so k updates fell g (k - 1) / (2k) further than the 30 FPS frame (k = 2: g / 4 a frame, compounding).
+        // Before the position's sqc2 (38 functions: tools/fps60/debris_census.py -> fps60_debris_sites.inc): y + the arc term
+        // (rate::rateArcTerm), every update on the 30 FPS frame's arc. The natives (om_modes, om_breaks, om_big_breaks) the same.
+        struct DebrisSite
+        {
+            uint32_t site;
+            uint8_t base;
+            int16_t pos;
+            uint8_t rate, vf;
+        };
+#include "kamite/fps60_debris_sites.inc"
+        void debrisArc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // km_fps60_debris_arc, before the sqc2
+        {
+            const uint32_t pc = ctx->pc;
+            const auto it = std::lower_bound(std::begin(kDebrisSites), std::end(kDebrisSites), pc,
+                                             [](const DebrisSite &d, uint32_t a) { return d.site < a; });
+            if (it == std::end(kDebrisSites) || it->site != pc || game::rate::k() == 1u)
+                return;
+            const uint32_t rec = GPR_U32(ctx, it->base) + static_cast<uint32_t>(static_cast<int32_t>(it->pos));
+            float g = 0.0f;
+            std::memcpy(&g, &ram8(rdram, rec + 0x58u), sizeof(g));
+            alignas(16) float v[4];
+            _mm_store_ps(v, ctx->vu0_vf[it->vf]);
+            v[1] = v[1] + game::rate::rateArcTerm(g, ctx->f[it->rate]);
+            ctx->vu0_vf[it->vf] = _mm_load_ps(v);
+        }
         void itemDropPull(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) // replaces sub.s f0,f0,f1 (f1 = g)
         {
             ctx->f[0] = ctx->f[0] - ctx->f[1] * (motion60(rdram) ? perUpdate() : 1.0f);
@@ -2641,29 +2669,17 @@ namespace kamite
         }
         // SetMotion's first frame (func_002A8578 0x2A85CC, after lwc1 f12,0x5A8(a0)): the new motion's step is the rate,
         // halved again by moveMotion, so a motion that moves in the update that set it advanced a quarter frame from a tick
-        // (the second half's integer snap 0x157F48 then truncates 0.75 to 0: a whole frame late). x k for the listed enemies
-        // (Nov 3) and for the objects whose record says their rate is the per-update one (Dec 11: the familiar, the claw, the
-        // weapons), except where the caller sets the motion again every update (the excluded sites: x k there makes the
-        // re-set's 0.25 a 0.5 / 0 jitter through the snap; F1's kind, claude/f1-map.md "Open"). An object's motion set on a
-        // later update of the frame takes the share of the frame it came too late for (K, Dec 11; F5's shareTo): x the
-        // updates up to the frame's end, so 1 at the frame's end as at 30 (x k alone: 0.5 there, snapped to 0, a frame
-        // late); its own per-update SetMotionStep (the census's stores) restores the step on the next update.
-        constexpr uint32_t kMotionSetEveryUpdate[] = {
-#include "kamite/fps60_motion_every_update.inc"
-        };
+        // (the second half's integer snap 0x157F48 then truncates 0.75 to 0: a whole frame late). For the listed enemies
+        // (Nov 3) and the objects whose record says their rate is the per-update one (Dec 11: the familiar, the claw, the
+        // weapons): x k on a tick, and a motion set on a later update of the frame takes the share of the frame it came too
+        // late for (K, Dec 11; F5's shareTo): x the updates up to the frame's end, so 1 at the frame's end as at 30 (x k
+        // alone: 0.5 there, snapped to 0, a frame late). The step goes back on the next update: the listed enemies' by
+        // cEmManage_Main's SetMotionStep (0x290588, every update), the others' by their own per-update SetMotionStep (the
+        // census's stores). A motion set again every update (the whip ladies' whips, 0x1CB0C0 / 0x1CB67C: the whip's state
+        // put back from outside) shows 30's frame 1 at every frame end (claude/f1-map.md "The halved rate").
         void motionFirstRate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
         {
-            const uint32_t obj = GPR_U32(ctx, 4);
-            if (inEnemyList(rdram, obj))
-            {
-                ctx->f[12] *= updatesF();
-                return;
-            }
-            uint32_t ra = 0; // saved at 0(sp) by the prologue (0x2A85AC; the jal 0x2A85B8 may have changed ra)
-            std::memcpy(&ra, &ram8(rdram, GPR_U32(ctx, 29)), sizeof(ra));
-            const uint32_t site = game::guest::siteOf(ra) - 8u;
-            if (!std::binary_search(std::begin(kMotionSetEveryUpdate), std::end(kMotionSetEveryUpdate), site) &&
-                game::rate::halved::halvedRate(rdram, obj))
+            if (game::rate::halved::halvedRate(rdram, GPR_U32(ctx, 4)))
                 ctx->f[12] *= updatesF() * static_cast<float>(game::rate::subStep(rdram) + 1u);
         }
         // cSndSeVoice_Play (0x2CE8BC: the owner's rate < 1.0) / _Update (0x2CDB68: < 0.5) lower a slow owner's voice: the
@@ -2777,6 +2793,16 @@ namespace kamite
             uint32_t value = 0;
             std::memcpy(&value, rdram + ((GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK), Bytes);
             SET_GPR_U32(ctx, Dst, skipFrame(rdram) && value != 0u ? value + 1u : value);
+        }
+
+        // countdownLoadAny also raising a 0 (countdownLoadAll for any load): the breaks' fade (phase 2's +0x654, F3, Dec 11)
+        // steps on the tick only, as its natives (om_modes.cpp; a 0 on a later update stepped to -1, which phase 2 never saw).
+        template <int Base, uint32_t Offset, int Dst, int Bytes>
+        void countdownLoadAnyAll(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+        {
+            uint32_t value = 0;
+            std::memcpy(&value, rdram + ((GPR_U32(ctx, Base) + Offset) & PS2_RAM_MASK), Bytes);
+            SET_GPR_U32(ctx, Dst, skipFrame(rdram) ? value + 1u : value);
         }
 
         // ---- the menus in the room DLLs and McPort.rel (Nov 19: the title, the memory-card screens, the results) ----
@@ -3265,7 +3291,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_om_cd_s1_608_2", &countdownLoadAny<17, 0x608u, 2, 2>);
         ps2xRegisterHostHook("km_fps60_om_cd_s1_628_2", &countdownLoadAny<17, 0x628u, 2, 2>);
         ps2xRegisterHostHook("km_fps60_om_cd_s1_650_2", &countdownLoadAny<17, 0x650u, 2, 2>);
-        ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &countdownLoadAny<17, 0x654u, 2, 2>);
+        ps2xRegisterHostHook("km_fps60_om_cd_s1_654_2", &countdownLoadAnyAll<17, 0x654u, 2, 2>); // F3
         ps2xRegisterHostHook("km_fps60_om_cd_s1_850", &countdownLoadAny<17, 0x850u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_om_cd_s1_900", &countdownLoadAny<17, 0x900u, 2, 4>);
         ps2xRegisterHostHook("km_fps60_om_cd_s1_960_2", &countdownLoadAny<17, 0x960u, 2, 2>);
@@ -3472,6 +3498,7 @@ namespace kamite
         ps2xRegisterHostHook("km_fps60_air_step_f0_s2", &airStep<0, 18>);
         ps2xRegisterHostHook("km_fps60_air_step_f2_s2", &airStep<2, 18>);
         ps2xRegisterHostHook("km_fps60_motion_first_rate", &motionFirstRate);
+        ps2xRegisterHostHook("km_fps60_debris_arc", &debrisArc);
         ps2xRegisterHostHook("km_fps60_grab_rate_copy", &grabRateCopy);
         ps2xRegisterHostHook("km_fps60_pummel_holder_seq", &pummelHolderSeq);
         ps2xRegisterHostHook("km_fps60_think_a0_v0", &thinkFrame<4, 2>);
