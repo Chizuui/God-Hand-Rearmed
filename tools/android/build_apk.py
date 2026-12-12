@@ -50,6 +50,8 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <application android:label="God Hand: Rearmed" android:icon="@mipmap/ic_launcher" android:hasCode="true" android:isGame="true"
                  android:appCategory="game" android:extractNativeLibs="true" android:allowBackup="false"
                  android:requestLegacyExternalStorage="true">
+        <!-- simpleperf over adb on the release build (no root, no debuggable): where the EE thread's time goes -->
+        <profileable android:shell="true" />
         <activity android:name=".SetupActivity" android:exported="true"
                   android:screenOrientation="sensorLandscape"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
