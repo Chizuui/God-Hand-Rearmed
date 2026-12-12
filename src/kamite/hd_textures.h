@@ -20,8 +20,8 @@
 // mod_list.h), then the Texture Pack Folder ([Runtime] PS2X_PCSX2_TEXTURE_DIR; without one, textures/SLUS-21503 next
 // to the exe or up to three folders above it: the repository's when run from build/port/bin, and an install the
 // launcher has not moved into mods/ yet). They go to the GS as PS2X_PCSX2_TEXTURE_FIRST and are switched while running
-// ("Replacement Textures", [Runtime] PS2X_PCSX2_TEXTURES; the T hotkey): off = the game's own art. Never switched: the
-// port's own images (generatedDir) and the characters' textures (PS2X_PCSX2_TEXTURE_EXTRA).
+// ("Replacement Textures", [Runtime] PS2X_PCSX2_TEXTURES, off when not set; the T hotkey): off = the game's own art.
+// Never switched: the port's own images (generatedDir) and the characters' textures (PS2X_PCSX2_TEXTURE_EXTRA).
 namespace kamite::hd_textures
 {
     // Lists the layers' file names, sets the GS's folders for the start (on or off) and adds <exe>/cache/hd-textures to

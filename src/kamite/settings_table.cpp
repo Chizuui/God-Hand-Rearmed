@@ -386,7 +386,7 @@ namespace kamite::settings
         // launcher keeps it on its Mods tab, with the Texture Pack Folder.
         live(gameOnly(withId(toggle(Tab::Graphics, "Textures", "Replacement Textures",
                                     "Textures from your mods & texture packs.\nPress [T] in game to switch them on or off.",
-                                    "Runtime", "PS2X_PCSX2_TEXTURES", true),
+                                    "Runtime", "PS2X_PCSX2_TEXTURES", false),
                              "ReplacementTextures"))),
         // Help texts: K's (Nov 17).
         live(gameList(choice(Tab::Graphics, "Textures", "Texture Filtering",

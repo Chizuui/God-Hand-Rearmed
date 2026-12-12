@@ -3433,7 +3433,7 @@ namespace kamite::launcher
             }
             else if (id == "Textures")
             {
-                iniCheckbox(state, "Use replacement textures##tex", "Runtime", "PS2X_PCSX2_TEXTURES", true);
+                iniCheckbox(state, "Use replacement textures##tex", "Runtime", "PS2X_PCSX2_TEXTURES", false);
                 subSetting("Texture Pack Folder", kPackFolderHelp);
                 const std::string folder = state.ini.get("Runtime", "PS2X_PCSX2_TEXTURE_DIR");
                 ImGui::TextWrapped("%s", folder.empty() ? "(none)" : folder.c_str());
@@ -4448,7 +4448,7 @@ namespace kamite::launcher
             }
             else if (std::strcmp(s.id, "Textures") == 0)
             {
-                bool on = state.ini.getBool("Runtime", "PS2X_PCSX2_TEXTURES", true);
+                bool on = state.ini.getBool("Runtime", "PS2X_PCSX2_TEXTURES", false);
                 const std::string help = withToggleKey(s.description);
                 const Row r = bookRow(state, b, id.c_str(), s.name, help.c_str(), s.note, sub, faded);
                 if (r.pressed)

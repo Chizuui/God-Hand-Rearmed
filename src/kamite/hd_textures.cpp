@@ -35,7 +35,7 @@ namespace kamite::hd_textures
         std::unordered_map<std::string, fs::path> g_pack; // lower-case stem -> file (the winning layer's)
         std::vector<fs::path> g_layers;                   // the winner first
         std::string g_layersText;                         // '|' between: the GS's texture_first while on
-        std::atomic<bool> g_packOn{true};
+        std::atomic<bool> g_packOn{false};
 
         std::string utf8(const fs::path &p)
         {
@@ -105,9 +105,9 @@ namespace kamite::hd_textures
     {
         g_exeDir = exeDir;
         // The port's own images (the button prompts) are always used; "Replacement Textures" off only leaves the mods'
-        // and packs' out (K, Nov 1 and Nov 22).
+        // and packs' out (K, Nov 1 and Nov 22). Off unless set (Dec 12): the settings' default.
         const char *textures = std::getenv("PS2X_PCSX2_TEXTURES");
-        g_packOn.store(!(textures && *textures == '0'), std::memory_order_relaxed);
+        g_packOn.store(textures && *textures && *textures != '0', std::memory_order_relaxed);
         std::error_code ec;
 
         // The layers: the mods' texture folders (mods.cpp, the winner first), then the Texture Pack Folder.
