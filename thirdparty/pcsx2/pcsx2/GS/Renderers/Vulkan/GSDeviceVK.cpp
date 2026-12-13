@@ -2690,6 +2690,8 @@ void GSDeviceVK::EndPresent()
 	RenderImGui();
 
 	EndPresentRenderPass();
+	if (m_swap_chain->GetPreRotation())
+		PresentPreRotated();
 	m_swap_chain->EndImage(GetCurrentCommandBuffer()); // pcsx2gs (Kamite): DXGI-aware PresentSrc
 	g_perfmon.Put(GSPerfMon::RenderPasses, 1);
 
@@ -4987,8 +4989,15 @@ void GSDeviceVK::RenderBlankFrame()
 	}
 
 	VkCommandBuffer cmdbuffer = GetCurrentCommandBuffer();
-	GSTextureVK* sctex = m_swap_chain->GetCurrentTexture();
-	m_swap_chain->BeginImage(cmdbuffer, GSTextureVK::Layout::ClearDst); // pcsx2gs (Kamite): DXGI-aware
+	// pcsx2gs (Kamite): pre-rotated, the image itself is cleared (a black picture needs no turning)
+	GSTextureVK* sctex = m_swap_chain->GetPreRotation() ? m_swap_chain->GetCurrentImage() : m_swap_chain->GetCurrentTexture();
+	if (m_swap_chain->GetPreRotation())
+	{
+		sctex->OverrideImageLayout(GSTextureVK::Layout::Undefined);
+		sctex->TransitionToLayout(cmdbuffer, GSTextureVK::Layout::ClearDst);
+	}
+	else
+		m_swap_chain->BeginImage(cmdbuffer, GSTextureVK::Layout::ClearDst); // pcsx2gs (Kamite): DXGI-aware
 
 	VkImageSubresourceRange srr = {};
 	srr.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -6283,6 +6292,59 @@ void GSDeviceVK::EndPresentRenderPass()
 	vkCmdEndRenderPass(GetCurrentCommandBuffer());
 
 	m_is_presenting = false;
+}
+
+// pcsx2gs (Kamite): pre-rotation (VKSwapChain::CreateSwapChain). The present pass drew the picture in the window's
+// orientation into the swap chain's target; one copy turns it into the image, which keeps the display's orientation.
+// The quad's corners in the image's screen order (DrawStretchRect's: top-left, top-right, bottom-left, bottom-right)
+// take the picture's coordinates that land there under the guide's 90 / 180 / 270 degree turn of the positions.
+void GSDeviceVK::PresentPreRotated()
+{
+	static constexpr float uv[3][4][2] = {
+		{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}}, // 90
+		{{1.0f, 1.0f}, {0.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}, // 180
+		{{1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 0.0f}, {0.0f, 1.0f}}, // 270
+	};
+	const u32 turns = m_swap_chain->GetPreRotation();
+	if (turns == 0u || turns > 3u)
+		return;
+	const auto& t = uv[turns - 1u];
+	const GSVertexPT1 vertices[] = {
+		{GSVector4(-1.0f, 1.0f, 0.5f, 1.0f), GSVector2(t[0][0], t[0][1])},
+		{GSVector4(1.0f, 1.0f, 0.5f, 1.0f), GSVector2(t[1][0], t[1][1])},
+		{GSVector4(-1.0f, -1.0f, 0.5f, 1.0f), GSVector2(t[2][0], t[2][1])},
+		{GSVector4(1.0f, -1.0f, 0.5f, 1.0f), GSVector2(t[3][0], t[3][1])},
+	};
+	// Before anything else: a full vertex buffer executes the command buffer here, outside any render pass.
+	IASetVertexBuffer(vertices, sizeof(vertices[0]), std::size(vertices));
+
+	GSTextureVK* const src = m_swap_chain->GetCurrentTexture();
+	GSTextureVK* const dst = m_swap_chain->GetCurrentImage();
+	const VkCommandBuffer cmd = GetCurrentCommandBuffer();
+	src->TransitionToLayout(cmd, GSTextureVK::Layout::ShaderReadOnly);
+	dst->OverrideImageLayout(GSTextureVK::Layout::Undefined);
+	dst->TransitionToLayout(cmd, GSTextureVK::Layout::ColorAttachment);
+
+	const GSVector4i area(0, 0, dst->GetWidth(), dst->GetHeight());
+	if (!BeginPresentRenderPass(GetRenderPass(dst->GetVkFormat(), VK_FORMAT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+			VK_ATTACHMENT_STORE_OP_STORE), area, dst))
+		return;
+	const VkViewport vp{0.0f, 0.0f, static_cast<float>(dst->GetWidth()), static_cast<float>(dst->GetHeight()), 0.0f, 1.0f};
+	const VkRect2D scissor{{0, 0}, {static_cast<u32>(dst->GetWidth()), static_cast<u32>(dst->GetHeight())}};
+	vkCmdSetViewport(cmd, 0, 1, &vp);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+	DisplayConstantBuffer cb;
+	cb.SetSource(GSVector4(0.0f, 0.0f, 1.0f, 1.0f), src->GetSize());
+	cb.SetTarget(GSVector4(area), dst->GetSize());
+	cb.SetTime(0.0f);
+	SetUtilityPushConstants(&cb, sizeof(cb));
+	SetUtilityTexture(src, m_point_sampler);
+	SetPipeline(m_present[static_cast<int>(PresentShader::COPY)]);
+	m_dirty_flags &= ~(DIRTY_FLAG_VIEWPORT | DIRTY_FLAG_SCISSOR); // the image's own, set above
+	if (ApplyUtilityState())
+		DrawPrimitive();
+	EndPresentRenderPass();
 }
 
 void GSDeviceVK::SetViewport(const VkViewport& viewport)

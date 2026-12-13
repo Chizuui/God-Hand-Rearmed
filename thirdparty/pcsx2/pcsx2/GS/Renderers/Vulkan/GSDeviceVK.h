@@ -765,6 +765,7 @@ public:
 	bool BeginPresentRenderPass(VkRenderPass rp, const GSVector4i& rect, GSTextureVK* swap_chain);
 	void EndRenderPass();
 	void EndPresentRenderPass();
+	void PresentPreRotated(); // pcsx2gs (Kamite): the picture's target turned into the swap chain's image (Android)
 
 	void SetViewport(const VkViewport& viewport);
 	void SetScissor(const GSVector4i& scissor);

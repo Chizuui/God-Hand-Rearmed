@@ -945,6 +945,29 @@ namespace
         WritePresentStats();
         // PS2X_PCSX2_PERF_STATS=1: PCSX2's per-frame counters (averaged over its last 32 frames), every 64 fields.
         static const bool perfStats = [] { const char *v = std::getenv("PS2X_PCSX2_PERF_STATS"); return v && *v == '1'; }();
+        // KAMITE_PROFILE (on unless 0, as sampling_profiler.cpp): the GPU's time on the GS's command buffers (timestamp
+        // queries) every 120 fields, beside the CPU samples: a GPU-bound phone shows it near or over 16.7 ms a field.
+        static const bool gpuTime = [] { const char *v = std::getenv("KAMITE_PROFILE"); return !(v && *v == '0'); }();
+        if (gpuTime && g_gs_device)
+        {
+            static bool s_timing = false;
+            static uint32_t s_fields = 0;
+            if (!s_timing)
+            {
+                s_timing = true;
+                const bool on = g_gs_device->SetGPUTimingEnabled(true);
+                g_gs_device->GetAndResetAccumulatedGPUTime();
+                std::fprintf(stderr, "[gpu-time] GPU timing %s\n", on ? "on" : "not supported");
+            }
+            if (++s_fields == 120u)
+            {
+                const float ms = g_gs_device->GetAndResetAccumulatedGPUTime();
+                std::fprintf(stderr, "[gpu-time] 120 fields: GPU %.0f ms (%.2f ms a field), draws %.0f, render passes %.0f, copies %.0f a frame\n",
+                             ms, ms / 120.0f, g_perfmon.Get(GSPerfMon::DrawCalls), g_perfmon.Get(GSPerfMon::RenderPasses),
+                             g_perfmon.Get(GSPerfMon::TextureCopies));
+                s_fields = 0;
+            }
+        }
         if (perfStats && (pcsx2gs::g_frame.load(std::memory_order_relaxed) & 63u) == 0u)
             std::fprintf(stderr, "[pcsx2-perf] per frame: draws %.1f, render passes %.1f, copies %.1f, uploads %.1f, barriers %.1f, readbacks %.1f\n",
                          g_perfmon.Get(GSPerfMon::DrawCalls), g_perfmon.Get(GSPerfMon::RenderPasses), g_perfmon.Get(GSPerfMon::TextureCopies),
