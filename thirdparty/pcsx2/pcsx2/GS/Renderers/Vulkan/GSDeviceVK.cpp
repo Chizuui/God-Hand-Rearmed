@@ -1384,10 +1384,10 @@ void GSDeviceVK::ReadGPUTiming(u32 index)
 	}
 }
 
-// pcsx2gs (Kamite): GPU time by render pass (KAMITE_GPU_PASSES=1). A timestamp before every render pass begins and
-// after it ends; a pass's own time is its end less the later of its begin and the previous pass's end (a tiler may
-// start a pass's vertex work while the last one shades).
-void GSDeviceVK::PassTimingBegin(bool clear, GSTextureVK* present)
+// pcsx2gs (Kamite): GPU time by render pass (KAMITE_GPU_PASSES=1). A timestamp when the work before a render pass is
+// done and one after it ends; a pass's own time is its end less the later of the two before it. The time between a
+// pass's end and the next one's begin is the copies, uploads and barriers between them (`before` in the log).
+void GSDeviceVK::PassTimingBegin(bool clear, GSTextureVK* present, const char* caller)
 {
 	FrameResources& resources = m_frame_resources[m_current_frame];
 	m_pass_open = false;
@@ -1399,8 +1399,13 @@ void GSDeviceVK::PassTimingBegin(bool clear, GSTextureVK* present)
 		return;
 	}
 	const u32 query = (m_current_frame * MAX_TIMED_PASSES + static_cast<u32>(resources.passes.size())) * 2;
-	vkCmdWriteTimestamp(GetCurrentCommandBuffer(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_pass_query_pool, query);
+	vkCmdWriteTimestamp(GetCurrentCommandBuffer(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_pass_query_pool, query);
 	m_pass_cur = {};
+	m_pass_cur.caller = caller ? caller : "";
+	m_pass_cur.copies_before = m_pass_pending_copies;
+	m_pass_cur.copy_mp_before = m_pass_pending_copy_mp;
+	m_pass_pending_copies = 0;
+	m_pass_pending_copy_mp = 0.0f;
 	const GSTextureVK* target = present ? present : (m_current_render_target ? m_current_render_target : m_current_depth_target);
 	if (target)
 	{
@@ -1422,6 +1427,17 @@ void GSDeviceVK::PassTimingEnd()
 	const u32 query = (m_current_frame * MAX_TIMED_PASSES + static_cast<u32>(resources.passes.size())) * 2 + 1;
 	vkCmdWriteTimestamp(GetCurrentCommandBuffer(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_pass_query_pool, query);
 	resources.passes.push_back(m_pass_cur);
+}
+
+void GSDeviceVK::NotePassConversion(const GSTextureVK* src, u32 shader, u32 rects)
+{
+	if (src)
+	{
+		m_pass_cur.src_width = static_cast<u16>(src->GetWidth());
+		m_pass_cur.src_height = static_cast<u16>(src->GetHeight());
+	}
+	m_pass_cur.shader = static_cast<u8>(shader);
+	m_pass_cur.rects = static_cast<u16>(std::min<u32>(m_pass_cur.rects + rects, 0xFFFFu));
 }
 
 void GSDeviceVK::NotePassDraw(const GSHWDrawConfig& config, const PipelineSelector& pipe)
@@ -1463,6 +1479,7 @@ void GSDeviceVK::ReadPassTiming(u32 index)
 	}
 	const double tick_ms = static_cast<double>(m_device_properties.limits.timestampPeriod) / 1e6;
 	std::array<float, MAX_TIMED_PASSES> ms;
+	std::array<float, MAX_TIMED_PASSES> gap;
 	double in_passes = 0.0;
 	u64 last_end = 0;
 	for (u32 i = 0; i < n; i++)
@@ -1470,7 +1487,9 @@ void GSDeviceVK::ReadPassTiming(u32 index)
 		const u64 begin = std::max(ts[i * 2], last_end);
 		const u64 end = ts[i * 2 + 1];
 		const double d = end > begin ? static_cast<double>(end - begin) * tick_ms : 0.0;
+		const double g = (i > 0 && ts[i * 2] > last_end) ? static_cast<double>(ts[i * 2] - last_end) * tick_ms : 0.0;
 		ms[i] = d < 1000.0 ? static_cast<float>(d) : 0.0f;
+		gap[i] = g < 1000.0 ? static_cast<float>(g) : 0.0f;
 		in_passes += ms[i];
 		last_end = std::max(last_end, end);
 	}
@@ -1512,7 +1531,8 @@ void GSDeviceVK::ReadPassTiming(u32 index)
 					break;
 				std::fprintf(stderr,
 					"[gpu-pass]   #%u %.2f ms %ux%u %s%s%s%s%s%s: GS %u (shader blend %u, barriers %u, colclip %u, DATE %u, two-pass %u) "
-					"%.1f MP (shader blend %.1f MP), native %u (blending %u) %.1f MP (blending %.1f MP), utility %u\n",
+					"%.1f MP (shader blend %.1f MP), native %u (blending %u) %.1f MP (blending %.1f MP), utility %u; "
+					"by %s; conversion %d from %ux%u, %u rects; before it %.2f ms, %u copies %.1f MP\n",
 					order[k], ms[order[k]], p.width, p.height,
 					p.present ? "present" : (p.format < std::size(kFormats) ? kFormats[p.format] : "other"),
 					p.depth ? "+depth" : "", p.clear ? " clear" : "",
@@ -1520,7 +1540,9 @@ void GSDeviceVK::ReadPassTiming(u32 index)
 					(p.feedback & FeedbackLoopFlag_ReadAndWriteDepth) ? " depth-loop" : "",
 					(p.feedback & FeedbackLoopFlag_ReadDepth) ? " depth-read" : "",
 					p.draws, p.shader_blend, p.barriers, p.colclip, p.date, p.two_pass, p.area, p.shader_area,
-					p.native, p.native_blend, p.native_area, p.native_blend_area, p.utility);
+					p.native, p.native_blend, p.native_area, p.native_blend_area, p.utility, p.caller,
+					p.shader == 0xFF ? -1 : static_cast<int>(p.shader), p.src_width, p.src_height, p.rects, gap[order[k]],
+					p.copies_before, p.copy_mp_before);
 			}
 		}
 	}
@@ -2845,6 +2867,7 @@ GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 
 	// Swap chain images start in undefined
 	GSTextureVK* swap_chain_texture = m_swap_chain->GetCurrentTexture();
+	m_present_turns = m_swap_chain->HasRotationTarget() ? 0u : m_swap_chain->GetPreRotation(); // pcsx2gs (Kamite)
 	m_swap_chain->BeginImage(cmdbuffer, GSTextureVK::Layout::ColorAttachment); // pcsx2gs (Kamite): DXGI-aware
 
 	// Present render pass gets started out here, so we can't transition source textures in DoStretchRect
@@ -2873,7 +2896,7 @@ void GSDeviceVK::EndPresent()
 	RenderImGui();
 
 	EndPresentRenderPass();
-	if (m_swap_chain->GetPreRotation())
+	if (m_swap_chain->HasRotationTarget())
 		PresentPreRotated();
 	m_swap_chain->EndImage(GetCurrentCommandBuffer()); // pcsx2gs (Kamite): DXGI-aware PresentSrc
 	g_perfmon.Put(GSPerfMon::RenderPasses, 1);
@@ -3443,6 +3466,11 @@ void GSDeviceVK::CopyRect(GSTexture* sTex, GSTexture* dTex, const GSVector4i& r,
 
 	vkCmdCopyImage(GetCurrentCommandBuffer(), sTexVK->GetImage(), sTexVK->GetVkLayout(), dTexVK->GetImage(),
 		dTexVK->GetVkLayout(), 1, &ic);
+	if (m_pass_timing) [[unlikely]]
+	{
+		m_pass_pending_copies++;
+		m_pass_pending_copy_mp += static_cast<float>(r.width()) * static_cast<float>(r.height()) * 1e-6f;
+	}
 
 	dTexVK->SetState(GSTexture::State::Dirty);
 }
@@ -3453,8 +3481,10 @@ void GSDeviceVK::DoStretchRect(GSTexture* sTex, const GSVector4& sRect, GSTextur
 	pxAssert(dTex);
 	filter = shader.SupportsBilinear() ? Nearest : filter; // Don't allow HW bilinear if SW bilinear is needed.
 	const bool allow_discard = (shader.Mask() == 0xf);
+	m_pass_pending_shader = static_cast<u32>(shader.Shader());
 	DoStretchRect(static_cast<GSTextureVK*>(sTex), sRect, static_cast<GSTextureVK*>(dTex), dRect,
 		GetConvertPipeline(shader), filter, allow_discard);
+	m_pass_pending_shader = 0xFF;
 }
 
 void GSDeviceVK::DoStretchRect(GSTexture* sTex, const GSVector4& sRect, const GSVector4& dRect,
@@ -3590,13 +3620,18 @@ void GSDeviceVK::DoMultiStretchRects(
 	SetUtilityTexture(rects[0].src, rects[0].filter == Biln ? m_linear_sampler : m_point_sampler);
 
 	SetPipeline(GetConvertPipeline(shader.SetMask(rects[0].wmask.wrgba)));
+	if (m_pass_timing && m_pass_open) [[unlikely]]
+	{
+		NotePassConversion(static_cast<GSTextureVK*>(rects[0].src), static_cast<u32>(shader.Shader()), num_rects);
+		NoteUtilityDraw();
+	}
 
 	if (ApplyUtilityState())
 		DrawIndexedPrimitive();
 }
 
 void GSDeviceVK::BeginRenderPassForStretchRect(
-	GSTextureVK* dTex, const GSVector4i& dtex_rc, const GSVector4i& dst_rc, bool allow_discard)
+	GSTextureVK* dTex, const GSVector4i& dtex_rc, const GSVector4i& dst_rc, bool allow_discard, const char* caller)
 {
 	pxAssert(dst_rc.x >= 0 && dst_rc.y >= 0 && dst_rc.z <= dTex->GetWidth() && dst_rc.w <= dTex->GetHeight());
 
@@ -3607,18 +3642,18 @@ void GSDeviceVK::BeginRenderPassForStretchRect(
 	if (dTex->IsDepthStencil())
 	{
 		if (load_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
-			BeginClearRenderPass(m_utility_depth_render_pass_clear, dtex_rc, dTex->GetClearDepth(), 0);
+			BeginClearRenderPass(m_utility_depth_render_pass_clear, dtex_rc, dTex->GetClearDepth(), 0, caller);
 		else
 			BeginRenderPass((load_op == VK_ATTACHMENT_LOAD_OP_DONT_CARE) ? m_utility_depth_render_pass_discard :
-			                                                               m_utility_depth_render_pass_load, dtex_rc);
+			                                                               m_utility_depth_render_pass_load, dtex_rc, caller);
 	}
 	else if (dTex->GetFormat() == GSTexture::Format::Color)
 	{
 		if (load_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
-			BeginClearRenderPass(m_utility_color_render_pass_clear, dtex_rc, dTex->GetClearColor());
+			BeginClearRenderPass(m_utility_color_render_pass_clear, dtex_rc, dTex->GetClearColor(), caller);
 		else
 			BeginRenderPass((load_op == VK_ATTACHMENT_LOAD_OP_DONT_CARE) ? m_utility_color_render_pass_discard :
-			                                                               m_utility_color_render_pass_load, dtex_rc);
+			                                                               m_utility_color_render_pass_load, dtex_rc, caller);
 	}
 	else
 	{
@@ -3627,11 +3662,11 @@ void GSDeviceVK::BeginRenderPassForStretchRect(
 			VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE);
 		if (load_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
 		{
-			BeginClearRenderPass(rp, dtex_rc, dTex->GetClearColor());
+			BeginClearRenderPass(rp, dtex_rc, dTex->GetClearColor(), caller);
 		}
 		else
 		{
-			BeginRenderPass(rp, dtex_rc);
+			BeginRenderPass(rp, dtex_rc, caller);
 		}
 	}
 }
@@ -3670,6 +3705,8 @@ void GSDeviceVK::DoStretchRect(GSTextureVK* sTex, const GSVector4& sRect, GSText
 
 	if (!is_present && !InRenderPass())
 		BeginRenderPassForStretchRect(dTex, dtex_rc, dst_rc, allow_discard);
+	if (m_pass_timing && m_pass_open && !is_present) [[unlikely]]
+		NotePassConversion(sTex, m_pass_pending_shader, 1);
 
 	DrawStretchRect(sRect, dRect, size);
 }
@@ -3687,12 +3724,22 @@ void GSDeviceVK::DrawStretchRect(const GSVector4& sRect, const GSVector4& dRect,
 	const float top = 1.0f - dRect.y * inv_y;
 	const float bottom = 1.0f - dRect.w * inv_y;
 
-	const GSVertexPT1 vertices[] = {
+	GSVertexPT1 vertices[] = {
 		{GSVector4(left, top, 0.5f, 1.0f), GSVector2(sRect.x, sRect.y)},
 		{GSVector4(right, top, 0.5f, 1.0f), GSVector2(sRect.z, sRect.y)},
 		{GSVector4(left, bottom, 0.5f, 1.0f), GSVector2(sRect.x, sRect.w)},
 		{GSVector4(right, bottom, 0.5f, 1.0f), GSVector2(sRect.z, sRect.w)},
 	};
+	// pcsx2gs (Kamite): pre-rotated, drawn turned: each corner to its place in the image (+1 y is the top here)
+	if (m_is_presenting && m_present_turns) [[unlikely]]
+	{
+		for (GSVertexPT1& v : vertices)
+		{
+			const GSVector2 p = TurnPresentPoint(m_present_turns, (v.p.x + 1.0f) * 0.5f, (1.0f - v.p.y) * 0.5f);
+			v.p.x = p.x * 2.0f - 1.0f;
+			v.p.y = 1.0f - p.y * 2.0f;
+		}
+	}
 	IASetVertexBuffer(vertices, sizeof(vertices[0]), std::size(vertices));
 
 	if (ApplyUtilityState())
@@ -5096,9 +5143,20 @@ void GSDeviceVK::RenderImGui()
 
 	UpdateImGuiTextures();
 
+	// pcsx2gs (Kamite): pre-rotated, drawn turned: the vertices and clip rectangles (the window's pixels) go to the
+	// image's pixels, the image's size scaling them
+	const u32 turns = m_is_presenting ? m_present_turns : 0u;
+	const float win_w = static_cast<float>(m_window_info.surface_width);
+	const float win_h = static_cast<float>(m_window_info.surface_height);
+	const float img_w = (turns & 1u) ? win_h : win_w;
+	const float img_h = (turns & 1u) ? win_w : win_h;
+	const auto turn_px = [turns, win_w, win_h, img_w, img_h](float x, float y) {
+		const GSVector2 p = TurnPresentPoint(turns, x / win_w, y / win_h);
+		return GSVector2(p.x * img_w, p.y * img_h);
+	};
 	const GSVector4 uniforms(
-		2.0f / static_cast<float>(m_window_info.surface_width),
-		2.0f / static_cast<float>(m_window_info.surface_height),
+		2.0f / img_w,
+		2.0f / img_h,
 		-1.0f,
 		-1.0f);
 
@@ -5128,7 +5186,19 @@ void GSDeviceVK::RenderImGui()
 			}
 
 			vertex_offset = m_vertex_stream_buffer.GetCurrentOffset() / sizeof(ImDrawVert);
-			std::memcpy(m_vertex_stream_buffer.GetCurrentHostPointer(), cmd_list->VtxBuffer.Data, size);
+			if (turns)
+			{
+				ImDrawVert* const out = reinterpret_cast<ImDrawVert*>(m_vertex_stream_buffer.GetCurrentHostPointer());
+				for (int i = 0; i < cmd_list->VtxBuffer.Size; i++)
+				{
+					ImDrawVert v = cmd_list->VtxBuffer.Data[i];
+					const GSVector2 p = turn_px(v.pos.x, v.pos.y);
+					v.pos = ImVec2(p.x, p.y);
+					out[i] = v;
+				}
+			}
+			else
+				std::memcpy(m_vertex_stream_buffer.GetCurrentHostPointer(), cmd_list->VtxBuffer.Data, size);
 			m_vertex_stream_buffer.CommitMemory(size);
 		}
 
@@ -5140,9 +5210,15 @@ void GSDeviceVK::RenderImGui()
 			const ImDrawCmd* pcmd = &cmd_list->CmdBuffer[cmd_i];
 			pxAssert(!pcmd->UserCallback);
 
-			const GSVector4 clip = GSVector4::load<false>(&pcmd->ClipRect);
+			GSVector4 clip = GSVector4::load<false>(&pcmd->ClipRect);
 			if ((clip.zwzw() <= clip.xyxy()).mask() != 0)
 				continue;
+			if (turns)
+			{
+				const GSVector2 a = turn_px(clip.x, clip.y);
+				const GSVector2 b = turn_px(clip.z, clip.w);
+				clip = GSVector4(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
+			}
 
 			SetScissor(GSVector4i(clip).max_i32(GSVector4i::zero()));
 
@@ -6113,7 +6189,7 @@ void GSDeviceVK::ExecuteCommandBufferAndRestartPresent(bool wait_for_completion,
 	rp.renderArea.extent.width  = swap_chain_texture->GetWidth();
 	rp.renderArea.extent.height = swap_chain_texture->GetHeight();
 	if (m_pass_timing) [[unlikely]]
-		PassTimingBegin(false, swap_chain_texture);
+		PassTimingBegin(false, swap_chain_texture, "present restart");
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &rp, VK_SUBPASS_CONTENTS_INLINE);
 }
 
@@ -6383,7 +6459,7 @@ bool GSDeviceVK::InRenderPass()
 	return m_current_render_pass != VK_NULL_HANDLE;
 }
 
-void GSDeviceVK::BeginRenderPass(VkRenderPass rp, const GSVector4i& rect)
+void GSDeviceVK::BeginRenderPass(VkRenderPass rp, const GSVector4i& rect, const char* caller)
 {
 	if (m_current_render_pass != VK_NULL_HANDLE)
 		EndRenderPass();
@@ -6399,13 +6475,14 @@ void GSDeviceVK::BeginRenderPass(VkRenderPass rp, const GSVector4i& rect)
 	begin_info.renderArea.extent.width  = rect.width();
 	begin_info.renderArea.extent.height = rect.height();
 	if (m_pass_timing) [[unlikely]]
-		PassTimingBegin(false, nullptr);
+		PassTimingBegin(false, nullptr, caller);
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 
 	m_command_buffer_render_passes++;
 }
 
-void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, const VkClearValue* cv, u32 cv_count)
+void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, const VkClearValue* cv, u32 cv_count,
+	const char* caller)
 {
 	if (m_current_render_pass != VK_NULL_HANDLE)
 		EndRenderPass();
@@ -6423,25 +6500,25 @@ void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, c
 	begin_info.clearValueCount = cv_count;
 	begin_info.pClearValues = cv;
 	if (m_pass_timing) [[unlikely]]
-		PassTimingBegin(true, nullptr);
+		PassTimingBegin(true, nullptr, caller);
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 
 	m_command_buffer_render_passes++;
 }
 
-void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, u32 clear_color)
+void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, u32 clear_color, const char* caller)
 {
 	alignas(16) VkClearValue cv;
 	GSVector4::store<true>((void*)cv.color.float32, GSVector4::unorm8(clear_color));
-	BeginClearRenderPass(rp, rect, &cv, 1);
+	BeginClearRenderPass(rp, rect, &cv, 1, caller);
 }
 
-void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, float depth, u8 stencil)
+void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, float depth, u8 stencil, const char* caller)
 {
 	VkClearValue cv;
 	cv.depthStencil.depth = depth;
 	cv.depthStencil.stencil = stencil;
-	BeginClearRenderPass(rp, rect, &cv, 1);
+	BeginClearRenderPass(rp, rect, &cv, 1, caller);
 }
 
 bool GSDeviceVK::BeginPresentRenderPass(VkRenderPass rp, const GSVector4i& rect, GSTextureVK* swap_chain)
@@ -6464,7 +6541,7 @@ bool GSDeviceVK::BeginPresentRenderPass(VkRenderPass rp, const GSVector4i& rect,
 	begin_info.clearValueCount = 1;
 	begin_info.pClearValues = &s_present_clear_color;
 	if (m_pass_timing) [[unlikely]]
-		PassTimingBegin(true, swap_chain);
+		PassTimingBegin(true, swap_chain, "present");
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 
 	return true;
@@ -6492,12 +6569,26 @@ void GSDeviceVK::EndPresentRenderPass()
 		PassTimingEnd();
 
 	m_is_presenting = false;
+	m_present_turns = 0;
 }
 
 // pcsx2gs (Kamite): pre-rotation (VKSwapChain::CreateSwapChain). The present pass drew the picture in the window's
 // orientation into the swap chain's target; one copy turns it into the image, which keeps the display's orientation.
 // The quad's corners in the image's screen order (DrawStretchRect's: top-left, top-right, bottom-left, bottom-right)
 // take the picture's coordinates that land there under the guide's 90 / 180 / 270 degree turn of the positions.
+// pcsx2gs (Kamite): pre-rotation drawn turned: a point of the picture in the window's orientation (fractions of its
+// size, y down) to its place in the swap chain's image, the same turns PresentPreRotated's copy takes.
+GSVector2 GSDeviceVK::TurnPresentPoint(u32 turns, float u, float v)
+{
+	switch (turns)
+	{
+		case 1: return GSVector2(1.0f - v, u);
+		case 2: return GSVector2(1.0f - u, 1.0f - v);
+		case 3: return GSVector2(v, 1.0f - u);
+		default: return GSVector2(u, v);
+	}
+}
+
 void GSDeviceVK::PresentPreRotated()
 {
 	static constexpr float uv[3][4][2] = {

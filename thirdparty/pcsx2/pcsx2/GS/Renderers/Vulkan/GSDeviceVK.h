@@ -29,6 +29,13 @@
 
 class VKSwapChain;
 
+// pcsx2gs (Kamite): the calling function's name as a default argument (the GPU time by render pass's labels)
+#if defined(__clang__) || defined(__GNUC__) || (defined(_MSC_VER) && _MSC_VER >= 1926)
+#define PCSX2GS_CALLER __builtin_FUNCTION()
+#else
+#define PCSX2GS_CALLER ""
+#endif
+
 struct KamiteNativeVK; // pcsx2gs (Kamite): rung 5's native rasterizer (compat/NativeRenderVK.cpp)
 
 class GSDeviceVK final : public GSDevice
@@ -251,6 +258,12 @@ private:
 		u16 native = 0;        // native renderer draws
 		u16 native_blend = 0;  // of them blending
 		u16 utility = 0;       // copies, conversions, present quads
+		u16 rects = 0;         // multi-stretch rectangles
+		u16 src_width = 0, src_height = 0; // the last conversion's source
+		u8 shader = 0xFF;      // and its ShaderConvert (0xFF: none)
+		u16 copies_before = 0; // CopyRect image copies since the last pass
+		float copy_mp_before = 0.0f;
+		const char* caller = ""; // the function that began it
 		float area = 0.0f;     // million pixels
 		float shader_area = 0.0f;
 		float native_area = 0.0f;
@@ -691,10 +704,17 @@ public:
 	void StartGPUTiming(u32 index);
 	void EndGPUTiming(u32 index);
 	void ReadGPUTiming(u32 index);
-	void PassTimingBegin(bool clear, GSTextureVK* present);
+	void PassTimingBegin(bool clear, GSTextureVK* present, const char* caller);
+	void NotePassConversion(const GSTextureVK* src, u32 shader, u32 rects);
+	u32 m_pass_pending_shader = 0xFF; // the ShaderConvert of the conversion being drawn
+	u16 m_pass_pending_copies = 0;
+	float m_pass_pending_copy_mp = 0.0f;
 	void PassTimingEnd();
 	void NotePassDraw(const GSHWDrawConfig& config, const PipelineSelector& pipe);
 	void ReadPassTiming(u32 index);
+	// pcsx2gs (Kamite): pre-rotated, drawn turned (VKSwapChain::HasRotationTarget false): the present pass's quarter turns
+	u32 m_present_turns = 0;
+	static GSVector2 TurnPresentPoint(u32 turns, float u, float v);
 	// a native draw over `area` million pixels (its rectangle), blending or not
 	__fi void NoteNativeDraw(bool blend, float area)
 	{
@@ -739,8 +759,8 @@ public:
 		const MultiStretchRect* rects, u32 num_rects, GSTexture* dTex, ShaderConvertSelector shader) override;
 	void DoMultiStretchRects(const MultiStretchRect* rects, u32 num_rects, GSTextureVK* dTex, ShaderConvertSelector shader);
 
-	void BeginRenderPassForStretchRect(
-		GSTextureVK* dTex, const GSVector4i& dtex_rc, const GSVector4i& dst_rc, bool allow_discard = true);
+	void BeginRenderPassForStretchRect(GSTextureVK* dTex, const GSVector4i& dtex_rc, const GSVector4i& dst_rc,
+		bool allow_discard = true, const char* caller = PCSX2GS_CALLER);
 	void DoStretchRect(GSTextureVK* sTex, const GSVector4& sRect, GSTextureVK* dTex, const GSVector4& dRect,
 		VkPipeline pipeline, Filter filter, bool allow_discard);
 	void DrawStretchRect(const GSVector4& sRect, const GSVector4& dRect, const GSVector2i& ds);
@@ -819,10 +839,13 @@ public:
 	// When Bind() is next called, the pass will be restarted.
 	// Calling this function is allowed even if a pass has not begun.
 	bool InRenderPass();
-	void BeginRenderPass(VkRenderPass rp, const GSVector4i& rect);
-	void BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, const VkClearValue* cv, u32 cv_count);
-	void BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, u32 clear_color);
-	void BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, float depth, u8 stencil);
+	// pcsx2gs (Kamite): `caller` names the function that began the pass, for the GPU time by render pass (KAMITE_GPU_PASSES)
+	void BeginRenderPass(VkRenderPass rp, const GSVector4i& rect, const char* caller = PCSX2GS_CALLER);
+	void BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, const VkClearValue* cv, u32 cv_count,
+		const char* caller = PCSX2GS_CALLER);
+	void BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, u32 clear_color, const char* caller = PCSX2GS_CALLER);
+	void BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, float depth, u8 stencil,
+		const char* caller = PCSX2GS_CALLER);
 	bool BeginPresentRenderPass(VkRenderPass rp, const GSVector4i& rect, GSTextureVK* swap_chain);
 	void EndRenderPass();
 	void EndPresentRenderPass();

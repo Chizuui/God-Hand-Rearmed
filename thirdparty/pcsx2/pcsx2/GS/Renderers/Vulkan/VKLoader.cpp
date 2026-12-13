@@ -132,6 +132,8 @@ static bool CustomDriverWorks(const char* dir, const char* lib)
 	return works;
 }
 
+static bool s_custom_driver = false; // pcsx2gs (Kamite): Vulkan::IsCustomDriverLoaded
+
 static bool OpenAndroidCustomDriver()
 {
 	const char* dir = std::getenv("PS2X_VULKAN_DRIVER_DIR");
@@ -164,9 +166,19 @@ static bool OpenAndroidCustomDriver()
 		std::fprintf(stderr, "[pcsx2-gs] GPU driver %s: back on the system driver\n", lib);
 		return false;
 	}
+	s_custom_driver = true;
 	return true;
 }
 #endif
+
+bool Vulkan::IsCustomDriverLoaded()
+{
+#ifdef __ANDROID__
+	return s_custom_driver && s_vulkan_library.IsOpen();
+#else
+	return false;
+#endif
+}
 
 bool Vulkan::IsVulkanLibraryLoaded()
 {
@@ -207,6 +219,9 @@ void Vulkan::UnloadVulkanLibrary()
 {
 	ResetVulkanLibraryFunctionPointers();
 	s_vulkan_library.Close();
+#ifdef __ANDROID__
+	s_custom_driver = false;
+#endif
 }
 
 bool Vulkan::LoadVulkanInstanceFunctions(VkInstance instance)

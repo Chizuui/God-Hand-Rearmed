@@ -3,6 +3,7 @@
 
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
 #include "GS/Renderers/Vulkan/VKBuilders.h"
+#include "GS/Renderers/Vulkan/VKLoader.h"
 #include "GS/Renderers/Vulkan/VKSwapChain.h"
 #include "VMManager.h"
 
@@ -455,15 +456,30 @@ bool VKSwapChain::SelectPresentMode(VkSurfaceKHR surface, GSVSyncMode* vsync_mod
 	return true;
 }
 
-// pcsx2gs (Kamite): KAMITE_PRE_ROTATION (on unless 0), read once (CreateSwapChain, QueuePresent).
+// pcsx2gs (Kamite): KAMITE_PRE_ROTATION, read once (CreateSwapChain, QueuePresent): 1 on, 0 off; unset, on with the
+// system driver and off with a driver pack, whose own swap chain may not show turned images (PanVK on a Galaxy Tab A9,
+// Dec 13: a white screen, the presents succeeding but no frame shown).
 static bool PreRotationWanted()
 {
 #if defined(__ANDROID__)
-	static const bool wanted = [] { const char* v = std::getenv("KAMITE_PRE_ROTATION"); return !(v && *v == '0'); }();
+	static const bool wanted = [] {
+		const char* v = std::getenv("KAMITE_PRE_ROTATION");
+		if (v && *v)
+			return *v != '0';
+		return !Vulkan::IsCustomDriverLoaded();
+	}();
 	return wanted;
 #else
 	return false;
 #endif
+}
+
+// KAMITE_PRE_ROTATION_DIRECT (on unless 0): the present pass draws turned into the image. 0: into a landscape target
+// that a second full-screen pass copies turned (Dec 13, Mali-G615 at 3x: the two passes took 2-5 ms of a heavy field).
+static bool PreRotationDirect()
+{
+	static const bool direct = [] { const char* v = std::getenv("KAMITE_PRE_ROTATION_DIRECT"); return !(v && *v == '0'); }();
+	return direct;
 }
 
 bool VKSwapChain::CreateSwapChain()
@@ -529,7 +545,8 @@ bool VKSwapChain::CreateSwapChain()
 	const char* why = nullptr;
 	m_pre_rotation_blocked = false;
 	if (!pre_rotation)
-		why = "off (KAMITE_PRE_ROTATION=0)";
+		why = Vulkan::IsCustomDriverLoaded() ? "off (a GPU driver pack; KAMITE_PRE_ROTATION=1 turns it on)" :
+		                                       "off (KAMITE_PRE_ROTATION=0)";
 	else if (turns == 0)
 		why = "not needed (the surface is not rotated)";
 	else if (!(surface_capabilities.supportedTransforms & current))
@@ -544,7 +561,8 @@ bool VKSwapChain::CreateSwapChain()
 			std::swap(image_size.width, image_size.height);
 	}
 	std::fprintf(stderr, "[pcsx2-gs] pre-rotation: %s; surface %ux%u, transform %u, images %ux%u\n",
-		why ? why : "on", size.width, size.height, static_cast<unsigned>(current), image_size.width, image_size.height);
+		why ? why : PreRotationDirect() ? "on (drawn turned)" : "on (turned by a copy)", size.width, size.height,
+		static_cast<unsigned>(current), image_size.width, image_size.height);
 #endif
 	m_transform = transform;
 
@@ -671,8 +689,8 @@ bool VKSwapChain::CreateSwapChain()
 		m_images.push_back(std::move(texture));
 	}
 
-	// pcsx2gs (Kamite): the picture's own target, in the window's orientation (m_window_info's size)
-	if (m_quarter_turns != 0)
+	// pcsx2gs (Kamite): the picture's own target, in the window's orientation (m_window_info's size), when a copy turns it
+	if (m_quarter_turns != 0 && !PreRotationDirect())
 	{
 		m_rotation_target = GSTextureVK::Create(GSTexture::RenderTarget, GSTexture::Format::Color,
 			static_cast<int>(m_window_info.surface_width), static_cast<int>(m_window_info.surface_height), 1);
