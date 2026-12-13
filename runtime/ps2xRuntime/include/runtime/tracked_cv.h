@@ -39,6 +39,17 @@ namespace ps2x
             return result;
         }
 
+        template <class Clock, class Duration, class Predicate>
+        bool wait_until(std::unique_lock<std::mutex> &lock, const std::chrono::time_point<Clock, Duration> &deadline, Predicate pred)
+        {
+            if (pred())
+                return true;
+            m_waiters.fetch_add(1, std::memory_order_relaxed);
+            const bool result = m_cv.wait_until(lock, deadline, pred);
+            m_waiters.fetch_sub(1, std::memory_order_relaxed);
+            return result;
+        }
+
         void notify_one()
         {
             if (always() || m_waiters.load(std::memory_order_relaxed) != 0)
