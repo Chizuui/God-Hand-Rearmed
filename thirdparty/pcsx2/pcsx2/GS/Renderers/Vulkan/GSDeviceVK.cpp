@@ -27,9 +27,11 @@
 
 #include "imgui.h"
 
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -1105,6 +1107,22 @@ bool GSDeviceVK::CreateGlobalDescriptorPool()
 		}
 	}
 
+	// pcsx2gs (Kamite): GPU time by render pass (KAMITE_GPU_PASSES=1)
+	if (const char* passes = std::getenv("KAMITE_GPU_PASSES"); passes && *passes == '1')
+	{
+		if (m_gpu_timing_supported)
+		{
+			VkQueryPoolCreateInfo query_create_info = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+			query_create_info.queryType  = VK_QUERY_TYPE_TIMESTAMP;
+			query_create_info.queryCount = NUM_COMMAND_BUFFERS * MAX_TIMED_PASSES * 2;
+			m_pass_timing = vkCreateQueryPool(m_device, &query_create_info, nullptr, &m_pass_query_pool) == VK_SUCCESS;
+		}
+		if (const char* ms = std::getenv("KAMITE_GPU_PASSES_MS"); ms && *ms)
+			m_pass_heavy_ms = std::max(1.0f, static_cast<float>(std::atof(ms)));
+		std::fprintf(stderr, "[gpu-pass] GPU time by render pass: %s; a submit over %.1f ms logs its heaviest passes\n",
+			m_pass_timing ? "on" : "off (no timestamps)", m_pass_heavy_ms);
+	}
+
 	return true;
 }
 
@@ -1366,6 +1384,163 @@ void GSDeviceVK::ReadGPUTiming(u32 index)
 	}
 }
 
+// pcsx2gs (Kamite): GPU time by render pass (KAMITE_GPU_PASSES=1). A timestamp before every render pass begins and
+// after it ends; a pass's own time is its end less the later of its begin and the previous pass's end (a tiler may
+// start a pass's vertex work while the last one shades).
+void GSDeviceVK::PassTimingBegin(bool clear, GSTextureVK* present)
+{
+	FrameResources& resources = m_frame_resources[m_current_frame];
+	m_pass_open = false;
+	if (!resources.pass_queries_reset)
+		return;
+	if (resources.passes.size() >= MAX_TIMED_PASSES)
+	{
+		m_pass_overflow++;
+		return;
+	}
+	const u32 query = (m_current_frame * MAX_TIMED_PASSES + static_cast<u32>(resources.passes.size())) * 2;
+	vkCmdWriteTimestamp(GetCurrentCommandBuffer(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_pass_query_pool, query);
+	m_pass_cur = {};
+	const GSTextureVK* target = present ? present : (m_current_render_target ? m_current_render_target : m_current_depth_target);
+	if (target)
+	{
+		m_pass_cur.width = static_cast<u16>(target->GetWidth());
+		m_pass_cur.height = static_cast<u16>(target->GetHeight());
+	}
+	m_pass_cur.format = (!present && m_current_render_target) ? static_cast<u8>(m_current_render_target->GetFormat()) : 0;
+	m_pass_cur.feedback = present ? 0 : static_cast<u8>(m_current_framebuffer_feedback_loop);
+	m_pass_cur.depth = !present && m_current_depth_target;
+	m_pass_cur.clear = clear;
+	m_pass_cur.present = present != nullptr;
+	m_pass_open = true;
+}
+
+void GSDeviceVK::PassTimingEnd()
+{
+	m_pass_open = false;
+	FrameResources& resources = m_frame_resources[m_current_frame];
+	const u32 query = (m_current_frame * MAX_TIMED_PASSES + static_cast<u32>(resources.passes.size())) * 2 + 1;
+	vkCmdWriteTimestamp(GetCurrentCommandBuffer(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_pass_query_pool, query);
+	resources.passes.push_back(m_pass_cur);
+}
+
+void GSDeviceVK::NotePassDraw(const GSHWDrawConfig& config, const PipelineSelector& pipe)
+{
+	PassStat& p = m_pass_cur;
+	const float area = static_cast<float>(config.drawarea.width()) * static_cast<float>(config.drawarea.height()) * 1e-6f;
+	p.draws++;
+	p.area += area;
+	if (pipe.IsRTFeedbackLoop())
+	{
+		p.shader_blend++;
+		p.shader_area += area;
+	}
+	if (config.require_full_barrier && config.drawlist)
+		p.barriers += static_cast<u16>(std::min<size_t>(config.drawlist->size(), 0xFFFFu - p.barriers));
+	else if (config.require_one_barrier)
+		p.barriers++;
+	if (pipe.ps.colclip_hw || pipe.ps.colclip)
+		p.colclip++;
+	if (config.destination_alpha != GSHWDrawConfig::DestinationAlphaMode::Off)
+		p.date++;
+	if (config.blend_multi_pass.enable || config.alpha_second_pass.enable)
+		p.two_pass++;
+}
+
+void GSDeviceVK::ReadPassTiming(u32 index)
+{
+	FrameResources& resources = m_frame_resources[index];
+	const u32 n = static_cast<u32>(resources.passes.size());
+	if (n == 0)
+		return;
+	std::array<u64, MAX_TIMED_PASSES * 2> ts;
+	const VkResult res = vkGetQueryPoolResults(m_device, m_pass_query_pool, index * MAX_TIMED_PASSES * 2, n * 2,
+		sizeof(u64) * n * 2, ts.data(), sizeof(u64), VK_QUERY_RESULT_64_BIT);
+	if (res != VK_SUCCESS)
+	{
+		resources.passes.clear();
+		return;
+	}
+	const double tick_ms = static_cast<double>(m_device_properties.limits.timestampPeriod) / 1e6;
+	std::array<float, MAX_TIMED_PASSES> ms;
+	double in_passes = 0.0;
+	u64 last_end = 0;
+	for (u32 i = 0; i < n; i++)
+	{
+		const u64 begin = std::max(ts[i * 2], last_end);
+		const u64 end = ts[i * 2 + 1];
+		const double d = end > begin ? static_cast<double>(end - begin) * tick_ms : 0.0;
+		ms[i] = d < 1000.0 ? static_cast<float>(d) : 0.0f;
+		in_passes += ms[i];
+		last_end = std::max(last_end, end);
+	}
+	const double span_raw = last_end > ts[0] ? static_cast<double>(last_end - ts[0]) * tick_ms : 0.0;
+	const double span = span_raw < 1000.0 ? std::max(span_raw, in_passes) : in_passes;
+
+	// 0 GS with shader blending, 1 GS, 2 native, 3 utility, 4 present, 5 between passes
+	for (u32 i = 0; i < n; i++)
+	{
+		const PassStat& p = resources.passes[i];
+		const u32 kind = p.present ? 4 : p.native ? 2 : p.shader_blend ? 0 : p.draws ? 1 : 3;
+		m_pass_sum[kind] += ms[i];
+	}
+	m_pass_sum[5] += span - in_passes;
+	m_pass_submit_ms += span;
+	m_pass_submits++;
+	if (m_pass_heavy_skip)
+		m_pass_heavy_skip--;
+
+	static constexpr const char* kFormats[] = {"depth", "rgba8", "rgb10a2", "rgba16f", "rgba16", "depth", "depth-colour", "r8",
+		"r16", "r32", "primid"};
+	if (span > m_pass_heavy_ms)
+	{
+		m_pass_heavy++;
+		if (m_pass_heavy_skip == 0 && m_pass_heavy_logged < 150)
+		{
+			m_pass_heavy_skip = 30; // one in half a second at the most
+			m_pass_heavy_logged++;
+			std::array<u32, MAX_TIMED_PASSES> order;
+			for (u32 i = 0; i < n; i++)
+				order[i] = i;
+			std::sort(order.begin(), order.begin() + n, [&ms](u32 a, u32 b) { return ms[a] > ms[b]; });
+			std::fprintf(stderr, "[gpu-pass] heavy submit %u: %.2f ms, %.2f of them in %u passes; the heaviest:\n",
+				m_pass_submits, span, in_passes, n);
+			for (u32 k = 0; k < std::min<u32>(n, 6); k++)
+			{
+				const PassStat& p = resources.passes[order[k]];
+				if (ms[order[k]] < 0.2f)
+					break;
+				std::fprintf(stderr,
+					"[gpu-pass]   #%u %.2f ms %ux%u %s%s%s%s%s%s: GS %u (shader blend %u, barriers %u, colclip %u, DATE %u, two-pass %u) "
+					"%.1f MP (shader blend %.1f MP), native %u (blending %u) %.1f MP (blending %.1f MP), utility %u\n",
+					order[k], ms[order[k]], p.width, p.height,
+					p.present ? "present" : (p.format < std::size(kFormats) ? kFormats[p.format] : "other"),
+					p.depth ? "+depth" : "", p.clear ? " clear" : "",
+					(p.feedback & FeedbackLoopFlag_ReadAndWriteRT) ? " rt-loop" : "",
+					(p.feedback & FeedbackLoopFlag_ReadAndWriteDepth) ? " depth-loop" : "",
+					(p.feedback & FeedbackLoopFlag_ReadDepth) ? " depth-read" : "",
+					p.draws, p.shader_blend, p.barriers, p.colclip, p.date, p.two_pass, p.area, p.shader_area,
+					p.native, p.native_blend, p.native_area, p.native_blend_area, p.utility);
+			}
+		}
+	}
+	if (m_pass_submits % 600 == 0)
+	{
+		const double k = 1.0 / 600.0;
+		std::fprintf(stderr,
+			"[gpu-pass] last 600 submits: %.2f ms a submit: GS with shader blending %.2f, GS %.2f, native %.2f, utility %.2f, "
+			"present %.2f, between passes %.2f; %u over %.1f ms%s\n",
+			m_pass_submit_ms * k, m_pass_sum[0] * k, m_pass_sum[1] * k, m_pass_sum[2] * k, m_pass_sum[3] * k,
+			m_pass_sum[4] * k, m_pass_sum[5] * k, m_pass_heavy, m_pass_heavy_ms, m_pass_overflow ? " (passes past the limit untimed)" : "");
+		std::fill(std::begin(m_pass_sum), std::end(m_pass_sum), 0.0);
+		m_pass_submit_ms = 0.0;
+		m_pass_heavy = 0;
+		m_pass_overflow = 0;
+	}
+	resources.passes.clear();
+}
+
+
 void GSDeviceVK::ScanForCommandBufferCompletion()
 {
 	for (u32 check_index = (m_current_frame + 1) % NUM_COMMAND_BUFFERS; check_index != m_current_frame;
@@ -1592,6 +1767,8 @@ void GSDeviceVK::CommandBufferCompleted(u32 index)
 	resources.cleanup_resources.clear();
 
 	ReadGPUTiming(index);
+	if (m_pass_timing) [[unlikely]]
+		ReadPassTiming(index);
 }
 
 void GSDeviceVK::MoveToNextCommandBuffer()
@@ -1630,6 +1807,12 @@ void GSDeviceVK::ActivateCommandBuffer(u32 index)
 		LOG_VULKAN_ERROR(res, "vkBeginCommandBuffer failed: ");
 
 	StartGPUTiming(index);
+
+	// pcsx2gs (Kamite): this buffer's render pass timestamps (read when it completed, CommandBufferCompleted)
+	resources.passes.clear();
+	resources.pass_queries_reset = m_pass_timing;
+	if (m_pass_timing) [[unlikely]]
+		vkCmdResetQueryPool(resources.command_buffers[1], m_pass_query_pool, index * MAX_TIMED_PASSES * 2, MAX_TIMED_PASSES * 2);
 
 	if (resources.pipeline_statistics_query == QueryState::Ready)
 	{
@@ -3080,6 +3263,7 @@ bool GSDeviceVK::CheckFeatures()
 void GSDeviceVK::DrawPrimitive()
 {
 	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
+	NoteUtilityDraw();
 	vkCmdDraw(GetCurrentCommandBuffer(), m_vertex.count, 1, m_vertex.start, 0);
 }
 
@@ -5166,6 +5350,8 @@ void GSDeviceVK::DestroyResources()
 
 	if (m_timestamp_query_pool != VK_NULL_HANDLE)
 		vkDestroyQueryPool(m_device, m_timestamp_query_pool, nullptr);
+	if (m_pass_query_pool != VK_NULL_HANDLE)
+		vkDestroyQueryPool(m_device, m_pass_query_pool, nullptr);
 
 	if (m_pipeline_statistics_query_pool != VK_NULL_HANDLE)
 		vkDestroyQueryPool(m_device, m_pipeline_statistics_query_pool, nullptr);
@@ -5911,6 +6097,8 @@ void GSDeviceVK::ExecuteCommandBufferAndRestartPresent(bool wait_for_completion,
 
 	pxAssert(m_is_presenting);
 	vkCmdEndRenderPass(GetCurrentCommandBuffer());
+	if (m_pass_open) [[unlikely]]
+		PassTimingEnd();
 	ExecuteCommandBuffer(wait_for_completion);
 
 	GSTextureVK* swap_chain_texture = m_swap_chain->GetCurrentTexture();
@@ -5924,6 +6112,8 @@ void GSDeviceVK::ExecuteCommandBufferAndRestartPresent(bool wait_for_completion,
 	rp.framebuffer = fb;
 	rp.renderArea.extent.width  = swap_chain_texture->GetWidth();
 	rp.renderArea.extent.height = swap_chain_texture->GetHeight();
+	if (m_pass_timing) [[unlikely]]
+		PassTimingBegin(false, swap_chain_texture);
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &rp, VK_SUBPASS_CONTENTS_INLINE);
 }
 
@@ -6208,6 +6398,8 @@ void GSDeviceVK::BeginRenderPass(VkRenderPass rp, const GSVector4i& rect)
 	begin_info.renderArea.offset.y = rect.y;
 	begin_info.renderArea.extent.width  = rect.width();
 	begin_info.renderArea.extent.height = rect.height();
+	if (m_pass_timing) [[unlikely]]
+		PassTimingBegin(false, nullptr);
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 
 	m_command_buffer_render_passes++;
@@ -6230,6 +6422,8 @@ void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, c
 	begin_info.renderArea.extent.height = rect.height();
 	begin_info.clearValueCount = cv_count;
 	begin_info.pClearValues = cv;
+	if (m_pass_timing) [[unlikely]]
+		PassTimingBegin(true, nullptr);
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 
 	m_command_buffer_render_passes++;
@@ -6269,6 +6463,8 @@ bool GSDeviceVK::BeginPresentRenderPass(VkRenderPass rp, const GSVector4i& rect,
 	begin_info.renderArea.extent.height = rect.height();
 	begin_info.clearValueCount = 1;
 	begin_info.pClearValues = &s_present_clear_color;
+	if (m_pass_timing) [[unlikely]]
+		PassTimingBegin(true, swap_chain);
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 
 	return true;
@@ -6283,6 +6479,8 @@ void GSDeviceVK::EndRenderPass()
 	g_perfmon.Put(GSPerfMon::RenderPasses, 1);
 
 	vkCmdEndRenderPass(GetCurrentCommandBuffer());
+	if (m_pass_open) [[unlikely]]
+		PassTimingEnd();
 }
 
 void GSDeviceVK::EndPresentRenderPass()
@@ -6290,6 +6488,8 @@ void GSDeviceVK::EndPresentRenderPass()
 	g_perfmon.Put(GSPerfMon::RenderPasses, 1);
 
 	vkCmdEndRenderPass(GetCurrentCommandBuffer());
+	if (m_pass_open) [[unlikely]]
+		PassTimingEnd();
 
 	m_is_presenting = false;
 }
@@ -7157,6 +7357,8 @@ void GSDeviceVK::RenderHW(GSHWDrawConfig& config)
 	if (BindDrawPipeline(pipe))
 		SendHWDraw(config, pipe.IsRTFeedbackLoop() ? draw_rt : nullptr, pipe.IsDepthFeedbackLoop() ? draw_ds : nullptr,
 			config.require_one_barrier, config.require_full_barrier);
+	if (m_pass_timing && m_pass_open) [[unlikely]]
+		NotePassDraw(config, pipe);
 
 	// blend second pass
 	if (config.blend_multi_pass.enable)

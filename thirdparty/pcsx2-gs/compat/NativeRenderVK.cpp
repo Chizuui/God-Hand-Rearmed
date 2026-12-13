@@ -367,6 +367,8 @@ namespace
 			float depth_scale = 1.0f;
 			bool ready = false;
 			GSVector4i read = {}; // B_OVER, B_BACK: the part of the picture to copy first
+			bool blend = false;   // GSDeviceVK's GPU time by render pass (KAMITE_GPU_PASSES): blending, over how much
+			float area = 0.0f;    // of the target (million pixels, the draw's rectangle)
 		} plan;
 		// Per-command-buffer descriptor set cache (when push descriptors are unavailable, e.g. Mali-G52) and
 		// consecutive-native-draw Vulkan dynamic state cache. Cleared automatically when fence changes or on ReleaseDevice.
@@ -2422,6 +2424,8 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		p.max_depth = max_depth;
 		p.depth_scale = depth_scale;
 		p.read = reads ? rect : GSVector4i::zero();
+		p.blend = blend != B_NONE;
+		p.area = static_cast<float>(rect.width()) * static_cast<float>(rect.height()) * 1e-6f;
 		p.ready = true;
 		return DrawResult::Planned;
 	}
@@ -2598,11 +2602,15 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Submit(const GsDraw& gs)
 			if (read.rempty())
 				continue;
 			SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, View<u16>{part.data(), part.size()}, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, read);
+			GSDeviceVK::GetInstance()->NoteNativeDraw(true, static_cast<float>(read.width()) * static_cast<float>(read.height()) * 1e-6f);
 			++s.read_parts;
 		}
 	}
 	else
+	{
 		SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, p.idx, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, p.read);
+		GSDeviceVK::GetInstance()->NoteNativeDraw(p.blend, p.area);
+	}
 	++s.live_drawn;
 	++s.live_drawn_by[ClassOf(s.batch_programs)];
 	return DrawResult::Drawn;
