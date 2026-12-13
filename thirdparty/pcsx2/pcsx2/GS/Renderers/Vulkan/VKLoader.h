@@ -100,4 +100,6 @@ namespace Vulkan
 	bool LoadVulkanDeviceFunctions(VkDevice device);
 	void UnloadVulkanLibrary();
 	void ResetVulkanLibraryFunctionPointers();
+	// pcsx2gs (Kamite): Android, a driver pack (PS2X_VULKAN_DRIVER_LIB) is loaded instead of the system's driver
+	bool IsCustomDriverLoaded();
 } // namespace Vulkan
