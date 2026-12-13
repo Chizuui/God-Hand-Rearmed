@@ -99,6 +99,32 @@ namespace
 {
 	using pcsx2gs::native::GsDraw;
 
+	// A/B switches for the live draw's CPU savings (GHR.ini [Runtime], read once): 0 puts back what came before them, so
+	// a tester can tell which one a picture depends on without another build. KAMITE_NATIVE_KEEP_STATE=0: every native
+	// draw sets its dynamic state again; KAMITE_NATIVE_DSET_CACHE=0: no descriptor-set cache without push descriptors
+	// (a set per draw, as PushUpdate makes it); KAMITE_NATIVE_VIEWS=0: the vertices and indices copied, not viewed.
+	struct AbSwitches
+	{
+		bool keep_state = true, dset_cache = true, views = true;
+	};
+	const AbSwitches& Ab()
+	{
+		static const AbSwitches ab = [] {
+			const auto on = [](const char* name) {
+				const char* value = std::getenv(name);
+				return !(value && *value == '0');
+			};
+			AbSwitches a;
+			a.keep_state = on("KAMITE_NATIVE_KEEP_STATE");
+			a.dset_cache = on("KAMITE_NATIVE_DSET_CACHE");
+			a.views = on("KAMITE_NATIVE_VIEWS");
+			std::fprintf(stderr, "[native] A/B: keep state %d, descriptor-set cache %d, vertex views %d\n", a.keep_state ? 1 : 0,
+				a.dset_cache ? 1 : 0, a.views ? 1 : 0);
+			return a;
+		}();
+		return ab;
+	}
+
 	// The diff's results buffer (native_diff.glsl's Results): a header, the evidence slots' meta, their pixels.
 	constexpr u32 kSlots = 6, kSlotW = 1024, kSlotH = 1024, kSlotPixels = kSlotW * kSlotH;
 	constexpr u32 kMetaWords = 12;
@@ -1752,7 +1778,8 @@ namespace
 		const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
 		const u64 fence = dev->GetCurrentFenceCounter();
 		State::CmdState& cs = s.cmd_state;
-		const bool keep_state = had_pass && !did_ops && cmd == cs.cmd && fence == cs.fence && KamiteNativeVK::IsNativeBound(dev);
+		const bool keep_state = Ab().keep_state && had_pass && !did_ops && cmd == cs.cmd && fence == cs.fence &&
+								KamiteNativeVK::IsNativeBound(dev);
 		if (!keep_state)
 		{
 			cs = {};
@@ -1785,7 +1812,7 @@ namespace
 			cs.index_buf = ibuf;
 		}
 		const VkSampler sampler = KamiteNativeVK::Sampler(dev, gs.sampler);
-		if (!under && !dev->GetOptionalExtensions().vk_khr_push_descriptor)
+		if (!under && !dev->GetOptionalExtensions().vk_khr_push_descriptor && Ab().dset_cache)
 		{
 			if (const VkDescriptorSet dset = GetCachedSingleTextureSet(dev, fence, tex->GetView(), sampler); dset != VK_NULL_HANDLE)
 			{
@@ -2040,6 +2067,13 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		}
 		return s.work_verts;
 	};
+	if (!Ab().views)
+	{
+		ensure_verts_owned();
+		s.work_idx.assign(idx.begin(), idx.end());
+		idx_owned = true;
+		idx = {s.work_idx.data(), s.work_idx.size()};
+	}
 	if (eq_z)
 	{
 		std::vector<GSVertex>& wv = ensure_verts_owned();

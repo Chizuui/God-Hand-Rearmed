@@ -59,6 +59,7 @@ namespace pcsx2gs
     void PixelProbe(const char *what);
     extern std::atomic<uint32_t> g_frame; // below; GSRendererHW::ApplyPreciseDepth starts its lines over each frame
     extern std::atomic<bool> g_precompileBoot; // below; PS2X_GS_PRECOMPILE_BOOT
+    extern std::atomic<int> g_nativeMode;      // below; native_render= (Vsync's live field counts)
     // The draw dump (diagnostic: pcsx2gs_set_option("draw_dump", "<file base>"), Shift+F10 in the port): 1 = armed, starts
     // at the next vsync; 2 = recording the frame (GSRendererHW::KamiteDumpDraw); at the vsync after it,
     // FinishDrawDump saves the frame's colour and depth and closes the file. GS thread only, but for the arming.
@@ -900,6 +901,8 @@ namespace
         std::memcpy(g_regs + 0x1080, &regs->siglblid, 8);
         // As PCSX2's MTGS: CSR.FIELD (bit 13) picks the field.
         pcsx2gs::g_frame.fetch_add(1u, std::memory_order_relaxed);
+        if (pcsx2gs::g_nativeMode.load(std::memory_order_relaxed) == 2)
+            pcsx2gs::native::FieldTick();
         g_gsCpuLast = GsThreadCpu();
         if (g_gsCpuFrames++ == 0)
             g_gsCpuFirst = g_gsCpuLast;
