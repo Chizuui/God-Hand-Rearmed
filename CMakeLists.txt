@@ -252,13 +252,24 @@ if((KAMITE_LINUX_PORTABLE OR ANDROID) AND KAMITE_LINUX_LTO AND TARGET kamite)
     # builds with it. Code the training run never reached counts as cold and is built for size: play the parts that
     # matter.
     set(KAMITE_PGO "" CACHE STRING "Android: generate, or the path of a merged .profdata to build with")
+    # With a short training run (one stage), the stages and enemies it never reached would be built for size and split
+    # cold: KAMITE_PGO_SPLIT=OFF leaves out -fsplit-machine-functions, KAMITE_PGO_COLD_SIZE=OFF keeps the unreached code
+    # at -O2 (-mllvm -pgso=false); the reached code is optimized from the profile either way.
+    option(KAMITE_PGO_SPLIT "Android PGO: split the profile's cold blocks into .text.split" ON)
+    option(KAMITE_PGO_COLD_SIZE "Android PGO: build the code the profile never reached for size" ON)
     if(ANDROID AND KAMITE_PGO)
         if(KAMITE_PGO STREQUAL "generate")
             set(KAMITE_PGO_FLAGS -fprofile-generate)
         else()
             # -fsplit-machine-functions: the cold blocks the profile shows go to .text.split.*; keep-text-section-prefix
             # (below) has lld group them, and .text.hot / .text.unlikely, apart from the hot code.
-            set(KAMITE_PGO_FLAGS "-fprofile-use=${KAMITE_PGO}" -fsplit-machine-functions -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+            set(KAMITE_PGO_FLAGS "-fprofile-use=${KAMITE_PGO}" -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+            if(KAMITE_PGO_SPLIT)
+                list(APPEND KAMITE_PGO_FLAGS -fsplit-machine-functions)
+            endif()
+            if(NOT KAMITE_PGO_COLD_SIZE)
+                list(APPEND KAMITE_PGO_FLAGS "SHELL:-mllvm -pgso=false")
+            endif()
             target_link_options(kamite PRIVATE "-Wl,-z,keep-text-section-prefix")
         endif()
         foreach(target ps2_runtime ps2_iop kamite kamite_vu1_code kamite_game_code kamite_game_code_huge kamite_modules)

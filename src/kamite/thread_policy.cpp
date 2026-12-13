@@ -332,6 +332,8 @@ namespace kamite::threadpolicy
             std::thread(governor).detach();
     }
 
+    void setVuFree(bool) {} // a PC's cores are all fast enough for VU1 (phones: the Linux / Android plan below)
+
     void setMode(const char *mode)
     {
         Mode next = Mode::Auto;
@@ -374,6 +376,7 @@ namespace kamite::threadpolicy
         std::mutex g_policyMutex;
         std::condition_variable g_policyCv;
         uint32_t g_policyGen = 0u;
+        std::atomic<bool> g_vuFree{false}; // setVuFree: the 60 FPS mode's VU1 load (makePlan, 2-big phones)
         bool g_governorStarted = false;
         bool g_hasInitialMask = false;
         cpu_set_t g_initialMask{};
@@ -591,7 +594,22 @@ namespace kamite::threadpolicy
             {
                 plan["IOPThread"] = slow;
                 plan["GIFThread"] = slow;
-                if (slowCount >= 4u)
+                // PS2X_VU_LITTLE: 1 = VUThread on the little cores at 60 FPS too, 0 = never; unset = 30 FPS only
+                static const int vuLittle = [] {
+                    const char *value = std::getenv("PS2X_VU_LITTLE");
+                    return value && (*value == '0' || *value == '1') ? *value - '0' : -1;
+                }();
+                const bool vuOnLittle = vuLittle == 1 || (vuLittle == -1 && !g_vuFree.load(std::memory_order_relaxed));
+                if (slowCount >= 4u && !vuOnLittle)
+                {
+                    // The 60 FPS mode doubles VU1's work a field: on the little cores it became the slowest stage in
+                    // busy fights (Redmi 13C, Dec 13: 14-23 ms a field, 91% of its time on cpu0-5, speed 52-75%). It
+                    // gets the whole process mask back, and the scheduler moves it where there is room.
+                    plan["VUThread"] = process;
+                    std::fprintf(stderr, "[thread-policy] 2-big SoC (%zu fast [%s], %zu little [%s]): IOPThread/GIFThread on little cores, VUThread free (60 FPS), EE/GS on scheduler/ADPF\n",
+                                 fastCount, fastList.c_str(), slowCount, slowList.c_str());
+                }
+                else if (slowCount >= 4u)
                 {
                     // On 2-big + 6-little SoCs (e.g. Helio G85), VUThread runs asynchronously (~5-7 ms/field) and
                     // otherwise migrates onto the 2 big cores ~50% of the time, colliding with GameThread/GSThread
@@ -740,6 +758,20 @@ namespace kamite::threadpolicy
             g_policyCv.notify_all();
     }
 
+    void setVuFree(bool free)
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_policyMutex);
+            if (g_vuFree.load(std::memory_order_relaxed) == free)
+                return;
+            g_vuFree.store(free, std::memory_order_relaxed);
+            if (g_mode == Mode::Off || !g_governorStarted)
+                return; // read by the next plan
+            ++g_policyGen; // the governor makes the plan again
+        }
+        g_policyCv.notify_all();
+    }
+
     void setMode(const char *mode)
     {
         bool start = false;
@@ -778,5 +810,6 @@ namespace kamite::threadpolicy
     // Other platforms: the scheduler places the threads (PS2X_THREAD_POLICY does nothing).
     void startFromEnvironment() {}
     void setMode(const char *) {}
+    void setVuFree(bool) {}
 #endif
 }

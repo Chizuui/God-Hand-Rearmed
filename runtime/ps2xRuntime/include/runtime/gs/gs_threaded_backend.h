@@ -2,6 +2,7 @@
 
 #include "runtime/gs/gs_backend.h"
 #include "runtime/gs/gs_backend_state.h"
+#include "runtime/tracked_cv.h"
 
 #include <condition_variable>
 #include <cstdint>
@@ -99,8 +100,8 @@ private:
     size_t m_queueChunkLimit = 8u;
 
     mutable std::mutex m_queueMutex;
-    mutable std::condition_variable m_workCv;
-    mutable std::condition_variable m_doneCv;
+    mutable ps2x::TrackedCv m_workCv; // no futex wake when nobody waits (tracked_cv.h)
+    mutable ps2x::TrackedCv m_doneCv;
     std::deque<std::vector<uint8_t>> m_pending;
     std::vector<std::vector<uint8_t>> m_spare;
     uint64_t m_published = 0u;
