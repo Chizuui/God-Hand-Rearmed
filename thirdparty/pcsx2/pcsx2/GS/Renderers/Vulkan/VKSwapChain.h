@@ -152,6 +152,7 @@ private:
 	std::unique_ptr<GSTextureVK> m_rotation_target;
 	u32 m_quarter_turns = 0;
 	VkSurfaceTransformFlagBitsKHR m_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+	bool m_pre_rotation_blocked = false; // this surface cannot take its transform (format, support): never re-made for it
 #if defined(__ANDROID__)
 	std::vector<ImageSemaphores> m_semaphores;
 #else

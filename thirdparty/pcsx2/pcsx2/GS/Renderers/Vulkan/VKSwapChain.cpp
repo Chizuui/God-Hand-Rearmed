@@ -455,6 +455,17 @@ bool VKSwapChain::SelectPresentMode(VkSurfaceKHR surface, GSVSyncMode* vsync_mod
 	return true;
 }
 
+// pcsx2gs (Kamite): KAMITE_PRE_ROTATION (on unless 0), read once (CreateSwapChain, QueuePresent).
+static bool PreRotationWanted()
+{
+#if defined(__ANDROID__)
+	static const bool wanted = [] { const char* v = std::getenv("KAMITE_PRE_ROTATION"); return !(v && *v == '0'); }();
+	return wanted;
+#else
+	return false;
+#endif
+}
+
 bool VKSwapChain::CreateSwapChain()
 {
 #ifdef _WIN32
@@ -510,20 +521,21 @@ bool VKSwapChain::CreateSwapChain()
 	VkExtent2D image_size = size;
 	m_quarter_turns = 0;
 #if defined(__ANDROID__)
-	static const bool pre_rotation = [] { const char* v = std::getenv("KAMITE_PRE_ROTATION"); return !(v && *v == '0'); }();
+	const bool pre_rotation = PreRotationWanted();
 	const VkSurfaceTransformFlagBitsKHR current = surface_capabilities.currentTransform;
 	const u32 turns = current == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR  ? 1u :
 	                  current == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ? 2u :
 	                  current == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR ? 3u : 0u;
 	const char* why = nullptr;
+	m_pre_rotation_blocked = false;
 	if (!pre_rotation)
 		why = "off (KAMITE_PRE_ROTATION=0)";
 	else if (turns == 0)
 		why = "not needed (the surface is not rotated)";
 	else if (!(surface_capabilities.supportedTransforms & current))
-		why = "off (the surface does not take its own transform)";
+		why = "off (the surface does not take its own transform)", m_pre_rotation_blocked = true;
 	else if (surface_format->format != VK_FORMAT_R8G8B8A8_UNORM)
-		why = "off (the swap chain is not RGBA8: the present pipelines would not fit the picture's target)";
+		why = "off (the swap chain is not RGBA8: the present pipelines would not fit the picture's target)", m_pre_rotation_blocked = true;
 	if (!why)
 	{
 		transform = current;
@@ -850,9 +862,12 @@ VkResult VKSwapChain::QueuePresent(VkQueue queue)
 	// Defer to BeginPresent's recovery after the next field's lifecycle events, without another dequeue.
 	if (res == VK_ERROR_SURFACE_LOST_KHR)
 		m_image_acquire_result = res;
-	// pcsx2gs (Kamite): pre-rotated, SUBOPTIMAL means the phone turned to the other landscape: the picture went out (the
-	// present was queued), and OUT_OF_DATE has GSDeviceVK make the swap chain again for the new transform.
-	if (res == VK_SUBOPTIMAL_KHR && m_quarter_turns != 0 && PreRotationChanged())
+	// pcsx2gs (Kamite): with pre-rotation wanted, SUBOPTIMAL and a transform other than the swap chain's means the display
+	// turned: to the other landscape, or back from the identity transform a surface can come back with for a moment
+	// (a G615 phone, Dec 13: the chain was made again at identity and stayed there, every present SUBOPTIMAL). The
+	// picture went out (the present was queued), and OUT_OF_DATE has GSDeviceVK make the swap chain again for the
+	// transform. A matching transform never asks again, so a SUBOPTIMAL that has other reasons is left as it was.
+	if (res == VK_SUBOPTIMAL_KHR && PreRotationWanted() && !m_pre_rotation_blocked && PreRotationChanged())
 		return VK_ERROR_OUT_OF_DATE_KHR;
 	return res;
 #else
