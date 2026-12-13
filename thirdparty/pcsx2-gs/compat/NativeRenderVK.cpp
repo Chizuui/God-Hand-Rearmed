@@ -1047,6 +1047,14 @@ namespace
 			std::fprintf(stderr, "[pcsx2-gs] async native pipelines: %u built (%u warm-up), %u draws to the GS while compiling\n", builds, warm, skips);
 	}
 
+	// The native pipelines' warm-up list (GSWarmList.h, api 3): shipped as resources/gs_warm/native.bin, as the TFX
+	// list is gs_warm/vulkan.bin, so a first visit to a room finds its pipelines built at boot.
+	void OpenNativeWarmList(u64 warm_tag, size_t replay_limit)
+	{
+		s.warm_list.Open(3, sizeof(u32), warm_tag, Path::Combine(EmuFolders::Resources, "gs_warm/native.bin"),
+			Path::Combine(EmuFolders::Cache, "ghr_warm_native.bin"), replay_limit);
+	}
+
 	void StartNativeWarmup(GSDeviceVK* dev)
 	{
 		{
@@ -1056,7 +1064,7 @@ namespace
 		const u64 warm_tag = KamiteNativeVK::WarmTag(dev);
 		if (warm_tag == 0 || EmuFolders::Cache.empty())
 			return;
-		s.warm_list.Open(3, sizeof(u32), warm_tag, "", Path::Combine(EmuFolders::Cache, "ghr_warm_native.bin"), 256);
+		OpenNativeWarmList(warm_tag, 256);
 		if (GSConfig.DisableShaderCache || !g_vulkan_shader_cache)
 			return;
 		const std::vector<std::string> work = s.warm_list.StartupWork(g_vulkan_shader_cache->IsFresh());
@@ -3381,7 +3389,7 @@ size_t pcsx2gs::native::PrepareBootWarmup(GSDeviceVK* dev)
 	const u64 warm_tag = KamiteNativeVK::WarmTag(dev);
 	if (warm_tag == 0 || EmuFolders::Cache.empty())
 		return 0;
-	s.warm_list.Open(3, sizeof(u32), warm_tag, "", Path::Combine(EmuFolders::Cache, "ghr_warm_native.bin"), 512);
+	OpenNativeWarmList(warm_tag, 512);
 	s.boot_warm_work = s.warm_list.StartupWork(g_vulkan_shader_cache->IsFresh());
 	if (s.boot_warm_work.empty())
 	{

@@ -7,9 +7,14 @@ into resources/gs_warm/vulkan.bin or dx11.bin: one record per (GPU tag, selector
 inputs writes the same bytes.
 
     python3 -I tools/gs/warm_merge.py resources/gs_warm/vulkan.bin <learned or shipped files...>
+    python3 -I tools/gs/warm_merge.py resources/gs_warm/native.bin <ghr_warm_native.bin files...>   (native pipelines)
 
 The output may be one of the inputs (the shipped list grows). Files of another version, API or entry size stop the
 merge with a message. Prints the records per GPU tag.
+
+--as TAG (hex): every selector of the listed inputs is also kept under TAG. For one device whose tag changed (a new
+build or driver changed a feature bit, and its learned list was left under the old tag): only with lists that device
+recorded, never another GPU's (their selectors may need features it lacks). The output's own records are not retagged.
 """
 import struct
 import sys
@@ -17,7 +22,7 @@ from collections import Counter
 from pathlib import Path
 
 HEADER = struct.Struct("<4sIII")  # magic "GHRW", version, entry size, api (1 Vulkan, 2 Direct3D 11)
-API_NAMES = {1: "Vulkan", 2: "Direct3D 11"}
+API_NAMES = {1: "Vulkan", 2: "Direct3D 11", 3: "Vulkan native"}
 
 
 def read(path):
@@ -38,8 +43,14 @@ def main(argv):
     if len(argv) < 3:
         print(__doc__)
         return 2
+    as_tag = None
+    if "--as" in argv:
+        i = argv.index("--as")
+        as_tag = struct.pack("<Q", int(argv[i + 1], 16))
+        argv = argv[:i] + argv[i + 2:]
     out = Path(argv[1])
     inputs = [Path(p) for p in argv[2:]]
+    listed = set(inputs) - {out}
     if out.exists() and out not in inputs:
         inputs.insert(0, out)
     kind = None
@@ -51,6 +62,8 @@ def main(argv):
         elif this != kind:
             raise SystemExit(f"{path}: version / entry size / api {this} differs from {kind}")
         merged |= records
+        if as_tag is not None and path in listed:
+            merged |= {as_tag + r[8:] for r in records}
         print(f"{path}: {len(records)} records")
     version, size, api = kind
     out.parent.mkdir(parents=True, exist_ok=True)
