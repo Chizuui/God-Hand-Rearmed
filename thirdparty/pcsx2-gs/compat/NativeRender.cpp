@@ -2975,6 +2975,34 @@ void pcsx2gs::native::HW::Handback(u8 site, const void* a, const void* b, const 
 		(returns ? "changed the cache" : "returned something else") + " (site " + std::to_string(site) + ", pair " + std::to_string(g_pair) + ")");
 }
 
+// Once per field while live draws: the GS's draws, live's native draws and live's hand-backs in that field, 60 fields to a
+// line (the first 300 lines). A picture that loses its native draws in some fields (Mali-G52, Dec 13: Gene and the near
+// scenery gone every other field) shows here as fields with GS draws but no native ones.
+void pcsx2gs::native::FieldTick()
+{
+	static u64 s_gs = 0, s_drawn = 0, s_back = 0, s_nothing = 0;
+	static u32 s_fields = 0, s_lines = 0;
+	static std::string s_run;
+	u64 back = g_live.vk_declined + g_live.split + g_live.blend_1001;
+	for (u32 i = 1; i < X_COUNT; i++)
+		back += g_live.declined[i];
+	const u64 gs = GSState::s_n;
+	const u64 dg = gs - s_gs, dd = g_live.drawn - s_drawn, db = back - s_back, dn = g_live.nothing - s_nothing;
+	s_gs = gs, s_drawn = g_live.drawn, s_back = back, s_nothing = g_live.nothing;
+	if (!g_live.pairs || s_lines >= 300)
+		return;
+	char cell[64];
+	std::snprintf(cell, sizeof(cell), dn ? " %llu/%llu/%llu/%llu" : " %llu/%llu/%llu", static_cast<unsigned long long>(dg),
+		static_cast<unsigned long long>(dd), static_cast<unsigned long long>(db), static_cast<unsigned long long>(dn));
+	s_run += cell;
+	if (++s_fields < 60)
+		return;
+	std::fprintf(stderr, "[native-fields] gs/native/back[/nothing]:%s\n", s_run.c_str());
+	s_run.clear();
+	s_fields = 0;
+	++s_lines;
+}
+
 bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 {
 	++g_live.pairs;

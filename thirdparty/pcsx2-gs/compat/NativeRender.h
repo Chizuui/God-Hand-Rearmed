@@ -95,6 +95,7 @@ namespace pcsx2gs::native
 	void BatchBegin();                          // a new batch (pcsx2gs_native_draw, or a flush inside a record's packet)
 	void RecordBegin(const Pcsx2GsNativeDraw& draw); // pcsx2gs_native_draw: the record, kept aside until its packet ends
 	void RecordEnd();                           // pcsx2gs_native_draw_end: the record joins the open batch
+	void FieldTick();                           // Bridge.cpp's Vsync: live's draws in the field just ended, to the log
 	u32 BatchRecords();                         // the open batch's records
 	DrawResult Draw(const GsDraw& gs);          // shadow: before the GS's RenderHW, into scratch copies; live: HW::Live's plan
 	DrawResult Submit(const GsDraw& gs);        // live: the plan into the real targets (gs: the targets after the resize)

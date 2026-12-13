@@ -59,6 +59,8 @@ namespace pcsx2gs
     void PixelProbe(const char *what);
     extern std::atomic<uint32_t> g_frame; // below; GSRendererHW::ApplyPreciseDepth starts its lines over each frame
     extern std::atomic<bool> g_precompileBoot; // below; PS2X_GS_PRECOMPILE_BOOT
+    extern std::atomic<int> g_nativeMode;      // below; native_render= (Vsync's live field counts)
+    extern float g_gpuTimeSum;                 // HostStubs.cpp: PerformanceMetrics::OnGPUPresent's sum (Vsync's [gpu-time])
     // The draw dump (diagnostic: pcsx2gs_set_option("draw_dump", "<file base>"), Shift+F10 in the port): 1 = armed, starts
     // at the next vsync; 2 = recording the frame (GSRendererHW::KamiteDumpDraw); at the vsync after it,
     // FinishDrawDump saves the frame's colour and depth and closes the file. GS thread only, but for the arming.
@@ -900,6 +902,8 @@ namespace
         std::memcpy(g_regs + 0x1080, &regs->siglblid, 8);
         // As PCSX2's MTGS: CSR.FIELD (bit 13) picks the field.
         pcsx2gs::g_frame.fetch_add(1u, std::memory_order_relaxed);
+        if (pcsx2gs::g_nativeMode.load(std::memory_order_relaxed) == 2)
+            pcsx2gs::native::FieldTick();
         g_gsCpuLast = GsThreadCpu();
         if (g_gsCpuFrames++ == 0)
             g_gsCpuFirst = g_gsCpuLast;
@@ -942,6 +946,30 @@ namespace
         WritePresentStats();
         // PS2X_PCSX2_PERF_STATS=1: PCSX2's per-frame counters (averaged over its last 32 frames), every 64 fields.
         static const bool perfStats = [] { const char *v = std::getenv("PS2X_PCSX2_PERF_STATS"); return v && *v == '1'; }();
+        // KAMITE_PROFILE (on unless 0, as sampling_profiler.cpp): the GPU's time on the GS's command buffers (timestamp
+        // queries) every 120 fields, beside the CPU samples: a GPU-bound phone shows it near or over 16.7 ms a field.
+        static const bool gpuTime = [] { const char *v = std::getenv("KAMITE_PROFILE"); return !(v && *v == '0'); }();
+        if (gpuTime && g_gs_device)
+        {
+            static bool s_timing = false;
+            static uint32_t s_fields = 0;
+            if (!s_timing)
+            {
+                s_timing = true;
+                const bool on = g_gs_device->SetGPUTimingEnabled(true);
+                pcsx2gs::g_gpuTimeSum = 0.0f;
+                std::fprintf(stderr, "[gpu-time] GPU timing %s\n", on ? "on" : "not supported");
+            }
+            if (++s_fields == 120u)
+            {
+                // GSRenderer::VSync takes the device's time at each present (PerformanceMetrics::OnGPUPresent, HostStubs.cpp)
+                const float ms = std::exchange(pcsx2gs::g_gpuTimeSum, 0.0f);
+                std::fprintf(stderr, "[gpu-time] 120 fields: GPU %.0f ms (%.2f ms a field), draws %.0f, render passes %.0f, copies %.0f a frame\n",
+                             ms, ms / 120.0f, g_perfmon.Get(GSPerfMon::DrawCalls), g_perfmon.Get(GSPerfMon::RenderPasses),
+                             g_perfmon.Get(GSPerfMon::TextureCopies));
+                s_fields = 0;
+            }
+        }
         if (perfStats && (pcsx2gs::g_frame.load(std::memory_order_relaxed) & 63u) == 0u)
             std::fprintf(stderr, "[pcsx2-perf] per frame: draws %.1f, render passes %.1f, copies %.1f, uploads %.1f, barriers %.1f, readbacks %.1f\n",
                          g_perfmon.Get(GSPerfMon::DrawCalls), g_perfmon.Get(GSPerfMon::RenderPasses), g_perfmon.Get(GSPerfMon::TextureCopies),

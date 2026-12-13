@@ -48,8 +48,15 @@ public:
 	__fi u32 GetCurrentImageIndex() const { return m_current_image; }
 	__fi const u32* GetCurrentImageIndexPtr() const { return &m_current_image; }
 	__fi u32 GetImageCount() const { return static_cast<u32>(m_images.size()); }
-	__fi const GSTextureVK* GetCurrentTexture() const { return m_images[m_current_image].get(); }
-	__fi GSTextureVK* GetCurrentTexture() { return m_images[m_current_image].get(); }
+	// pcsx2gs (Kamite): the picture's target. Pre-rotated (Android), the landscape target the present pass draws into;
+	// GSDeviceVK::PresentPreRotated then turns it into the swap chain's own image (GetCurrentImage).
+	__fi const GSTextureVK* GetCurrentTexture() const { return m_rotation_target ? m_rotation_target.get() : m_images[m_current_image].get(); }
+	__fi GSTextureVK* GetCurrentTexture() { return m_rotation_target ? m_rotation_target.get() : m_images[m_current_image].get(); }
+	__fi GSTextureVK* GetCurrentImage() { return m_images[m_current_image].get(); }
+	// Quarter turns the picture takes into the swap chain's image (0: not pre-rotated).
+	__fi u32 GetPreRotation() const { return m_rotation_target ? m_quarter_turns : 0u; }
+	// Pre-rotated and the surface's rotation since moved (a SUBOPTIMAL present): the swap chain is to be made again.
+	bool PreRotationChanged() const;
 	__fi VkSemaphore GetImageAvailableSemaphore() const
 	{
 		return *GetImageAvailableSemaphorePtr();
@@ -139,6 +146,13 @@ private:
 	VkSwapchainKHR m_swap_chain = VK_NULL_HANDLE;
 
 	std::vector<std::unique_ptr<GSTextureVK>> m_images;
+	// pcsx2gs (Kamite): pre-rotation (Android, KAMITE_PRE_ROTATION): the picture in the window's orientation, turned
+	// m_quarter_turns x 90 degrees into the images, which keep the display's own orientation (preTransform = the
+	// surface's currentTransform), so the compositor has nothing left to rotate.
+	std::unique_ptr<GSTextureVK> m_rotation_target;
+	u32 m_quarter_turns = 0;
+	VkSurfaceTransformFlagBitsKHR m_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+	bool m_pre_rotation_blocked = false; // this surface cannot take its transform (format, support): never re-made for it
 #if defined(__ANDROID__)
 	std::vector<ImageSemaphores> m_semaphores;
 #else

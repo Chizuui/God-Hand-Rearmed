@@ -414,7 +414,8 @@ if(ANDROID)
     # Android: GHR is libGHR.so in the APK (tools/android/build_apk.py), started by SDLActivity, which calls GHR_main
     # (kamite/android_platform.cpp) on its SDLThread. --wrap gives every thread GHR.exe's 16 MB stack (the same file).
     add_library(kamite SHARED ${KAMITE_HOST_SOURCES} "${KAMITE_MODULE_INDEX}" kamite/android_platform.cpp
-                kamite/mod_zip.cpp) # mod_zip: the GPU driver packs (GRAPHICS > Custom GPU Driver)
+                kamite/mod_zip.cpp      # mod_zip: the GPU driver packs (GRAPHICS > Custom GPU Driver)
+                kamite/sampling_profiler.cpp) # [Runtime] KAMITE_PROFILE: logs/profile.txt
     # -Bsymbolic-functions: calls between the library's own functions go straight to them, not through the PLT (3-4% of
     # the EE and IOP threads on the Redmi 13C, Dec 10). No other library defines functions of the same names.
     target_link_options(kamite PRIVATE "-Wl,--wrap=pthread_create" "-Wl,-Bsymbolic-functions")

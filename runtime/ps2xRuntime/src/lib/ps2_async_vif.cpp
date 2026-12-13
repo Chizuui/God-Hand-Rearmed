@@ -1,4 +1,5 @@
 #include "runtime/ps2_async_vif.h"
+#include "runtime/tracked_cv.h"
 #include "android_stage_stats.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ee_scheduler.h"
@@ -56,8 +57,8 @@ namespace ps2x::asyncvif
         struct GifStage
         {
             std::mutex mutex;
-            std::condition_variable workCv;
-            std::condition_variable idleCv;
+            ps2x::TrackedCv workCv; // the hand-offs skip their futex wake when nobody waits (tracked_cv.h)
+            ps2x::TrackedCv idleCv;
             std::deque<GifChunk> chunks;
             std::vector<GifChunk> spare;
             size_t queuedBytes = 0u;
@@ -105,8 +106,8 @@ namespace ps2x::asyncvif
         {
             PS2Memory *memory = nullptr;
             std::mutex mutex;
-            std::condition_variable workCv;
-            std::condition_variable idleCv;
+            ps2x::TrackedCv workCv; // the hand-offs skip their futex wake when nobody waits (tracked_cv.h)
+            ps2x::TrackedCv idleCv;
             std::deque<Job> jobs;
             std::vector<ps2x::ByteBuffer> spare;
             bool busy = false;

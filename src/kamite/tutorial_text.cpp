@@ -397,11 +397,18 @@ namespace kamite::tutorial_text
             const std::vector<uint16_t> pattern = original();
             const uint8_t *pat = reinterpret_cast<const uint8_t *>(pattern.data());
             const size_t bytes = pattern.size() * 2u;
-            for (;;)
+            for (unsigned misses = 0;; ++misses)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 if (isBank(g_bank.load(std::memory_order_relaxed)))
+                {
+                    misses = 0;
                     continue; // still there
+                }
+                // No bank: the scan reads the 31 MB above 1 MB, once a second (four times a second it kept 17% of a core
+                // busy for the whole game on the Redmi 13C, Dec 13, when no tutorial bank was loaded).
+                if (misses % 4u != 0u)
+                    continue;
                 const uint8_t *begin = g_ram + 0x100000u, *end = g_ram + kRamBytes;
                 uint32_t found = 0;
                 for (const uint8_t *p = begin; p + bytes <= end;)

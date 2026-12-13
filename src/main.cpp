@@ -81,6 +81,7 @@
 #include "kamite/crash_posix.h"
 #if defined(__ANDROID__)
 #include "kamite/android_platform.h"
+#include "kamite/sampling_profiler.h"
 #endif
 
 #if defined(PS2X_ENABLE_DEBUG_UI)
@@ -1336,6 +1337,7 @@ int main(int argc, char *argv[])
         kamite::installFrameWait(); // the main loop waits for the next frame without spinning (KAMITE_FRAME_WAIT=0: spins)
 #if defined(__ANDROID__)
         kamite::android_platform::installPerformanceHints();
+        kamite::sampling_profiler::start(); // [Runtime] KAMITE_PROFILE: every thread sampled into logs/profile.txt
 #endif
         // 60 FPS mode, L3 dash, and the game-frame count for the F3 overlay (a hook at the top of the main loop).
         kamite::installFramePatches(runtime);

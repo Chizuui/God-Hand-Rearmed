@@ -185,6 +185,11 @@ void GSThreadedBackend::SetGpuByDefault(bool enabled)
 void GSThreadedBackend::Enqueue(Op op, const void *payload, uint32_t size)
 {
     std::lock_guard<std::mutex> lock(m_producerMutex);
+    EnqueueLocked(op, payload, size);
+}
+
+void GSThreadedBackend::EnqueueLocked(Op op, const void *payload, uint32_t size)
+{
     // Raw-GIF backends (PCSX2 GS) manage their own host FPU mode and never consume guest MXCSR.
     if (!m_rawGif)
     {
@@ -678,6 +683,16 @@ void GSThreadedBackend::NativeDrawRaw(const uint8_t *side, uint32_t bytes, const
 void GSThreadedBackend::NativeDrawEnd()
 {
     Enqueue(Op::NativeDrawEnd, nullptr, 0u);
+}
+
+// Step 6b's record alone: the side packet and the pair's end under one lock (NativeDrawRaw + NativeDrawEnd took it twice
+// per draw, a GIF thread that spent a fifth of its time in mutex calls on a Mali-G615 phone, Dec 13)
+void GSThreadedBackend::NativeDrawAlone(const uint8_t *side, uint32_t bytes, const NativeDraw &draw)
+{
+    (void)draw;
+    std::lock_guard<std::mutex> lock(m_producerMutex);
+    EnqueueLocked(Op::NativeDrawBegin, side, bytes);
+    EnqueueLocked(Op::NativeDrawEnd, nullptr, 0u);
 }
 
 void GSThreadedBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)

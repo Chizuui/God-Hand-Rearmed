@@ -234,6 +234,29 @@ private:
 		Ready,
 	};
 
+	// pcsx2gs (Kamite): one render pass the GPU timing by pass (KAMITE_GPU_PASSES=1) measured: its target and what was
+	// drawn in it. Rect areas are the draws' bounding rectangles in the target's pixels (an upper bound of the fill).
+	struct PassStat
+	{
+		u16 width = 0, height = 0;
+		u8 format = 0;         // GSTexture::Format of the colour target (0: depth only)
+		u8 feedback = 0;       // the framebuffer's FeedbackLoopFlag
+		bool depth = false;
+		bool clear = false;
+		bool present = false;
+		u16 draws = 0;         // GS draws (RenderHW)
+		u16 shader_blend = 0;  // of them reading the target (blending in the shader)
+		u16 barriers = 0;      // feedback barriers they asked for
+		u16 colclip = 0, date = 0, two_pass = 0;
+		u16 native = 0;        // native renderer draws
+		u16 native_blend = 0;  // of them blending
+		u16 utility = 0;       // copies, conversions, present quads
+		float area = 0.0f;     // million pixels
+		float shader_area = 0.0f;
+		float native_area = 0.0f;
+		float native_blend_area = 0.0f;
+	};
+
 	struct FrameResources
 	{
 		// [0] - Init (upload) command buffer, [1] - draw command buffer
@@ -252,6 +275,8 @@ private:
 		bool needs_fence_wait = false;
 		QueryState timestamp_query_state = QueryState::None;
 		QueryState pipeline_statistics_query = QueryState::None;
+		std::vector<PassStat> passes; // pcsx2gs (Kamite): timed render passes, two timestamps each
+		bool pass_queries_reset = false; // pcsx2gs (Kamite): this use of the buffer reset its timestamps
 
 		std::vector<std::function<void()>> cleanup_resources;
 	};
@@ -309,6 +334,23 @@ private:
 	VkTimeDomainEXT m_calibrated_timestamp_type = VK_TIME_DOMAIN_DEVICE_EXT;
 
 	VkQueryPool m_pipeline_statistics_query_pool = VK_NULL_HANDLE;
+
+	// pcsx2gs (Kamite): GPU time by render pass, KAMITE_GPU_PASSES=1 (Dec 13: what holds a Mali-G615 over a field in the
+	// circus boss's effects). Timestamps around every render pass; a submit whose passes take longer than a field
+	// (KAMITE_GPU_PASSES_MS, default 16.7) logs its heaviest, and a summary every 600 submits splits the time by kind.
+	static constexpr u32 MAX_TIMED_PASSES = 192;
+	VkQueryPool m_pass_query_pool = VK_NULL_HANDLE;
+	bool m_pass_timing = false;
+	bool m_pass_open = false;
+	PassStat m_pass_cur;
+	float m_pass_heavy_ms = 16.7f;
+	u32 m_pass_heavy_logged = 0;
+	u32 m_pass_heavy_skip = 0;
+	u32 m_pass_submits = 0;
+	u32 m_pass_heavy = 0;
+	u32 m_pass_overflow = 0;
+	double m_pass_sum[6] = {}; // ms: GS with shader blending, GS, native, utility, present, outside passes
+	double m_pass_submit_ms = 0.0;
 	GPUPipelineStatistics m_accumulated_gpu_pipeline_statistics{};
 	bool m_gpu_pipeline_statistics_enabled = false;
 	bool m_gpu_pipeline_statistics_supported = false;
@@ -649,6 +691,25 @@ public:
 	void StartGPUTiming(u32 index);
 	void EndGPUTiming(u32 index);
 	void ReadGPUTiming(u32 index);
+	void PassTimingBegin(bool clear, GSTextureVK* present);
+	void PassTimingEnd();
+	void NotePassDraw(const GSHWDrawConfig& config, const PipelineSelector& pipe);
+	void ReadPassTiming(u32 index);
+	// a native draw over `area` million pixels (its rectangle), blending or not
+	__fi void NoteNativeDraw(bool blend, float area)
+	{
+		if (m_pass_timing && m_pass_open) [[unlikely]]
+		{
+			m_pass_cur.native++;
+			m_pass_cur.native_area += area;
+			if (blend)
+			{
+				m_pass_cur.native_blend++;
+				m_pass_cur.native_blend_area += area;
+			}
+		}
+	}
+	__fi void NoteUtilityDraw() { if (m_pass_timing && m_pass_open) [[unlikely]] m_pass_cur.utility++; }
 	float GetAndResetAccumulatedGPUTime() override;
 
 	bool SetGPUPipelineStatisticsEnabled(bool enabled) override;
@@ -765,6 +826,7 @@ public:
 	bool BeginPresentRenderPass(VkRenderPass rp, const GSVector4i& rect, GSTextureVK* swap_chain);
 	void EndRenderPass();
 	void EndPresentRenderPass();
+	void PresentPreRotated(); // pcsx2gs (Kamite): the picture's target turned into the swap chain's image (Android)
 
 	void SetViewport(const VkViewport& viewport);
 	void SetScissor(const GSVector4i& scissor);

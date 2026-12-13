@@ -43,6 +43,7 @@ final class BugReport {
     // tester sends the report from the next one (main.cpp's rotateLog keeps kamite.1.log .. kamite.4.log).
     private static final String[] FILES = {
         "logs/kamite.log", "logs/kamite.1.log", "logs/kamite.2.log", "logs/dll_loads.csv", "logs/java_crash.txt",
+        "logs/profile.txt", // [Runtime] KAMITE_PROFILE's sample counts (sampling_profiler.cpp)
         "GHR.ini", "controls.ini", "touch_layout.ini",
     };
     // The game's RAM dumps (an unknown function, a timeout): 32 MB each, so only one from the last day.
@@ -195,6 +196,12 @@ final class BugReport {
                 if (dump.isFile() && System.currentTimeMillis() - dump.lastModified() < DAY_MS)
                     file(out, dump, path);
             }
+            // An instrumented build's PGO profile (android_platform.cpp: pgo/ghr<signature>_0.profraw, every session
+            // merged in): the tester sends it with the report, no adb needed. Mostly zero counters: it deflates well.
+            final File[] profiles = new File(home, "pgo").listFiles((folder, name) -> name.endsWith(".profraw"));
+            if (profiles != null)
+                for (File profile : profiles)
+                    file(out, profile, "pgo/" + profile.getName());
         }
         return zip;
     }

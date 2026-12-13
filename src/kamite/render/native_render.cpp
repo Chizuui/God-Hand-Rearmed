@@ -49,7 +49,12 @@ namespace kamite::render::native_render
             GSPcsx2Backend::SetOption("native_render", g_shadow ? "shadow" : "live");
         // Step 6 (rung5-map.md "6a map", "6b built"; K's AB of af69ba8 proved it, Dec 6): the side packets go alone and the
         // GS side applies each record itself
-        ps2x::vu1hooks::setNativeDrawOmit(g_live && GSPcsx2Backend::Requested());
+        // KAMITE_NATIVE_OMIT=0 (GHR.ini [Runtime], an A/B in play builds too): the packets still follow their records (6a)
+        const char *omit = std::getenv("KAMITE_NATIVE_OMIT");
+        const bool omitOff = omit && *omit == '0';
+        ps2x::vu1hooks::setNativeDrawOmit(g_live && !omitOff && GSPcsx2Backend::Requested());
+        if (g_live && omitOff)
+            std::fprintf(stderr, "[native] side packets keep their GS packets (KAMITE_NATIVE_OMIT=0)\n");
         // The swap's step 2 (the tech deck's swap-plan.md "Step 2 built"): the AOT's PATH1 packets read into records too,
         // so the GS draws none itself. Off until the native draw of the batches it hands over matches the GS's (the
         // crates in Conchita / Demon Shannon: 1 off in a few pixels); KAMITE_NATIVE_READ=1 turns it on (dev)
@@ -79,16 +84,14 @@ namespace kamite::render::native_render
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());
-#if !defined(KAMITE_RELEASE)
-        // The characters' depth-only pass (rung5-map.md "Characters C2"; a GHR.ini [Runtime] line to bisect a picture):
-        // KAMITE_NATIVE_NO_RT=0 hands every live draw with no colour target back to the GS
+        // The characters' depth-only pass (rung5-map.md "Characters C2"; a GHR.ini [Runtime] line to bisect a picture, play
+        // builds too): KAMITE_NATIVE_NO_RT=0 hands every live draw with no colour target back to the GS
         const char *noRt = std::getenv("KAMITE_NATIVE_NO_RT");
         if (g_live && noRt && *noRt == '0' && GSPcsx2Backend::Requested())
         {
             GSPcsx2Backend::SetOption("native_no_rt", "0");
             std::fprintf(stderr, "[native] no colour target: to the GS (KAMITE_NATIVE_NO_RT=0)\n");
         }
-#endif
     }
 
 #if !defined(KAMITE_RELEASE)

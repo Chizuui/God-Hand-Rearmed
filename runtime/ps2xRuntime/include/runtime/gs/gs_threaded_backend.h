@@ -2,6 +2,7 @@
 
 #include "runtime/gs/gs_backend.h"
 #include "runtime/gs/gs_backend_state.h"
+#include "runtime/tracked_cv.h"
 
 #include <condition_variable>
 #include <cstdint>
@@ -51,6 +52,7 @@ public:
     void NativeDrawBegin(const NativeDraw &draw) override;
     void NativeDrawRaw(const uint8_t *side, uint32_t bytes, const NativeDraw &draw) override;
     void NativeDrawEnd() override;
+    void NativeDrawAlone(const uint8_t *side, uint32_t bytes, const NativeDraw &draw) override;
 
     bool ExportState(GSBackendState &out) override;
     bool ImportState(const GSBackendState &state) override;
@@ -81,6 +83,7 @@ private:
     };
 
     void Enqueue(Op op, const void *payload, uint32_t size);
+    void EnqueueLocked(Op op, const void *payload, uint32_t size); // m_producerMutex held
     void PublishLocked();
     void Drain() const;
     void RunOnWorker(const std::function<void()> &function) const;
@@ -99,8 +102,8 @@ private:
     size_t m_queueChunkLimit = 8u;
 
     mutable std::mutex m_queueMutex;
-    mutable std::condition_variable m_workCv;
-    mutable std::condition_variable m_doneCv;
+    mutable ps2x::TrackedCv m_workCv; // no futex wake when nobody waits (tracked_cv.h)
+    mutable ps2x::TrackedCv m_doneCv;
     std::deque<std::vector<uint8_t>> m_pending;
     std::vector<std::vector<uint8_t>> m_spare;
     uint64_t m_published = 0u;

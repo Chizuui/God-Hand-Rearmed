@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #if defined(VK_USE_PLATFORM_XLIB_KHR)
 #include <X11/Xlib.h>
@@ -137,7 +138,7 @@ void VKSwapChain::BeginImage(VkCommandBuffer cmd, GSTextureVK::Layout layout)
 
 void VKSwapChain::EndImage(VkCommandBuffer cmd)
 {
-	GSTextureVK* const texture = GetCurrentTexture();
+	GSTextureVK* const texture = GetCurrentImage(); // pcsx2gs (Kamite): pre-rotated, the image, not the picture's target
 #ifdef _WIN32
 	if (m_dxgi) // pcsx2gs (Kamite): handed over to the D3D11 device
 	{
@@ -454,6 +455,17 @@ bool VKSwapChain::SelectPresentMode(VkSurfaceKHR surface, GSVSyncMode* vsync_mod
 	return true;
 }
 
+// pcsx2gs (Kamite): KAMITE_PRE_ROTATION (on unless 0), read once (CreateSwapChain, QueuePresent).
+static bool PreRotationWanted()
+{
+#if defined(__ANDROID__)
+	static const bool wanted = [] { const char* v = std::getenv("KAMITE_PRE_ROTATION"); return !(v && *v == '0'); }();
+	return wanted;
+#else
+	return false;
+#endif
+}
+
 bool VKSwapChain::CreateSwapChain()
 {
 #ifdef _WIN32
@@ -501,6 +513,41 @@ bool VKSwapChain::CreateSwapChain()
 	if (!(surface_capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR))
 		transform = surface_capabilities.currentTransform;
 
+	// pcsx2gs (Kamite): pre-rotation (Android). A landscape game on a portrait-first phone has currentTransform 90 or 270;
+	// with the identity transform every present comes back SUBOPTIMAL and the compositor turns each picture itself. Here
+	// the images take the display's own orientation (currentExtent's sides swapped for 90 / 270, preTransform =
+	// currentTransform, Android's "Vulkan pre-rotation" guide), the picture is drawn in the window's orientation into
+	// m_rotation_target, and GSDeviceVK::PresentPreRotated turns it into the image. KAMITE_PRE_ROTATION=0: as before.
+	VkExtent2D image_size = size;
+	m_quarter_turns = 0;
+#if defined(__ANDROID__)
+	const bool pre_rotation = PreRotationWanted();
+	const VkSurfaceTransformFlagBitsKHR current = surface_capabilities.currentTransform;
+	const u32 turns = current == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR  ? 1u :
+	                  current == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ? 2u :
+	                  current == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR ? 3u : 0u;
+	const char* why = nullptr;
+	m_pre_rotation_blocked = false;
+	if (!pre_rotation)
+		why = "off (KAMITE_PRE_ROTATION=0)";
+	else if (turns == 0)
+		why = "not needed (the surface is not rotated)";
+	else if (!(surface_capabilities.supportedTransforms & current))
+		why = "off (the surface does not take its own transform)", m_pre_rotation_blocked = true;
+	else if (surface_format->format != VK_FORMAT_R8G8B8A8_UNORM)
+		why = "off (the swap chain is not RGBA8: the present pipelines would not fit the picture's target)", m_pre_rotation_blocked = true;
+	if (!why)
+	{
+		transform = current;
+		m_quarter_turns = turns;
+		if (turns & 1u)
+			std::swap(image_size.width, image_size.height);
+	}
+	std::fprintf(stderr, "[pcsx2-gs] pre-rotation: %s; surface %ux%u, transform %u, images %ux%u\n",
+		why ? why : "on", size.width, size.height, static_cast<unsigned>(current), image_size.width, image_size.height);
+#endif
+	m_transform = transform;
+
 	VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 	if (!(surface_capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
 	{
@@ -538,7 +585,7 @@ bool VKSwapChain::CreateSwapChain()
 	// Now we can actually create the swap chain
 	VkSwapchainCreateInfoKHR swap_chain_info = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, 
 		GSDeviceVK::GetInstance()->GetOptionalExtensions().vk_swapchain_maintenance1 ? &modes_info : nullptr, 0, m_surface,
-		image_count, surface_format->format, surface_format->colorSpace, size, 1u, image_usage,
+		image_count, surface_format->format, surface_format->colorSpace, image_size, 1u, image_usage,
 		VK_SHARING_MODE_EXCLUSIVE, 0, nullptr, transform, alpha, m_present_mode, VK_TRUE, old_swap_chain};
 	std::array<uint32_t, 2> indices = {{
 		GSDeviceVK::GetInstance()->GetGraphicsQueueFamilyIndex(),
@@ -617,11 +664,24 @@ bool VKSwapChain::CreateSwapChain()
 	{
 		std::unique_ptr<GSTextureVK> texture =
 			GSTextureVK::Adopt(images[i], GSTexture::RenderTarget, GSTexture::Format::Color,
-				m_window_info.surface_width, m_window_info.surface_height, 1, surface_format->format);
+				std::max(1u, image_size.width), std::max(1u, image_size.height), 1, surface_format->format);
 		if (!texture)
 			return false;
 
 		m_images.push_back(std::move(texture));
+	}
+
+	// pcsx2gs (Kamite): the picture's own target, in the window's orientation (m_window_info's size)
+	if (m_quarter_turns != 0)
+	{
+		m_rotation_target = GSTextureVK::Create(GSTexture::RenderTarget, GSTexture::Format::Color,
+			static_cast<int>(m_window_info.surface_width), static_cast<int>(m_window_info.surface_height), 1);
+		if (!m_rotation_target)
+		{
+			std::fprintf(stderr, "[pcsx2-gs] pre-rotation: no %ux%u target, presenting unrotated\n", m_window_info.surface_width,
+				m_window_info.surface_height);
+			m_quarter_turns = 0;
+		}
 	}
 
 	m_current_semaphore = 0;
@@ -662,6 +722,7 @@ void VKSwapChain::DestroySwapChainImages()
 		it->Destroy(false);
 	}
 	m_images.clear();
+	m_rotation_target.reset(); // pcsx2gs (Kamite): an ordinary texture: its destruction waits for the GPU (deferred)
 	for (auto& it : m_semaphores)
 	{
 		if (it.rendering_finished_semaphore != VK_NULL_HANDLE)
@@ -801,10 +862,25 @@ VkResult VKSwapChain::QueuePresent(VkQueue queue)
 	// Defer to BeginPresent's recovery after the next field's lifecycle events, without another dequeue.
 	if (res == VK_ERROR_SURFACE_LOST_KHR)
 		m_image_acquire_result = res;
+	// pcsx2gs (Kamite): with pre-rotation wanted, SUBOPTIMAL and a transform other than the swap chain's means the display
+	// turned: to the other landscape, or back from the identity transform a surface can come back with for a moment
+	// (a G615 phone, Dec 13: the chain was made again at identity and stayed there, every present SUBOPTIMAL). The
+	// picture went out (the present was queued), and OUT_OF_DATE has GSDeviceVK make the swap chain again for the
+	// transform. A matching transform never asks again, so a SUBOPTIMAL that has other reasons is left as it was.
+	if (res == VK_SUBOPTIMAL_KHR && PreRotationWanted() && !m_pre_rotation_blocked && PreRotationChanged())
+		return VK_ERROR_OUT_OF_DATE_KHR;
 	return res;
 #else
 	return vkQueuePresentKHR(queue, &info);
 #endif
+}
+
+bool VKSwapChain::PreRotationChanged() const
+{
+	VkSurfaceCapabilitiesKHR caps;
+	if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GSDeviceVK::GetInstance()->GetPhysicalDevice(), m_surface, &caps) != VK_SUCCESS)
+		return false;
+	return caps.currentTransform != m_transform;
 }
 
 void VKSwapChain::ReleaseCurrentImage()
