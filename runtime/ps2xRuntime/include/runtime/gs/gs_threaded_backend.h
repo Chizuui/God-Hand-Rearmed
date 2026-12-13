@@ -52,6 +52,7 @@ public:
     void NativeDrawBegin(const NativeDraw &draw) override;
     void NativeDrawRaw(const uint8_t *side, uint32_t bytes, const NativeDraw &draw) override;
     void NativeDrawEnd() override;
+    void NativeDrawAlone(const uint8_t *side, uint32_t bytes, const NativeDraw &draw) override;
 
     bool ExportState(GSBackendState &out) override;
     bool ImportState(const GSBackendState &state) override;
@@ -82,6 +83,7 @@ private:
     };
 
     void Enqueue(Op op, const void *payload, uint32_t size);
+    void EnqueueLocked(Op op, const void *payload, uint32_t size); // m_producerMutex held
     void PublishLocked();
     void Drain() const;
     void RunOnWorker(const std::function<void()> &function) const;

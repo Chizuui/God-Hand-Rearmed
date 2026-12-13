@@ -60,4 +60,11 @@ public:
     // without decoding and re-encoding them (rung 5 step 6's speed round 2: the threaded back end)
     virtual void NativeDrawRaw(const uint8_t *side, uint32_t bytes, const NativeDraw &draw) { (void)side; (void)bytes; NativeDrawBegin(draw); }
     virtual void NativeDrawEnd() {}
+    // A record with no packet behind it (step 6b): its side packet and the end of the pair, as one call, so a queueing back
+    // end takes its lock once per draw instead of twice (the threaded back end: Android profile, Dec 13).
+    virtual void NativeDrawAlone(const uint8_t *side, uint32_t bytes, const NativeDraw &draw)
+    {
+        NativeDrawRaw(side, bytes, draw);
+        NativeDrawEnd();
+    }
 };
