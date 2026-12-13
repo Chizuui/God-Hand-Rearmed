@@ -2845,6 +2845,7 @@ GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 
 	// Swap chain images start in undefined
 	GSTextureVK* swap_chain_texture = m_swap_chain->GetCurrentTexture();
+	m_present_turns = m_swap_chain->HasRotationTarget() ? 0u : m_swap_chain->GetPreRotation(); // pcsx2gs (Kamite)
 	m_swap_chain->BeginImage(cmdbuffer, GSTextureVK::Layout::ColorAttachment); // pcsx2gs (Kamite): DXGI-aware
 
 	// Present render pass gets started out here, so we can't transition source textures in DoStretchRect
@@ -2873,7 +2874,7 @@ void GSDeviceVK::EndPresent()
 	RenderImGui();
 
 	EndPresentRenderPass();
-	if (m_swap_chain->GetPreRotation())
+	if (m_swap_chain->HasRotationTarget())
 		PresentPreRotated();
 	m_swap_chain->EndImage(GetCurrentCommandBuffer()); // pcsx2gs (Kamite): DXGI-aware PresentSrc
 	g_perfmon.Put(GSPerfMon::RenderPasses, 1);
@@ -3687,12 +3688,22 @@ void GSDeviceVK::DrawStretchRect(const GSVector4& sRect, const GSVector4& dRect,
 	const float top = 1.0f - dRect.y * inv_y;
 	const float bottom = 1.0f - dRect.w * inv_y;
 
-	const GSVertexPT1 vertices[] = {
+	GSVertexPT1 vertices[] = {
 		{GSVector4(left, top, 0.5f, 1.0f), GSVector2(sRect.x, sRect.y)},
 		{GSVector4(right, top, 0.5f, 1.0f), GSVector2(sRect.z, sRect.y)},
 		{GSVector4(left, bottom, 0.5f, 1.0f), GSVector2(sRect.x, sRect.w)},
 		{GSVector4(right, bottom, 0.5f, 1.0f), GSVector2(sRect.z, sRect.w)},
 	};
+	// pcsx2gs (Kamite): pre-rotated, drawn turned: each corner to its place in the image (+1 y is the top here)
+	if (m_is_presenting && m_present_turns) [[unlikely]]
+	{
+		for (GSVertexPT1& v : vertices)
+		{
+			const GSVector2 p = TurnPresentPoint(m_present_turns, (v.p.x + 1.0f) * 0.5f, (1.0f - v.p.y) * 0.5f);
+			v.p.x = p.x * 2.0f - 1.0f;
+			v.p.y = 1.0f - p.y * 2.0f;
+		}
+	}
 	IASetVertexBuffer(vertices, sizeof(vertices[0]), std::size(vertices));
 
 	if (ApplyUtilityState())
@@ -5096,9 +5107,20 @@ void GSDeviceVK::RenderImGui()
 
 	UpdateImGuiTextures();
 
+	// pcsx2gs (Kamite): pre-rotated, drawn turned: the vertices and clip rectangles (the window's pixels) go to the
+	// image's pixels, the image's size scaling them
+	const u32 turns = m_is_presenting ? m_present_turns : 0u;
+	const float win_w = static_cast<float>(m_window_info.surface_width);
+	const float win_h = static_cast<float>(m_window_info.surface_height);
+	const float img_w = (turns & 1u) ? win_h : win_w;
+	const float img_h = (turns & 1u) ? win_w : win_h;
+	const auto turn_px = [turns, win_w, win_h, img_w, img_h](float x, float y) {
+		const GSVector2 p = TurnPresentPoint(turns, x / win_w, y / win_h);
+		return GSVector2(p.x * img_w, p.y * img_h);
+	};
 	const GSVector4 uniforms(
-		2.0f / static_cast<float>(m_window_info.surface_width),
-		2.0f / static_cast<float>(m_window_info.surface_height),
+		2.0f / img_w,
+		2.0f / img_h,
 		-1.0f,
 		-1.0f);
 
@@ -5128,7 +5150,19 @@ void GSDeviceVK::RenderImGui()
 			}
 
 			vertex_offset = m_vertex_stream_buffer.GetCurrentOffset() / sizeof(ImDrawVert);
-			std::memcpy(m_vertex_stream_buffer.GetCurrentHostPointer(), cmd_list->VtxBuffer.Data, size);
+			if (turns)
+			{
+				ImDrawVert* const out = reinterpret_cast<ImDrawVert*>(m_vertex_stream_buffer.GetCurrentHostPointer());
+				for (int i = 0; i < cmd_list->VtxBuffer.Size; i++)
+				{
+					ImDrawVert v = cmd_list->VtxBuffer.Data[i];
+					const GSVector2 p = turn_px(v.pos.x, v.pos.y);
+					v.pos = ImVec2(p.x, p.y);
+					out[i] = v;
+				}
+			}
+			else
+				std::memcpy(m_vertex_stream_buffer.GetCurrentHostPointer(), cmd_list->VtxBuffer.Data, size);
 			m_vertex_stream_buffer.CommitMemory(size);
 		}
 
@@ -5140,9 +5174,15 @@ void GSDeviceVK::RenderImGui()
 			const ImDrawCmd* pcmd = &cmd_list->CmdBuffer[cmd_i];
 			pxAssert(!pcmd->UserCallback);
 
-			const GSVector4 clip = GSVector4::load<false>(&pcmd->ClipRect);
+			GSVector4 clip = GSVector4::load<false>(&pcmd->ClipRect);
 			if ((clip.zwzw() <= clip.xyxy()).mask() != 0)
 				continue;
+			if (turns)
+			{
+				const GSVector2 a = turn_px(clip.x, clip.y);
+				const GSVector2 b = turn_px(clip.z, clip.w);
+				clip = GSVector4(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
+			}
 
 			SetScissor(GSVector4i(clip).max_i32(GSVector4i::zero()));
 
@@ -6492,12 +6532,26 @@ void GSDeviceVK::EndPresentRenderPass()
 		PassTimingEnd();
 
 	m_is_presenting = false;
+	m_present_turns = 0;
 }
 
 // pcsx2gs (Kamite): pre-rotation (VKSwapChain::CreateSwapChain). The present pass drew the picture in the window's
 // orientation into the swap chain's target; one copy turns it into the image, which keeps the display's orientation.
 // The quad's corners in the image's screen order (DrawStretchRect's: top-left, top-right, bottom-left, bottom-right)
 // take the picture's coordinates that land there under the guide's 90 / 180 / 270 degree turn of the positions.
+// pcsx2gs (Kamite): pre-rotation drawn turned: a point of the picture in the window's orientation (fractions of its
+// size, y down) to its place in the swap chain's image, the same turns PresentPreRotated's copy takes.
+GSVector2 GSDeviceVK::TurnPresentPoint(u32 turns, float u, float v)
+{
+	switch (turns)
+	{
+		case 1: return GSVector2(1.0f - v, u);
+		case 2: return GSVector2(1.0f - u, 1.0f - v);
+		case 3: return GSVector2(v, 1.0f - u);
+		default: return GSVector2(u, v);
+	}
+}
+
 void GSDeviceVK::PresentPreRotated()
 {
 	static constexpr float uv[3][4][2] = {

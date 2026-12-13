@@ -48,13 +48,16 @@ public:
 	__fi u32 GetCurrentImageIndex() const { return m_current_image; }
 	__fi const u32* GetCurrentImageIndexPtr() const { return &m_current_image; }
 	__fi u32 GetImageCount() const { return static_cast<u32>(m_images.size()); }
-	// pcsx2gs (Kamite): the picture's target. Pre-rotated (Android), the landscape target the present pass draws into;
-	// GSDeviceVK::PresentPreRotated then turns it into the swap chain's own image (GetCurrentImage).
+	// pcsx2gs (Kamite): the picture's target. Pre-rotated (Android) and turned by a copy (KAMITE_PRE_ROTATION_DIRECT=0),
+	// the landscape target the present pass draws into, GSDeviceVK::PresentPreRotated then turning it into the swap
+	// chain's own image (GetCurrentImage); else the image, which a pre-rotated present pass draws into turned.
 	__fi const GSTextureVK* GetCurrentTexture() const { return m_rotation_target ? m_rotation_target.get() : m_images[m_current_image].get(); }
 	__fi GSTextureVK* GetCurrentTexture() { return m_rotation_target ? m_rotation_target.get() : m_images[m_current_image].get(); }
 	__fi GSTextureVK* GetCurrentImage() { return m_images[m_current_image].get(); }
 	// Quarter turns the picture takes into the swap chain's image (0: not pre-rotated).
-	__fi u32 GetPreRotation() const { return m_rotation_target ? m_quarter_turns : 0u; }
+	__fi u32 GetPreRotation() const { return m_quarter_turns; }
+	// Pre-rotated through the landscape target and a copy (KAMITE_PRE_ROTATION_DIRECT=0) rather than drawn turned.
+	__fi bool HasRotationTarget() const { return m_rotation_target != nullptr; }
 	// Pre-rotated and the surface's rotation since moved (a SUBOPTIMAL present): the swap chain is to be made again.
 	bool PreRotationChanged() const;
 	__fi VkSemaphore GetImageAvailableSemaphore() const
@@ -148,7 +151,8 @@ private:
 	std::vector<std::unique_ptr<GSTextureVK>> m_images;
 	// pcsx2gs (Kamite): pre-rotation (Android, KAMITE_PRE_ROTATION): the picture in the window's orientation, turned
 	// m_quarter_turns x 90 degrees into the images, which keep the display's own orientation (preTransform = the
-	// surface's currentTransform), so the compositor has nothing left to rotate.
+	// surface's currentTransform), so the compositor has nothing left to rotate. The present pass draws turned into
+	// the image; KAMITE_PRE_ROTATION_DIRECT=0: into m_rotation_target, a second pass copying it turned.
 	std::unique_ptr<GSTextureVK> m_rotation_target;
 	u32 m_quarter_turns = 0;
 	VkSurfaceTransformFlagBitsKHR m_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;

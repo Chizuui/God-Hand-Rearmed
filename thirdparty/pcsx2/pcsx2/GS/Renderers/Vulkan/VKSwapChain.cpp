@@ -466,6 +466,14 @@ static bool PreRotationWanted()
 #endif
 }
 
+// KAMITE_PRE_ROTATION_DIRECT (on unless 0): the present pass draws turned into the image. 0: into a landscape target
+// that a second full-screen pass copies turned (Dec 13, Mali-G615 at 3x: the two passes took 2-5 ms of a heavy field).
+static bool PreRotationDirect()
+{
+	static const bool direct = [] { const char* v = std::getenv("KAMITE_PRE_ROTATION_DIRECT"); return !(v && *v == '0'); }();
+	return direct;
+}
+
 bool VKSwapChain::CreateSwapChain()
 {
 #ifdef _WIN32
@@ -544,7 +552,8 @@ bool VKSwapChain::CreateSwapChain()
 			std::swap(image_size.width, image_size.height);
 	}
 	std::fprintf(stderr, "[pcsx2-gs] pre-rotation: %s; surface %ux%u, transform %u, images %ux%u\n",
-		why ? why : "on", size.width, size.height, static_cast<unsigned>(current), image_size.width, image_size.height);
+		why ? why : PreRotationDirect() ? "on (drawn turned)" : "on (turned by a copy)", size.width, size.height,
+		static_cast<unsigned>(current), image_size.width, image_size.height);
 #endif
 	m_transform = transform;
 
@@ -671,8 +680,8 @@ bool VKSwapChain::CreateSwapChain()
 		m_images.push_back(std::move(texture));
 	}
 
-	// pcsx2gs (Kamite): the picture's own target, in the window's orientation (m_window_info's size)
-	if (m_quarter_turns != 0)
+	// pcsx2gs (Kamite): the picture's own target, in the window's orientation (m_window_info's size), when a copy turns it
+	if (m_quarter_turns != 0 && !PreRotationDirect())
 	{
 		m_rotation_target = GSTextureVK::Create(GSTexture::RenderTarget, GSTexture::Format::Color,
 			static_cast<int>(m_window_info.surface_width), static_cast<int>(m_window_info.surface_height), 1);

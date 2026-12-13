@@ -695,6 +695,9 @@ public:
 	void PassTimingEnd();
 	void NotePassDraw(const GSHWDrawConfig& config, const PipelineSelector& pipe);
 	void ReadPassTiming(u32 index);
+	// pcsx2gs (Kamite): pre-rotated, drawn turned (VKSwapChain::HasRotationTarget false): the present pass's quarter turns
+	u32 m_present_turns = 0;
+	static GSVector2 TurnPresentPoint(u32 turns, float u, float v);
 	// a native draw over `area` million pixels (its rectangle), blending or not
 	__fi void NoteNativeDraw(bool blend, float area)
 	{
