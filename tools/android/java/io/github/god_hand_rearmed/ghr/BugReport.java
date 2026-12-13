@@ -196,6 +196,12 @@ final class BugReport {
                 if (dump.isFile() && System.currentTimeMillis() - dump.lastModified() < DAY_MS)
                     file(out, dump, path);
             }
+            // An instrumented build's PGO profile (android_platform.cpp: pgo/ghr<signature>_0.profraw, every session
+            // merged in): the tester sends it with the report, no adb needed. Mostly zero counters: it deflates well.
+            final File[] profiles = new File(home, "pgo").listFiles((dir, name) -> name.endsWith(".profraw"));
+            if (profiles != null)
+                for (File profile : profiles)
+                    file(out, profile, "pgo/" + profile.getName());
         }
         return zip;
     }
