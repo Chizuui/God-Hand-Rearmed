@@ -103,6 +103,33 @@ namespace kamite::native
         const __m128i big = _mm_castps_si128(_mm_cmpge_ps(a.v, _mm_set1_ps(2147483648.0f)));
         return {_mm_castsi128_ps(_mm_or_si128(_mm_andnot_si128(big, truncated), _mm_and_si128(big, _mm_set1_epi32(0x7FFFFFFF))))};
     }
+    inline Vec4 abs(Vec4 a) { return {_mm_andnot_ps(_mm_set1_ps(-0.0f), a.v)}; }
+    inline float maxLane(Vec4 a)
+    {
+        const __m128 hi = _mm_movehl_ps(a.v, a.v);
+        const __m128 m1 = _mm_max_ps(a.v, hi);
+        const __m128 m2 = _mm_max_ss(m1, _mm_shuffle_ps(m1, m1, _MM_SHUFFLE(1, 1, 1, 1)));
+        return _mm_cvtss_f32(m2);
+    }
+    // CLIP c.xyz, c.w: six bits (+x -x +y -y +z -z), compared as sign-magnitude integers.
+    inline uint32_t vuClipCode(Vec4 c)
+    {
+        const __m128i bits = _mm_castps_si128(c.v);
+        const uint32_t w = static_cast<uint32_t>(_mm_extract_epi32(bits, 3));
+        const int32_t limit = (w & 0x7F800000u) != 0u ? static_cast<int32_t>(w & 0x7FFFFFFFu) : 0x007FFFFF;
+        const __m128i lim = _mm_set1_epi32(limit);
+        const __m128i neg = _mm_xor_si128(bits, _mm_set1_epi32(static_cast<int>(0x80000000u)));
+        const uint32_t p = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(bits, lim)))) & 7u;
+        const uint32_t n = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(neg, lim)))) & 7u;
+        static constexpr uint8_t kSpread[8] = {0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15};
+        return static_cast<uint32_t>(kSpread[p]) | (static_cast<uint32_t>(kSpread[n]) << 1u);
+    }
+    // Pack the low 8 bits of each 32-bit RGBA lane into a little-endian uint32_t.
+    inline uint32_t packRgba8(Vec4 rgba)
+    {
+        const __m128i mask = _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+        return static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_shuffle_epi8(_mm_castps_si128(rgba.v), mask)));
+    }
 
 #elif defined(KAMITE_VU_NEON)
     struct Vec4
@@ -113,8 +140,8 @@ namespace kamite::native
     inline void store(void *p, Vec4 a) { vst1q_f32(static_cast<float *>(p), a.v); }
     inline Vec4 bitsOf(uint32_t x, uint32_t y, uint32_t z, uint32_t w)
     {
-        const uint32_t b[4] = {x, y, z, w};
-        return {vreinterpretq_f32_u32(vld1q_u32(b))};
+        const uint32x4_t v = {x, y, z, w};
+        return {vreinterpretq_f32_u32(v)};
     }
     inline Vec4 splat(float f) { return {vdupq_n_f32(f)}; }
     template <int L>
@@ -137,17 +164,29 @@ namespace kamite::native
     template <int Mask>
     inline Vec4 blend(Vec4 a, Vec4 b)
     {
-        const uint32_t m[4] = {(Mask & 1) ? ~0u : 0u, (Mask & 2) ? ~0u : 0u, (Mask & 4) ? ~0u : 0u, (Mask & 8) ? ~0u : 0u};
-        return {vbslq_f32(vld1q_u32(m), b.v, a.v)};
+#if defined(__clang__)
+        return {__builtin_shufflevector(a.v, b.v,
+                                        (Mask & 1) ? 4 : 0,
+                                        (Mask & 2) ? 5 : 1,
+                                        (Mask & 4) ? 6 : 2,
+                                        (Mask & 8) ? 7 : 3)};
+#else
+        const uint32x4_t m = {(Mask & 1) ? ~0u : 0u, (Mask & 2) ? ~0u : 0u, (Mask & 4) ? ~0u : 0u, (Mask & 8) ? ~0u : 0u};
+        return {vbslq_f32(m, b.v, a.v)};
+#endif
     }
     inline Vec4 rotateLanes(Vec4 a) { return {vextq_f32(a.v, a.v, 1)}; }
     template <int X, int Y, int Z, int W>
     inline Vec4 shuffle(Vec4 a)
     {
+#if defined(__clang__)
+        return {__builtin_shufflevector(a.v, a.v, X, Y, Z, W)};
+#else
         float in[4], out[4];
         vst1q_f32(in, a.v);
         out[0] = in[X], out[1] = in[Y], out[2] = in[Z], out[3] = in[W];
         return {vld1q_f32(out)};
+#endif
     }
     inline Vec4 norm(Vec4 a)
     {
@@ -161,6 +200,26 @@ namespace kamite::native
     inline Vec4 itof(Vec4 a) { return {vcvtq_f32_s32(vreinterpretq_s32_f32(a.v))}; }
     // FCVTZS saturates both ways, as the VU does.
     inline Vec4 ftoi(Vec4 a) { return {vreinterpretq_f32_s32(vcvtq_s32_f32(a.v))}; }
+    inline Vec4 abs(Vec4 a) { return {vabsq_f32(a.v)}; }
+    inline float maxLane(Vec4 a) { return vmaxvq_f32(a.v); }
+    inline uint32_t vuClipCode(Vec4 c)
+    {
+        const uint32x4_t bits = vreinterpretq_u32_f32(c.v);
+        const uint32_t w = vgetq_lane_u32(bits, 3);
+        const int32_t limit = (w & 0x7F800000u) != 0u ? static_cast<int32_t>(w & 0x7FFFFFFFu) : 0x007FFFFF;
+        const int32x4_t lim = vdupq_n_s32(limit);
+        const int32x4_t pos = vreinterpretq_s32_u32(bits);
+        const int32x4_t neg = vreinterpretq_s32_u32(veorq_u32(bits, vdupq_n_u32(0x80000000u)));
+        const uint32x4_t posBits = {1u, 4u, 16u, 0u};
+        const uint32x4_t negBits = {2u, 8u, 32u, 0u};
+        return vaddvq_u32(vorrq_u32(vandq_u32(vcgtq_s32(pos, lim), posBits), vandq_u32(vcgtq_s32(neg, lim), negBits)));
+    }
+    inline uint32_t packRgba8(Vec4 rgba)
+    {
+        const uint16x4_t u16 = vmovn_u32(vreinterpretq_u32_f32(rgba.v));
+        const uint8x8_t u8 = vmovn_u16(vcombine_u16(u16, u16));
+        return vget_lane_u32(vreinterpret_u32_u8(u8), 0);
+    }
 
 #else
     struct Vec4
@@ -296,6 +355,28 @@ namespace kamite::native
         }
         return r;
     }
+    inline Vec4 abs(Vec4 a) { return {{std::fabs(a.v[0]), std::fabs(a.v[1]), std::fabs(a.v[2]), std::fabs(a.v[3])}}; }
+    inline float maxLane(Vec4 a) { return std::fmax(std::fmax(a.v[0], a.v[1]), std::fmax(a.v[2], a.v[3])); }
+    inline uint32_t vuClipCode(Vec4 c)
+    {
+        const uint32_t w = bitsOfFloat(c.v[3]);
+        const int32_t limit = (w & 0x7F800000u) != 0u ? static_cast<int32_t>(w & 0x7FFFFFFFu) : 0x007FFFFF;
+        uint32_t code = 0u;
+        for (int i = 0; i < 3; ++i)
+        {
+            const uint32_t bits = bitsOfFloat(c.v[i]);
+            if (static_cast<int32_t>(bits) > limit)
+                code |= 1u << (2 * i);
+            if (static_cast<int32_t>(bits ^ 0x80000000u) > limit)
+                code |= 2u << (2 * i);
+        }
+        return code;
+    }
+    inline uint32_t packRgba8(Vec4 rgba)
+    {
+        return (bitsOfFloat(rgba.v[0]) & 0xFFu) | ((bitsOfFloat(rgba.v[1]) & 0xFFu) << 8) |
+               ((bitsOfFloat(rgba.v[2]) & 0xFFu) << 16) | ((bitsOfFloat(rgba.v[3]) & 0xFFu) << 24);
+    }
 #endif
 
     // ITOF12 / FTOI4: the fixed-point forms (exact power-of-two scales).
@@ -320,14 +401,24 @@ namespace kamite::native
     // helpers).
     inline float sqrtScalar(float x)
     {
+#if defined(KAMITE_VU_NEON)
+        return vgetq_lane_f32(vsqrtq_f32(vdupq_n_f32(x)), 0);
+#elif defined(KAMITE_VU_SSE)
+        return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
+#else
         volatile float r = std::sqrt(x);
         return r;
+#endif
     }
     // A scalar quotient in the float environment (one rounding): VU0's VDIV for ordinary operands.
     inline float divScalar(float a, float b)
     {
+#if defined(KAMITE_VU_NEON) && (defined(__clang__) || defined(__GNUC__))
+        return a / b;
+#else
         volatile float r = a / b;
         return r;
+#endif
     }
 
     // ---- the EE FPU's scalar ops (rung 3, batch 2), for operands the native's entry checks keep in the host-exact
@@ -335,18 +426,30 @@ namespace kamite::native
     // the game thread's chop + flush, as the runtime's ps2FpuAdd / Sub / Mul / Divide do there.
     inline float addScalar(float a, float b)
     {
+#if defined(KAMITE_VU_NEON) && (defined(__clang__) || defined(__GNUC__))
+        return a + b;
+#else
         volatile float r = a + b;
         return r;
+#endif
     }
     inline float subScalar(float a, float b)
     {
+#if defined(KAMITE_VU_NEON) && (defined(__clang__) || defined(__GNUC__))
+        return a - b;
+#else
         volatile float r = a - b;
         return r;
+#endif
     }
     inline float mulScalar(float a, float b)
     {
+#if defined(KAMITE_VU_NEON) && (defined(__clang__) || defined(__GNUC__))
+        return a * b;
+#else
         volatile float r = a * b;
         return r;
+#endif
     }
     // cvt.w.s (ps2FpuConvertToWord): truncation, saturated from 2^31 up (exponent 255 included).
     inline int32_t fpuToWord(float a)
@@ -371,6 +474,34 @@ namespace kamite::native
     }
     inline Vec4 vuMax(Vec4 a, Vec4 b)
     {
+#if defined(KAMITE_VU_NEON)
+        const uint32x4_t bitsA = vreinterpretq_u32_f32(a.v);
+        const uint32x4_t bitsB = vreinterpretq_u32_f32(b.v);
+        const uint32x4_t expMask = vdupq_n_u32(0x7F800000u);
+        const uint32x4_t magMask = vdupq_n_u32(0x7FFFFFFFu);
+        const int32x4_t zero = vdupq_n_s32(0);
+        const int32x4_t magA = vreinterpretq_s32_u32(vandq_u32(bitsA, magMask));
+        const int32x4_t magB = vreinterpretq_s32_u32(vandq_u32(bitsB, magMask));
+        const int32x4_t keyA = vbslq_s32(vceqq_u32(vandq_u32(bitsA, expMask), vdupq_n_u32(0u)), zero,
+                                         vbslq_s32(vcltq_s32(vreinterpretq_s32_u32(bitsA), zero), vnegq_s32(magA), magA));
+        const int32x4_t keyB = vbslq_s32(vceqq_u32(vandq_u32(bitsB, expMask), vdupq_n_u32(0u)), zero,
+                                         vbslq_s32(vcltq_s32(vreinterpretq_s32_u32(bitsB), zero), vnegq_s32(magB), magB));
+        return {vbslq_f32(vcgtq_s32(keyB, keyA), b.v, a.v)};
+#elif defined(KAMITE_VU_SSE)
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i expMask = _mm_set1_epi32(0x7F800000);
+        const __m128i magMask = _mm_set1_epi32(0x7FFFFFFF);
+        const auto toKey = [&](__m128 v) -> __m128i {
+            const __m128i bits = _mm_castps_si128(v);
+            const __m128i expZero = _mm_cmpeq_epi32(_mm_and_si128(bits, expMask), zero);
+            const __m128i mag = _mm_and_si128(bits, magMask);
+            const __m128i neg = _mm_srai_epi32(bits, 31);
+            const __m128i signedMag = _mm_sub_epi32(_mm_xor_si128(mag, neg), neg);
+            return _mm_andnot_si128(expZero, signedMag);
+        };
+        const __m128 mask = _mm_castsi128_ps(_mm_cmpgt_epi32(toKey(b.v), toKey(a.v)));
+        return {_mm_blendv_ps(a.v, b.v, mask)};
+#else
         alignas(16) uint32_t x[4], y[4];
         store(x, a);
         store(y, b);
@@ -378,9 +509,38 @@ namespace kamite::native
             if (vuKey(y[i]) > vuKey(x[i]))
                 x[i] = y[i];
         return load(x);
+#endif
     }
     inline Vec4 vuMin(Vec4 a, Vec4 b)
     {
+#if defined(KAMITE_VU_NEON)
+        const uint32x4_t bitsA = vreinterpretq_u32_f32(a.v);
+        const uint32x4_t bitsB = vreinterpretq_u32_f32(b.v);
+        const uint32x4_t expMask = vdupq_n_u32(0x7F800000u);
+        const uint32x4_t magMask = vdupq_n_u32(0x7FFFFFFFu);
+        const int32x4_t zero = vdupq_n_s32(0);
+        const int32x4_t magA = vreinterpretq_s32_u32(vandq_u32(bitsA, magMask));
+        const int32x4_t magB = vreinterpretq_s32_u32(vandq_u32(bitsB, magMask));
+        const int32x4_t keyA = vbslq_s32(vceqq_u32(vandq_u32(bitsA, expMask), vdupq_n_u32(0u)), zero,
+                                         vbslq_s32(vcltq_s32(vreinterpretq_s32_u32(bitsA), zero), vnegq_s32(magA), magA));
+        const int32x4_t keyB = vbslq_s32(vceqq_u32(vandq_u32(bitsB, expMask), vdupq_n_u32(0u)), zero,
+                                         vbslq_s32(vcltq_s32(vreinterpretq_s32_u32(bitsB), zero), vnegq_s32(magB), magB));
+        return {vbslq_f32(vcgtq_s32(keyA, keyB), b.v, a.v)};
+#elif defined(KAMITE_VU_SSE)
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i expMask = _mm_set1_epi32(0x7F800000);
+        const __m128i magMask = _mm_set1_epi32(0x7FFFFFFF);
+        const auto toKey = [&](__m128 v) -> __m128i {
+            const __m128i bits = _mm_castps_si128(v);
+            const __m128i expZero = _mm_cmpeq_epi32(_mm_and_si128(bits, expMask), zero);
+            const __m128i mag = _mm_and_si128(bits, magMask);
+            const __m128i neg = _mm_srai_epi32(bits, 31);
+            const __m128i signedMag = _mm_sub_epi32(_mm_xor_si128(mag, neg), neg);
+            return _mm_andnot_si128(expZero, signedMag);
+        };
+        const __m128 mask = _mm_castsi128_ps(_mm_cmpgt_epi32(toKey(a.v), toKey(b.v)));
+        return {_mm_blendv_ps(a.v, b.v, mask)};
+#else
         alignas(16) uint32_t x[4], y[4];
         store(x, a);
         store(y, b);
@@ -388,6 +548,7 @@ namespace kamite::native
             if (vuKey(x[i]) > vuKey(y[i]))
                 x[i] = y[i];
         return load(x);
+#endif
     }
 
     // The VU's float environment for the duration of a native program: round toward zero, denormals flushed (inputs
@@ -397,22 +558,40 @@ namespace kamite::native
     {
     public:
 #if defined(__x86_64__) || defined(_M_X64)
-        VuFloatEnv() : m_saved(_mm_getcsr()) { _mm_setcsr((m_saved & ~0x6000u) | 0x6000u | 0x8040u); } // RZ, FTZ, DAZ
-        ~VuFloatEnv() { _mm_setcsr(m_saved); }
+        VuFloatEnv() : m_saved(_mm_getcsr())
+        {
+            const unsigned env = (m_saved & ~0x6000u) | 0x6000u | 0x8040u; // RZ, FTZ, DAZ
+            m_changed = (env != m_saved);
+            if (m_changed)
+                _mm_setcsr(env);
+        }
+        ~VuFloatEnv()
+        {
+            if (m_changed)
+                _mm_setcsr(m_saved);
+        }
 
     private:
         unsigned m_saved;
+        bool m_changed;
 #elif defined(__aarch64__)
         VuFloatEnv()
         {
             __asm__ volatile("mrs %0, fpcr" : "=r"(m_saved));
             const uint64_t env = (m_saved & ~(3ull << 22)) | (3ull << 22) | (1ull << 24); // RMode = RZ, FZ
-            __asm__ volatile("msr fpcr, %0" : : "r"(env));
+            m_changed = (env != m_saved);
+            if (m_changed)
+                __asm__ volatile("msr fpcr, %0" : : "r"(env) : "memory");
         }
-        ~VuFloatEnv() { __asm__ volatile("msr fpcr, %0" : : "r"(m_saved)); }
+        ~VuFloatEnv()
+        {
+            if (m_changed)
+                __asm__ volatile("msr fpcr, %0" : : "r"(m_saved) : "memory");
+        }
 
     private:
         uint64_t m_saved;
+        bool m_changed;
 #else
         // Elsewhere: rounding from <cfenv>; flushing denormals has no portable switch, so such a platform must add its
         // own here (the VU never sees a denormal).

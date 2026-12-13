@@ -93,30 +93,12 @@ namespace kamite::render
         }
 
         // CLIP c.xyz, c.w: six bits (+x -x +y -y +z -z), compared as sign-magnitude integers.
-        inline uint32_t clipCode(Vec4 c)
-        {
-            const uint32_t w = laneBits<3>(c);
-            const int32_t limit = (w & 0x7F800000u) != 0u ? static_cast<int32_t>(w & 0x7FFFFFFFu) : 0x007FFFFF;
-            const uint32_t lanes[3] = {laneBits<0>(c), laneBits<1>(c), laneBits<2>(c)};
-            uint32_t code = 0u;
-            for (int i = 0; i < 3; ++i)
-            {
-                if (static_cast<int32_t>(lanes[i]) > limit)
-                    code |= 1u << (2 * i);
-                if (static_cast<int32_t>(lanes[i] ^ 0x80000000u) > limit)
-                    code |= 2u << (2 * i);
-            }
-            return code;
-        }
+        inline uint32_t clipCode(Vec4 c) { return vuClipCode(c); }
 
         // OPMULA acc, a, b: (a.y b.z, a.z b.x, a.x b.y).
         inline Vec4 crossProducts(Vec4 a, Vec4 b)
         {
-            const float ax = lane<0>(a), ay = lane<1>(a), az = lane<2>(a);
-            const float bx = lane<0>(b), by = lane<1>(b), bz = lane<2>(b);
-            const Vec4 l = bitsOf(floatBits(ay), floatBits(az), floatBits(ax), 0u);
-            const Vec4 r = bitsOf(floatBits(bz), floatBits(bx), floatBits(by), 0u);
-            return mul(l, r);
+            return blend<0x8>(mul(shuffle<1, 2, 0, 3>(a), shuffle<2, 0, 1, 3>(b)), splat(0.0f));
         }
 
         // The sign flag of OPMSUB's z lane after OPMULA acc, a, b: acc.z - b.x a.y, taken exactly (the runtime's VU
@@ -191,8 +173,7 @@ namespace kamite::render
             d.s = lane<0>(v.stq);
             d.t = lane<1>(v.stq);
             d.q = lane<2>(v.stq);
-            d.rgba = (laneBits<0>(v.rgba) & 0xFFu) | (laneBits<1>(v.rgba) & 0xFFu) << 8 | (laneBits<2>(v.rgba) & 0xFFu) << 16 |
-                     (laneBits<3>(v.rgba) & 0xFFu) << 24;
+            d.rgba = packRgba8(v.rgba);
             d.x = static_cast<uint16_t>(laneBits<0>(v.xyzf));
             d.y = static_cast<uint16_t>(laneBits<1>(v.xyzf));
             d.z = (laneBits<2>(v.xyzf) >> 4) & 0xFFFFFFu;
@@ -254,13 +235,14 @@ namespace kamite::render
             // Declined: constants large enough that a product could saturate (the VU's multiply-add then differs
             // from rounding each step; never in the game's data).
             {
-                float big = 0.0f;
+                Vec4 bigVec = splat(0.0f);
                 for (int i = 0; i < 4; ++i)
-                    for (const Vec4 &m : {k.toScreen[i], k.toClip[i]})
-                        big = std::fmax(big, std::fmax(std::fmax(std::fabs(lane<0>(m)), std::fabs(lane<1>(m))),
-                                                       std::fmax(std::fabs(lane<2>(m)), std::fabs(lane<3>(m)))));
-                const float scale = std::fmax(std::fmax(std::fabs(lane<0>(k.positionScale)), std::fabs(lane<1>(k.positionScale))),
-                                              std::fabs(lane<2>(k.positionScale)));
+                {
+                    bigVec = vmax(bigVec, abs(k.toScreen[i]));
+                    bigVec = vmax(bigVec, abs(k.toClip[i]));
+                }
+                const float big = maxLane(bigVec);
+                const float scale = maxLane(blend<0x8>(abs(k.positionScale), splat(0.0f)));
                 const double bound = static_cast<double>(big) * scale * 2147483648.0 * 4.0 + big;
                 if (!(bound < 1e37) || !(std::fabs(lane<3>(k.fogScale)) * bound < 1e37))
                     return vu1Decline(r, kVu1DeclineSaturation);

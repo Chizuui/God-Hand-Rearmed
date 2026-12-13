@@ -5,11 +5,15 @@
 #include "kamite/settings_table.h"
 #include "kamite/steam_deck.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
+#include "runtime/ps2_pnach.h"
 
 #include <SDL3/SDL.h>
 #include <android/log.h>
+#include <dirent.h>
+#include <dlfcn.h>
 #include <jni.h>
 #include <pthread.h>
+#include <sys/syscall.h>
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -401,5 +405,153 @@ namespace kamite::android_platform
     {
         if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "God Hand: Rearmed", text.c_str(), nullptr))
             std::fprintf(stderr, "[android] could not show the start error: %s\n", SDL_GetError());
+    }
+
+    namespace
+    {
+        struct APerformanceHintManager;
+        struct APerformanceHintSession;
+
+        using FnGetManager = APerformanceHintManager *(*)();
+        using FnCreateSession = APerformanceHintSession *(*)(APerformanceHintManager *, const int32_t *, size_t, int64_t);
+        using FnReportActual = int (*)(APerformanceHintSession *, int64_t);
+        using FnSetThreads = int (*)(APerformanceHintSession *, const int32_t *, size_t);
+        using FnCloseSession = void (*)(APerformanceHintSession *);
+
+        struct AdpfState
+        {
+            bool tried = false;
+            bool available = false;
+            FnGetManager getManager = nullptr;
+            FnCreateSession createSession = nullptr;
+            FnReportActual reportActual = nullptr;
+            FnSetThreads setThreads = nullptr;
+            FnCloseSession closeSession = nullptr;
+            APerformanceHintManager *manager = nullptr;
+            APerformanceHintSession *session = nullptr;
+            std::vector<int32_t> tids;
+            std::chrono::steady_clock::time_point lastTick{};
+            uint32_t ticks = 0u;
+        };
+        AdpfState g_adpf;
+
+        constexpr int64_t kAdpfTargetNs = 16666667LL; // 60 Hz vblank target
+
+        std::vector<int32_t> collectHotThreadIds()
+        {
+            std::vector<int32_t> out;
+            const int32_t selfTid = static_cast<int32_t>(syscall(SYS_gettid));
+            if (selfTid > 0)
+                out.push_back(selfTid);
+            DIR *dir = opendir("/proc/self/task");
+            if (!dir)
+                return out;
+            while (const dirent *entry = readdir(dir))
+            {
+                const int32_t tid = static_cast<int32_t>(std::atoi(entry->d_name));
+                if (tid <= 0)
+                    continue;
+                std::string comm;
+                if (std::ifstream in("/proc/self/task/" + std::string(entry->d_name) + "/comm"); in)
+                    std::getline(in, comm);
+                if (comm == "GameThread" || comm == "VUThread" || comm == "GSThread")
+                {
+                    if (std::find(out.begin(), out.end(), tid) == out.end())
+                        out.push_back(tid);
+                }
+            }
+            closedir(dir);
+            std::sort(out.begin(), out.end());
+            return out;
+        }
+
+        void adpfVblankTick()
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (!g_adpf.tried)
+            {
+                g_adpf.tried = true;
+                if (const char *v = std::getenv("KAMITE_ADPF"); v && *v == '0')
+                {
+                    log("adpf: disabled (KAMITE_ADPF=0)");
+                    return;
+                }
+                void *lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+                if (lib)
+                {
+                    g_adpf.getManager = reinterpret_cast<FnGetManager>(dlsym(lib, "APerformanceHint_getManager"));
+                    g_adpf.createSession = reinterpret_cast<FnCreateSession>(dlsym(lib, "APerformanceHint_createSession"));
+                    g_adpf.reportActual = reinterpret_cast<FnReportActual>(dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
+                    g_adpf.setThreads = reinterpret_cast<FnSetThreads>(dlsym(lib, "APerformanceHint_setThreads"));
+                    g_adpf.closeSession = reinterpret_cast<FnCloseSession>(dlsym(lib, "APerformanceHint_closeSession"));
+                }
+                if (g_adpf.getManager && g_adpf.createSession && g_adpf.reportActual && g_adpf.closeSession)
+                    g_adpf.manager = g_adpf.getManager();
+                g_adpf.available = g_adpf.manager != nullptr;
+                if (!g_adpf.available)
+                {
+                    log("adpf: APerformanceHintManager unavailable on this device");
+                    return;
+                }
+                g_adpf.lastTick = now;
+            }
+            if (!g_adpf.available)
+                return;
+
+            // Refresh thread list every 60 frames until all 3 hot threads (EE, VU, GS) are bound, then every 600 frames.
+            const uint32_t refreshPeriod = g_adpf.tids.size() < 3u ? 60u : 600u;
+            if (!g_adpf.session || (g_adpf.ticks % refreshPeriod) == 0u)
+            {
+                std::vector<int32_t> found = collectHotThreadIds();
+                if (!found.empty() && found != g_adpf.tids)
+                {
+                    if (g_adpf.session && g_adpf.setThreads)
+                    {
+                        if (g_adpf.setThreads(g_adpf.session, found.data(), found.size()) == 0)
+                        {
+                            g_adpf.tids = std::move(found);
+                            log("adpf: updated session (" + std::to_string(g_adpf.tids.size()) + " threads, target 16.67 ms)");
+                        }
+                    }
+                    else
+                    {
+                        if (g_adpf.session)
+                        {
+                            g_adpf.closeSession(g_adpf.session);
+                            g_adpf.session = nullptr;
+                        }
+                        g_adpf.session = g_adpf.createSession(g_adpf.manager, found.data(), found.size(), kAdpfTargetNs);
+                        if (g_adpf.session)
+                        {
+                            g_adpf.tids = std::move(found);
+                            log("adpf: session active (" + std::to_string(g_adpf.tids.size()) + " threads, target 16.67 ms)");
+                        }
+                        else
+                        {
+                            // Power HAL rejected PowerHintSession (e.g. MediaTek MT6768): disable permanently so we
+                            // never repeat /proc scans or Binder IPC on subsequent vblanks.
+                            g_adpf.available = false;
+                            log("adpf: PowerHintSession unsupported by device Power HAL; disabled");
+                            return;
+                        }
+                    }
+                }
+            }
+            ++g_adpf.ticks;
+
+            if (g_adpf.session && g_adpf.lastTick != std::chrono::steady_clock::time_point{})
+            {
+                const int64_t dtNs = std::chrono::duration_cast<std::chrono::nanoseconds>(now - g_adpf.lastTick).count();
+                // Skip huge gaps from backgrounding/pausing so the governor is not fed bogus durations.
+                if (dtNs >= 1000000LL && dtNs <= 200000000LL)
+                    g_adpf.reportActual(g_adpf.session, std::min<int64_t>(dtNs, 100000000LL));
+            }
+            g_adpf.lastTick = now;
+        }
+    }
+
+    void installPerformanceHints()
+    {
+        ps2x::pnach::addFrameHook(&adpfVblankTick);
     }
 }

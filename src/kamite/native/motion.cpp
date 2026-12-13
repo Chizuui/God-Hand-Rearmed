@@ -834,11 +834,14 @@ namespace kamite::native::motion
         {
             Env &env;
             uint32_t cursor, frame, frameSize;
-            const uint8_t *read(uint32_t address, uint32_t size)
+            KM_NATIVE_INLINE const uint8_t *read(uint32_t address, uint32_t size)
             {
                 uint32_t at;
-                if (!plainRam(address, size, at) || e::overlaps(at, size, cursor, 0x20u) ||
-                    e::overlaps(at, size, frame, frameSize))
+                if (address < (PS2_RAM_MASK + 1u) && size <= (PS2_RAM_MASK + 1u) - address)
+                    at = address;
+                else if (!plainRam(address, size, at))
+                    return nullptr;
+                if (e::overlaps(at, size, cursor, 0x20u) || e::overlaps(at, size, frame, frameSize))
                     return nullptr;
                 return env.at(at, size);
             }
@@ -1390,41 +1393,51 @@ namespace kamite::native::motion
             R5900Context &c;
             uint32_t callSp = 0, block = 0, t = 0;
             bool ok = true;
-            bool off(uint32_t address, uint32_t size, uint32_t &o)
+            KM_NATIVE_INLINE bool off(uint32_t address, uint32_t size, uint32_t &o)
             {
-                if ((address & (size - 1u)) != 0u || !plainRam(address, size, o))
+                if ((address & (size - 1u)) != 0u)
+                {
+                    ok = false;
+                    return false;
+                }
+                if (address < (PS2_RAM_MASK + 1u))
+                {
+                    o = address;
+                    return ok;
+                }
+                if (!plainRam(address, size, o))
                     ok = false;
                 return ok;
             }
-            uint32_t lw(uint32_t address)
+            KM_NATIVE_INLINE uint32_t lw(uint32_t address)
             {
                 uint32_t o, v = 0u;
                 if (off(address, 4u, o))
                     std::memcpy(&v, j.read(o, 4u), 4);
                 return v;
             }
-            int32_t lb(uint32_t address)
+            KM_NATIVE_INLINE int32_t lb(uint32_t address)
             {
                 uint32_t o;
                 return off(address, 1u, o) ? static_cast<int8_t>(*j.read(o, 1u)) : 0;
             }
-            uint32_t lbu(uint32_t address)
+            KM_NATIVE_INLINE uint32_t lbu(uint32_t address)
             {
                 uint32_t o;
                 return off(address, 1u, o) ? *j.read(o, 1u) : 0u;
             }
-            uint32_t lhu(uint32_t address)
+            KM_NATIVE_INLINE uint32_t lhu(uint32_t address)
             {
                 uint32_t o;
                 return off(address, 2u, o) ? u16At(j.read(o, 2u)) : 0u;
             }
-            void sw(uint32_t address, uint32_t v)
+            KM_NATIVE_INLINE void sw(uint32_t address, uint32_t v)
             {
                 uint32_t o;
                 if (off(address, 4u, o))
                     e::write32(j, o, v);
             }
-            bool fine() const { return ok && j.ok; }
+            KM_NATIVE_INLINE bool fine() const { return ok && j.ok; }
             // jal func_00159AD0(cursor, block, record, f12 = t): f0
             uint32_t decode(uint32_t cursor, uint32_t record)
             {

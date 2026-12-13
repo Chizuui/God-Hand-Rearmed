@@ -61,6 +61,7 @@
 #include "kamite/settings_table.h"
 #include "kamite/sprint_traversal.h"
 #include "kamite/style_presets.h"
+#include "kamite/thread_policy.h"
 #include "runtime/ps2_display_options.h"
 #include "kamite/widescreen.h"
 #if defined(__ANDROID__)
@@ -138,6 +139,7 @@ namespace kamite::options_screen
             Interface,
             Gameplay,
             Sound,
+            Debug,
             Credits, // the project it is built on, the port, its Discord: links
             LoadGame,
             ResetGame,
@@ -156,6 +158,7 @@ namespace kamite::options_screen
         constexpr Text kInterfaceText{"INTERFACE", "HUD options & button prompts."};
         constexpr Text kGameplayText{"GAMEPLAY", "Framerate & optional gameplay enhancements."};
         constexpr Text kSoundText{"SOUND", "Sound mode & volume levels."};
+        constexpr Text kDebugText{"DEBUG SETTINGS", "Runtime & thread placement debug settings."};
         constexpr Text kCreditsText{"CREDITS", "The project this port is built on,\nthe port and its community."};
         constexpr Text kLoadText{"LOAD GAME", "Select a save file and\nrestart the game."};
         constexpr Text kResetText{"RESET GAME", "Return to title screen"};
@@ -166,17 +169,21 @@ namespace kamite::options_screen
         constexpr const char *kResetQuestion = "Would you really like to reset?"; // the game's own (message 0x2008)
         constexpr const char *kRestoreQuestion = "Set every option back to its default?";
 
-        constexpr std::array<Text, 12> kPauseText{kPresetsText,   kControlsText, kDisplayText, kGraphicsText,
-                                                  kInterfaceText, kGameplayText, kSoundText,   kCreditsText,
-                                                  kLoadText,      kResetText,    kRestoreText, kExitText};
-        constexpr std::array<Action, 12> kPauseActions{Action::Presets,  Action::Controls,  Action::Display, Action::Graphics,
-                                                       Action::Interface, Action::Gameplay, Action::Sound,   Action::Credits,
-                                                       Action::LoadGame,  Action::ResetGame, Action::Restore, Action::Exit};
-        constexpr std::array<Text, 10> kTitleText{kPresetsText,  kControlsText, kDisplayText, kGraphicsText, kInterfaceText,
-                                                  kGameplayText, kSoundText,    kCreditsText, kRestoreText,  kExitText};
-        constexpr std::array<Action, 10> kTitleActions{Action::Presets,  Action::Controls, Action::Display,
+        constexpr std::array<Text, 13> kPauseText{kPresetsText,   kControlsText, kDisplayText, kGraphicsText,
+                                                  kInterfaceText, kGameplayText, kSoundText,   kDebugText,
+                                                  kCreditsText,   kLoadText,     kResetText,   kRestoreText,
+                                                  kExitText};
+        constexpr std::array<Action, 13> kPauseActions{Action::Presets,  Action::Controls,  Action::Display, Action::Graphics,
+                                                       Action::Interface, Action::Gameplay, Action::Sound,   Action::Debug,
+                                                       Action::Credits,   Action::LoadGame, Action::ResetGame, Action::Restore,
+                                                       Action::Exit};
+        constexpr std::array<Text, 11> kTitleText{kPresetsText,  kControlsText, kDisplayText, kGraphicsText, kInterfaceText,
+                                                  kGameplayText, kSoundText,    kDebugText,   kCreditsText,  kRestoreText,
+                                                  kExitText};
+        constexpr std::array<Action, 11> kTitleActions{Action::Presets,  Action::Controls, Action::Display,
                                                        Action::Graphics, Action::Interface, Action::Gameplay,
-                                                       Action::Sound,    Action::Credits,  Action::Restore, Action::Exit};
+                                                       Action::Sound,    Action::Debug,    Action::Credits,
+                                                       Action::Restore,  Action::Exit};
 
         struct Kind
         {
@@ -841,6 +848,8 @@ namespace kamite::options_screen
                 return settings::Tab::Interface;
             case Action::Gameplay:
                 return settings::Tab::Gameplay;
+            case Action::Debug:
+                return settings::Tab::Debug;
             default:
                 return settings::Tab::Sound;
             }
@@ -849,7 +858,7 @@ namespace kamite::options_screen
         {
             return action == Action::Controls || action == Action::Display || action == Action::Graphics ||
                    action == Action::Interface || action == Action::Gameplay || action == Action::Sound ||
-                   action == Action::Credits; // a page of links in place of settings (buildPage)
+                   action == Action::Debug || action == Action::Credits; // a page of links in place of settings (buildPage)
         }
         // A row with a page: the categories and PRESETS (its carousel).
         bool isPage(Action action) { return action == Action::Presets || isCategory(action); }
@@ -986,7 +995,8 @@ namespace kamite::options_screen
             }
             if (std::strcmp(s.id, "GraphicsPreset") == 0) // the rows it set
             {
-                for (const char *row : {"InternalResolution", "AnisotropicFiltering", "AntiAliasing", "DepthOfField"})
+                for (const char *row : {"InternalResolution", "AnisotropicFiltering", "AntiAliasing", "DepthOfField",
+                                        "PreciseDepth", "PerspectiveShading"})
                     if (const settings::Setting *d = settings::find(row))
                         apply(*d);
                 return;
@@ -1030,7 +1040,7 @@ namespace kamite::options_screen
                                                             : menu_buttons::Style::Western);
             else if (id == "CameraPreset" || id == "FieldOfView" || id == "FightFieldOfView" || id == "CameraZoomOut" ||
                      id == "CameraTilt" || id == "SteadyIdleCamera" || id == "SeeThrough" ||
-                     id == "DepthOfField")
+                     id == "DepthOfField" || id == "PreciseDepth" || id == "PerspectiveShading")
                 reloadCameraSettings();
             else if (id == "HudLayout")
                 hud::requestLayout(value == "4:3" ? 1 : 0);
@@ -1127,6 +1137,12 @@ namespace kamite::options_screen
                 applyVolumes();
                 g_reapplyVolumes = true; // the playing streams ask again (onFrame, with the game's registers)
             }
+            else if (id == "PS2X_THREAD_POLICY")
+                threadpolicy::setMode(value.c_str());
+            else if (id == "PS2X_GS_ASYNC_SHADERS")
+                GSPcsx2Backend::SetOption("async_shaders", on ? "1" : "0");
+            else if (id == "PS2X_GS_PRECOMPILE_BOOT")
+                GSPcsx2Backend::SetOption("precompile_boot", on ? "1" : "0");
         }
 
         // Left / right (dir -1 / +1) on a page's row; ok: A on it (toggles flip, choices go round, sliders stay).
@@ -3446,7 +3462,8 @@ namespace kamite::options_screen
                                       utf8(kamite::paths::resources() / "options" / "scroll_thumb.png"));
         options_overlay::setSliderFill(utf8(kamite::paths::resources() / "options" / "slider_fill.png"));
         // The titles' letters (their glow left out): where the L1 / R1 hints go beside them.
-        for (const char *name : {"presets", "controls", "display", "graphics", "interface", "gameplay", "sound"})
+        for (const char *name : {"presets", "controls", "display", "graphics", "interface", "gameplay", "sound", "debug",
+                                 "credits"})
         {
             const std::string path = utf8(kamite::paths::resources() / "options" / (std::string("title_") + name + ".png"));
             ::Image title = LoadImage(path.c_str());

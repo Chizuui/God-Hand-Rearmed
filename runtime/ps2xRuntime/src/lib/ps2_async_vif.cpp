@@ -129,6 +129,7 @@ namespace ps2x::asyncvif
         std::atomic<bool> s_vu1ReaderReady{false};
         std::atomic<uint64_t> s_vu1Completed{0u};
         thread_local uint32_t t_fbrst = 0u;
+        thread_local uint32_t t_workerMxcsr = 0u;
 
         bool enabled()
         {
@@ -202,9 +203,14 @@ namespace ps2x::asyncvif
                 const auto gifStart = stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 #endif
                 traceEvent('g', static_cast<uint32_t>(chunk.packets.size()));
+                uint32_t lastMxcsr = UINT32_MAX;
                 for (const GifPacketRef &packet : chunk.packets)
                 {
-                    _mm_setcsr(packet.mxcsr);
+                    if (packet.mxcsr != lastMxcsr)
+                    {
+                        _mm_setcsr(packet.mxcsr);
+                        lastMxcsr = packet.mxcsr;
+                    }
                     g_gsTracePath = packet.path;
                     if (s_gifProcessor)
                         s_gifProcessor(chunk.data.data() + packet.offset, packet.size);
@@ -246,6 +252,7 @@ namespace ps2x::asyncvif
             if (stats)
                 ps2x::diagnostics::activeVu = &paths;
 #endif
+            uint32_t lastMxcsr = UINT32_MAX;
             for (;;)
             {
                 Job job;
@@ -262,7 +269,12 @@ namespace ps2x::asyncvif
                 worker.idleCv.notify_all();
                 const Clock::time_point jobStart = Clock::now();
                 traceEvent('S');
-                _mm_setcsr(job.mxcsr);
+                if (job.mxcsr != lastMxcsr)
+                {
+                    _mm_setcsr(job.mxcsr);
+                    lastMxcsr = job.mxcsr;
+                }
+                t_workerMxcsr = job.mxcsr;
                 t_fbrst = job.fbrst;
                 PS2Memory &memory = *worker.memory;
                 const ListedObserver listedObserver = s_listedObserver.load(std::memory_order_relaxed);
@@ -454,16 +466,23 @@ namespace ps2x::asyncvif
         GifPacketRef packet;
         packet.offset = static_cast<uint32_t>(chunk.data.size());
         packet.size = sizeBytes;
-        packet.mxcsr = _mm_getcsr();
+        packet.mxcsr = t_workerMxcsr;
         packet.path = g_gsTracePath;
         if (chunk.data.capacity() < kGifChunkBytes)
             chunk.data.reserve(kGifChunkBytes);
+        if (chunk.packets.capacity() < 512u)
+            chunk.packets.reserve(512u);
         chunk.data.insert(chunk.data.end(), data, data + sizeBytes);
         chunk.packets.push_back(packet);
         // PATH1 (XGKICK) output goes to the GIF thread while the VU1 job still runs, instead of after it: the GS front
         // end overlaps the microprogram. Order is unchanged (chunks are processed in sequence). PS2X_MTVU_STREAM=0 off.
         static const bool stream = [] { const char *v = std::getenv("PS2X_MTVU_STREAM"); return !(v && *v == '0'); }();
-        if (chunk.data.size() >= kGifChunkBytes || (stream && packet.path == 1 && chunk.data.size() >= 32u * 1024u))
+#if defined(__ANDROID__)
+        constexpr size_t kStreamThreshold = 64u * 1024u;
+#else
+        constexpr size_t kStreamThreshold = 32u * 1024u;
+#endif
+        if (chunk.data.size() >= kGifChunkBytes || (stream && packet.path == 1 && chunk.data.size() >= kStreamThreshold))
             publishGif(stage);
         return true;
     }

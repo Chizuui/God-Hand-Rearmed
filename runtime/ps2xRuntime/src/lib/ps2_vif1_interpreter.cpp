@@ -2,6 +2,7 @@
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_vu1_hooks.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <vector>
 #include <cstdlib>
@@ -166,14 +167,18 @@ namespace
         }
     }
 
-    bool simdUnpackEnabled()
+    std::atomic<int> g_simdUnpackState{-1};
+
+    inline bool simdUnpackEnabled()
     {
-        static const bool enabled = []
+        int state = g_simdUnpackState.load(std::memory_order_relaxed);
+        if (state < 0)
         {
             const char *value = std::getenv("PS2X_VIF_SIMD_UNPACK");
-            return !value || *value != '0';
-        }();
-        return enabled;
+            state = (!value || *value != '0') ? 1 : 0;
+            g_simdUnpackState.store(state, std::memory_order_relaxed);
+        }
+        return state != 0;
     }
 
     template <uint32_t Vl, uint32_t Components, bool ZeroExtend, uint32_t Mode>

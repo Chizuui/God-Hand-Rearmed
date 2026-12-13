@@ -626,12 +626,12 @@ namespace
 #if defined(__ANDROID__)
     // Main thread: from the app's leaving (onLifecycle) until it is back. SDL lets the main thread run a frame more
     // after the leaving before it blocks, and the window it names may be gone by then (SDL does not clear its name).
-    bool g_away = false;
+    std::atomic<bool> g_away{false};
 
     // SDL's window's ANativeWindow (g_parent: raylib's SDL_Window), none while the app is away.
     ANativeWindow *activityWindow()
     {
-        if (g_away || !g_parent)
+        if (g_away.load(std::memory_order_acquire) || !g_parent)
             return nullptr;
         return static_cast<ANativeWindow *>(SDL_GetPointerProperty(SDL_GetWindowProperties(static_cast<SDL_Window *>(g_parent)),
                                                                    SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr));
@@ -699,17 +699,17 @@ namespace
     // GS moves to that window, the surface taken off it as at the start (makeChild).
     bool onLifecycle(void *, SDL_Event *event)
     {
-        if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND && !g_away)
+        if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND && !g_away.load(std::memory_order_acquire))
         {
-            g_away = true;
+            g_away.store(true, std::memory_order_release);
             // Done on the GS thread at its next field; a stalled game would hold Android up, so not waited for long.
             g_windowRequest.store(1u, std::memory_order_release);
             for (int i = 0; i < 500 && g_windowRequest.load(std::memory_order_acquire) == 1u; i++)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND && g_away)
+        else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND && g_away.load(std::memory_order_acquire))
         {
-            g_away = false;
+            g_away.store(false, std::memory_order_release);
             uint32_t width = 0u, height = 0u;
             if (NativeWindow window = makeChild(width, height))
             {
@@ -882,14 +882,17 @@ void GSPcsx2Backend::HostTick()
         return;
     updateNotice();
 #if defined(__ANDROID__)
-    // Vulkan only (SetGraphicsApi never starts a switch): the window's size is all there is to follow (none while the
-    // app is away: the size it comes back with then).
-    if (!activityWindow())
+    // Vulkan only (SetGraphicsApi never starts a switch): query SDL's cached pixel size instead of calling
+    // ANativeWindow_getWidth() directly every frame, which can SIGSEGV if Android tears down the surface on the UI
+    // thread right before SDL_EVENT_WILL_ENTER_BACKGROUND arrives.
+    if (g_away.load(std::memory_order_acquire) || !g_parent)
         return;
-    uint32_t width = 0u, height = 0u;
-    parentSize(width, height);
-    g_clientWidth.store(width, std::memory_order_relaxed);
-    g_clientHeight.store(height, std::memory_order_relaxed);
+    int pxW = 0, pxH = 0;
+    if (SDL_GetWindowSizeInPixels(static_cast<SDL_Window *>(g_parent), &pxW, &pxH) && pxW > 0 && pxH > 0)
+    {
+        g_clientWidth.store(static_cast<uint32_t>(pxW), std::memory_order_relaxed);
+        g_clientHeight.store(static_cast<uint32_t>(pxH), std::memory_order_relaxed);
+    }
 #else
     // A graphics API switch: the new window under the old one (the old one keeps showing the picture until the GS
     // presents into the new one), then, once the GS has, the old one goes.

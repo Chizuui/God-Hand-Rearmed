@@ -21,4 +21,6 @@ namespace kamite::threadpolicy
     // Call from the main thread before the runtime starts: it names it "MainThread" and starts a small thread that looks
     // for the named threads every second or two and applies the policy to new ones.
     void startFromEnvironment();
+    // Applies a new PS2X_THREAD_POLICY value ("off"|"auto"|"spread"|"ccx") live from the in-game Debug Settings UI.
+    void setMode(const char *mode);
 }

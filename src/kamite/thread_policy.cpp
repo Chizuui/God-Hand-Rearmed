@@ -1,11 +1,14 @@
 #include "kamite/thread_policy.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -56,6 +59,9 @@ namespace kamite::threadpolicy
 
         Mode g_mode = Mode::Auto;
         bool g_priority = true;
+        std::atomic<bool> g_governorStarted{false};
+        std::atomic<uint32_t> g_modeGeneration{0u};
+        std::mutex g_modeMutex;
         // Threads with a hard mask in auto/spread (PS2X_THREAD_HARD=<name>,<name>|none). Default: the two OpenGL threads
         // (measured in the Urban Reign port: the NVIDIA driver's threaded-optimization worker goes away).
         std::string g_hardNames = "MainThread,GSThread";
@@ -322,7 +328,31 @@ namespace kamite::threadpolicy
             return;
         }
         SetThreadDescription(GetCurrentThread(), L"MainThread");
-        std::thread(governor).detach();
+        if (!g_governorStarted.exchange(true))
+            std::thread(governor).detach();
+    }
+
+    void setMode(const char *mode)
+    {
+        Mode next = Mode::Auto;
+        if (mode && *mode)
+        {
+            if (!std::strcmp(mode, "off") || !std::strcmp(mode, "0"))
+                next = Mode::Off;
+            else if (!std::strcmp(mode, "spread"))
+                next = Mode::Spread;
+            else if (!std::strcmp(mode, "ccx"))
+                next = Mode::Ccx;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_modeMutex);
+            g_mode = next;
+        }
+        g_modeGeneration.fetch_add(1u, std::memory_order_release);
+        if (next != Mode::Off && !g_governorStarted.exchange(true))
+            std::thread(governor).detach();
+        std::fprintf(stderr, "[thread-policy] mode set to %s (Windows applies full affinity on next start if turned off)\n",
+                     (mode && *mode) ? mode : "auto");
     }
 #elif defined(__linux__)
     // Linux (the Deck, Nov 23): no ideal processors here, so "auto" / "spread" keep one physical core for GameThread
@@ -341,6 +371,49 @@ namespace kamite::threadpolicy
         };
         Mode g_mode = Mode::Auto;
         std::string g_sysRoot; // "" = the real /sys (a test's fake tree otherwise)
+        std::mutex g_policyMutex;
+        std::condition_variable g_policyCv;
+        uint32_t g_policyGen = 0u;
+        bool g_governorStarted = false;
+        bool g_hasInitialMask = false;
+        cpu_set_t g_initialMask{};
+
+        Mode parseMode(const char *mode)
+        {
+            if (mode && *mode)
+            {
+                if (!std::strcmp(mode, "off") || !std::strcmp(mode, "0"))
+                    return Mode::Off;
+                if (!std::strcmp(mode, "spread"))
+                    return Mode::Spread;
+                if (!std::strcmp(mode, "ccx"))
+                    return Mode::Ccx;
+            }
+            return Mode::Auto;
+        }
+
+        void captureInitialMaskLocked()
+        {
+            if (g_hasInitialMask)
+                return;
+            CPU_ZERO(&g_initialMask);
+            if (sched_getaffinity(0, sizeof(g_initialMask), &g_initialMask) == 0)
+                g_hasInitialMask = true;
+        }
+
+        void resetAllThreadsToMask(const cpu_set_t &mask)
+        {
+            if (DIR *tasks = opendir("/proc/self/task"))
+            {
+                while (const dirent *entry = readdir(tasks))
+                {
+                    const pid_t tid = static_cast<pid_t>(std::atoi(entry->d_name));
+                    if (tid > 0)
+                        (void)sched_setaffinity(tid, sizeof(mask), &mask);
+                }
+                closedir(tasks);
+            }
+        }
 
         const char *const kGame = "GameThread";
         const char *const kHelpers[] = {"VUThread", "GIFThread", "GSThread", "MainThread", "IOPThread"};
@@ -468,10 +541,11 @@ namespace kamite::threadpolicy
             return plan;
         }
 #else
-        // Phones: big.LITTLE, no SMT. Movies on the Redmi 13C (Dec 10): the scheduler ran the IOP worker on the little
-        // cores, and the EE, on a big one, waited for its batches 11-23% of the time. GameThread and IOPThread get the
-        // fastest CPUs (cpu_capacity, else cpuinfo_max_freq), at least two, so the EE never spins waiting for a worker
-        // that shares its CPU (one prime core: the next cluster too); every other thread stays the scheduler's.
+        // Phones: big.LITTLE, no SMT. Split CPUs into the fastest cluster(s) and the little cluster.
+        // - On 2-big + N-little SoCs (e.g. Helio G85: 2x A75 + 6x A55), EE + GS + VU already need >2 cores, so pinning
+        //   IOPThread onto the 2 big cores actively starves GameThread/GSThread/VUThread. Instead, pin background
+        //   helpers (IOPThread, GIFThread) to the little cores and leave EE/GS/VU free for ADPF + EAS scheduling.
+        // - On SoCs with >=3 big/mid cores, place GameThread/GSThread/VUThread on the fast cluster and helpers on little.
         std::unordered_map<std::string, cpu_set_t> makePlan(const cpu_set_t &process)
         {
             std::unordered_map<std::string, cpu_set_t> plan;
@@ -493,18 +567,59 @@ namespace kamite::threadpolicy
                 std::fprintf(stderr, "[thread-policy] no faster CPUs: left to the scheduler\n");
                 return plan;
             }
-            cpu_set_t fast;
+            cpu_set_t fast, slow;
             CPU_ZERO(&fast);
-            std::string list;
+            CPU_ZERO(&slow);
+            size_t fastCount = 0u, slowCount = 0u;
+            std::string fastList, slowList;
             for (const auto &[speed, cpu] : speeds)
+            {
                 if (speed >= speeds[1].first)
                 {
                     CPU_SET(cpu, &fast);
-                    list += (list.empty() ? "" : ",") + std::to_string(cpu);
+                    ++fastCount;
+                    fastList += (fastList.empty() ? "" : ",") + std::to_string(cpu);
                 }
-            plan[kGame] = fast;
-            plan["IOPThread"] = fast;
-            std::fprintf(stderr, "[thread-policy] GameThread and IOPThread on CPUs %s, the fastest of %zu\n", list.c_str(), speeds.size());
+                else
+                {
+                    CPU_SET(cpu, &slow);
+                    ++slowCount;
+                    slowList += (slowList.empty() ? "" : ",") + std::to_string(cpu);
+                }
+            }
+            if (fastCount <= 2u && slowCount >= 2u)
+            {
+                plan["IOPThread"] = slow;
+                plan["GIFThread"] = slow;
+                if (slowCount >= 4u)
+                {
+                    // On 2-big + 6-little SoCs (e.g. Helio G85), VUThread runs asynchronously (~5-7 ms/field) and
+                    // otherwise migrates onto the 2 big cores ~50% of the time, colliding with GameThread/GSThread
+                    // and accelerating big-cluster thermal throttling. Keep all 3 helpers on the little cluster so
+                    // GameThread (EE) and GSThread (GS) each get a dedicated big core.
+                    plan["VUThread"] = slow;
+                    std::fprintf(stderr, "[thread-policy] 2-big SoC (%zu fast [%s], %zu little [%s]): VUThread/IOPThread/GIFThread on little cores, EE/GS on scheduler/ADPF\n",
+                                 fastCount, fastList.c_str(), slowCount, slowList.c_str());
+                }
+                else
+                {
+                    std::fprintf(stderr, "[thread-policy] 2-big SoC (%zu fast [%s], %zu little [%s]): IOPThread/GIFThread on little cores, EE/GS/VU left to scheduler/ADPF\n",
+                                 fastCount, fastList.c_str(), slowCount, slowList.c_str());
+                }
+            }
+            else
+            {
+                plan[kGame] = fast;
+                plan["GSThread"] = fast;
+                plan["VUThread"] = fast;
+                if (slowCount >= 2u)
+                {
+                    plan["IOPThread"] = slow;
+                    plan["GIFThread"] = slow;
+                }
+                std::fprintf(stderr, "[thread-policy] GameThread/GSThread/VUThread on fast CPUs [%s], helpers on [%s]\n",
+                             fastList.c_str(), slowCount >= 2u ? slowList.c_str() : "any");
+            }
             return plan;
         }
 #endif
@@ -513,17 +628,51 @@ namespace kamite::threadpolicy
         {
             prctl(PR_SET_NAME, "ThreadPolicy", 0, 0, 0);
             cpu_set_t process;
-            CPU_ZERO(&process);
-            if (sched_getaffinity(0, sizeof(process), &process) != 0)
-                return;
-            // Taken at start: the threads placed later narrow their own masks, never the process's.
-            const std::unordered_map<std::string, cpu_set_t> plan = makePlan(process);
-            if (plan.empty())
-                return;
+            {
+                std::lock_guard<std::mutex> lock(g_policyMutex);
+                captureInitialMaskLocked();
+                if (!g_hasInitialMask)
+                    return;
+                process = g_initialMask;
+            }
+            uint32_t seenGen = ~0u;
+            Mode activeMode = Mode::Off;
+            std::unordered_map<std::string, cpu_set_t> plan;
             std::unordered_map<pid_t, bool> applied; // thread id -> looked at
             std::unordered_map<std::string, pid_t> placed;
             for (;;)
             {
+                bool changed = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_policyMutex);
+                    if (seenGen != g_policyGen)
+                    {
+                        seenGen = g_policyGen;
+                        activeMode = g_mode;
+                        changed = true;
+                    }
+                }
+                if (changed)
+                {
+                    applied.clear();
+                    placed.clear();
+                    plan.clear();
+                    if (activeMode == Mode::Off)
+                    {
+                        resetAllThreadsToMask(process);
+                        std::fprintf(stderr, "[thread-policy] live -> off (all threads restored to process affinity)\n");
+                    }
+                    else
+                    {
+                        plan = makePlan(process);
+                    }
+                }
+                if (activeMode == Mode::Off || plan.empty())
+                {
+                    std::unique_lock<std::mutex> lock(g_policyMutex);
+                    g_policyCv.wait(lock, [&] { return g_policyGen != seenGen; });
+                    continue;
+                }
                 if (DIR *tasks = opendir("/proc/self/task"))
                 {
                     while (const dirent *entry = readdir(tasks))
@@ -552,12 +701,15 @@ namespace kamite::threadpolicy
                     }
                     closedir(tasks);
                 }
-                // Every second until the named threads are placed, then every 15 s (threads may be recreated).
+                // Every second until the named threads are placed, then every 5/15 s (threads may be recreated),
+                // or wake immediately if the user changes PS2X_THREAD_POLICY in Debug Settings.
 #if defined(__ANDROID__)
-                std::this_thread::sleep_for(std::chrono::seconds(placed.size() >= plan.size() ? 5 : 1));
+                const auto delay = std::chrono::seconds(placed.size() >= plan.size() ? 5 : 1);
 #else
-                std::this_thread::sleep_for(std::chrono::seconds(placed.size() >= plan.size() - 1u ? 15 : 1));
+                const auto delay = std::chrono::seconds(placed.size() >= plan.size() - 1u ? 15 : 1);
 #endif
+                std::unique_lock<std::mutex> lock(g_policyMutex);
+                g_policyCv.wait_for(lock, delay, [&] { return g_policyGen != seenGen; });
             }
         }
     }
@@ -565,24 +717,66 @@ namespace kamite::threadpolicy
     void startFromEnvironment()
     {
         const char *mode = std::getenv("PS2X_THREAD_POLICY");
-        if (mode && *mode)
+        bool start = false;
         {
-            if (!std::strcmp(mode, "off") || !std::strcmp(mode, "0"))
-                g_mode = Mode::Off;
-            else if (!std::strcmp(mode, "spread"))
-                g_mode = Mode::Spread;
-            else if (!std::strcmp(mode, "ccx"))
-                g_mode = Mode::Ccx;
+            std::lock_guard<std::mutex> lock(g_policyMutex);
+            captureInitialMaskLocked();
+            g_mode = parseMode(mode);
+            ++g_policyGen;
+            if (g_mode == Mode::Off)
+            {
+                std::fprintf(stderr, "[thread-policy] off (PS2X_THREAD_POLICY=off)\n");
+                return;
+            }
+            if (!g_governorStarted)
+            {
+                g_governorStarted = true;
+                start = true;
+            }
         }
-        if (g_mode == Mode::Off)
+        if (start)
+            std::thread(governor).detach();
+        else
+            g_policyCv.notify_all();
+    }
+
+    void setMode(const char *mode)
+    {
+        bool start = false;
+        bool resetNow = false;
+        cpu_set_t mask{};
         {
-            std::fprintf(stderr, "[thread-policy] off (PS2X_THREAD_POLICY=off)\n");
-            return;
+            std::lock_guard<std::mutex> lock(g_policyMutex);
+            captureInitialMaskLocked();
+            g_mode = parseMode(mode);
+            ++g_policyGen;
+            if (g_mode == Mode::Off)
+            {
+                if (!g_governorStarted && g_hasInitialMask)
+                {
+                    resetNow = true;
+                    mask = g_initialMask;
+                }
+            }
+            else if (!g_governorStarted)
+            {
+                g_governorStarted = true;
+                start = true;
+            }
         }
-        std::thread(governor).detach();
+        if (resetNow)
+        {
+            resetAllThreadsToMask(mask);
+            std::fprintf(stderr, "[thread-policy] live -> off\n");
+        }
+        if (start)
+            std::thread(governor).detach();
+        else
+            g_policyCv.notify_all();
     }
 #else
     // Other platforms: the scheduler places the threads (PS2X_THREAD_POLICY does nothing).
     void startFromEnvironment() {}
+    void setMode(const char *) {}
 #endif
 }

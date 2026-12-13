@@ -1750,7 +1750,8 @@ namespace kamite::options_overlay
         const auto stem = [](const char *name)
         {
             std::string path = g_titleDir + "/title_";
-            for (const char *c = name; *c; ++c)
+            // the first word: a slide's outgoing title comes as its row's label (DEBUG SETTINGS), the page's is DEBUG
+            for (const char *c = name; *c && *c != ' '; ++c)
                 path.push_back(static_cast<char>(*c >= 'A' && *c <= 'Z' ? *c - 'A' + 'a' : *c));
             return path;
         };

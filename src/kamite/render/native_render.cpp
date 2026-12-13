@@ -62,11 +62,20 @@ namespace kamite::render::native_render
             GSPcsx2Backend::SetOption("native_quads", "1");
         native::hud_draws::enable(ps2xGsGifContinuationEnabled());
         native::screen_draws::enable(g_live); // the screen-copies rung (the tech deck's claude/copies-map.md)
-        // The swap's step 1 (the tech deck's claude/swap-plan.md "Step 1's speed"): the live draws' textures from the port's
-        // own cache wherever live draws are (K, Dec 9, after his AB of bc3e58c: no measurable cost); its timers only where a
-        // render.txt is written (report())
+        // The swap's step 1 (the tech deck's claude/swap-plan.md "Step 1's speed"): on desktop the duplicate GS VRAM
+        // shadow + CLUT cache is negligible, but on low-end Android phones GSThread is CPU-bound on 1 big core and
+        // double-swizzling ~75-134 MB/s of texture uploads via sse2neon burns several ms/field. Default to PCSX2's own
+        // native ARM64 texture cache (mode 0) on Android while still allowing KAMITE_NATIVE_TEXTURES=1|2 override.
         if (g_live && GSPcsx2Backend::Requested())
-            GSPcsx2Backend::SetOption("native_textures", "2");
+        {
+            const char *texturesEnv = std::getenv("KAMITE_NATIVE_TEXTURES");
+#if defined(__ANDROID__)
+            const char *texMode = (texturesEnv && *texturesEnv) ? texturesEnv : "0";
+#else
+            const char *texMode = (texturesEnv && *texturesEnv) ? texturesEnv : "2";
+#endif
+            GSPcsx2Backend::SetOption("native_textures", texMode);
+        }
         if (!mode.empty() || g_live)
             std::fprintf(stderr, "[native] render: %s (KAMITE_NATIVE_RENDER=%s)\n",
                          g_shadow ? "shadow" : g_live ? "live" : "off", mode.empty() ? "unset" : mode.c_str());

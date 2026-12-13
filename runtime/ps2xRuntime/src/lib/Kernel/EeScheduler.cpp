@@ -840,7 +840,15 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
     if (g_deferCycles < 0)
     {
         const char *value = std::getenv("PS2X_EE_DEFER_CYCLES");
-        g_deferCycles = value && *value ? std::max(0, std::atoi(value)) : 256;
+#if defined(__ANDROID__)
+        // On ARM64 Android, each out-of-line checkpointDue() pays multiple LDAR acquire barriers and cross-thread
+        // atomic polls. g_deferUntil still clamps to the exact next deadline, slice end, pacing check, and EE timer
+        // event, while postEvent() zeroes g_ps2xEeDeferBudget immediately and I/O/syscalls flush deferred cycles.
+        constexpr int kDefaultDeferCycles = 1024;
+#else
+        constexpr int kDefaultDeferCycles = 256;
+#endif
+        g_deferCycles = value && *value ? std::max(0, std::atoi(value)) : kDefaultDeferCycles;
         g_deferScheduler = this;
         const char *inlineValue = std::getenv("PS2X_EE_INLINE_CHECKPOINT");
         g_inlineCheckpoint = !(inlineValue && *inlineValue == '0');
@@ -852,7 +860,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         return false;
     }
     if (g_deferCycles != 0 && m_eeCycle + g_ps2xEeDeferred + charge < g_deferUntil &&
-        !m_checkpointPending.load(std::memory_order_acquire) && !m_stopRequested.load(std::memory_order_acquire))
+        !m_checkpointPending.load(std::memory_order_acquire) && !m_stopRequested.load(std::memory_order_relaxed))
     {
         g_ps2xEeDeferred += charge;
         if (g_inlineCheckpoint)
@@ -861,19 +869,19 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
     }
     t_onEeThread = true; // the full path runs before any deferral (g_deferUntil starts at 0)
     accountCycles(static_cast<uint32_t>(charge)); // also accounts g_ps2xEeDeferred
-    const bool due = [this]() noexcept -> bool
+    const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
+    const bool due = [this, nextEventCycle]() noexcept -> bool
     {
         if (m_hostPacing && m_eeCycle >= m_pacingCheckCycle)
             hostCatchUp();
 
         if (m_checkpointPending.load(std::memory_order_acquire) ||
-            m_stopRequested.load(std::memory_order_acquire))
+            m_stopRequested.load(std::memory_order_relaxed))
         {
             m_unwinding = true;
             return true;
         }
 
-        const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
         if (nextEventCycle != 0u && m_eeCycle >= nextEventCycle)
         {
             m_checkpointPending.store(true, std::memory_order_release);
@@ -901,7 +909,6 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
     if (g_deferCycles != 0 && !due)
     {
         uint64_t until = m_eeCycle + static_cast<uint64_t>(g_deferCycles);
-        const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
         if (nextEventCycle != 0u)
             until = std::min(until, nextEventCycle);
         until = std::min(until, m_sliceEndCycle);
@@ -950,7 +957,12 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
     {
         const char *value = std::getenv("PS2X_EE_FAST_ACCOUNT");
         const char *poll = std::getenv("PS2X_EE_GS_POLL_CYCLES");
-        g_gsPollCycles = poll && *poll ? std::max<uint64_t>(1u, std::strtoull(poll, nullptr, 10)) : 256u;
+#if defined(__ANDROID__)
+        constexpr uint64_t kDefaultGsPollCycles = 1024u; // ~3.5 us of EE time; avoids cross-core cache-line bounces
+#else
+        constexpr uint64_t kDefaultGsPollCycles = 256u;
+#endif
+        g_gsPollCycles = poll && *poll ? std::max<uint64_t>(1u, std::strtoull(poll, nullptr, 10)) : kDefaultGsPollCycles;
         g_signalSerial = ps2xGsSignalSerialAddress();
         g_finishSerial = ps2xGsFinishSerialAddress();
         g_fastAccount = (value && *value == '0') ? 0 : 1;
@@ -963,7 +975,12 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
         else
             m_pendingEeTimerInterrupts |= memory.advanceEeTimers(elapsed);
         g_iopStash += elapsed;
-        if (g_iopStash >= 512u)
+#if defined(__ANDROID__)
+        constexpr uint64_t kIopStashThreshold = 1024u; // IOP runs in 8192-EE-cycle batches
+#else
+        constexpr uint64_t kIopStashThreshold = 512u;
+#endif
+        if (g_iopStash >= kIopStashThreshold)
         {
             m_runtime.advanceIopEeCycles(g_iopStash);
             g_iopStash = 0u;

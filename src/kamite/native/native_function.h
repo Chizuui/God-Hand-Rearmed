@@ -150,7 +150,7 @@ namespace kamite::native
         // kGuestCalls (kamite/game/guest_call.h): the native runs on a fiber; its context.
         bool fiber = false;
         R5900Context *ctx = nullptr;
-        bool checkpoint(uint32_t cycles)
+        KM_NATIVE_INLINE bool checkpoint(uint32_t cycles)
         {
             if (atEnd)
             {
@@ -188,7 +188,7 @@ namespace kamite::native
 #endif
             kamite::game::guest::hostCall(*this, c, target);
         }
-        bool call() // EeScheduler::kGuestDispatchCycles
+        KM_NATIVE_INLINE bool call() // EeScheduler::kGuestDispatchCycles
         {
             if (atEnd)
             {
@@ -219,7 +219,7 @@ namespace kamite::native
             atEnd = false;
             owed = loops = 0;
         }
-        uint8_t *at(uint32_t offset, uint32_t) { return ram + offset; }
+        KM_NATIVE_INLINE uint8_t *at(uint32_t offset, uint32_t) { return ram + offset; }
         // An observed function run inline: its observers first, on the real RAM and context (ctx at its entry).
         void observe(uint32_t address, R5900Context *ctx) { runEntryObservers(address, ram, ctx, runtime); }
     };
@@ -245,7 +245,7 @@ namespace kamite::native
             ++checkpoints;
             return checkpoints == dueAt;
         }
-        bool checkpoint(uint32_t cycles)
+        KM_NATIVE_INLINE bool checkpoint(uint32_t cycles)
         {
             if (atEnd)
             {

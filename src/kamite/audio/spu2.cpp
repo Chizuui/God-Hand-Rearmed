@@ -648,6 +648,7 @@ namespace kamite::audio
         const uint32_t leftWetMask = reg(base + 0x18Cu) | (static_cast<uint32_t>(reg(base + 0x18Eu)) << 16u);
         const uint32_t rightMask = reg(base + 0x190u) | (static_cast<uint32_t>(reg(base + 0x192u)) << 16u);
         const uint32_t rightWetMask = reg(base + 0x194u) | (static_cast<uint32_t>(reg(base + 0x196u)) << 16u);
+        const uint32_t anyMask = leftMask | rightMask | leftWetMask | rightWetMask;
         std::array<int32_t, 2> output{};
         std::array<int32_t, 2> voiceWet{};
         for (uint32_t index = 0u; index < kVoices; ++index)
@@ -656,16 +657,19 @@ namespace kamite::audio
             if (sample == 0)
                 continue;
             ++g_statVoiceNonZero;
+            const uint32_t bit = 1u << index;
+            if ((anyMask & bit) == 0u)
+                continue;
             const uint32_t params = base + index * 0x10u;
             const int32_t left = scale(sample, volume(reg(params)));
             const int32_t right = scale(sample, volume(reg(params + 2u)));
-            if (leftMask & (1u << index))
+            if (leftMask & bit)
                 output[0] += left;
-            if (rightMask & (1u << index))
+            if (rightMask & bit)
                 output[1] += right;
-            if (leftWetMask & (1u << index))
+            if (leftWetMask & bit)
                 voiceWet[0] += left;
-            if (rightWetMask & (1u << index))
+            if (rightWetMask & bit)
                 voiceWet[1] += right;
         }
         // The player's sound effects volume (the port's in-game OPTIONS, [Sound] EffectsVolume).
@@ -744,23 +748,45 @@ namespace kamite::audio
     // 48 kHz with the same filter. ATTR bit 7 enables the work-area writes. PS2X_SPU2_REVERB=0 disables it.
     std::array<int32_t, 2> Spu2::reverbFrame(uint32_t core, const std::array<int32_t, 2> &wet)
     {
-        static constexpr std::array<int16_t, 39> kFir = {
-            -1, 0, 2, 0, -10, 0, 35, 0, -103, 0, 266, 0, -616, 0, 1332, 0, -2960, 0, 10246, 16384,
-            10246, 0, -2960, 0, 1332, 0, -616, 0, 266, 0, -103, 0, 35, 0, -10, 0, 2, 0, -1,
-        };
         constexpr uint32_t kHistMask = 63u;
         Reverb &rv = m_reverb[core];
         const uint32_t pos = static_cast<uint32_t>(rv.frame++ & kHistMask);
         rv.in[0][pos] = static_cast<int16_t>(wet[0]);
         rv.in[1][pos] = static_cast<int16_t>(wet[1]);
 
-        // Half-band filter: only the even taps and the centre are non-zero, and it is symmetric.
+        const uint32_t base = core * kCoreStride;
+        const uint32_t shared = kSharedBase + core * 0x28u;
+        const bool write = (reg(base + 0x19Au) & 0x80u) != 0u;
+        const bool needOut = (static_cast<int16_t>(reg(shared + 4u)) != 0) || (static_cast<int16_t>(reg(shared + 6u)) != 0);
+
+        // When EVOL is 0 on both channels and reverb RAM writes are off (e.g. Core 1 in God Hand), neither the output
+        // mix nor SPU2 RAM can observe the reverb step; advance the ring/cursor state and skip the 39-tap FIR + taps.
+        if (!write && !needOut)
+        {
+            rv.out[0][pos] = 0;
+            rv.out[1][pos] = 0;
+            if ((pos & 1u) != 0u)
+            {
+                const uint32_t esa = ((static_cast<uint32_t>(reg(base + 0x2E0u)) & 0xFu) << 16u) | reg(base + 0x2E2u);
+                const uint32_t end = ((static_cast<uint32_t>(reg(base + 0x33Cu)) & 0xFu) << 16u) | 0xFFFFu;
+                if (esa <= end)
+                {
+                    if (rv.current < esa || rv.current > end)
+                        rv.current = esa;
+                    rv.current = rv.current + 1u > end ? esa : rv.current + 1u;
+                }
+            }
+            return {};
+        }
+
+        // Half-band filter: only the even taps and the centre are non-zero, and it is symmetric (explicitly unrolled).
         auto firEven = [&](const std::array<int16_t, 64> &h) -> int32_t
         {
-            int32_t acc = 0;
-            for (uint32_t k = 0u; k < 19u; k += 2u)
-                acc += kFir[k] * (static_cast<int32_t>(h[(pos - k) & kHistMask]) + h[(pos - 38u + k) & kHistMask]);
-            return acc;
+            const auto pairSum = [&](uint32_t k) -> int32_t {
+                return static_cast<int32_t>(h[(pos - k) & kHistMask]) + static_cast<int32_t>(h[(pos - 38u + k) & kHistMask]);
+            };
+            return -1 * pairSum(0u) + 2 * pairSum(2u) - 10 * pairSum(4u) + 35 * pairSum(6u) - 103 * pairSum(8u) +
+                   266 * pairSum(10u) - 616 * pairSum(12u) + 1332 * pairSum(14u) - 2960 * pairSum(16u) + 10246 * pairSum(18u);
         };
 
         std::array<int32_t, 2> out{};
@@ -775,10 +801,12 @@ namespace kamite::audio
         }
 
         std::array<int32_t, 2> in{};
-        for (uint32_t ch = 0u; ch < 2u; ++ch)
-            in[ch] = saturate((firEven(rv.in[ch]) + 0x4000 * rv.in[ch][(pos - 19u) & kHistMask]) >> 15);
+        if (write)
+        {
+            for (uint32_t ch = 0u; ch < 2u; ++ch)
+                in[ch] = saturate((firEven(rv.in[ch]) + 0x4000 * rv.in[ch][(pos - 19u) & kHistMask]) >> 15);
+        }
 
-        const uint32_t base = core * kCoreStride;
         auto pair = [&](uint32_t offset) -> uint32_t
         { return ((static_cast<uint32_t>(reg(base + offset)) & 0xFu) << 16u) | reg(base + offset + 2u); };
         const uint32_t esa = pair(0x2E0u);
@@ -787,11 +815,10 @@ namespace kamite::audio
         if (esa <= end)
         {
             const uint32_t size = end - esa + 1u;
+            const int64_t sz = static_cast<int64_t>(size);
             if (rv.current < esa || rv.current > end)
                 rv.current = esa;
             const uint32_t rel = rv.current - esa;
-            const bool write = (reg(base + 0x19Au) & 0x80u) != 0u;
-            const uint32_t shared = kSharedBase + core * 0x28u;
             auto vol = [&](uint32_t offset) -> int32_t { return static_cast<int16_t>(reg(shared + offset)); };
             const int32_t vIIR = vol(0x14u), vC1 = vol(0x16u), vC2 = vol(0x18u), vC3 = vol(0x1Au), vC4 = vol(0x1Cu);
             const int32_t vWALL = vol(0x1Eu), vAPF1 = vol(0x20u), vAPF2 = vol(0x22u);
@@ -802,9 +829,20 @@ namespace kamite::audio
             auto areg = [&](uint32_t index) -> int64_t { return static_cast<int64_t>(pair(0x2E4u + 4u * index)); };
             auto addr = [&](int64_t offset) -> uint32_t
             {
-                int64_t a = (static_cast<int64_t>(rel) + offset) % static_cast<int64_t>(size);
-                if (a < 0)
-                    a += size;
+                int64_t a = static_cast<int64_t>(rel) + offset;
+                if (static_cast<uint64_t>(a) >= static_cast<uint64_t>(sz))
+                {
+                    if (a >= sz && a < sz * 2)
+                        a -= sz;
+                    else if (a < 0 && a >= -sz)
+                        a += sz;
+                    else
+                    {
+                        a %= sz;
+                        if (a < 0)
+                            a += sz;
+                    }
+                }
                 return (esa + static_cast<uint32_t>(a)) & kAddressMask;
             };
             auto rd = [&](int64_t offset) -> int32_t { return static_cast<int16_t>(m_ram[addr(offset)]); };
@@ -848,8 +886,11 @@ namespace kamite::audio
         }
         rv.out[0][pos] = static_cast<int16_t>(step[0]);
         rv.out[1][pos] = static_cast<int16_t>(step[1]);
-        for (uint32_t ch = 0u; ch < 2u; ++ch)
-            out[ch] = saturate(firEven(rv.out[ch]) >> 14);
+        if (needOut)
+        {
+            for (uint32_t ch = 0u; ch < 2u; ++ch)
+                out[ch] = saturate(firEven(rv.out[ch]) >> 14);
+        }
         return out;
     }
 
@@ -906,9 +947,8 @@ namespace kamite::audio
         const int32_t fraction = voice.counter + kPitchStep;
         const auto &weights = interpolationWeights()[std::min(fraction >> 4, 255)];
         const auto &history = m_interpolation[core][index];
-        int32_t pcm = 0;
-        for (size_t tap = 0u; tap < history.size(); ++tap)
-            pcm += scale(history[tap], weights[tap]);
+        const int32_t pcm = scale(history[0], weights[0]) + scale(history[1], weights[1]) +
+                            scale(history[2], weights[2]) + scale(history[3], weights[3]);
         return scale(saturate(pcm), voice.envelope >> 16);
     }
 

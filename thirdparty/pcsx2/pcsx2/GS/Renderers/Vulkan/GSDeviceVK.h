@@ -16,12 +16,15 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class VKSwapChain;
@@ -539,6 +542,25 @@ private:
 #endif
 	GSWarm::Pool m_warm_pool;
 	bool m_warm_flushed = true;
+	bool m_boot_precompile_wait = false;
+	u64 m_warm_tag = 0;
+	// pcsx2gs (Kamite): async TFX pipeline compilation when pcsx2gs::g_asyncShaders is active.
+	// Cache misses are queued to low-priority background workers and GetTFXPipeline returns VK_NULL_HANDLE
+	// (BindDrawPipeline skips the draw cleanly) instead of stalling GSThread for 100-500 ms on mobile drivers.
+	void StartAsyncWorkersLocked();
+	void StopAsyncWorkers();
+	void AsyncTFXWorker();
+	std::mutex m_async_mutex;
+	std::condition_variable m_async_cv;
+	std::deque<PipelineSelector> m_async_queue;
+	std::unordered_set<PipelineSelector, PipelineSelectorHash> m_async_inflight;
+	std::unordered_map<PipelineSelector, VkPipeline, PipelineSelectorHash> m_async_ready;
+	std::vector<std::thread> m_async_workers;
+	std::atomic<u32> m_async_busy{0}; // queued or compiling across TFX + NativeRenderVK workers
+	std::atomic<u32> m_async_ready_count{0};
+	bool m_async_stop = false;
+	u32 m_async_builds = 0;
+	u32 m_async_skips = 0;
 	// pcsx2gs (Kamite): pipelines the game built since the pipeline cache was last written. The cache was only
 	// written at a clean shutdown, which Android rarely gives (the app is killed), while m_warm_list already counts
 	// them as built: every start compiled them again, in the middle of play.
@@ -598,6 +620,12 @@ public:
 	}
 	__fi VkSampler GetPointSampler() const { return m_point_sampler; }
 	__fi VkSampler GetLinearSampler() const { return m_linear_sampler; }
+
+	// pcsx2gs (Kamite): boot-time shader precompile progress/completion (compat/Bridge.cpp).
+	bool WarmupRunning() const { return m_warm_pool.Running(); }
+	size_t WarmupDone() const { return m_warm_pool.Done(); }
+	size_t WarmupTotal() const { return m_warm_pool.Total(); }
+	void FinishBootWarmup(bool flush_cache);
 
 	RenderAPI GetRenderAPI() const override;
 	bool HasSurface() const override;

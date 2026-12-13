@@ -10,7 +10,10 @@
 #include "NativeCapture.h" // HW::ConfDump (the swap's step 3, dev)
 #include "pcsx2gs_api.h"
 
+#include "Config.h"
 #include "common/Console.h"
+#include "common/Path.h"
+#include "GS/GS.h"
 #include "GS/GSLocalMemory.h"
 #include "GS/GSPng.h"
 #include "GS/Renderers/HW/GSRendererHW.h"
@@ -22,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <chrono>
@@ -40,6 +44,8 @@ namespace pcsx2gs
 	extern std::atomic<bool> g_nativePicture;       // compat/Bridge.cpp: pcsx2gs_set_option("native_picture")
 	extern std::atomic<bool> g_preciseDepth;        // compat/Bridge.cpp: pcsx2gs_set_option("precise_depth")
 	extern std::atomic<bool> g_perspectiveShading; // compat/Bridge.cpp: pcsx2gs_set_option("perspective_shading")
+	extern std::atomic<bool> g_asyncShaders;        // compat/Bridge.cpp: pcsx2gs_set_option("async_shaders")
+	extern std::atomic<int> g_nativeMode;           // compat/Bridge.cpp: pcsx2gs_set_option("native_render")
 	extern std::atomic<uint32_t> g_frame;           // compat/Bridge.cpp: Vsync
 	extern bool g_nativeLivePair;                   // compat/Bridge.cpp: the open batch is live
 	extern int g_pixelProbeFrame;                   // below: KAMITE_GS_PIXEL (the swap's step 3, dev)
@@ -59,10 +65,26 @@ struct KamiteNativeVK
 	static GSTextureVK* CurrentRT(GSDeviceVK* d) { return d->m_current_render_target; }
 	static GSTextureVK* CurrentDS(GSDeviceVK* d) { return d->m_current_depth_target; }
 	// Live: what GSDeviceVK::InvalidateCachedState resets, but the framebuffer and its targets, so the GS's next draw
-	// on the same targets goes on in the render pass the native draw used (the live grill's Q7).
-	static void InvalidateBindings(GSDeviceVK* d)
+	// on the same targets goes on in the render pass the native draw used (the live grill's Q7). Bit 31 of
+	// m_dirty_flags is unused by GSDeviceVK (bits 0..17) and serves as a sentinel cleared by any GS/utility/screen draw
+	// or InvalidateCachedState, letting consecutive native draws skip redundant dynamic-state commands safely.
+	static constexpr u32 kNativeBoundBit = 1u << 31;
+	static void NotePipelineBuilt(GSDeviceVK* d)
 	{
-		d->m_dirty_flags = GSDeviceVK::ALL_DIRTY_STATE;
+		++d->m_unsaved_pipelines;
+		d->m_presents_since_new_pipeline = 0;
+	}
+	static u64 WarmTag(const GSDeviceVK* d) { return d->m_warm_tag; }
+	static void AsyncAdd(GSDeviceVK* d, u32 n = 1) { d->m_async_busy.fetch_add(n, std::memory_order_relaxed); }
+	static void AsyncSub(GSDeviceVK* d, u32 n = 1) { d->m_async_busy.fetch_sub(n, std::memory_order_relaxed); }
+	static bool IsNativeBound(const GSDeviceVK* d)
+	{
+		return d->m_current_pipeline_layout == GSDeviceVK::PipelineLayout::Undefined &&
+			   d->m_dirty_flags == (GSDeviceVK::ALL_DIRTY_STATE | kNativeBoundBit);
+	}
+	static void InvalidateBindings(GSDeviceVK* d, bool mark_native = false)
+	{
+		d->m_dirty_flags = GSDeviceVK::ALL_DIRTY_STATE | (mark_native ? kNativeBoundBit : 0u);
 		for (u32 i = 0; i < GSDeviceVK::NUM_TFX_TEXTURES; i++)
 			d->m_tfx_textures[i] = d->m_null_texture.get();
 		d->m_utility_texture = d->m_null_texture.get();
@@ -309,8 +331,10 @@ namespace
 		// live: Draw's plan, drawn by Submit once the targets have the draw's bookkeeping (HW::Live's phase 3)
 		struct LivePlan
 		{
-			std::vector<GSVertex> verts;
-			std::vector<u16> idx;
+			View<GSVertex> verts;
+			View<u16> idx;
+			std::vector<GSVertex> verts_store;
+			std::vector<u16> idx_store;
 			VkPipeline pipes[2] = {};
 			VkPipeline pipes_d[2] = {}; // no colour target: the depth-only render pass's (Submit picks; pipes: the GS's render pass restart)
 			u32 npass = 0, max_depth = 0;
@@ -318,6 +342,29 @@ namespace
 			bool ready = false;
 			GSVector4i read = {}; // B_OVER, B_BACK: the part of the picture to copy first
 		} plan;
+		// Per-command-buffer descriptor set cache (when push descriptors are unavailable, e.g. Mali-G52) and
+		// consecutive-native-draw Vulkan dynamic state cache. Cleared automatically when fence changes or on ReleaseDevice.
+		static constexpr u32 kDsetCacheSize = 512u;
+		struct DsetSlot
+		{
+			VkImageView view = VK_NULL_HANDLE;
+			VkSampler sampler = VK_NULL_HANDLE;
+			VkDescriptorSet set = VK_NULL_HANDLE;
+		};
+		DsetSlot dset_cache[kDsetCacheSize] = {};
+		u64 dset_fence = ~0ull;
+		u32 dset_count = 0;
+		struct CmdState
+		{
+			VkCommandBuffer cmd = VK_NULL_HANDLE;
+			u64 fence = ~0ull;
+			VkPipeline pipeline = VK_NULL_HANDLE;
+			VkDescriptorSet dset = VK_NULL_HANDLE;
+			VkBuffer index_buf = VK_NULL_HANDLE;
+			GSVector2i rtsize = {-1, -1};
+			GSVector4i scissor = {0, 0, -1, -1};
+			bool blend_set = false;
+		} cmd_state;
 		std::vector<u8> pd_saved; // live: Precise Depth's state before Draw's commit, put back if Draw then declines
 		u64 checks[C_COUNT] = {};
 		u64 reads = 0, read_parts = 0; // draws blended by the shader (B_OVER, B_BACK), in how many parts
@@ -328,6 +375,24 @@ namespace
 		VkDescriptorSetLayout dsl = VK_NULL_HANDLE, diff_dsl = VK_NULL_HANDLE;
 		VkPipelineLayout layout = VK_NULL_HANDLE, diff_layout = VK_NULL_HANDLE;
 		std::unordered_map<u32, VkPipeline> pipes;
+		// Persistent learned warm-up list (ghr_warm_native.bin) and async pipeline compiler worker.
+		GSWarm::List warm_list;
+		GSWarm::Pool boot_warm_pool;
+		std::vector<std::string> boot_warm_work;
+		std::unordered_map<u32, VkPipeline> boot_warm_built;
+		bool boot_precompile_done = false;
+		std::mutex async_mutex;
+		std::condition_variable async_cv;
+		std::deque<u32> async_live_queue;
+		std::deque<u32> async_warm_queue;
+		std::unordered_map<u32, u8> async_state; // 1 warm-queued, 2 live-queued/compiling, 3 ready
+		std::unordered_map<u32, VkPipeline> async_ready;
+		std::thread async_worker;
+		std::atomic<u32> async_ready_count{0};
+		bool async_stop = false;
+		u32 async_builds = 0;
+		u32 warm_builds = 0;
+		u32 async_skips = 0;
 		VkPipeline diff[3] = {};
 		VkPipeline pic[2] = {}; // the picture digest: PIC_HASH, PIC_CLAIM
 		VkBuffer pic_buf = VK_NULL_HANDLE;
@@ -699,7 +764,7 @@ namespace
 
 	// B_OVER, B_BACK: a triangle over another of the same draw blends with what that one left (the water's layers): how many indices
 	// from `first` on can go together.
-	size_t ApartFrom(const std::vector<GSVertex>& verts, const std::vector<u16>& idx, size_t first)
+	size_t ApartFrom(View<GSVertex> verts, View<u16> idx, size_t first)
 	{
 		constexpr size_t kMost = 3 * 1024; // the cost grows with its square
 		size_t end = first;
@@ -723,7 +788,7 @@ namespace
 
 	// How many parts Submit splits a draw that reads its target into (each one a copy of the target and a render pass of
 	// its own), counted the same way; stops counting at `cap`.
-	size_t ReadParts(const std::vector<GSVertex>& verts, const std::vector<u16>& idx, size_t cap)
+	size_t ReadParts(View<GSVertex> verts, View<u16> idx, size_t cap)
 	{
 		size_t parts = 0;
 		for (size_t first = 0; first < idx.size() && parts < cap; ++parts)
@@ -776,7 +841,255 @@ namespace
 		return "#version 460 core\n";
 	}
 
-	bool EnsureDevice(GSDeviceVK* dev)
+	// Thread-safe helper: builds a single native graphics pipeline using immutable device/layout/shader source state.
+	VkPipeline BuildNativePipeline(GSDeviceVK* dev, PipeKey k)
+	{
+		if (!dev || !g_vulkan_shader_cache)
+			return VK_NULL_HANDLE;
+		const VkDevice vd = dev->GetDevice();
+		char defs[512];
+		std::snprintf(defs, sizeof(defs),
+			"#define N_IIP %u\n#define N_PERSP_COLOR %u\n#define N_ZFLOOR %u\n#define N_ZCLAMP %u\n#define N_ATST %u\n"
+			"#define N_BLEND %u\n#define N_RTA %u\n#define N_FOG %u\n#define N_AF %u\n#define N_LOD %u\n#define N_TFX %u\n",
+			k.iip, k.persp, k.zfloor, k.zclamp, k.atst, k.blend, k.rta, k.fog, k.af, k.lod, k.tfx == 1 ? 3u : k.tfx == 2 ? 4u : 0u);
+		const VkShaderModule vs = g_vulkan_shader_cache->GetVertexShader(Header() + "#define VERTEX_SHADER 1\n" + defs + s.draw_src);
+		const VkShaderModule fs = g_vulkan_shader_cache->GetFragmentShader(Header() + "#define FRAGMENT_SHADER 1\n" + defs + s.draw_src);
+		VkPipeline pipe = VK_NULL_HANDLE;
+		if (vs != VK_NULL_HANDLE && fs != VK_NULL_HANDLE)
+		{
+			Vulkan::GraphicsPipelineBuilder gpb;
+			gpb.SetPipelineLayout(s.layout);
+			gpb.SetRenderPass(dev->GetTFXRenderPass(!k.no_rt, true, false, false, false, false, VK_ATTACHMENT_LOAD_OP_LOAD,
+								  VK_ATTACHMENT_LOAD_OP_LOAD),
+				0);
+			gpb.SetPrimitiveTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+			gpb.SetRasterizationState(VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_CLOCKWISE);
+			gpb.SetDynamicViewportAndScissorState();
+			gpb.AddDynamicState(VK_DYNAMIC_STATE_BLEND_CONSTANTS);
+			gpb.SetVertexShader(vs);
+			gpb.SetFragmentShader(fs);
+			gpb.AddVertexBuffer(0, sizeof(GSVertex));
+			gpb.AddVertexAttribute(0, 0, VK_FORMAT_R32G32_SFLOAT, 0);   // ST
+			gpb.AddVertexAttribute(1, 0, VK_FORMAT_R8G8B8A8_UINT, 8);   // RGBA
+			gpb.AddVertexAttribute(2, 0, VK_FORMAT_R32_SFLOAT, 12);     // Q
+			gpb.AddVertexAttribute(3, 0, VK_FORMAT_R16G16_UINT, 16);    // XY
+			gpb.AddVertexAttribute(4, 0, VK_FORMAT_R32_UINT, 20);       // Z
+			gpb.AddVertexAttribute(6, 0, VK_FORMAT_R8G8B8A8_UNORM, 28); // FOG
+			static const VkCompareOp ztst[] = {
+				VK_COMPARE_OP_NEVER, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_GREATER};
+			gpb.SetDepthState(k.ztst != ZTST_ALWAYS || k.zwe, k.zwe, ztst[k.ztst]);
+			const VkColorComponentFlags mask = k.color ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+															 VK_COLOR_COMPONENT_B_BIT | (k.keep_alpha ? 0 : VK_COLOR_COMPONENT_A_BIT)) :
+														 0;
+			if (k.no_rt)
+				gpb.ClearBlendAttachments(); // no colour attachment in the pass
+			else switch (k.blend)
+			{
+				case B_MIX:
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
+						k.blend_const ? VK_BLEND_FACTOR_CONSTANT_COLOR : VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,
+						VK_BLEND_OP_ADD, mask);
+					break;
+				case B_ADD:
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
+						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+					break;
+				case B_MUL:
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
+						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+					break;
+				case B_SUB:
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_REVERSE_SUBTRACT,
+						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+					break;
+				case B_DARK: // the shader's alpha = As / 128, its colour unused; the stored alpha as B_MIX's
+					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
+						k.blend_const ? VK_BLEND_FACTOR_CONSTANT_COLOR : VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,
+						VK_BLEND_OP_ADD, mask);
+					break;
+				default:
+					gpb.SetBlendAttachment(0, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
+						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
+					break;
+			}
+			pipe = gpb.Create(vd, g_vulkan_shader_cache->GetPipelineCache(true));
+		}
+		if (vs != VK_NULL_HANDLE)
+			vkDestroyShaderModule(vd, vs, nullptr);
+		if (fs != VK_NULL_HANDLE)
+			vkDestroyShaderModule(vd, fs, nullptr);
+		return pipe;
+	}
+
+	void AsyncNativeWorker(GSDeviceVK* dev)
+	{
+		GSWarm::LowerCurrentThreadPriority();
+		for (;;)
+		{
+			u32 key = 0;
+			bool from_warm = false;
+			{
+				std::unique_lock lock(s.async_mutex);
+				s.async_cv.wait(lock, []() {
+					return s.async_stop || !s.async_live_queue.empty() || !s.async_warm_queue.empty();
+				});
+				if (s.async_stop)
+					return;
+				if (!s.async_live_queue.empty())
+				{
+					key = s.async_live_queue.front();
+					s.async_live_queue.pop_front();
+					from_warm = false;
+				}
+				else
+				{
+					key = s.async_warm_queue.front();
+					s.async_warm_queue.pop_front();
+					from_warm = true;
+				}
+				const auto it = s.async_state.find(key);
+				if (it == s.async_state.end() || (from_warm && it->second != 1) || (!from_warm && it->second != 2))
+				{
+					KamiteNativeVK::AsyncSub(dev, 1);
+					continue;
+				}
+				it->second = 2; // actively compiling
+			}
+
+			PipeKey pk{};
+			pk.key = key;
+			VkPipeline pipe = BuildNativePipeline(dev, pk);
+			if (pipe != VK_NULL_HANDLE)
+				s.warm_list.Learn(&key);
+
+			std::unique_lock lock(s.async_mutex);
+			KamiteNativeVK::AsyncSub(dev, 1);
+			if (s.async_stop)
+			{
+				lock.unlock();
+				if (pipe != VK_NULL_HANDLE)
+					vkDestroyPipeline(dev->GetDevice(), pipe, nullptr);
+				return;
+			}
+			const auto [rit, inserted] = s.async_ready.emplace(key, pipe);
+			if (inserted)
+			{
+				s.async_state[key] = 3;
+				s.async_ready_count.fetch_add(1, std::memory_order_relaxed);
+				if (pipe != VK_NULL_HANDLE)
+				{
+					++s.async_builds;
+					if (from_warm)
+						++s.warm_builds;
+					if (s.async_builds == 1 || s.async_builds % 16 == 0) // as GSDeviceVK's TFX line: a report shows it mid-run
+						std::fprintf(stderr, "[pcsx2-gs] async native pipelines: %u built (%u warm-up), %u draws to the GS while compiling\n",
+							s.async_builds, s.warm_builds, s.async_skips);
+				}
+			}
+			else if (pipe != VK_NULL_HANDLE)
+			{
+				lock.unlock();
+				vkDestroyPipeline(dev->GetDevice(), pipe, nullptr);
+			}
+		}
+	}
+
+	void StartAsyncWorkerLocked(GSDeviceVK* dev)
+	{
+		if (s.async_worker.joinable() || s.async_stop)
+			return;
+		s.async_worker = std::thread([dev]() { AsyncNativeWorker(dev); });
+	}
+
+	void StopAsyncWorker(GSDeviceVK* dev, bool destroy_ready)
+	{
+		std::thread worker;
+		u32 dropped = 0;
+		{
+			std::lock_guard lock(s.async_mutex);
+			s.async_stop = true;
+			dropped = static_cast<u32>(s.async_live_queue.size() + s.async_warm_queue.size());
+			s.async_live_queue.clear();
+			s.async_warm_queue.clear();
+			worker.swap(s.async_worker);
+		}
+		if (dropped > 0 && dev)
+			KamiteNativeVK::AsyncSub(dev, dropped);
+		s.async_cv.notify_all();
+		if (worker.joinable())
+			worker.join();
+		if (!destroy_ready)
+			return;
+		std::unordered_map<u32, VkPipeline> leftover;
+		u32 builds = 0, warm = 0, skips = 0;
+		{
+			std::lock_guard lock(s.async_mutex);
+			leftover.swap(s.async_ready);
+			s.async_state.clear();
+			s.async_ready_count.store(0, std::memory_order_relaxed);
+			builds = s.async_builds;
+			warm = s.warm_builds;
+			skips = s.async_skips;
+			s.async_builds = s.warm_builds = s.async_skips = 0;
+			s.async_stop = false;
+		}
+		if (dev && dev->GetDevice() != VK_NULL_HANDLE)
+		{
+			const VkDevice vd = dev->GetDevice();
+			for (auto& [key, pipe] : leftover)
+			{
+				if (pipe != VK_NULL_HANDLE)
+					vkDestroyPipeline(vd, pipe, nullptr);
+			}
+		}
+		s.warm_list.Close();
+		if (builds > 0 || skips > 0)
+			std::fprintf(stderr, "[pcsx2-gs] async native pipelines: %u built (%u warm-up), %u draws to the GS while compiling\n", builds, warm, skips);
+	}
+
+	void StartNativeWarmup(GSDeviceVK* dev)
+	{
+		{
+			std::lock_guard lock(s.async_mutex);
+			s.async_stop = false;
+		}
+		const u64 warm_tag = KamiteNativeVK::WarmTag(dev);
+		if (warm_tag == 0 || EmuFolders::Cache.empty())
+			return;
+		s.warm_list.Open(3, sizeof(u32), warm_tag, "", Path::Combine(EmuFolders::Cache, "ghr_warm_native.bin"), 256);
+		if (GSConfig.DisableShaderCache || !g_vulkan_shader_cache)
+			return;
+		const std::vector<std::string> work = s.warm_list.StartupWork(g_vulkan_shader_cache->IsFresh());
+		if (work.empty())
+			return;
+		u32 queued = 0;
+		{
+			std::lock_guard lock(s.async_mutex);
+			for (const std::string& entry : work)
+			{
+				if (entry.size() != sizeof(u32))
+					continue;
+				u32 key = 0;
+				std::memcpy(&key, entry.data(), sizeof(u32));
+				if (s.pipes.find(key) == s.pipes.end() && s.async_state.emplace(key, static_cast<u8>(1)).second)
+				{
+					s.async_warm_queue.push_back(key);
+					++queued;
+				}
+			}
+			if (queued > 0)
+			{
+				KamiteNativeVK::AsyncAdd(dev, queued);
+				StartAsyncWorkerLocked(dev);
+				s.async_cv.notify_one();
+			}
+		}
+		if (queued > 0)
+			std::fprintf(stderr, "[pcsx2-gs] native pipeline warm-up: %u pipelines in background (GPU tag %016llX)\n",
+				queued, static_cast<unsigned long long>(warm_tag));
+	}
+
+	bool EnsureDevice(GSDeviceVK* dev, bool skip_bg_warmup = false)
 	{
 		if (s.dev == dev)
 			return !s.failed;
@@ -862,88 +1175,98 @@ namespace
 		s.results_copy.clear();
 
 		s.failed = false;
+		if (!skip_bg_warmup && !s.boot_precompile_done)
+			StartNativeWarmup(dev);
 		return true;
 	}
+
+	enum class PipeLookup : u8
+	{
+		Ready,
+		Pending,
+		Failed,
+	};
 
 	VkPipeline GetPipeline(PipeKey k)
 	{
 		if (const auto it = s.pipes.find(k.key); it != s.pipes.end())
 			return it->second;
-		GSDeviceVK* const dev = s.dev;
-		const VkDevice vd = dev->GetDevice();
-		char defs[512];
-		std::snprintf(defs, sizeof(defs),
-			"#define N_IIP %u\n#define N_PERSP_COLOR %u\n#define N_ZFLOOR %u\n#define N_ZCLAMP %u\n#define N_ATST %u\n"
-			"#define N_BLEND %u\n#define N_RTA %u\n#define N_FOG %u\n#define N_AF %u\n#define N_LOD %u\n#define N_TFX %u\n",
-			k.iip, k.persp, k.zfloor, k.zclamp, k.atst, k.blend, k.rta, k.fog, k.af, k.lod, k.tfx == 1 ? 3u : k.tfx == 2 ? 4u : 0u);
-		const VkShaderModule vs = g_vulkan_shader_cache->GetVertexShader(Header() + "#define VERTEX_SHADER 1\n" + defs + s.draw_src);
-		const VkShaderModule fs = g_vulkan_shader_cache->GetFragmentShader(Header() + "#define FRAGMENT_SHADER 1\n" + defs + s.draw_src);
-		VkPipeline pipe = VK_NULL_HANDLE;
-		if (vs != VK_NULL_HANDLE && fs != VK_NULL_HANDLE)
+		if (s.async_ready_count.load(std::memory_order_relaxed) != 0)
 		{
-			Vulkan::GraphicsPipelineBuilder gpb;
-			gpb.SetPipelineLayout(s.layout);
-			gpb.SetRenderPass(dev->GetTFXRenderPass(!k.no_rt, true, false, false, false, false, VK_ATTACHMENT_LOAD_OP_LOAD,
-								  VK_ATTACHMENT_LOAD_OP_LOAD),
-				0);
-			gpb.SetPrimitiveTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
-			gpb.SetRasterizationState(VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_CLOCKWISE);
-			gpb.SetDynamicViewportAndScissorState();
-			gpb.AddDynamicState(VK_DYNAMIC_STATE_BLEND_CONSTANTS);
-			gpb.SetVertexShader(vs);
-			gpb.SetFragmentShader(fs);
-			gpb.AddVertexBuffer(0, sizeof(GSVertex));
-			gpb.AddVertexAttribute(0, 0, VK_FORMAT_R32G32_SFLOAT, 0);   // ST
-			gpb.AddVertexAttribute(1, 0, VK_FORMAT_R8G8B8A8_UINT, 8);   // RGBA
-			gpb.AddVertexAttribute(2, 0, VK_FORMAT_R32_SFLOAT, 12);     // Q
-			gpb.AddVertexAttribute(3, 0, VK_FORMAT_R16G16_UINT, 16);    // XY
-			gpb.AddVertexAttribute(4, 0, VK_FORMAT_R32_UINT, 20);       // Z
-			gpb.AddVertexAttribute(6, 0, VK_FORMAT_R8G8B8A8_UNORM, 28); // FOG
-			static const VkCompareOp ztst[] = {
-				VK_COMPARE_OP_NEVER, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_GREATER};
-			gpb.SetDepthState(k.ztst != ZTST_ALWAYS || k.zwe, k.zwe, ztst[k.ztst]);
-			const VkColorComponentFlags mask = k.color ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-															 VK_COLOR_COMPONENT_B_BIT | (k.keep_alpha ? 0 : VK_COLOR_COMPONENT_A_BIT)) :
-														 0;
-			if (k.no_rt)
-				gpb.ClearBlendAttachments(); // no colour attachment in the pass
-			else switch (k.blend)
+			std::unique_lock lock(s.async_mutex);
+			if (const auto rit = s.async_ready.find(k.key); rit != s.async_ready.end())
 			{
-				case B_MIX:
-					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
-						k.blend_const ? VK_BLEND_FACTOR_CONSTANT_COLOR : VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,
-						VK_BLEND_OP_ADD, mask);
-					break;
-				case B_ADD:
-					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
-						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
-					break;
-				case B_MUL:
-					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
-						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
-					break;
-				case B_SUB:
-					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_REVERSE_SUBTRACT,
-						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
-					break;
-				case B_DARK: // the shader's alpha = As / 128, its colour unused; the stored alpha as B_MIX's
-					gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
-						k.blend_const ? VK_BLEND_FACTOR_CONSTANT_COLOR : VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,
-						VK_BLEND_OP_ADD, mask);
-					break;
-				default:
-					gpb.SetBlendAttachment(0, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
-						VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, mask);
-					break;
+				VkPipeline pipe = rit->second;
+				s.async_ready.erase(rit);
+				s.async_state.erase(k.key);
+				s.async_ready_count.fetch_sub(1, std::memory_order_relaxed);
+				lock.unlock();
+				s.pipes.emplace(k.key, pipe);
+				if (pipe != VK_NULL_HANDLE)
+					KamiteNativeVK::NotePipelineBuilt(s.dev);
+				return pipe;
 			}
-			pipe = gpb.Create(vd, g_vulkan_shader_cache->GetPipelineCache(true));
 		}
-		if (vs != VK_NULL_HANDLE)
-			vkDestroyShaderModule(vd, vs, nullptr);
-		if (fs != VK_NULL_HANDLE)
-			vkDestroyShaderModule(vd, fs, nullptr);
+		VkPipeline pipe = BuildNativePipeline(s.dev, k);
 		s.pipes.emplace(k.key, pipe);
+		if (pipe != VK_NULL_HANDLE)
+		{
+			s.warm_list.Learn(&k.key);
+			KamiteNativeVK::NotePipelineBuilt(s.dev);
+		}
 		return pipe;
+	}
+
+	PipeLookup GetPipelineLive(PipeKey k, VkPipeline& out)
+	{
+		if (const auto it = s.pipes.find(k.key); it != s.pipes.end())
+		{
+			out = it->second;
+			return out != VK_NULL_HANDLE ? PipeLookup::Ready : PipeLookup::Failed;
+		}
+		const bool async_on = pcsx2gs::g_asyncShaders.load(std::memory_order_relaxed);
+		if (async_on || s.async_ready_count.load(std::memory_order_relaxed) != 0)
+		{
+			std::unique_lock lock(s.async_mutex);
+			if (const auto rit = s.async_ready.find(k.key); rit != s.async_ready.end())
+			{
+				out = rit->second;
+				s.async_ready.erase(rit);
+				s.async_state.erase(k.key);
+				s.async_ready_count.fetch_sub(1, std::memory_order_relaxed);
+				lock.unlock();
+				s.pipes.emplace(k.key, out);
+				if (out != VK_NULL_HANDLE)
+					KamiteNativeVK::NotePipelineBuilt(s.dev);
+				return out != VK_NULL_HANDLE ? PipeLookup::Ready : PipeLookup::Failed;
+			}
+			if (async_on && !s.async_stop)
+			{
+				const auto st = s.async_state.find(k.key);
+				if (st == s.async_state.end())
+				{
+					s.async_state.emplace(k.key, static_cast<u8>(2));
+					s.async_live_queue.push_back(k.key);
+					KamiteNativeVK::AsyncAdd(s.dev, 1);
+					StartAsyncWorkerLocked(s.dev);
+					s.async_cv.notify_one();
+				}
+				else if (st->second == 1)
+				{
+					// Promote from background warm-up queue ahead of unseen rooms.
+					st->second = 2;
+					s.async_live_queue.push_back(k.key);
+					KamiteNativeVK::AsyncAdd(s.dev, 1);
+					StartAsyncWorkerLocked(s.dev);
+					s.async_cv.notify_one();
+				}
+				++s.async_skips;
+				out = VK_NULL_HANDLE;
+				return PipeLookup::Pending;
+			}
+		}
+		out = GetPipeline(k);
+		return out != VK_NULL_HANDLE ? PipeLookup::Ready : PipeLookup::Failed;
 	}
 
 	bool EnsureScratch(GSTexture* rt, GSTexture* ds)
@@ -1294,17 +1617,69 @@ namespace
 		}
 	}
 
+	VkDescriptorSet GetCachedSingleTextureSet(GSDeviceVK* dev, u64 fence, VkImageView view, VkSampler sampler)
+	{
+		if (s.dset_fence != fence)
+		{
+			std::memset(s.dset_cache, 0, sizeof(s.dset_cache));
+			s.dset_fence = fence;
+			s.dset_count = 0;
+		}
+		const u64 vh = static_cast<u64>(reinterpret_cast<uintptr_t>(view));
+		const u64 sh = static_cast<u64>(reinterpret_cast<uintptr_t>(sampler));
+		u64 h = (vh * 0x9E3779B97F4A7C15ull) ^ (sh * 0xBF58476D1CE4E5B9ull);
+		h ^= h >> 30;
+		const u32 mask = State::kDsetCacheSize - 1u;
+		u32 slot = static_cast<u32>(h) & mask;
+		u32 free_slot = State::kDsetCacheSize;
+		for (u32 probe = 0; probe < 16u; ++probe)
+		{
+			const State::DsetSlot& e = s.dset_cache[slot];
+			if (e.set == VK_NULL_HANDLE)
+			{
+				free_slot = slot;
+				break;
+			}
+			if (e.view == view && e.sampler == sampler)
+				return e.set;
+			slot = (slot + 1u) & mask;
+		}
+		const VkDescriptorSet dset = dev->AllocateFrameDescriptorSet(s.dsl);
+		if (dset == VK_NULL_HANDLE)
+			return VK_NULL_HANDLE;
+		VkDescriptorImageInfo ii = {};
+		ii.sampler = sampler;
+		ii.imageView = view;
+		ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		VkWriteDescriptorSet dw = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+		dw.dstSet = dset;
+		dw.dstBinding = 0;
+		dw.descriptorCount = 1;
+		dw.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		dw.pImageInfo = &ii;
+		vkUpdateDescriptorSets(dev->GetDevice(), 1, &dw, 0, nullptr);
+		if (free_slot < State::kDsetCacheSize && s.dset_count < (State::kDsetCacheSize * 3u) / 4u)
+		{
+			s.dset_cache[free_slot] = {view, sampler, dset};
+			++s.dset_count;
+		}
+		return dset;
+	}
+
 	// Live (the live grill's Q7): the native draw into the real targets through the GS's own target binding; a render
 	// pass already open on them goes on (OMSetRenderTargets ends it when they change and applies a clear still
 	// pending inside it), else one is begun with the targets' load ops. The pass stays open for the GS's next draw.
-	void SubmitLive(GSDeviceVK* dev, const pcsx2gs::native::GsDraw& gs, const std::vector<GSVertex>& verts,
-		const std::vector<u16>& idx, const VkPipeline* pipes, const VkPipeline* pipes_d, u32 npass, u32 max_depth, float depth_scale,
+	void SubmitLive(GSDeviceVK* dev, const pcsx2gs::native::GsDraw& gs, View<GSVertex> verts,
+		View<u16> idx, const VkPipeline* pipes, const VkPipeline* pipes_d, u32 npass, u32 max_depth, float depth_scale,
 		const GSVector4i& read)
 	{
+		const bool had_pass = dev->InRenderPass();
+		bool did_ops = false;
 		GSTextureVK* rt = static_cast<GSTextureVK*>(gs.rt);
 		GSTextureVK* const under = rt && !read.rempty() ? static_cast<GSTextureVK*>(s.under) : nullptr;
 		if (under)
 		{
+			did_ops = true;
 			dev->EndRenderPass();
 			rt->CommitClear();
 			dev->CopyRect(rt, under, read, read.left, read.top);
@@ -1317,9 +1692,14 @@ namespace
 		dev->IASetVertexBuffer(verts.data(), sizeof(GSVertex), verts.size());
 		dev->IASetIndexBuffer(idx.data(), idx.size());
 		// the source is sampled: its clear and layout settle outside a render pass (GSDeviceVK::PSSetShaderResource)
-		tex->CommitClear();
+		if (tex->GetState() == GSTexture::State::Cleared)
+		{
+			did_ops = true;
+			tex->CommitClear();
+		}
 		if (tex->GetLayout() != GSTextureVK::Layout::ShaderReadOnly)
 		{
+			did_ops = true;
 			dev->EndRenderPass();
 			tex->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
 		}
@@ -1344,6 +1724,7 @@ namespace
 		dev->OMSetRenderTargets(rt, ds, gs.scissor);
 		if (!dev->InRenderPass())
 		{
+			did_ops = true;
 			const VkAttachmentLoadOp rt_op = rt ? LoadOp(rt) : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 			const VkAttachmentLoadOp ds_op = LoadOp(ds);
 			const VkRenderPass rp = dev->GetTFXRenderPass(rt != nullptr, true, false, false, false, false, rt_op, ds_op);
@@ -1361,19 +1742,61 @@ namespace
 				dev->BeginRenderPass(rp, area);
 		}
 		const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
-		const VkViewport vp = {0.0f, 0.0f, static_cast<float>(rtsize.x), static_cast<float>(rtsize.y), 0.0f, 1.0f};
-		vkCmdSetViewport(cmd, 0, 1, &vp);
-		const VkRect2D sc = {{gs.scissor.left, gs.scissor.top},
-			{static_cast<u32>(gs.scissor.width()), static_cast<u32>(gs.scissor.height())}};
-		vkCmdSetScissor(cmd, 0, 1, &sc);
-		const float constants[4] = {0.0f, 0.0f, 0.0f, 128.0f / 255.0f};
-		vkCmdSetBlendConstants(cmd, constants);
-		vkCmdBindIndexBuffer(cmd, KamiteNativeVK::IndexBuffer(dev), 0, VK_INDEX_TYPE_UINT16);
-		Vulkan::DescriptorSetUpdateBuilder dsub;
-		dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex->GetView(), KamiteNativeVK::Sampler(dev, gs.sampler));
-		if (under)
-			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 1, under->GetView(), dev->GetPointSampler());
-		dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, s.dsl, 0);
+		const u64 fence = dev->GetCurrentFenceCounter();
+		State::CmdState& cs = s.cmd_state;
+		const bool keep_state = had_pass && !did_ops && cmd == cs.cmd && fence == cs.fence && KamiteNativeVK::IsNativeBound(dev);
+		if (!keep_state)
+		{
+			cs = {};
+			cs.cmd = cmd;
+			cs.fence = fence;
+		}
+		if (!keep_state || cs.rtsize != rtsize)
+		{
+			const VkViewport vp = {0.0f, 0.0f, static_cast<float>(rtsize.x), static_cast<float>(rtsize.y), 0.0f, 1.0f};
+			vkCmdSetViewport(cmd, 0, 1, &vp);
+			cs.rtsize = rtsize;
+		}
+		if (!keep_state || !cs.scissor.eq(gs.scissor))
+		{
+			const VkRect2D sc = {{gs.scissor.left, gs.scissor.top},
+				{static_cast<u32>(gs.scissor.width()), static_cast<u32>(gs.scissor.height())}};
+			vkCmdSetScissor(cmd, 0, 1, &sc);
+			cs.scissor = gs.scissor;
+		}
+		if (!keep_state || !cs.blend_set)
+		{
+			const float constants[4] = {0.0f, 0.0f, 0.0f, 128.0f / 255.0f};
+			vkCmdSetBlendConstants(cmd, constants);
+			cs.blend_set = true;
+		}
+		const VkBuffer ibuf = KamiteNativeVK::IndexBuffer(dev);
+		if (!keep_state || cs.index_buf != ibuf)
+		{
+			vkCmdBindIndexBuffer(cmd, ibuf, 0, VK_INDEX_TYPE_UINT16);
+			cs.index_buf = ibuf;
+		}
+		const VkSampler sampler = KamiteNativeVK::Sampler(dev, gs.sampler);
+		if (!under && !dev->GetOptionalExtensions().vk_khr_push_descriptor)
+		{
+			if (const VkDescriptorSet dset = GetCachedSingleTextureSet(dev, fence, tex->GetView(), sampler); dset != VK_NULL_HANDLE)
+			{
+				if (!keep_state || cs.dset != dset)
+				{
+					vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 1, &dset, 0, nullptr);
+					cs.dset = dset;
+				}
+			}
+		}
+		else
+		{
+			Vulkan::DescriptorSetUpdateBuilder dsub;
+			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex->GetView(), sampler);
+			if (under)
+				dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 1, under->GetView(), dev->GetPointSampler());
+			dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, s.dsl, 0);
+			cs.dset = VK_NULL_HANDLE;
+		}
 		NativePC pc = {};
 		pc.vertex_scale[0] = gs.vertex_scale.x;
 		pc.vertex_scale[1] = gs.vertex_scale.y;
@@ -1404,11 +1827,14 @@ namespace
 		}
 		for (u32 i = 0; i < npass; i++)
 		{
-			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[i]);
+			if (cs.pipeline != pipes[i])
+			{
+				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[i]);
+				cs.pipeline = pipes[i];
+			}
 			vkCmdDrawIndexed(cmd, static_cast<u32>(idx.size()), 1, KamiteNativeVK::IndexStart(dev),
 				static_cast<s32>(KamiteNativeVK::VertexStart(dev)), 0);
 		}
-		const u64 fence = dev->GetCurrentFenceCounter();
 		tex->SetUseFenceCounter(fence);
 		if (under)
 			under->SetUseFenceCounter(fence);
@@ -1419,7 +1845,7 @@ namespace
 			rt->SetUseFenceCounter(fence);
 			rt->SetState(GSTexture::State::Dirty);
 		}
-		KamiteNativeVK::InvalidateBindings(dev);
+		KamiteNativeVK::InvalidateBindings(dev, true);
 	}
 }
 
@@ -1556,20 +1982,27 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		return Declined(D_NOTHING);
 
 	// the draw's vertex trace (GSVertexTrace::Update at FlushPrim: min / max over the indexed vertices, then, with a
-	// depth test on, CorrectDepthTrace over the whole buffer)
+	// depth test on, CorrectDepthTrace over the whole buffer) and integer X/Y bounds for the draw rectangle below.
 	bool eq_z = true, eq_rgba = true;
 	float qmin = FLT_MAX, qmax = -FLT_MAX;
 	u32 zmax = 0;
+	u16 min_x = 0xFFFFu, max_x = 0u, min_y = 0xFFFFu, max_y = 0u;
 	{
 		const GSVertex& f = k.buf[k.idx[0]];
+		const u32 fz = f.XYZ.Z;
+		const u32 frgba = f.RGBAQ.U32[0];
 		for (const u16 i : k.idx)
 		{
 			const GSVertex& v = k.buf[i];
-			eq_z &= v.XYZ.Z == f.XYZ.Z;
-			eq_rgba &= v.RGBAQ.U32[0] == f.RGBAQ.U32[0];
+			eq_z &= v.XYZ.Z == fz;
+			eq_rgba &= v.RGBAQ.U32[0] == frgba;
 			qmin = std::min(qmin, v.RGBAQ.Q);
 			qmax = std::max(qmax, v.RGBAQ.Q);
 			zmax = std::max(zmax, v.XYZ.Z);
+			min_x = std::min(min_x, v.XYZ.X);
+			max_x = std::max(max_x, v.XYZ.X);
+			min_y = std::min(min_y, v.XYZ.Y);
+			max_y = std::max(max_y, v.XYZ.Y);
 		}
 		if (eq_z && ctx.TEST.ZTE && ctx.TEST.ZTST > ZTST_ALWAYS)
 			eq_z = k.z_bits_const;
@@ -1584,20 +2017,30 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 				return Declined(D_FLAT);
 		}
 
-	// the draw's vertices (kept storage) and GSState::FlushPrim's texel rounding of flat-depth STQ draws on them (the
-	// indices only point below next)
-	std::vector<GSVertex>& verts = s.work_verts;
-	std::vector<u16>& idx = s.work_idx;
-	verts.assign(k.buf.begin(), k.buf.begin() + k.next);
-	idx.assign(k.idx.begin(), k.idx.end());
+	// Zero-copy view over KickCached's live storage until eq_z rounding or Precise Depth actually needs to mutate
+	// vertices/indices (avoids copying every vertex & index buffer per draw before IASetVertexBuffer copies to GPU).
+	View<GSVertex> verts{k.buf.data(), k.next};
+	View<u16> idx = k.idx;
+	bool verts_owned = false;
+	bool idx_owned = false;
+	const auto ensure_verts_owned = [&]() -> std::vector<GSVertex>& {
+		if (!verts_owned)
+		{
+			s.work_verts.assign(verts.begin(), verts.end());
+			verts_owned = true;
+			verts = {s.work_verts.data(), s.work_verts.size()};
+		}
+		return s.work_verts;
+	};
 	if (eq_z)
 	{
+		std::vector<GSVertex>& wv = ensure_verts_owned();
 		std::vector<u8>& done = s.work_done;
-		done.assign(verts.size(), 0);
+		done.assign(wv.size(), 0);
 		const auto mask = [](int exp, int max_exp) { return (1u << std::min(9 + (max_exp - exp), 23)) - 1; };
 		for (size_t n = idx.size(); n-- > 0;)
 		{
-			GSVertex& v = verts[idx[n]];
+			GSVertex& v = wv[idx[n]];
 			if (done[idx[n]])
 				continue;
 			done[idx[n]] = 1;
@@ -1721,16 +2164,23 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		outcome = plan.outcome;
 		if (plan.kind == PreciseDepthPlan::LineTies)
 		{
+			std::vector<GSVertex>& wv = ensure_verts_owned();
 			std::vector<GSVertex>& out = s.pd_verts;
 			std::vector<u16>& out_idx = s.pd_idx;
 			out.resize(idx.size());
 			out_idx.resize(idx.size());
-			ApplyPreciseDepthPlan(plan, verts.data(), k.next, idx.data(), static_cast<u32>(idx.size()), out.data(), out_idx.data());
-			verts.swap(out);
-			idx.swap(out_idx);
+			ApplyPreciseDepthPlan(plan, wv.data(), k.next, idx.data(), static_cast<u32>(idx.size()), out.data(), out_idx.data());
+			wv.swap(out);
+			s.work_idx.swap(out_idx);
+			idx_owned = true;
+			verts = {wv.data(), wv.size()};
+			idx = {s.work_idx.data(), s.work_idx.size()};
 		}
-		else
-			ApplyPreciseDepthPlan(plan, verts.data(), k.next, idx.data(), static_cast<u32>(idx.size()), nullptr, nullptr);
+		else if (plan.kind != PreciseDepthPlan::None)
+		{
+			std::vector<GSVertex>& wv = ensure_verts_owned();
+			ApplyPreciseDepthPlan(plan, wv.data(), k.next, idx.data(), static_cast<u32>(idx.size()), nullptr, nullptr);
+		}
 		if (plan.kind != PreciseDepthPlan::None && plan.kind != PreciseDepthPlan::StepUp)
 		{
 			depth_scale = 1.0f / 256.0f;
@@ -1842,47 +2292,86 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 			pass[i].blend_const = 0;
 			pass[i].rta = 0;
 		}
+	bool any_pending = false;
+	bool any_failed = false;
 	for (u32 i = 0; i < npass; i++)
 	{
 		PipeKey dk = pass[i];
 		dk.no_rt = 1;
-		if ((pipes[i] = GetPipeline(pass[i])) == VK_NULL_HANDLE || (no_rt && (pipes_d[i] = GetPipeline(dk)) == VK_NULL_HANDLE))
+		if (gs.live)
 		{
-			if (pd_committed)
-				PreciseDepthStateLoad(s.pd_saved); // the GS's Draw learns it instead
-			return Declined(D_PIPELINE);
+			const PipeLookup r0 = GetPipelineLive(pass[i], pipes[i]);
+			if (r0 == PipeLookup::Pending)
+				any_pending = true;
+			else if (r0 == PipeLookup::Failed)
+				any_failed = true;
+			if (no_rt)
+			{
+				const PipeLookup r1 = GetPipelineLive(dk, pipes_d[i]);
+				if (r1 == PipeLookup::Pending)
+					any_pending = true;
+				else if (r1 == PipeLookup::Failed)
+					any_failed = true;
+			}
+		}
+		else if ((pipes[i] = GetPipeline(pass[i])) == VK_NULL_HANDLE || (no_rt && (pipes_d[i] = GetPipeline(dk)) == VK_NULL_HANDLE))
+		{
+			any_failed = true;
+			break;
 		}
 	}
-
-	// the draw's rectangle in render-target pixels: its vertices through the GS's transform, with the GS's draw area
-	const GSVector2i rtsize = gs.rt_size; // live: the size after the resize the derivation planned
-	float bx0 = FLT_MAX, by0 = FLT_MAX, bx1 = -FLT_MAX, by1 = -FLT_MAX;
-	for (const u16 i : k.idx)
+	// A pipeline still compiling (async) is handed to the GS like a failed one: Nothing here would drop the draw while
+	// its bookkeeping still marks the targets drawn (surfaces vanished for the compile's length, GHR-report 091512).
+	if (any_failed || any_pending)
 	{
-		const GSVertex& v = k.buf[i];
-		const float nx = (static_cast<float>(v.XYZ.X) - 0.05f) * gs.vertex_scale.x - gs.vertex_offset.x;
-		const float ny = (static_cast<float>(v.XYZ.Y) - 0.05f) * gs.vertex_scale.y - gs.vertex_offset.y;
-		const float px = (nx + 1.0f) * 0.5f * static_cast<float>(rtsize.x);
-		const float py = (ny + 1.0f) * 0.5f * static_cast<float>(rtsize.y);
-		bx0 = std::min(bx0, px);
-		by0 = std::min(by0, py);
-		bx1 = std::max(bx1, px);
-		by1 = std::max(by1, py);
+		if (pd_committed)
+			PreciseDepthStateLoad(s.pd_saved); // the GS's Draw learns it instead
+		return Declined(D_PIPELINE);
 	}
+
+	// the draw's rectangle in render-target pixels: the transform is affine/monotonic in X and Y, so transforming the
+	// integer bounds collected in the vertex-trace pass gives the exact same bounding box in O(1).
+	const GSVector2i rtsize = gs.rt_size; // live: the size after the resize the derivation planned
+	const auto to_px = [](u16 coord, float scale, float offset, int size) {
+		const float n = (static_cast<float>(coord) - 0.05f) * scale - offset;
+		return (n + 1.0f) * 0.5f * static_cast<float>(size);
+	};
+	const float px_a = to_px(min_x, gs.vertex_scale.x, gs.vertex_offset.x, rtsize.x);
+	const float px_b = to_px(max_x, gs.vertex_scale.x, gs.vertex_offset.x, rtsize.x);
+	const float py_a = to_px(min_y, gs.vertex_scale.y, gs.vertex_offset.y, rtsize.y);
+	const float py_b = to_px(max_y, gs.vertex_scale.y, gs.vertex_offset.y, rtsize.y);
+	const float bx0 = std::min(px_a, px_b), bx1 = std::max(px_a, px_b);
+	const float by0 = std::min(py_a, py_b), by1 = std::max(py_a, py_b);
 	GSVector4i rect(static_cast<int>(std::floor(bx0)) - 1, static_cast<int>(std::floor(by0)) - 1,
 		static_cast<int>(std::ceil(bx1)) + 1, static_cast<int>(std::ceil(by1)) + 1);
 	rect = rect.runion(gs.drawarea).rintersect(gs.scissor).rintersect(GSVector4i(0, 0, rtsize.x, rtsize.y));
 	const GSVector2i dssize = gs.ds_size;
 	rect = rect.rintersect(GSVector4i(0, 0, dssize.x, dssize.y));
 	if (rect.rempty())
+	{
+		if (pd_committed)
+			PreciseDepthStateLoad(s.pd_saved);
 		return Declined(D_NOTHING);
+	}
 	if (gs.live)
 	{
 		const bool reads = blend == B_OVER || blend == B_BACK;
 		// every decline is behind it: the targets get the draw's bookkeeping, then Submit draws the plan
 		State::LivePlan& p = s.plan;
-		p.verts.swap(verts);
-		p.idx.swap(idx);
+		if (verts_owned)
+		{
+			p.verts_store.swap(s.work_verts);
+			p.verts = {p.verts_store.data(), p.verts_store.size()};
+		}
+		else
+			p.verts = verts;
+		if (idx_owned)
+		{
+			p.idx_store.swap(s.work_idx);
+			p.idx = {p.idx_store.data(), p.idx_store.size()};
+		}
+		else
+			p.idx = idx;
 		p.pipes[0] = pipes[0];
 		p.pipes[1] = pipes[1];
 		p.pipes_d[0] = pipes_d[0];
@@ -2066,7 +2555,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Submit(const GsDraw& gs)
 			const GSVector4i read = p.read.rintersect(GSVector4i(static_cast<int>(std::floor(x0)) - 1, static_cast<int>(std::floor(y0)) - 1, static_cast<int>(std::ceil(x1)) + 1, static_cast<int>(std::ceil(y1)) + 1));
 			if (read.rempty())
 				continue;
-			SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, part, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, read);
+			SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, View<u16>{part.data(), part.size()}, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, read);
 			++s.read_parts;
 		}
 	}
@@ -2817,6 +3306,8 @@ void pcsx2gs::native::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 		return;
 	if (!gpu_idle)
 	{
+		s.boot_warm_pool.Stop();
+		StopAsyncWorker(dev, false);
 		// before the texture pool goes: the scratch copies back to it
 		if (s.under)
 			dev->Recycle(s.under);
@@ -2829,6 +3320,24 @@ void pcsx2gs::native::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 		s.pending = false;
 		return;
 	}
+	s.boot_warm_pool.Stop();
+	{
+		std::unordered_map<u32, VkPipeline> leftover_boot;
+		{
+			std::lock_guard lock(s.async_mutex);
+			leftover_boot.swap(s.boot_warm_built);
+		}
+		if (dev->GetDevice() != VK_NULL_HANDLE)
+		{
+			const VkDevice vd = dev->GetDevice();
+			for (auto& [key, pipe] : leftover_boot)
+				if (pipe != VK_NULL_HANDLE)
+					vkDestroyPipeline(vd, pipe, nullptr);
+		}
+		s.boot_warm_work.clear();
+		s.boot_precompile_done = false;
+	}
+	StopAsyncWorker(dev, true);
 	if (s.results_map)
 	{
 		vmaInvalidateAllocation(dev->GetAllocator(), s.results_alloc, 0, VK_WHOLE_SIZE);
@@ -2852,6 +3361,111 @@ void pcsx2gs::native::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 	s.results_alloc = VK_NULL_HANDLE;
 	s.results_map = nullptr;
 	DestroyObjects(dev->GetDevice());
+	std::memset(s.dset_cache, 0, sizeof(s.dset_cache));
+	s.dset_fence = ~0ull;
+	s.dset_count = 0;
+	s.cmd_state = {};
 	s.dev = nullptr;
 	s.failed = false;
+}
+
+size_t pcsx2gs::native::PrepareBootWarmup(GSDeviceVK* dev)
+{
+	s.boot_warm_work.clear();
+	if (!dev || !GSWarm::Enabled() || GSConfig.DisableShaderCache || !g_vulkan_shader_cache)
+		return 0;
+	const char* nr = std::getenv("KAMITE_NATIVE_RENDER");
+	const bool native_wanted = pcsx2gs::g_nativeMode.load(std::memory_order_relaxed) != 0 || !nr || !*nr || std::strcmp(nr, "0") != 0;
+	if (!native_wanted)
+		return 0;
+	const u64 warm_tag = KamiteNativeVK::WarmTag(dev);
+	if (warm_tag == 0 || EmuFolders::Cache.empty())
+		return 0;
+	s.warm_list.Open(3, sizeof(u32), warm_tag, "", Path::Combine(EmuFolders::Cache, "ghr_warm_native.bin"), 512);
+	s.boot_warm_work = s.warm_list.StartupWork(g_vulkan_shader_cache->IsFresh());
+	if (s.boot_warm_work.empty())
+	{
+		s.warm_list.Close();
+		return 0;
+	}
+	return s.boot_warm_work.size();
+}
+
+void pcsx2gs::native::LaunchBootWarmup(GSDeviceVK* dev)
+{
+	if (!dev || s.boot_warm_work.empty())
+		return;
+	if (!EnsureDevice(dev, true))
+	{
+		s.boot_warm_work.clear();
+		s.warm_list.Close();
+		return;
+	}
+	const unsigned threads = GSWarm::Threads(false);
+	std::fprintf(stderr, "[pcsx2-gs] native boot precompile: %zu pipelines on %u thread(s)\n", s.boot_warm_work.size(), threads);
+	s.boot_warm_pool.Start(std::move(s.boot_warm_work), threads, false, [dev](const std::string& entry) {
+		if (entry.size() != sizeof(u32))
+			return;
+		u32 key = 0;
+		std::memcpy(&key, entry.data(), sizeof(u32));
+		PipeKey pk{};
+		pk.key = key;
+		VkPipeline pipe = BuildNativePipeline(dev, pk);
+		if (pipe == VK_NULL_HANDLE)
+			return;
+		s.warm_list.Learn(&key);
+		std::unique_lock lock(s.async_mutex);
+		const auto [it, inserted] = s.boot_warm_built.emplace(key, pipe);
+		if (!inserted)
+		{
+			lock.unlock();
+			vkDestroyPipeline(dev->GetDevice(), pipe, nullptr);
+		}
+	});
+}
+
+bool pcsx2gs::native::BootWarmupRunning()
+{
+	return s.boot_warm_pool.Running();
+}
+
+void pcsx2gs::native::BootWarmupProgress(size_t& done, size_t& total)
+{
+	if (s.boot_warm_pool.Total() > 0)
+	{
+		done = s.boot_warm_pool.Done();
+		total = s.boot_warm_pool.Total();
+	}
+	else
+	{
+		done = 0;
+		total = s.boot_warm_work.size();
+	}
+}
+
+void pcsx2gs::native::FinishBootWarmup(GSDeviceVK* dev)
+{
+	s.boot_warm_pool.Wait();
+	std::unordered_map<u32, VkPipeline> built;
+	{
+		std::lock_guard lock(s.async_mutex);
+		built.swap(s.boot_warm_built);
+	}
+	size_t moved = 0;
+	for (auto& [key, pipe] : built)
+	{
+		if (pipe == VK_NULL_HANDLE)
+			continue;
+		const auto [it, inserted] = s.pipes.emplace(key, pipe);
+		if (inserted)
+			++moved;
+		else if (dev && dev->GetDevice() != VK_NULL_HANDLE)
+			vkDestroyPipeline(dev->GetDevice(), pipe, nullptr);
+	}
+	s.boot_warm_work.clear();
+	if (moved > 0)
+	{
+		s.boot_precompile_done = true;
+		std::fprintf(stderr, "[pcsx2-gs] native boot precompile: %zu pipelines ready\n", moved);
+	}
 }

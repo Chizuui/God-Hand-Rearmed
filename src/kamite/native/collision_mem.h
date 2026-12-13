@@ -65,12 +65,25 @@ namespace kamite::native::collision
             if (!ok)
                 return false;
             if ((address & (bytes - 1u)) != 0u) // misaligned for its width
+            {
                 ok = false;
-            else if (!fastPlain(address, bytes, offset)) // not plain RAM
+                return false;
+            }
+            if (address < (PS2_RAM_MASK + 1u)) // common KUSEG plain RAM (aligned power-of-2 bytes cannot cross 32 MB)
+            {
+                offset = address;
+            }
+            else if (!fastPlain(address, bytes, offset)) // mirrored/KSEG plain RAM, or not plain RAM
+            {
                 ok = false;
-            else if (size != 0u && ee::overlaps(offset, bytes, low, size)) // in the frames' window
+                return false;
+            }
+            if (size != 0u && ee::overlaps(offset, bytes, low, size)) // in the frames' window
+            {
                 ok = false;
-            return ok;
+                return false;
+            }
+            return true;
         }
         // plainRam's answer, quickly for RAM below the I/O range (KUSEG, KSEG0 / KSEG1: packet.cpp Journal::span's)
         static KM_NATIVE_INLINE bool fastPlain(uint32_t address, uint32_t bytes, uint32_t &offset)
@@ -83,7 +96,7 @@ namespace kamite::native::collision
             }
             return plainRam(address, bytes, offset);
         }
-        const uint8_t *rd(uint32_t offset, uint32_t bytes)
+        KM_NATIVE_INLINE const uint8_t *rd(uint32_t offset, uint32_t bytes)
         {
             if constexpr (requires { env.read(offset, bytes); })
                 return env.read(offset, bytes);
@@ -98,14 +111,14 @@ namespace kamite::native::collision
             ok = false; // the log is full: decline (the write lands in the scratch)
             return undoScratch();
         }
-        uint32_t lw(uint32_t a)
+        KM_NATIVE_INLINE uint32_t lw(uint32_t a)
         {
             uint32_t o, v = 0;
             if (where(a, 4u, o))
                 std::memcpy(&v, rd(o, 4u), 4);
             return v;
         }
-        uint32_t lhu(uint32_t a)
+        KM_NATIVE_INLINE uint32_t lhu(uint32_t a)
         {
             uint32_t o;
             uint16_t v = 0;
@@ -113,48 +126,48 @@ namespace kamite::native::collision
                 std::memcpy(&v, rd(o, 2u), 2);
             return v;
         }
-        uint32_t lbu(uint32_t a)
+        KM_NATIVE_INLINE uint32_t lbu(uint32_t a)
         {
             uint32_t o;
             return where(a, 1u, o) ? *rd(o, 1u) : 0u;
         }
-        Vec4 lq(uint32_t a)
+        KM_NATIVE_INLINE Vec4 lq(uint32_t a)
         {
             uint32_t o;
             return where(a & ~0xFu, 16u, o) ? load(rd(o, 16u)) : splat(0.0f);
         }
-        void sw(uint32_t a, uint32_t v)
+        KM_NATIVE_INLINE void sw(uint32_t a, uint32_t v)
         {
             uint32_t o;
             if (where(a, 4u, o))
                 std::memcpy(keep(o, 4u), &v, 4);
         }
-        void sb(uint32_t a, uint32_t v)
+        KM_NATIVE_INLINE void sb(uint32_t a, uint32_t v)
         {
             uint32_t o;
             if (where(a, 1u, o))
                 *keep(o, 1u) = static_cast<uint8_t>(v);
         }
-        void sq(uint32_t a, Vec4 v)
+        KM_NATIVE_INLINE void sq(uint32_t a, Vec4 v)
         {
             uint32_t o;
             if (where(a & ~0xFu, 16u, o))
                 store(keep(o, 16u), v);
         }
-        void sd(uint32_t a, uint64_t v) // a whole doubleword (sd ra)
+        KM_NATIVE_INLINE void sd(uint32_t a, uint64_t v) // a whole doubleword (sd ra)
         {
             uint32_t o;
             if (where(a, 8u, o))
                 std::memcpy(keep(o, 8u), &v, 8);
         }
-        void sqBytes(uint32_t a, const void *v16) // sq of a whole 128-bit GPR (a prologue's save)
+        KM_NATIVE_INLINE void sqBytes(uint32_t a, const void *v16) // sq of a whole 128-bit GPR (a prologue's save)
         {
             uint32_t o;
             if (where(a, 16u, o))
                 std::memcpy(keep(o, 16u), v16, 16);
         }
-        void call() { env.call(); }
-        void loop() { env.checkpoint(32u); }
+        KM_NATIVE_INLINE void call() { env.call(); }
+        KM_NATIVE_INLINE void loop() { env.checkpoint(32u); }
     };
 
     inline bool frameWindow(const R5900Context *ctx, uint32_t window, uint32_t &low)

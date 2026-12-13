@@ -9,6 +9,9 @@
 #include "Config.h"
 #include "GS/GS.h"
 #include "GS/Renderers/Common/GSRenderer.h"
+#include "GS/Renderers/Vulkan/GSDeviceVK.h"
+#include "ImGui/ImGuiManager.h"
+#include "imgui.h"
 #include "VKDxgiPresent.h" // before DX11, as GS.cpp: g_vkDxgiPresent, the DXGI swap chain under Vulkan
 #ifdef _WIN32
 #include "GS/Renderers/DX11/GSDevice11.h"
@@ -24,12 +27,15 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 #include <xmmintrin.h>
 
@@ -52,6 +58,7 @@ namespace pcsx2gs
     extern int g_pixelProbeFrame; // the swap's step 3 (dev): KAMITE_GS_PIXEL (compat/NativeRenderVK.cpp)
     void PixelProbe(const char *what);
     extern std::atomic<uint32_t> g_frame; // below; GSRendererHW::ApplyPreciseDepth starts its lines over each frame
+    extern std::atomic<bool> g_precompileBoot; // below; PS2X_GS_PRECOMPILE_BOOT
     // The draw dump (diagnostic: pcsx2gs_set_option("draw_dump", "<file base>"), Shift+F10 in the port): 1 = armed, starts
     // at the next vsync; 2 = recording the frame (GSRendererHW::KamiteDumpDraw); at the vsync after it,
     // FinishDrawDump saves the frame's colour and depth and closes the file. GS thread only, but for the arming.
@@ -79,9 +86,36 @@ namespace
     // top bit as 0 (every green >= 128 picked the palette's dark end: the splotches, Nov 1). Every entry sets it.
     struct HostFpuMode
     {
+#if defined(__aarch64__)
+        uint64_t saved;
+        bool changed;
+        HostFpuMode()
+        {
+            __asm__ volatile("mrs %0, fpcr" : "=r"(saved));
+            const uint64_t host = saved & ~((3ull << 22) | (1ull << 24)); // RMode = RN, FZ = 0
+            changed = (host != saved);
+            if (changed)
+                __asm__ volatile("msr fpcr, %0" : : "r"(host) : "memory");
+        }
+        ~HostFpuMode()
+        {
+            if (changed)
+                __asm__ volatile("msr fpcr, %0" : : "r"(saved) : "memory");
+        }
+#else
         unsigned saved;
-        HostFpuMode() : saved(_mm_getcsr()) { _mm_setcsr(0x1F80u); }
-        ~HostFpuMode() { _mm_setcsr(saved); }
+        bool changed;
+        HostFpuMode() : saved(_mm_getcsr()), changed(saved != 0x1F80u)
+        {
+            if (changed)
+                _mm_setcsr(0x1F80u);
+        }
+        ~HostFpuMode()
+        {
+            if (changed)
+                _mm_setcsr(saved);
+        }
+#endif
         HostFpuMode(const HostFpuMode &) = delete;
         HostFpuMode &operator=(const HostFpuMode &) = delete;
     };
@@ -495,6 +529,138 @@ namespace
             options.LoadTextureReplacementsAsync = false; // after the texture keys, which turn it on
     }
 
+    void RunBootPrecompileScreen()
+    {
+        if (!g_gs_device || g_gs_device->GetRenderAPI() != RenderAPI::Vulkan)
+            return;
+        auto *vk = static_cast<GSDeviceVK *>(g_gs_device.get());
+        if (!pcsx2gs::g_precompileBoot.load(std::memory_order_relaxed))
+            return;
+        const size_t natTotal = pcsx2gs::native::PrepareBootWarmup(vk);
+        const size_t tfxTotal = vk->WarmupTotal();
+        const size_t grandTotal = tfxTotal + natTotal;
+        if (grandTotal == 0)
+        {
+            vk->FinishBootWarmup(false);
+            pcsx2gs::native::FinishBootWarmup(vk);
+            return;
+        }
+
+        const auto t0 = std::chrono::steady_clock::now();
+        bool nativeLaunched = false;
+        bool canDraw = (ImGui::GetCurrentContext() != nullptr && vk->HasSurface());
+
+        const auto drawProgress = [&](size_t tfxDone, size_t natDone)
+        {
+            if (!canDraw)
+                return;
+            const GSDevice::PresentResult res = vk->BeginPresent(false);
+            if (res == GSDevice::PresentResult::FrameSkipped)
+            {
+                ImGuiManager::SkipFrame();
+                return;
+            }
+            if (res != GSDevice::PresentResult::OK)
+            {
+                canDraw = false;
+                return;
+            }
+            ImDrawList *dl = ImGui::GetForegroundDrawList();
+            const ImVec2 disp = ImGui::GetIO().DisplaySize;
+            const float w = disp.x > 1.0f ? disp.x : static_cast<float>(std::max(1, vk->GetWindowWidth()));
+            const float h = disp.y > 1.0f ? disp.y : static_cast<float>(std::max(1, vk->GetWindowHeight()));
+            const size_t doneAll = std::min(tfxDone + natDone, grandTotal);
+            const float frac = std::clamp(static_cast<float>(doneAll) / static_cast<float>(grandTotal), 0.0f, 1.0f);
+            const int pct = static_cast<int>(std::lround(frac * 100.0f));
+            const long long secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count();
+
+            ImFont *font = ImGui::GetFont();
+            if (!font)
+            {
+                vk->EndPresent();
+                ImGuiManager::NewFrame();
+                return;
+            }
+            const float titleSize = std::clamp(std::floor(h / 24.0f), 20.0f, 44.0f);
+            const float subSize = std::clamp(std::floor(h / 34.0f), 15.0f, 30.0f);
+            const float barW = std::clamp(w * 0.56f, 240.0f, std::max(240.0f, w - 80.0f));
+            const float barH = std::clamp(std::floor(h / 46.0f), 10.0f, 22.0f);
+            const float cx = w * 0.5f;
+            const float cy = h * 0.5f;
+
+            const float padX = 32.0f, padY = 26.0f;
+            const float cardX0 = cx - barW * 0.5f - padX;
+            const float cardX1 = cx + barW * 0.5f + padX;
+            const float cardY0 = cy - titleSize - barH * 0.5f - padY - 14.0f;
+            const float cardY1 = cy + barH * 0.5f + subSize * 2.3f + padY + 14.0f;
+            dl->AddRectFilled(ImVec2(cardX0, cardY0), ImVec2(cardX1, cardY1), IM_COL32(14, 14, 18, 240), 10.0f);
+            dl->AddRect(ImVec2(cardX0, cardY0), ImVec2(cardX1, cardY1), IM_COL32(90, 90, 105, 180), 10.0f, 1.5f);
+
+            const char *title = "Compiling Shaders...";
+            const ImVec2 tsz = font->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title);
+            dl->AddText(font, titleSize, ImVec2(cx - tsz.x * 0.5f, cy - titleSize - barH * 0.5f - 14.0f), IM_COL32(245, 245, 245, 255), title);
+
+            const float bx0 = cx - barW * 0.5f;
+            const float by0 = cy - barH * 0.5f;
+            dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx0 + barW, by0 + barH), IM_COL32(50, 50, 58, 255), barH * 0.4f);
+            if (frac > 0.0f)
+                dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx0 + std::max(barH * 0.6f, barW * frac), by0 + barH), IM_COL32(230, 68, 56, 255), barH * 0.4f);
+
+            char line1[128];
+            if (secs >= 1)
+                std::snprintf(line1, sizeof(line1), "%zu / %zu (%d%%)  -  %lld s", doneAll, grandTotal, pct, secs);
+            else
+                std::snprintf(line1, sizeof(line1), "%zu / %zu (%d%%)", doneAll, grandTotal, pct);
+            const ImVec2 l1sz = font->CalcTextSizeA(subSize, FLT_MAX, 0.0f, line1);
+            dl->AddText(font, subSize, ImVec2(cx - l1sz.x * 0.5f, by0 + barH + 14.0f), IM_COL32(220, 220, 226, 255), line1);
+
+            char line2[128];
+            std::snprintf(line2, sizeof(line2), "TFX %zu/%zu   |   Native %zu/%zu", std::min(tfxDone, tfxTotal), tfxTotal, std::min(natDone, natTotal), natTotal);
+            const ImVec2 l2sz = font->CalcTextSizeA(subSize * 0.85f, FLT_MAX, 0.0f, line2);
+            dl->AddText(font, subSize * 0.85f, ImVec2(cx - l2sz.x * 0.5f, by0 + barH + 14.0f + subSize + 6.0f), IM_COL32(155, 155, 168, 255), line2);
+
+            vk->EndPresent();
+            ImGuiManager::NewFrame();
+        };
+
+        for (;;)
+        {
+            if (!nativeLaunched && !vk->WarmupRunning())
+            {
+                vk->FinishBootWarmup(false);
+                if (natTotal > 0)
+                    pcsx2gs::native::LaunchBootWarmup(vk);
+                nativeLaunched = true;
+            }
+            size_t natDone = 0, natTot = natTotal;
+            pcsx2gs::native::BootWarmupProgress(natDone, natTot);
+            const size_t tfxDone = vk->WarmupDone();
+            const bool stillRunning = vk->WarmupRunning() || (nativeLaunched && pcsx2gs::native::BootWarmupRunning());
+            drawProgress(tfxDone, natDone);
+            if (!stillRunning)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+
+        pcsx2gs::native::FinishBootWarmup(vk);
+        vk->FinishBootWarmup(true);
+        if (canDraw)
+        {
+            const GSDevice::PresentResult res = vk->BeginPresent(false);
+            if (res == GSDevice::PresentResult::OK)
+            {
+                vk->EndPresent();
+                ImGuiManager::NewFrame();
+            }
+            else if (res == GSDevice::PresentResult::FrameSkipped)
+            {
+                ImGuiManager::SkipFrame();
+            }
+        }
+        const long long totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        std::fprintf(stderr, "[pcsx2-gs] boot shader precompile done: %zu TFX + %zu native in %lld ms\n", tfxTotal, natTotal, totalMs);
+    }
+
     int Open(const Pcsx2GsOpenParams *params)
     {
         const HostFpuMode fpu;
@@ -561,6 +727,7 @@ namespace
             return 0;
         }
         g_open = true;
+        RunBootPrecompileScreen();
         if (g_gs_device)
         {
             const GSDevice::FeatureSupport f = g_gs_device->Features();
@@ -632,6 +799,7 @@ namespace
         // before anything is drawn (the GS decides a texture's replacement the first time it hashes it).
         for (const std::string &path : g_textureAdded)
             GSTextureReplacements::AddReplacementFile(path);
+        RunBootPrecompileScreen();
         int w = 0, h = 0;
         GSgetInternalResolution(&w, &h);
         std::fprintf(stderr, "[pcsx2-gs] graphics API: %s%s (%dx%d), %zu added replacements restored\n", ApiName(now),
@@ -1007,6 +1175,28 @@ namespace pcsx2gs
         const char *value = std::getenv("PS2X_PCSX2_PERSPECTIVE_SHADING");
         return !(value && *value == '0');
     }()};
+    // Async Vulkan pipeline compilation (GSDeviceVK & NativeRenderVK): skip draws while compiling on a background
+    // worker so Mali/Adreno pipeline builds never stall the GS thread. Default 1 on Android, 0 on desktop.
+    std::atomic<bool> g_asyncShaders{[]
+    {
+        const char *value = std::getenv("PS2X_GS_ASYNC_SHADERS");
+#if defined(__ANDROID__)
+        return !(value && *value == '0');
+#else
+        return value && *value != '0';
+#endif
+    }()};
+    // Full shader precompile on boot (GSDeviceVK + NativeRenderVK): waits on a progress screen before gameplay so
+    // zero background warm-up threads compete for CPU during play. Default 1 on Android, 0 on desktop.
+    std::atomic<bool> g_precompileBoot{[]
+    {
+        const char *value = std::getenv("PS2X_GS_PRECOMPILE_BOOT");
+#if defined(__ANDROID__)
+        return !(value && *value == '0');
+#else
+        return value && *value != '0';
+#endif
+    }()};
 }
 
 namespace pcsx2gs
@@ -1149,6 +1339,10 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::g_nativeQuads.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "perspective_shading") == 0)
         pcsx2gs::g_perspectiveShading.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "async_shaders") == 0)
+        pcsx2gs::g_asyncShaders.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "precompile_boot") == 0)
+        pcsx2gs::g_precompileBoot.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "draw_dump") == 0 && *value && pcsx2gs::g_drawDumpState.load(std::memory_order_relaxed) == 0)
     {
         std::lock_guard<std::mutex> lock(pcsx2gs::g_drawDumpMutex);

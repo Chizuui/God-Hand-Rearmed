@@ -50,4 +50,9 @@ namespace kamite::android_platform
     // Android has none, and the app closing by itself looked like a crash to testers (Dec 11 2026). A system dialog
     // with `text`, before the window exists; returns once the player dismisses it.
     void showStartError(const std::string &text);
+
+    // Android Dynamic Performance Framework (ADPF, API 31+): registers GameThread, VUThread, and GSThread in an
+    // APerformanceHintSession and reports per-vblank work durations so big.LITTLE governors boost clocks instead of
+    // downclocking during heavy scenes. Loaded dynamically from libandroid.so; opt-out via KAMITE_ADPF=0.
+    void installPerformanceHints();
 }

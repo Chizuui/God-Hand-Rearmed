@@ -84,7 +84,11 @@ namespace
     };
     AsyncReadback g_readback;
 
+#if defined(__ANDROID__)
+    constexpr size_t kPublishBytes = 128u * 1024u;
+#else
     constexpr size_t kPublishBytes = 64u * 1024u;
+#endif
     constexpr size_t kMaxPendingChunks = 256u;
     std::atomic<bool> s_enabledByDefault{false};
     std::atomic<bool> s_gpuByDefault{false};
@@ -181,18 +185,38 @@ void GSThreadedBackend::SetGpuByDefault(bool enabled)
 void GSThreadedBackend::Enqueue(Op op, const void *payload, uint32_t size)
 {
     std::lock_guard<std::mutex> lock(m_producerMutex);
-    const uint32_t csr = _mm_getcsr();
-    if (csr != m_lastMxcsr)
+    // Raw-GIF backends (PCSX2 GS) manage their own host FPU mode and never consume guest MXCSR.
+    if (!m_rawGif)
     {
-        m_lastMxcsr = csr;
-        const uint8_t header = static_cast<uint8_t>(Op::Mxcsr);
-        const uint32_t csrSize = sizeof(csr);
-        m_open.push_back(header);
-        m_open.insert(m_open.end(), reinterpret_cast<const uint8_t *>(&csrSize), reinterpret_cast<const uint8_t *>(&csrSize) + 4);
-        m_open.insert(m_open.end(), reinterpret_cast<const uint8_t *>(&csr), reinterpret_cast<const uint8_t *>(&csr) + 4);
+        const uint32_t csr = _mm_getcsr();
+        if (csr != m_lastMxcsr)
+        {
+            m_lastMxcsr = csr;
+            const uint8_t header = static_cast<uint8_t>(Op::Mxcsr);
+            const uint32_t csrSize = sizeof(csr);
+            m_open.push_back(header);
+            m_open.insert(m_open.end(), reinterpret_cast<const uint8_t *>(&csrSize), reinterpret_cast<const uint8_t *>(&csrSize) + 4);
+            m_open.insert(m_open.end(), reinterpret_cast<const uint8_t *>(&csr), reinterpret_cast<const uint8_t *>(&csr) + 4);
+        }
     }
     const auto append = [&](Op kind, const void *bytes, uint32_t length)
     {
+        if (kind == Op::RawGif && length > 0u)
+        {
+            // Keep RawGif payloads 16-byte aligned in-place so Execute() passes them directly to PCSX2 without a copy.
+            const size_t maxNeed = m_open.size() + 25u + length;
+            if (maxNeed > m_open.capacity())
+                m_open.reserve(std::max(m_open.capacity() * 2u, maxNeed));
+            const uintptr_t base = reinterpret_cast<uintptr_t>(m_open.data());
+            if (((base + m_open.size() + 5u) & 15u) != 0u)
+            {
+                const uint32_t padLen = static_cast<uint32_t>((16u - ((base + m_open.size() + 10u) & 15u)) & 15u);
+                uint8_t padBuf[20] = {};
+                padBuf[0] = static_cast<uint8_t>(Op::Pad);
+                std::memcpy(padBuf + 1u, &padLen, sizeof(padLen));
+                m_open.insert(m_open.end(), padBuf, padBuf + 5u + padLen);
+            }
+        }
         uint8_t header[5];
         header[0] = static_cast<uint8_t>(kind);
         std::memcpy(header + 1u, &length, sizeof(length));
@@ -478,6 +502,8 @@ void GSThreadedBackend::Execute(const std::vector<uint8_t> &chunk, GSPrimitiveBa
         }
         case Op::NativeDrawEnd:
             m_inner->NativeDrawEnd();
+            break;
+        case Op::Pad:
             break;
         }
     }

@@ -183,30 +183,12 @@ namespace kamite::render::chr
     }
 
     // CLIP c.xyz, c.w: six bits (+x -x +y -y +z -z), compared as sign-magnitude integers.
-    inline uint32_t clipCode(Vec4 c)
-    {
-        const uint32_t w = laneBits<3>(c);
-        const int32_t limit = (w & 0x7F800000u) != 0u ? static_cast<int32_t>(w & 0x7FFFFFFFu) : 0x007FFFFF;
-        const uint32_t lanes[3] = {laneBits<0>(c), laneBits<1>(c), laneBits<2>(c)};
-        uint32_t code = 0u;
-        for (int i = 0; i < 3; ++i)
-        {
-            if (static_cast<int32_t>(lanes[i]) > limit)
-                code |= 1u << (2 * i);
-            if (static_cast<int32_t>(lanes[i] ^ 0x80000000u) > limit)
-                code |= 2u << (2 * i);
-        }
-        return code;
-    }
+    inline uint32_t clipCode(Vec4 c) { return vuClipCode(c); }
 
     // OPMULA acc, a, b: (a.y b.z, a.z b.x, a.x b.y).
     inline Vec4 crossProducts(Vec4 a, Vec4 b)
     {
-        const float ax = lane<0>(a), ay = lane<1>(a), az = lane<2>(a);
-        const float bx = lane<0>(b), by = lane<1>(b), bz = lane<2>(b);
-        const Vec4 l = bitsOf(floatBits(ay), floatBits(az), floatBits(ax), 0u);
-        const Vec4 r = bitsOf(floatBits(bz), floatBits(bx), floatBits(by), 0u);
-        return mul(l, r);
+        return blend<0x8>(mul(shuffle<1, 2, 0, 3>(a), shuffle<2, 0, 1, 3>(b)), splat(0.0f));
     }
 
     // The sign flag of OPMSUB's z lane after OPMULA acc, a, b: acc.z - b.x a.y, taken exactly (the runtime's VU
@@ -250,10 +232,9 @@ namespace kamite::render::chr
     inline float reciprocalLength(Vec4 v)
     {
         const Vec4 sq = mul(v, v);
-        volatile float sum = lane<0>(sq) + lane<1>(sq);
-        sum = sum + lane<2>(sq);
-        volatile float length = std::sqrt(static_cast<float>(sum));
-        const float r = length != 0.0f ? 1.0f / length : static_cast<float>(length);
+        const float sum = addScalar(addScalar(lane<0>(sq), lane<1>(sq)), lane<2>(sq));
+        const float length = sqrtScalar(sum);
+        const float r = length != 0.0f ? divScalar(1.0f, length) : length;
         return lane<0>(norm(splat(r)));
     }
 
@@ -298,12 +279,11 @@ namespace kamite::render::chr
     // ADDy.x, ADDz.x, MAXx.x, MINIw.x, the MULx.x loop); .yz keep the products (the end state's vf31).
     inline Vec4 specularTerm(const Constants &k, Vec4 normal)
     {
-        Vec4 t = mul(normal, k.specularDir);
-        float s = lane<0>(add(splat<0>(t), splat<1>(t)));
-        s = lane<0>(add(splat(s), splat<2>(t)));
+        const Vec4 t = mul(normal, k.specularDir);
+        float s = addScalar(addScalar(lane<0>(t), lane<1>(t)), lane<2>(t));
         s = lane<0>(vmin(vmax(splat(s), splat(0.0f)), splat(1.0f)));
         for (int32_t i = 0; i < k.power; ++i)
-            s = lane<0>(mul(splat(s), splat(s)));
+            s = mulScalar(s, s);
         return blend<0x1>(t, splat(s));
     }
 
@@ -379,8 +359,7 @@ namespace kamite::render::chr
         d.s = lane<0>(v.stq);
         d.t = lane<1>(v.stq);
         d.q = lane<2>(v.stq);
-        d.rgba = (laneBits<0>(v.rgba) & 0xFFu) | (laneBits<1>(v.rgba) & 0xFFu) << 8 | (laneBits<2>(v.rgba) & 0xFFu) << 16 |
-                 (laneBits<3>(v.rgba) & 0xFFu) << 24;
+        d.rgba = packRgba8(v.rgba);
         d.x = static_cast<uint16_t>(laneBits<0>(v.xyzf));
         d.y = static_cast<uint16_t>(laneBits<1>(v.xyzf));
         d.z = (laneBits<2>(v.xyzf) >> 4) & 0xFFFFFFu;

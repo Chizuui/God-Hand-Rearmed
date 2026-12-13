@@ -39,6 +39,29 @@ namespace kamite::native::effect_draws
         // VU thread
         std::atomic<uint64_t> g_sent{0u}, g_late{0u};
 
+        inline uint32_t writeSidePacket(uint8_t *p, const NativeDraw &draw)
+        {
+            const uint32_t words = kNativeDrawHeadWords + (28u * draw.count + 7u) / 8u;
+            const uint32_t totalBytes = 16u + (words * 8u + 15u) / 16u * 16u;
+            const uint64_t lo = static_cast<uint64_t>(words) | (1ull << 58) | (1ull << 60); // NLOOP, FLG REGLIST, NREG 1
+            const uint64_t hi = 0xFull;                                                      // NOP
+            const uint64_t head[kNativeDrawHeadWords] = {
+                kNativeDrawMagic, static_cast<uint64_t>(draw.program) | static_cast<uint64_t>(draw.kickPc) << 32,
+                (draw.prim & 0x7FFull) | (draw.packetOmitted ? 1ull << 62 : 0ull) | (draw.hasPrim ? 1ull << 63 : 0ull), draw.count,
+                draw.tag[0], draw.tag[1]};
+            std::memcpy(p, &lo, 8);
+            std::memcpy(p + 8, &hi, 8);
+            std::memcpy(p + 16, head, sizeof(head));
+            const uint32_t headerBytes = 16u + 8u * kNativeDrawHeadWords;
+            const uint32_t vertexBytes = 28u * draw.count;
+            if (vertexBytes)
+                std::memcpy(p + headerBytes, draw.vertices, vertexBytes);
+            const uint32_t usedBytes = headerBytes + vertexBytes;
+            if (totalBytes > usedBytes)
+                std::memset(p + usedBytes, 0, totalBytes - usedBytes);
+            return totalBytes;
+        }
+
         // The VU thread, where the packet would run (PS2Memory::processVIF1Listed): its GS work as three PATH2 packets.
         bool replace(PS2Memory &memory, uint32_t serial)
         {
@@ -63,11 +86,31 @@ namespace kamite::native::effect_draws
                 put(before, first, q.tex1, 0x14u);
             if (q.primAfter != 0u)
                 put(after, last, q.primAfter, 0x00u);
-            thread_local std::vector<uint8_t> side;
-            side.clear();
-            appendStrip(side, kNativeDrawEffects, q.prim, q.v, q.count);
             memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(before), 16u * (first + 1u));
-            memory.submitGifPacket(GifPathId::Path2, side.data(), static_cast<uint32_t>(side.size()));
+            constexpr uint32_t kStackMaxVerts = 96u;
+            if (g_alone && q.count <= kStackMaxVerts)
+            {
+                // Common case: emit the side packet on the stack to avoid Android dynamic-TLS descriptor overhead.
+                alignas(16) uint8_t sideBuf[16u + 8u * kNativeDrawHeadWords + 28u * kStackMaxVerts + 16u];
+                NativeDraw draw;
+                draw.program = kNativeDrawEffects;
+                draw.prim = q.prim;
+                draw.hasPrim = true;
+                draw.count = q.count;
+                draw.tag[0] = q.count | 1ull << 15 | 1ull << 46 | static_cast<uint64_t>(q.prim) << 47 | 3ull << 60;
+                draw.tag[1] = 0x412u;
+                draw.packetOmitted = true;
+                draw.vertices = q.v;
+                const uint32_t bytes = writeSidePacket(sideBuf, draw);
+                memory.submitGifPacket(GifPathId::Path2, sideBuf, bytes);
+            }
+            else
+            {
+                thread_local std::vector<uint8_t> side;
+                side.clear();
+                appendStrip(side, kNativeDrawEffects, q.prim, q.v, q.count);
+                memory.submitGifPacket(GifPathId::Path2, side.data(), static_cast<uint32_t>(side.size()));
+            }
             memory.submitGifPacket(GifPathId::Path2, reinterpret_cast<const uint8_t *>(after), 16u * (last + 1u));
             g_sent.fetch_add(1u, std::memory_order_relaxed);
             return true;

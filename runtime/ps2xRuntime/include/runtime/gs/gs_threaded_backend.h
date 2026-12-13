@@ -77,6 +77,7 @@ private:
         GsReset,
         NativeDrawBegin, // payload: the side packet (runtime/ps2_native_draw.h)
         NativeDrawEnd,
+        Pad,
     };
 
     void Enqueue(Op op, const void *payload, uint32_t size);

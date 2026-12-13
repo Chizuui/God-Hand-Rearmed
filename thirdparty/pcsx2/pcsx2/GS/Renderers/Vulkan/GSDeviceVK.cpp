@@ -35,6 +35,12 @@
 #include <mutex>
 #include <sstream>
 
+namespace pcsx2gs
+{
+	extern std::atomic<bool> g_asyncShaders;   // compat/Bridge.cpp: pcsx2gs_set_option("async_shaders")
+	extern std::atomic<bool> g_precompileBoot; // compat/Bridge.cpp: pcsx2gs_set_option("precompile_boot")
+}
+
 // Tweakables
 enum : u32
 {
@@ -2392,6 +2398,7 @@ void GSDeviceVK::Destroy()
 	std::unique_lock lock(s_instance_mutex);
 
 	m_warm_pool.Stop(); // pcsx2gs (Kamite): the warm-up's threads use the device and the shader cache
+	StopAsyncWorkers(); // pcsx2gs (Kamite): join async TFX pipeline workers before closing caches/device
 #if defined(__ANDROID__)
 	m_warm_handles.Close([this](VkPipeline handle) { vkDestroyPipeline(m_device, handle, nullptr); });
 	std::fprintf(stderr, "[pcsx2-gs] TFX pipelines: %u reused from warm-up, %u built in play\n", m_warm_hits, m_play_builds);
@@ -5452,6 +5459,45 @@ VkPipeline GSDeviceVK::GetTFXPipeline(const PipelineSelector& p)
 	}
 #endif
 
+	const bool async_on = pcsx2gs::g_asyncShaders.load(std::memory_order_relaxed);
+	if (async_on || m_async_ready_count.load(std::memory_order_relaxed) != 0)
+	{
+		std::unique_lock lock(m_async_mutex);
+		if (const auto rit = m_async_ready.find(p); rit != m_async_ready.end())
+		{
+			VkPipeline pipeline = rit->second;
+			m_async_ready.erase(rit);
+			m_async_inflight.erase(p);
+			m_async_ready_count.fetch_sub(1, std::memory_order_relaxed);
+			lock.unlock();
+			m_tfx_pipelines.emplace(p, pipeline);
+			if (pipeline != VK_NULL_HANDLE)
+			{
+#if defined(__ANDROID__)
+				++m_play_builds;
+#endif
+				++m_async_builds;
+				++m_unsaved_pipelines;
+				m_presents_since_new_pipeline = 0;
+				if (m_async_builds == 1 || m_async_builds % 16 == 0)
+					std::fprintf(stderr, "[pcsx2-gs] async TFX pipelines: %u built, %u draw skips\n", m_async_builds, m_async_skips);
+			}
+			return pipeline;
+		}
+		if (async_on && !m_async_stop)
+		{
+			if (m_async_inflight.insert(p).second)
+			{
+				m_async_queue.push_back(p);
+				m_async_busy.fetch_add(1, std::memory_order_relaxed);
+				StartAsyncWorkersLocked();
+				m_async_cv.notify_one();
+			}
+			++m_async_skips;
+			return VK_NULL_HANDLE;
+		}
+	}
+
 	// pcsx2gs (Kamite): a build in play stalls the GS (and the game behind it): the slow ones to the log, so a stall in
 	// the fps lines can be told from a disc read (a warm-up list that held this pipeline would have spared it)
 	const auto start = std::chrono::steady_clock::now();
@@ -5492,11 +5538,13 @@ void GSDeviceVK::StartWarmup()
 	                       (m_optional_extensions.vk_ext_fragment_shader_interlock ? 8u : 0u) |
 	                       (m_optional_extensions.vk_ext_provoking_vertex ? 16u : 0u) | (UseFeedbackLoopLayout() ? 32u : 0u);
 	tag = GSWarm::Hash(&extensions, sizeof(extensions), tag);
+	m_warm_tag = tag;
+	const bool precompile_boot = pcsx2gs::g_precompileBoot.load(std::memory_order_relaxed);
 #if defined(__ANDROID__)
 	// Keep the extra resident set bounded even for a long play history. No Vulkan handles cross device lifetimes.
-	constexpr size_t keep = 128;
+	const size_t keep = precompile_boot ? 512u : 256u;
 #else
-	constexpr size_t keep = 0;
+	const size_t keep = precompile_boot ? 512u : 0u;
 #endif
 	m_warm_list.Open(1, sizeof(PipelineSelector), tag, Path::Combine(EmuFolders::Resources, "gs_warm/vulkan.bin"),
 		Path::Combine(EmuFolders::Cache, "ghr_warm_vulkan.bin"), keep);
@@ -5514,7 +5562,7 @@ void GSDeviceVK::StartWarmup()
 			enabled ? "nothing to build" : "off", tag); // (Console lines don't reach kamite.log)
 		return;
 	}
-	const bool background = !fresh;
+	const bool background = !fresh && !precompile_boot;
 #if defined(__ANDROID__)
 	m_warm_handles.Prepare(work, keep);
 	const unsigned threads = background ? 1u : GSWarm::Threads(false);
@@ -5526,8 +5574,9 @@ void GSDeviceVK::StartWarmup()
 	std::fprintf(stderr, "[pcsx2-gs] pipeline warm-up: %zu pipelines, %s (GPU tag %016" PRIX64 ")\n", work.size(),
 		background ? "in the background" : "the game waits", tag);
 	m_warm_flushed = false;
+	m_boot_precompile_wait = precompile_boot;
 	m_warm_pool.Start(std::move(work), threads, background, [this](const std::string& entry) { WarmOne(entry); });
-	if (!background)
+	if (!background && !precompile_boot)
 		FinishWarmup(true);
 }
 
@@ -5564,7 +5613,7 @@ void GSDeviceVK::WarmOne(const std::string& entry)
 // Save immediately except for Android background builds, folded into SaveNewPipelinesWhenQuiet below.
 void GSDeviceVK::FinishWarmup(bool wait)
 {
-	if (m_warm_flushed || (!wait && m_warm_pool.Running()))
+	if (m_warm_flushed || (!wait && (m_boot_precompile_wait || m_warm_pool.Running())))
 		return;
 	m_warm_pool.Wait();
 	m_warm_flushed = true;
@@ -5582,11 +5631,129 @@ void GSDeviceVK::FinishWarmup(bool wait)
 	Console.WriteLn("Pipeline warm-up: done (%zu of %zu)", m_warm_pool.Done(), m_warm_pool.Total());
 }
 
+void GSDeviceVK::FinishBootWarmup(bool flush_cache)
+{
+	m_boot_precompile_wait = false;
+	if (!m_warm_flushed)
+	{
+		m_warm_pool.Wait();
+		m_warm_flushed = true;
+		Console.WriteLn("Pipeline warm-up: done (%zu of %zu)", m_warm_pool.Done(), m_warm_pool.Total());
+	}
+	if (flush_cache && g_vulkan_shader_cache)
+		g_vulkan_shader_cache->FlushPipelineCache();
+}
+
+void GSDeviceVK::StartAsyncWorkersLocked()
+{
+	if (!m_async_workers.empty() || m_async_stop)
+		return;
+#if defined(__ANDROID__)
+	constexpr unsigned threads = 1u;
+#else
+	const unsigned threads = std::max(1u, std::min(2u, GSWarm::Threads(true)));
+#endif
+	m_async_workers.reserve(threads);
+	for (unsigned i = 0; i < threads; ++i)
+		m_async_workers.emplace_back([this]() { AsyncTFXWorker(); });
+}
+
+void GSDeviceVK::StopAsyncWorkers()
+{
+	std::vector<std::thread> workers;
+	u32 dropped = 0;
+	{
+		std::lock_guard lock(m_async_mutex);
+		m_async_stop = true;
+		dropped = static_cast<u32>(m_async_queue.size());
+		m_async_queue.clear();
+		workers.swap(m_async_workers);
+	}
+	if (dropped > 0)
+		m_async_busy.fetch_sub(dropped, std::memory_order_relaxed);
+	m_async_cv.notify_all();
+	for (std::thread& t : workers)
+	{
+		if (t.joinable())
+			t.join();
+	}
+	std::unordered_map<PipelineSelector, VkPipeline, PipelineSelectorHash> leftover;
+	{
+		std::lock_guard lock(m_async_mutex);
+		leftover.swap(m_async_ready);
+		m_async_inflight.clear();
+		m_async_ready_count.store(0, std::memory_order_relaxed);
+	}
+	if (m_device != VK_NULL_HANDLE)
+	{
+		for (auto& [sel, pipe] : leftover)
+		{
+			if (pipe != VK_NULL_HANDLE)
+				vkDestroyPipeline(m_device, pipe, nullptr);
+		}
+	}
+	if (m_async_builds > 0 || m_async_skips > 0)
+		std::fprintf(stderr, "[pcsx2-gs] async TFX pipelines: %u built, %u draw skips\n", m_async_builds, m_async_skips);
+}
+
+void GSDeviceVK::AsyncTFXWorker()
+{
+	GSWarm::LowerCurrentThreadPriority();
+	for (;;)
+	{
+		PipelineSelector p;
+		{
+			std::unique_lock lock(m_async_mutex);
+			m_async_cv.wait(lock, [this]() { return m_async_stop || !m_async_queue.empty(); });
+			if (m_async_stop)
+				return;
+			p = m_async_queue.front();
+			m_async_queue.pop_front();
+		}
+
+		VkPipeline pipeline = VK_NULL_HANDLE;
+		if (g_vulkan_shader_cache && p.topology < 3 && p.bs.op < 3)
+		{
+			VkShaderModule vs = g_vulkan_shader_cache->GetVertexShader(GetTFXVertexShaderSource(p.vs));
+			VkShaderModule fs = g_vulkan_shader_cache->GetFragmentShader(GetTFXFragmentShaderSource(TFXPipelineFragmentSelector(p)));
+			if (vs != VK_NULL_HANDLE && fs != VK_NULL_HANDLE)
+				pipeline = BuildTFXPipeline(p, vs, fs);
+			if (vs != VK_NULL_HANDLE)
+				vkDestroyShaderModule(m_device, vs, nullptr);
+			if (fs != VK_NULL_HANDLE)
+				vkDestroyShaderModule(m_device, fs, nullptr);
+		}
+
+		if (pipeline != VK_NULL_HANDLE)
+			m_warm_list.Learn(&p);
+
+		std::unique_lock lock(m_async_mutex);
+		m_async_busy.fetch_sub(1, std::memory_order_relaxed);
+		if (m_async_stop)
+		{
+			lock.unlock();
+			if (pipeline != VK_NULL_HANDLE)
+				vkDestroyPipeline(m_device, pipeline, nullptr);
+			return;
+		}
+		auto [it, inserted] = m_async_ready.emplace(p, pipeline);
+		if (inserted)
+		{
+			m_async_ready_count.fetch_add(1, std::memory_order_relaxed);
+		}
+		else if (pipeline != VK_NULL_HANDLE)
+		{
+			lock.unlock();
+			vkDestroyPipeline(m_device, pipeline, nullptr);
+		}
+	}
+}
+
 // pcsx2gs (Kamite): writes the pipeline cache when the game built pipelines since the last write. Not while a
-// background warm-up still builds into it. FinishWarmup writes or queues a save once the workers are joined.
+// background warm-up or async compiler still builds into it. FinishWarmup writes or queues a save once the workers are joined.
 void GSDeviceVK::SaveNewPipelines()
 {
-	if (m_unsaved_pipelines == 0 || m_warm_pool.Running() || !g_vulkan_shader_cache)
+	if (m_unsaved_pipelines == 0 || m_warm_pool.Running() || m_async_busy.load(std::memory_order_relaxed) != 0 || !g_vulkan_shader_cache)
 		return;
 	g_vulkan_shader_cache->FlushPipelineCache();
 	m_unsaved_pipelines = 0;
@@ -5599,9 +5766,13 @@ void GSDeviceVK::SaveNewPipelinesWhenQuiet()
 	if (m_unsaved_pipelines == 0)
 		return;
 	++m_presents_since_new_pipeline;
-	// An effect's first sight builds several pipelines in a row: wait about 5 s (300 presents at 60) without a new one,
-	// or 1 s once 32 are waiting, so a crash loses little. A game that never pauses building is saved by DestroySurface.
+	// An effect's first sight builds several pipelines in a row: on Android, wait longer (15 s / 900 presents, or 2 s
+	// once 64 are waiting) so writing the ~1 MB pipeline cache to flash does not hitch mid-combat. Destroy() still saves.
+#if defined(__ANDROID__)
+	if (m_presents_since_new_pipeline < (m_unsaved_pipelines >= 64u ? 120u : 900u))
+#else
 	if (m_presents_since_new_pipeline < (m_unsaved_pipelines >= 32u ? 60u : 300u))
+#endif
 		return;
 	SaveNewPipelines();
 }

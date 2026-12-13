@@ -6429,12 +6429,22 @@ void ApplyPreciseDepthPlan(const PreciseDepthPlan& plan, GSVertex* verts, u32 n,
 			if (plan.kind == PreciseDepthPlan::Line)
 				return;
 			// Every triangle its own three vertices, 2/256 of a step above the one before, from 32/256 above the plane,
-			// counted through the frame (see PlanPreciseDepth).
-			const std::vector<GSVertex> shared(verts, verts + n);
-			const std::vector<u16> order(indices, indices + nindices);
+			// counted through the frame (see PlanPreciseDepth). Avoid per-draw heap allocations when non-aliased
+			// (NativeRenderVK always passes distinct output buffers); reuse thread-local scratch when aliased in-place.
+			const GSVertex* src_verts = verts;
+			const u16* src_indices = indices;
+			if (out_verts == verts || out_indices == indices)
+			{
+				thread_local std::vector<GSVertex> shared;
+				thread_local std::vector<u16> order;
+				shared.assign(verts, verts + n);
+				order.assign(indices, indices + nindices);
+				src_verts = shared.data();
+				src_indices = order.data();
+			}
 			for (u32 i = 0; i < nindices; i++)
 			{
-				GSVertex v = shared[order[i] < n ? order[i] : 0];
+				GSVertex v = src_verts[src_indices[i] < n ? src_indices[i] : 0];
 				const u32 lift = std::min<u32>(32u + 2u * (plan.order_first + i / 3u), 224u);
 				v.XYZ.Z = std::min<u32>(v.XYZ.Z + lift, 16777215u);
 				out_verts[i] = v;

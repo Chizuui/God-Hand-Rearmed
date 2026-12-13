@@ -106,6 +106,12 @@ namespace pcsx2gs::native
 	std::string Report();                       // render.txt's native rasterizer and diff lines
 	u32 Evidence(const char* base);             // the first differing draws as PNGs: <base>.render.<k>.{gs,native,diff}.png
 	void ReleaseDevice(GSDeviceVK* dev, bool gpu_idle); // GSDeviceVK::Destroy: before (false) and after (true) the GPU is idle
+	// Boot-time full precompile (PS2X_GS_PRECOMPILE_BOOT): builds all learned native pipelines before play starts.
+	size_t PrepareBootWarmup(GSDeviceVK* dev);
+	void LaunchBootWarmup(GSDeviceVK* dev);
+	bool BootWarmupRunning();
+	void BootWarmupProgress(size_t& done, size_t& total);
+	void FinishBootWarmup(GSDeviceVK* dev);
 
 	// The picture digest (the live grill's Q5 (c); dev replays, pcsx2gs_set_option("native_picture", "1")).
 	void Picture(GSTexture* current);           // GSRenderer::Merge, before Shade Boost / FXAA: hash this frame's output

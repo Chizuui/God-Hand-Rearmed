@@ -89,8 +89,7 @@ namespace kamite::render
             d.s = lane<0>(stq);
             d.t = lane<1>(stq);
             d.q = lane<2>(stq);
-            d.rgba = (laneBits<0>(rgba) & 0xFFu) | (laneBits<1>(rgba) & 0xFFu) << 8 | (laneBits<2>(rgba) & 0xFFu) << 16 |
-                     (laneBits<3>(rgba) & 0xFFu) << 24;
+            d.rgba = packRgba8(rgba);
             d.x = static_cast<uint16_t>(laneBits<0>(xyzf));
             d.y = static_cast<uint16_t>(laneBits<1>(xyzf));
             d.z = (laneBits<2>(xyzf) >> 4) & 0xFFFFFFu;
@@ -185,29 +184,13 @@ namespace kamite::render
         inline float reciprocal(float w, uint32_t &sticky) { return divide(1.0f, w, sticky); }
 
         // CLIP c.xyz, c.w: six bits (+x -x +y -y +z -z), compared as sign-magnitude integers (raw bits).
-        inline uint32_t clipCode(Vec4 c)
-        {
-            const uint32_t w = laneBits<3>(c);
-            const int32_t limit = (w & 0x7F800000u) != 0u ? static_cast<int32_t>(w & 0x7FFFFFFFu) : 0x007FFFFF;
-            const uint32_t lanes[3] = {laneBits<0>(c), laneBits<1>(c), laneBits<2>(c)};
-            uint32_t code = 0u;
-            for (int i = 0; i < 3; ++i)
-            {
-                if (static_cast<int32_t>(lanes[i]) > limit)
-                    code |= 1u << (2 * i);
-                if (static_cast<int32_t>(lanes[i] ^ 0x80000000u) > limit)
-                    code |= 2u << (2 * i);
-            }
-            return code;
-        }
+        inline uint32_t clipCode(Vec4 c) { return vuClipCode(c); }
         inline uint32_t shiftClip(uint32_t reg, uint32_t code) { return ((reg << 6) | code) & 0xFFFFFFu; }
 
         // OPMULA acc, a, b: (a.y b.z, a.z b.x, a.x b.y).
         inline Vec4 crossProducts(Vec4 a, Vec4 b)
         {
-            const Vec4 l = bitsOf(laneBits<1>(a), laneBits<2>(a), laneBits<0>(a), 0u);
-            const Vec4 r = bitsOf(laneBits<2>(b), laneBits<0>(b), laneBits<1>(b), 0u);
-            return mul(l, r);
+            return blend<0x8>(mul(shuffle<1, 2, 0, 3>(a), shuffle<2, 0, 1, 3>(b)), splat(0.0f));
         }
         // The sign flag of OPMSUB's z lane after OPMULA acc, a, b: acc.z - b.x a.y, exactly.
         inline bool crossNegative(float accZ, Vec4 a, Vec4 b)

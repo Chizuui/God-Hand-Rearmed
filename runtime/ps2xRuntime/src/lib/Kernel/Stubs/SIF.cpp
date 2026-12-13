@@ -31,17 +31,29 @@ namespace ps2_stubs
         const uint32_t size = readStackU32(rdram, ctx, 20);
         if (size != 0u && srcAddr != 0u && dstAddr != 0u)
         {
-            std::vector<uint8_t> payload(size);
-            bool valid = runtime != nullptr;
-            for (uint32_t i = 0; i < size; ++i)
+            if (!runtime)
             {
-                const uint8_t *src = getConstMemPtr(rdram, srcAddr + i);
-                if (!src)
+                setReturnS32(ctx, 0);
+                return;
+            }
+            std::vector<uint8_t> payload(size);
+            bool valid = true;
+            if (srcAddr < PS2_RDRAM_SIZE && size <= PS2_RDRAM_SIZE - srcAddr && rdram != nullptr)
+            {
+                std::memcpy(payload.data(), rdram + srcAddr, size);
+            }
+            else
+            {
+                for (uint32_t i = 0; i < size; ++i)
                 {
-                    valid = false;
-                    break;
+                    const uint8_t *src = getConstMemPtr(rdram, srcAddr + i);
+                    if (!src)
+                    {
+                        valid = false;
+                        break;
+                    }
+                    payload[i] = *src;
                 }
-                payload[i] = *src;
             }
             if (!valid || !runtime->writeIopMemory(dstAddr, payload.data(), payload.size()))
             {
@@ -241,6 +253,34 @@ namespace ps2_stubs
             return false;
         }
 
+        // Fast O(1) contiguous host pointer resolution for SIF DMA ranges inside a single RDRAM / mirror / scratchpad
+        // segment; returns nullptr if the range crosses a segment or 32 MB mirror wrap boundary (caller falls back).
+        const uint8_t *resolveContiguousEeRange(const uint8_t *rdram, uint32_t address, uint32_t sizeBytes)
+        {
+            if (!rdram || sizeBytes == 0u || sizeBytes - 1u > std::numeric_limits<uint32_t>::max() - address)
+                return nullptr;
+            const uint32_t end = address + sizeBytes - 1u;
+            if (address >= PS2_SCRATCHPAD_BASE && end < PS2_SCRATCHPAD_BASE + PS2_SCRATCHPAD_SIZE)
+            {
+                const uint8_t *sp = ps2GetScratchpadHostPtr();
+                return sp ? (sp + (address - PS2_SCRATCHPAD_BASE)) : nullptr;
+            }
+            if (address < PS2_EE_UNCACHED_RAM_MIRROR_BASE && end < PS2_EE_UNCACHED_RAM_MIRROR_BASE)
+            {
+                const uint32_t offset = address & PS2_RAM_MASK;
+                if (sizeBytes <= PS2_RDRAM_SIZE - offset)
+                    return rdram + offset;
+            }
+            else if ((Ps2IsUncachedRamMirrorAddress(address) && Ps2IsUncachedRamMirrorAddress(end)) ||
+                     (Ps2IsKseg01Address(address) && Ps2IsKseg01Address(end)))
+            {
+                const uint32_t offset = (address & 0x1FFFFFFFu) & PS2_RAM_MASK;
+                if (sizeBytes <= PS2_RDRAM_SIZE - offset)
+                    return rdram + offset;
+            }
+            return nullptr;
+        }
+
         bool canAccessEeRange(const uint8_t *rdram, uint32_t address, uint32_t sizeBytes)
         {
             if (!rdram)
@@ -255,6 +295,10 @@ namespace ps2_stubs
             {
                 return false;
             }
+            if (resolveContiguousEeRange(rdram, address, sizeBytes) != nullptr)
+            {
+                return true;
+            }
             for (uint32_t i = 0u; i < sizeBytes; ++i)
             {
                 const uint32_t byteAddress = address + i;
@@ -268,7 +312,16 @@ namespace ps2_stubs
 
         bool readEeRange(const uint8_t *rdram, uint32_t address, void *destination, uint32_t sizeBytes)
         {
-            if ((!destination && sizeBytes != 0u) || !canAccessEeRange(rdram, address, sizeBytes))
+            if (!destination && sizeBytes != 0u)
+                return false;
+            if (sizeBytes == 0u)
+                return rdram != nullptr;
+            if (const uint8_t *contiguous = resolveContiguousEeRange(rdram, address, sizeBytes))
+            {
+                std::memcpy(destination, contiguous, sizeBytes);
+                return true;
+            }
+            if (!canAccessEeRange(rdram, address, sizeBytes))
                 return false;
             auto *bytes = static_cast<uint8_t *>(destination);
             for (uint32_t i = 0u; i < sizeBytes; ++i)
@@ -283,7 +336,17 @@ namespace ps2_stubs
 
         bool writeEeRange(uint8_t *rdram, uint32_t address, const void *source, uint32_t sizeBytes)
         {
-            if ((!source && sizeBytes != 0u) || !canAccessEeRange(rdram, address, sizeBytes))
+            if (!source && sizeBytes != 0u)
+                return false;
+            if (sizeBytes == 0u)
+                return rdram != nullptr;
+            if (const uint8_t *contiguous = resolveContiguousEeRange(rdram, address, sizeBytes))
+            {
+                ps2TraceGuestRangeWrite(rdram, address, sizeBytes, "SIF IOP-to-EE DMA", nullptr);
+                std::memcpy(const_cast<uint8_t *>(contiguous), source, sizeBytes);
+                return true;
+            }
+            if (!canAccessEeRange(rdram, address, sizeBytes))
                 return false;
             ps2TraceGuestRangeWrite(rdram, address, sizeBytes, "SIF IOP-to-EE DMA", nullptr);
             const auto *bytes = static_cast<const uint8_t *>(source);

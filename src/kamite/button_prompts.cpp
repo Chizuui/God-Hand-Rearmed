@@ -6,6 +6,7 @@
 #include "kamite/button_prompt_sheets.h"
 #include "kamite/crate_prompts.h"
 #include "kamite/disc_files.h"
+#include "kamite/game_layout.h"
 #include "kamite/log.h"
 #include "kamite/menu_buttons.h"
 #include "kamite/modern_controls.h"
@@ -74,6 +75,7 @@ namespace kamite::button_prompts
         std::atomic<uint64_t> g_crateFoundHash{0u};            // the pixels found in RAM (scanCrate -> applyCrate)
         std::atomic<bool> g_crateCaptured{false};
         std::atomic<uint32_t> g_crateAddress{0u};              // guest address of the pixels, 0 = not located
+        std::atomic<uint16_t> g_currentRoom{0u};               // GameWork::kRoom updated on EE vblank (r301 = 0x0301)
         std::atomic<bool> g_crateRebuild{false};
         std::atomic<bool> g_promptsRebuild{false}; // the F2 menu changed the prompt set
 
@@ -276,6 +278,9 @@ namespace kamite::button_prompts
         void onVblank()
         {
             ++g_vblanks;
+            uint16_t room = 0u;
+            std::memcpy(&room, g_ram + game::GameWork::address(game::GameWork::kRoom), sizeof(room));
+            g_currentRoom.store(room, std::memory_order_relaxed);
             const uint32_t core = rd32(sheets::kCorePointer);
             if (!coreOk(core) || !sheetThere(core, 0) || !sheetThere(core, 1))
                 return;
@@ -730,7 +735,10 @@ namespace kamite::button_prompts
                                                 : forced == 'x' ? bindings::Device::Controller
                                                                 : bindings::lastDevice();
                 const bindings::PadStyle style = forced == 'x' ? bindings::PadStyle::Xbox : bindings::padStyle();
-                if (++ticks % 10u == 0u && g_crateAddress.load(std::memory_order_acquire) == 0u)
+                // Pirate ship cannon minigame crates only live in Stage 3 room r301 (0x0301); skip the 31 MB RDRAM scan elsewhere.
+                constexpr uint16_t kCrateRoom = 0x0301u;
+                if (++ticks % 2u == 0u && g_currentRoom.load(std::memory_order_relaxed) == kCrateRoom &&
+                    g_crateAddress.load(std::memory_order_acquire) == 0u)
                     scanCrate(builtCrates, builtCrateCluts);
                 const bool crateNew = g_crateRebuild.exchange(false, std::memory_order_acq_rel);
                 const bool setNew = g_promptsRebuild.exchange(false, std::memory_order_acq_rel);

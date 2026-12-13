@@ -24,10 +24,11 @@ namespace kamite::settings
         Interface,
         Gameplay,
         Sound,
-        Mods, // launcher only
+        Mods,  // launcher only
+        Debug, // runtime & thread placement debug settings
     };
     inline constexpr Tab kTabs[] = {Tab::Controls, Tab::Display,  Tab::Graphics, Tab::Interface,
-                                    Tab::Gameplay, Tab::Sound,    Tab::Mods};
+                                    Tab::Gameplay, Tab::Sound,    Tab::Mods,     Tab::Debug};
     const char *tabName(Tab tab); // "Controls"...
 
     enum class Kind : uint8_t

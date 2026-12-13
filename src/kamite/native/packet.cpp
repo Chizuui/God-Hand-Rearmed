@@ -4536,16 +4536,23 @@ namespace kamite::native::packet
             {
                 if (!ok)
                     return false;
-                // plainRam's answer, quickly for RAM below the I/O range (KUSEG, KSEG0 / KSEG1)
-                const uint32_t phys = address - 0x80000000u < 0x40000000u ? address & 0x1FFFFFFFu : address;
-                if (phys < PS2_IO_BASE && phys + size <= PS2_IO_BASE)
+                if (address < (PS2_RAM_MASK + 1u) && size <= (PS2_RAM_MASK + 1u) - address)
                 {
-                    offset = address & PS2_RAM_MASK;
-                    if (offset + size > PS2_RAM_MASK + 1u)
+                    offset = address;
+                }
+                else
+                {
+                    // plainRam's answer, quickly for RAM below the I/O range (KUSEG, KSEG0 / KSEG1)
+                    const uint32_t phys = address - 0x80000000u < 0x40000000u ? address & 0x1FFFFFFFu : address;
+                    if (phys < PS2_IO_BASE && phys + size <= PS2_IO_BASE)
+                    {
+                        offset = address & PS2_RAM_MASK;
+                        if (offset + size > PS2_RAM_MASK + 1u)
+                            return ok = false;
+                    }
+                    else if (!plainRam(address, size, offset))
                         return ok = false;
                 }
-                else if (!plainRam(address, size, offset))
-                    return ok = false;
                 if (e::overlaps(offset, size, stackLow, stackHigh - stackLow))
                     return ok = false;
                 return true;
@@ -4563,7 +4570,7 @@ namespace kamite::native::packet
                 }
                 undoCopy(p, in, size);
             }
-            void read(uint32_t address, uint32_t size, void *out)
+            KM_NATIVE_INLINE void read(uint32_t address, uint32_t size, void *out)
             {
                 uint32_t at;
                 if (!span(address, size, at))
@@ -4573,7 +4580,7 @@ namespace kamite::native::packet
                 }
                 std::memcpy(out, env.at(at, size), size);
             }
-            void write(uint32_t address, uint32_t size, const void *in)
+            KM_NATIVE_INLINE void write(uint32_t address, uint32_t size, const void *in)
             {
                 uint32_t at;
                 if (span(address, size, at))
@@ -4597,28 +4604,28 @@ namespace kamite::native::packet
                 read<sizeof(V)>(address, &v);
                 return v;
             }
-            uint8_t u8(uint32_t a) { return get<uint8_t>(a); }
-            int8_t s8(uint32_t a) { return static_cast<int8_t>(get<uint8_t>(a)); }
-            uint16_t u16(uint32_t a) { return get<uint16_t>(a); }
-            int16_t s16(uint32_t a) { return static_cast<int16_t>(get<uint16_t>(a)); }
-            uint32_t u32(uint32_t a) { return get<uint32_t>(a); }
-            int32_t s32(uint32_t a) { return static_cast<int32_t>(get<uint32_t>(a)); }
-            uint64_t u64(uint32_t a) { return get<uint64_t>(a); }
-            void w8(uint32_t a, uint8_t v) { write(a, 1u, &v); }
-            void w16(uint32_t a, uint16_t v) { write(a, 2u, &v); }
-            void w32(uint32_t a, uint32_t v) { write(a, 4u, &v); }
-            void w64(uint32_t a, uint64_t v) { write(a, 8u, &v); }
+            KM_NATIVE_INLINE uint8_t u8(uint32_t a) { return get<uint8_t>(a); }
+            KM_NATIVE_INLINE int8_t s8(uint32_t a) { return static_cast<int8_t>(get<uint8_t>(a)); }
+            KM_NATIVE_INLINE uint16_t u16(uint32_t a) { return get<uint16_t>(a); }
+            KM_NATIVE_INLINE int16_t s16(uint32_t a) { return static_cast<int16_t>(get<uint16_t>(a)); }
+            KM_NATIVE_INLINE uint32_t u32(uint32_t a) { return get<uint32_t>(a); }
+            KM_NATIVE_INLINE int32_t s32(uint32_t a) { return static_cast<int32_t>(get<uint32_t>(a)); }
+            KM_NATIVE_INLINE uint64_t u64(uint32_t a) { return get<uint64_t>(a); }
+            KM_NATIVE_INLINE void w8(uint32_t a, uint8_t v) { write(a, 1u, &v); }
+            KM_NATIVE_INLINE void w16(uint32_t a, uint16_t v) { write(a, 2u, &v); }
+            KM_NATIVE_INLINE void w32(uint32_t a, uint32_t v) { write(a, 4u, &v); }
+            KM_NATIVE_INLINE void w64(uint32_t a, uint64_t v) { write(a, 8u, &v); }
             // lq / sq: the address's low 4 bits cleared
-            void lq(uint32_t a, uint8_t (&v)[16]) { read<16u>(a & ~0xFu, v); }
-            void sq(uint32_t a, const uint8_t (&v)[16]) { write(a & ~0xFu, 16u, v); }
+            KM_NATIVE_INLINE void lq(uint32_t a, uint8_t (&v)[16]) { read<16u>(a & ~0xFu, v); }
+            KM_NATIVE_INLINE void sq(uint32_t a, const uint8_t (&v)[16]) { write(a & ~0xFu, 16u, v); }
             // BlockTxn's: func_00154240's block (it declines one that is odd or not plain), and its packet word
-            void setBlock(uint32_t address)
+            KM_NATIVE_INLINE void setBlock(uint32_t address)
             {
                 uint32_t at;
                 if ((address & 1u) != 0u || !span(address, BlockTxn<Env>::kBlock, at))
                     ok = false;
             }
-            void writeExtra(uint32_t address, uint64_t v) { w64(address, v); }
+            KM_NATIVE_INLINE void writeExtra(uint32_t address, uint64_t v) { w64(address, v); }
         };
         // The plan-first bodies' writes (DirectWrites' interface) into a Journal
         template <class Env>

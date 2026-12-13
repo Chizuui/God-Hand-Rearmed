@@ -69,8 +69,13 @@ namespace kamite::settings
         // Graphics Preset: the four costly GRAPHICS rows at once ([Video] keys and their values, Low to High). High is
         // the shipped file's. None of the three when the rows match none (the player's own mix).
         constexpr Choice kGraphicsPresets[] = {{"low", "Low", "LOW"}, {"medium", "Medium", "MEDIUM"}, {"high", "High", "HIGH"}};
-        constexpr const char *kGraphicsKeys[] = {"InternalResolution", "AnisotropicFiltering", "AntiAliasing", "DepthOfField"};
-        constexpr const char *kGraphicsValues[][std::size(kGraphicsKeys)] = {{"1", "0", "0", "0"}, {"2", "4", "0", "1"}, {"3", "16", "1", "1"}};
+        constexpr const char *kGraphicsKeys[] = {"InternalResolution", "AnisotropicFiltering", "AntiAliasing", "DepthOfField",
+                                                 "PreciseDepth", "PerspectiveShading"};
+        constexpr const char *kGraphicsValues[][std::size(kGraphicsKeys)] = {
+            {"1", "0", "0", "0", "1", "0"},
+            {"2", "4", "0", "1", "1", "1"},
+            {"3", "16", "1", "1", "1", "1"},
+        };
         constexpr Choice kVsyncs[] = {{"2", "On", "ON"}, {"0", "Off", "OFF"}}; // PS2X_PCSX2_VSYNC: 2 mailbox, 0 tearing
         // Brightness: 5 % steps round the game's own 100 %.
         constexpr int kBrightnesses[] = {50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 105, 110,
@@ -100,6 +105,10 @@ namespace kamite::settings
         constexpr Choice kRouletteTimers[] = {{"normal", "Normal", "NORMAL"}, {"double", "Double time", "DOUBLE"}};
         constexpr Choice kSoundModes[] = {{"mono", "Mono", "MONO"}, {"stereo", "Stereo", "STEREO"},
                                           {"prologic2", "Dolby Pro Logic II", "PRO LOGIC II"}};
+        constexpr Choice kThreadPolicies[] = {{"off", "Off (OS scheduler)", "OFF"},
+                                              {"auto", "Auto (big/little placement)", "AUTO"},
+                                              {"spread", "Spread (one core per thread)", "SPREAD"},
+                                              {"ccx", "CCX (pin helpers per core)", "CCX"}};
         // Money: F2's range in 5 % steps.
         constexpr int kMoneys[] = {85, 90, 95, 100, 105, 110, 115, 120, 125, 130};
         // Cash: F2's range in 5 % steps (100 % = the women's own seats, above it the detailed seat, body_detail).
@@ -405,6 +414,12 @@ namespace kamite::settings
                          "Blur in the distance.\nIt can't hurt you.",
                          "Video", "DepthOfField", true),
                   "F2 switches it while playing.")),
+        live(toggle(Tab::Graphics, "Effects", "Precise Depth",
+                    "Eliminates distant 16-bit depth shimmer.\nTurn OFF on low-end phones for much lower GS CPU load.",
+                    "Video", "PreciseDepth", true)),
+        live(toggle(Tab::Graphics, "Effects", "Perspective Shading",
+                    "Perspective-correct Gouraud shading.\nTurn OFF on low-end phones for faster GPU shaders.",
+                    "Video", "PerspectiveShading", true)),
 
         // ---- Interface ------------------------------------------------------------------------------------------
         // HUD Layout first, Enemy Life Gauge under it (K, Nov 14).
@@ -529,6 +544,29 @@ namespace kamite::settings
         custom("Costume", Tab::Mods, "Character", "Costume", "What your character wears."),
         custom("Textures", Tab::Mods, "Texture Packs", "Replacement Textures",
                "Textures from your mods & texture packs.\nPress [T] in game to switch them on or off."),
+
+        // ---- Debug Settings -------------------------------------------------------------------------------------
+        live(gameList(choice(Tab::Debug, "Debug Settings", "Thread Policy",
+                             "Host CPU thread placement (PS2X_THREAD_POLICY).\nOff leaves the OS scheduler alone; Auto pins threads by core type.",
+                             "Runtime", "PS2X_THREAD_POLICY", "off", kThreadPolicies))),
+        live(toggle(Tab::Debug, "Debug Settings", "Async Shaders",
+                    "Compile Vulkan pipelines on a background thread (PS2X_GS_ASYNC_SHADERS).\nEliminates shader compilation freezes; affected effects pop in a few frames later.",
+                    "Runtime", "PS2X_GS_ASYNC_SHADERS",
+#if defined(__ANDROID__)
+                    true
+#else
+                    false
+#endif
+                    )),
+        toggle(Tab::Debug, "Debug Settings", "Precompile Shaders",
+               "Compile all known Vulkan shaders on boot before entering the game (PS2X_GS_PRECOMPILE_BOOT).\nLeaves zero background shader compilation load during gameplay.",
+               "Runtime", "PS2X_GS_PRECOMPILE_BOOT",
+#if defined(__ANDROID__)
+               true
+#else
+               false
+#endif
+               ),
     };
     const size_t kSettingCount = std::size(kSettings);
 
@@ -550,6 +588,8 @@ namespace kamite::settings
             return "Sound";
         case Tab::Mods:
             return "Mods";
+        case Tab::Debug:
+            return "Debug";
         }
         return "";
     }

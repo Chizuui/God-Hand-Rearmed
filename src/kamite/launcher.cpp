@@ -3946,8 +3946,8 @@ namespace kamite::launcher
         // Laid out in the book's virtual pixels (launcher_book.h): a page is 1000 units tall, `u` pixels a unit.
         constexpr settings::Tab kBookSettingTabs[] = {settings::Tab::Display, settings::Tab::Graphics, settings::Tab::Interface,
                                                       settings::Tab::Gameplay, settings::Tab::Sound, settings::Tab::Controls,
-                                                      settings::Tab::Mods};
-        constexpr const char *kBookTabs[] = {"Presets", "Display", "Graphics", "Interface", "Gameplay", "Sound", "Controls", "Mods"};
+                                                      settings::Tab::Mods, settings::Tab::Debug};
+        constexpr const char *kBookTabs[] = {"Presets", "Display", "Graphics", "Interface", "Gameplay", "Sound", "Controls", "Mods", "Debug"};
         constexpr int kBookTabCount = static_cast<int>(std::size(kBookTabs));
         constexpr int kBookControlsTab = 6;
         constexpr int kBookModsTab = 7;
@@ -3962,7 +3962,7 @@ namespace kamite::launcher
         // The slips' manila, a little different each (the open one lighter, in front).
         constexpr ImU32 kSlipTints[kBookTabCount] = {IM_COL32(244, 237, 219, 255), IM_COL32(240, 233, 217, 255), IM_COL32(243, 235, 222, 255),
                                                      IM_COL32(239, 234, 219, 255), IM_COL32(242, 236, 218, 255), IM_COL32(241, 233, 220, 255),
-                                                     IM_COL32(243, 236, 219, 255), IM_COL32(240, 234, 218, 255)};
+                                                     IM_COL32(243, 236, 219, 255), IM_COL32(240, 234, 218, 255), IM_COL32(242, 235, 220, 255)};
         constexpr ImU32 kSlipOpen = IM_COL32(255, 251, 240, 255);
 
         struct Book
@@ -6198,7 +6198,7 @@ namespace kamite::launcher
                 constexpr settings::Tab kLauncherTabs[] = {settings::Tab::Display,  settings::Tab::Graphics,
                                                            settings::Tab::Interface, settings::Tab::Gameplay,
                                                            settings::Tab::Sound,    settings::Tab::Controls,
-                                                           settings::Tab::Mods};
+                                                           settings::Tab::Mods,     settings::Tab::Debug};
                 for (const settings::Tab tab : kLauncherTabs)
                 {
                     if (!ImGui::BeginTabItem(settings::tabName(tab)))

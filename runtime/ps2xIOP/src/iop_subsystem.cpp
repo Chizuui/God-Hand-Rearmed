@@ -30,7 +30,10 @@
 #include <windows.h>
 #pragma comment(lib, "Synchronization.lib") // WaitOnAddress / WakeByAddressSingle
 #elif defined(__linux__)
+#include <linux/futex.h>
 #include <pthread.h> // pthread_setname_np
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 #if defined(_M_X64) || defined(__x86_64__)
@@ -58,9 +61,37 @@ namespace ps2x::iop
             return v && *v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : fallback;
         }
 
-        // How the EE and the IOP worker wait for each other. Default (Windows): spin a few microseconds with pause,
-        // then sleep in WaitOnAddress; the other side calls WakeByAddressSingle only when it sees a sleeper.
-        // PS2X_IOP_SPIN=1: the old behaviour (the worker spins up to 2 ms between batches, join spins forever).
+        // Portable futex / WaitOnAddress helpers for the EE <-> IOP worker handoff (operates on 32-bit atomic).
+#if defined(_WIN32)
+        inline void iopWaitAddress(std::atomic<uint32_t> &addr, uint32_t expected, uint32_t timeoutMs) noexcept
+        {
+            WaitOnAddress(&addr, &expected, sizeof(expected), timeoutMs);
+        }
+        inline void iopWakeOne(std::atomic<uint32_t> &addr) noexcept { WakeByAddressSingle(&addr); }
+        inline void iopWakeAll(std::atomic<uint32_t> &addr) noexcept { WakeByAddressAll(&addr); }
+#define PS2X_IOP_HAS_WAIT_ADDRESS 1
+#elif defined(__linux__)
+        inline void iopWaitAddress(std::atomic<uint32_t> &addr, uint32_t expected, uint32_t timeoutMs) noexcept
+        {
+            struct timespec ts;
+            ts.tv_sec = static_cast<time_t>(timeoutMs / 1000u);
+            ts.tv_nsec = static_cast<long>((timeoutMs % 1000u) * 1000000u);
+            syscall(SYS_futex, reinterpret_cast<uint32_t *>(&addr), FUTEX_WAIT_PRIVATE, expected, &ts, nullptr, 0);
+        }
+        inline void iopWakeOne(std::atomic<uint32_t> &addr) noexcept
+        {
+            syscall(SYS_futex, reinterpret_cast<uint32_t *>(&addr), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+        }
+        inline void iopWakeAll(std::atomic<uint32_t> &addr) noexcept
+        {
+            syscall(SYS_futex, reinterpret_cast<uint32_t *>(&addr), FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
+        }
+#define PS2X_IOP_HAS_WAIT_ADDRESS 1
+#endif
+
+        // How the EE and the IOP worker wait for each other. Default (Windows / Linux / Android): spin a few
+        // microseconds, then sleep in WaitOnAddress / futex; the other side wakes only when it sees a sleeper.
+        // PS2X_IOP_SPIN=1: the old behaviour (the worker spins, join spins forever).
         struct IopWaitPolicy
         {
             bool spinOnly = true;
@@ -73,7 +104,7 @@ namespace ps2x::iop
         {
             static const IopWaitPolicy policy = [] {
                 IopWaitPolicy p;
-#if defined(_WIN32)
+#if defined(PS2X_IOP_HAS_WAIT_ADDRESS)
                 const char *spin = std::getenv("PS2X_IOP_SPIN");
                 p.spinOnly = spin && *spin == '1';
 #endif
@@ -84,13 +115,25 @@ namespace ps2x::iop
                 // 250 us froze one run for 1.5 s).
 #if defined(_WIN32)
                 p.workerSpinUs = envMicros("PS2X_IOP_WORKER_SPIN_US", 5u);
+                p.joinSpinUs = envMicros("PS2X_IOP_JOIN_SPIN_US", 200u);
+#elif defined(__ANDROID__)
+                p.workerSpinUs = envMicros("PS2X_IOP_WORKER_SPIN_US", 60u);
+                // Short spin covers normal ~20-35 us batches without a syscall, then yields the big core via futex
+                // instead of spinning forever when the IOP worker is preempted on a 2-big-core SoC.
+                p.joinSpinUs = envMicros("PS2X_IOP_JOIN_SPIN_US", 40u);
 #else
                 p.workerSpinUs = envMicros("PS2X_IOP_WORKER_SPIN_US", 60u);
-#endif
                 p.joinSpinUs = envMicros("PS2X_IOP_JOIN_SPIN_US", 200u);
+#endif
                 p.eeTakesBatch = envMicros("PS2X_IOP_EE_TAKES", 1u) != 0u;
                 std::fprintf(stderr, "[iop-thread] wait policy: %s (worker spin %u us, join spin %u us)%s\n",
-                             p.spinOnly ? "spin (PS2X_IOP_SPIN=1)" : "spin then WaitOnAddress", p.workerSpinUs, p.joinSpinUs,
+                             p.spinOnly ? "spin (PS2X_IOP_SPIN=1)"
+#if defined(_WIN32)
+                                        : "spin then WaitOnAddress",
+#else
+                                        : "spin then futex",
+#endif
+                             p.workerSpinUs, p.joinSpinUs,
                              p.eeTakesBatch ? ", the EE runs batches the worker has not started" : "");
                 return p;
             }();
@@ -334,8 +377,8 @@ namespace ps2x::iop
                     stopWorker.store(true, std::memory_order_release);
                 }
                 wakeCv.notify_one();
-#if defined(_WIN32)
-                WakeByAddressAll(const_cast<std::atomic<bool> *>(&busy));
+#if defined(PS2X_IOP_HAS_WAIT_ADDRESS)
+                iopWakeAll(busy);
 #endif
                 worker.join();
             }
@@ -363,7 +406,7 @@ namespace ps2x::iop
             // While the worker is still on the previous batch, keep running and let cycles pile up (the EE skipping
             // idle time produces several batches back to back), up to kMaxAsyncLagEeCycles; then wait as before.
             // Every IOP interaction (RPC, SIF DMA, IOP memory) still joins and catches up first.
-            if (busy.load(std::memory_order_acquire) && pendingEeCycles < kMaxAsyncLagEeCycles)
+            if (busy.load(std::memory_order_acquire) != 0u && pendingEeCycles < kMaxAsyncLagEeCycles)
                 return;
             join();
             postedEeCycles = pendingEeCycles;
@@ -371,15 +414,15 @@ namespace ps2x::iop
             taken.store(false, std::memory_order_release); // whoever takes it (worker or join) sees postedEeCycles
             if (!worker.joinable())
                 worker = std::thread([this] { workerLoop(); });
-#if defined(_WIN32)
+#if defined(PS2X_IOP_HAS_WAIT_ADDRESS)
             if (!iopWaitPolicy().spinOnly)
             {
                 // Store busy, then look for a sleeper (both seq_cst, paired with the worker's store of workerSleeping
                 // and load of busy): either we see it asleep and wake it, or it sees busy and does not sleep.
-                busy.store(true, std::memory_order_seq_cst);
+                busy.store(1u, std::memory_order_seq_cst);
                 if (workerSleeping.load(std::memory_order_seq_cst))
                 {
-                    WakeByAddressSingle(&busy);
+                    iopWakeOne(busy);
                     workerWakes.fetch_add(1u, std::memory_order_relaxed);
                 }
                 return;
@@ -387,7 +430,7 @@ namespace ps2x::iop
 #endif
             // seq_cst, paired with the worker's store of workerSleeping and load of busy: either it sees busy, or we see
             // it sleeping and wake it (release / acquire would let both miss, leaving it asleep for its 50 ms timeout).
-            busy.store(true, std::memory_order_seq_cst);
+            busy.store(1u, std::memory_order_seq_cst);
             if (workerSleeping.load(std::memory_order_seq_cst))
             {
                 std::lock_guard<std::mutex> lock(wakeMutex);
@@ -404,21 +447,21 @@ namespace ps2x::iop
             // little core, and the EE waited 23-33% of gameplay for batches it was busy 10-14% of, Redmi 13C, Dec 10):
             // run it here, as PS2X_IOP_THREAD=0 does, instead of waiting for it to start and finish. Nothing is queued in
             // deferringHost (posting joined first), so its effects land directly, in the same order.
-            if (busy.load(std::memory_order_acquire) && iopWaitPolicy().eeTakesBatch && !taken.exchange(true, std::memory_order_acq_rel))
+            if (busy.load(std::memory_order_acquire) != 0u && iopWaitPolicy().eeTakesBatch && !taken.exchange(true, std::memory_order_acq_rel))
             {
-                busy.store(false, std::memory_order_release);
+                busy.store(0u, std::memory_order_release);
                 emulator.runEeCycles(postedEeCycles);
                 eeTookBatches.fetch_add(1u, std::memory_order_relaxed);
             }
-            else if (busy.load(std::memory_order_acquire))
+            else if (busy.load(std::memory_order_acquire) != 0u)
             {
                 const auto waitStart = std::chrono::steady_clock::now();
-#if defined(_WIN32)
+#if defined(PS2X_IOP_HAS_WAIT_ADDRESS)
                 if (!iopWaitPolicy().spinOnly)
                     waitBatchDone(waitStart);
                 else
 #endif
-                    while (busy.load(std::memory_order_acquire))
+                    while (busy.load(std::memory_order_acquire) != 0u)
                         PS2X_IOP_SPIN_PAUSE();
                 const double waited = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - waitStart).count();
                 double expected = joinWaitUs.load(std::memory_order_relaxed);
@@ -439,7 +482,7 @@ namespace ps2x::iop
             // thread policy placed it as the EE.
             pthread_setname_np(pthread_self(), "IOPThread");
 #endif
-#if defined(_WIN32)
+#if defined(PS2X_IOP_HAS_WAIT_ADDRESS)
             if (!iopWaitPolicy().spinOnly)
             {
                 for (;;)
@@ -449,10 +492,10 @@ namespace ps2x::iop
                     if (taken.exchange(true, std::memory_order_acq_rel))
                         continue; // join() ran it on the EE
                     runPostedBatch();
-                    // Pairs with join(): either the EE sees busy == false, or we see it waiting and wake it.
-                    busy.store(false, std::memory_order_seq_cst);
+                    // Pairs with join(): either the EE sees busy == 0, or we see it waiting and wake it.
+                    busy.store(0u, std::memory_order_seq_cst);
                     if (eeWaiting.load(std::memory_order_seq_cst))
-                        WakeByAddressSingle(&busy);
+                        iopWakeOne(busy);
                 }
             }
 #endif
@@ -474,7 +517,7 @@ namespace ps2x::iop
                 // Spin briefly (batches arrive every few tens of microseconds while the game runs), then sleep.
                 const auto idleSince = std::chrono::steady_clock::now();
                 uint32_t spins = 0u;
-                while (!busy.load(std::memory_order_acquire))
+                while (busy.load(std::memory_order_acquire) == 0u)
                 {
                     if (stopWorker.load(std::memory_order_acquire))
                         return;
@@ -487,24 +530,28 @@ namespace ps2x::iop
                     std::unique_lock<std::mutex> lock(wakeMutex);
                     workerSleeping.store(true, std::memory_order_seq_cst); // paired with runEeCyclesAsync's store of busy
                     wakeCv.wait_for(lock, std::chrono::milliseconds(50),
-                                    [this] { return busy.load(std::memory_order_seq_cst) || stopWorker.load(std::memory_order_acquire); });
+                                    [this] { return busy.load(std::memory_order_seq_cst) != 0u || stopWorker.load(std::memory_order_acquire); });
                     workerSleeping.store(false, std::memory_order_release);
                 }
                 if (taken.exchange(true, std::memory_order_acq_rel))
                     continue; // join() ran it on the EE
                 runPostedBatch();
-                busy.store(false, std::memory_order_release);
+                busy.store(0u, std::memory_order_release);
             }
         }
 
         void runPostedBatch()
         {
+            // PS2X_IOP_THREAD_STATS=1: batches per second, worker busy time and EE join wait, every 5 s.
+            static const bool stats = [] { const char *v = std::getenv("PS2X_IOP_THREAD_STATS"); return v && *v == '1'; }();
+            if (!stats)
+            {
+                emulator.runEeCycles(postedEeCycles);
+                return;
+            }
             const auto batchStart = std::chrono::steady_clock::now();
             emulator.runEeCycles(postedEeCycles);
             const auto batchEnd = std::chrono::steady_clock::now();
-            // PS2X_IOP_THREAD_STATS=1: batches per second, worker busy time and EE join wait, every 5 s.
-            static const bool stats = [] { const char *v = std::getenv("PS2X_IOP_THREAD_STATS"); return v && *v == '1'; }();
-            if (stats)
             {
                 static auto windowStart = batchStart;
                 static double busyUs = 0.0;
@@ -526,14 +573,14 @@ namespace ps2x::iop
             }
         }
 
-#if defined(_WIN32)
+#if defined(PS2X_IOP_HAS_WAIT_ADDRESS)
         // Worker side: spin PS2X_IOP_WORKER_SPIN_US for the next batch, then sleep on busy until the EE posts one.
         // Returns false when the worker must stop.
         bool waitForBatch()
         {
             const auto spinUntil = std::chrono::steady_clock::now() + std::chrono::microseconds(iopWaitPolicy().workerSpinUs);
             uint32_t spins = 0u;
-            while (!busy.load(std::memory_order_acquire))
+            while (busy.load(std::memory_order_acquire) == 0u)
             {
                 if (stopWorker.load(std::memory_order_acquire))
                     return false;
@@ -541,40 +588,42 @@ namespace ps2x::iop
                 if ((++spins & 63u) != 0u || std::chrono::steady_clock::now() < spinUntil)
                     continue;
                 workerSleeping.store(true, std::memory_order_seq_cst);
-                bool notBusy = false;
-                // WaitOnAddress re-checks the value, so a wake between this load and the call is not lost. The timeout
-                // is only a safety net (shutdown also wakes us).
-                if (!busy.load(std::memory_order_seq_cst) && !stopWorker.load(std::memory_order_acquire))
-                    WaitOnAddress(&busy, &notBusy, sizeof(notBusy), 50u);
+                // WaitOnAddress / FUTEX_WAIT re-checks the value, so a wake between this load and the call is not lost.
+                // The timeout is only a safety net (shutdown also wakes us).
+                if (busy.load(std::memory_order_seq_cst) == 0u && !stopWorker.load(std::memory_order_acquire))
+                    iopWaitAddress(busy, 0u, 50u);
                 workerSleeping.store(false, std::memory_order_relaxed);
             }
             return true;
         }
 
-        // EE side: spin PS2X_IOP_JOIN_SPIN_US for the running batch (they take ~15 us), then sleep until it ends.
+        // EE side: spin PS2X_IOP_JOIN_SPIN_US for the running batch (they take ~15-35 us), then sleep until it ends.
         void waitBatchDone(std::chrono::steady_clock::time_point waitStart)
         {
             const auto spinUntil = waitStart + std::chrono::microseconds(iopWaitPolicy().joinSpinUs);
             uint32_t spins = 0u;
-            while (busy.load(std::memory_order_acquire))
+            while (busy.load(std::memory_order_acquire) != 0u)
             {
                 PS2X_IOP_SPIN_PAUSE();
                 if ((++spins & 63u) != 0u || std::chrono::steady_clock::now() < spinUntil)
                     continue;
                 eeWaiting.store(true, std::memory_order_seq_cst);
-                bool isBusy = true;
-                if (busy.load(std::memory_order_seq_cst))
+                if (busy.load(std::memory_order_seq_cst) != 0u)
                 {
                     joinSleeps.fetch_add(1u, std::memory_order_relaxed);
-                    WaitOnAddress(&busy, &isBusy, sizeof(isBusy), 50u);
+                    iopWaitAddress(busy, 1u, 50u);
                 }
                 eeWaiting.store(false, std::memory_order_relaxed);
             }
         }
 #endif
 
+#if defined(__ANDROID__)
+        static constexpr uint64_t kAsyncBatchEeCycles = 24576u; // ~83 us PS2 time: fewer cross-core wakes on big.LITTLE
+#else
         static constexpr uint64_t kAsyncBatchEeCycles = 8192u;
-        static constexpr uint64_t kMaxAsyncLagEeCycles = 512u * kAsyncBatchEeCycles;
+#endif
+        static constexpr uint64_t kMaxAsyncLagEeCycles = 512u * 8192u;
 
         IopHost &host;
         DeferringHost deferringHost;
@@ -582,7 +631,7 @@ namespace ps2x::iop
         uint64_t eeCycleBudget = 0u;
         uint64_t postedEeCycles = 0u;
         std::thread worker;
-        std::atomic<bool> busy{false};
+        std::atomic<uint32_t> busy{0u};
         std::atomic<bool> taken{false}; // the posted batch was claimed, by the worker or by join() on the EE
         std::atomic<bool> stopWorker{false};
         std::atomic<bool> workerSleeping{false};

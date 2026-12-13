@@ -256,7 +256,7 @@ if(NOT WIN32)
     # by name, and dlopen searches the RUNPATH of the library that calls it).
     include(CheckLinkerFlag)
     check_linker_flag(CXX "-Wl,--exclude-libs,ALL" PCSX2GS_LINKER_EXCLUDE_LIBS)
-    target_link_options(pcsx2gs PRIVATE -Wl,-z,defs "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/compat/pcsx2gs.map"
+    target_link_options(pcsx2gs PRIVATE -Wl,-z,defs -Wl,-Bsymbolic-functions "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/compat/pcsx2gs.map"
         $<$<BOOL:${PCSX2GS_LINKER_EXCLUDE_LIBS}>:-Wl,--exclude-libs,ALL>)
     set_property(TARGET pcsx2gs APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/compat/pcsx2gs.map")
     # Static destructors finalized when the library is unloaded, with any toolchain (compat/dso_finalize.c says why).

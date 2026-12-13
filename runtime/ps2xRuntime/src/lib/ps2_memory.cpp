@@ -909,6 +909,12 @@ const uint8_t *PS2Memory::mapVuMemory(uint32_t physAddr, uint32_t size, uint32_t
 
 uint32_t PS2Memory::translateAddress(uint32_t virtualAddress)
 {
+    // Common case: plain KUSEG RDRAM (< 32 MB) needs no translation or special-region checks.
+    if (virtualAddress < PS2_RDRAM_SIZE) [[likely]]
+    {
+        return virtualAddress;
+    }
+
     if (isScratchpad(virtualAddress))
     {
         return ps2ScratchpadOffset(virtualAddress);
@@ -1013,6 +1019,11 @@ int32_t PS2Memory::tlbProbe(uint32_t vpn) const
 
 uint8_t PS2Memory::read8(uint32_t address)
 {
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        return m_rdram[address];
+    }
+
     const bool scratch = isScratchpad(address);
     uint32_t physAddr = translateAddress(address);
 
@@ -1048,6 +1059,12 @@ uint16_t PS2Memory::read16(uint32_t address)
     {
         throw std::runtime_error("Unaligned 16-bit read at address: 0x" + std::to_string(address));
     }
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        uint16_t value{};
+        std::memcpy(&value, m_rdram + address, sizeof(value));
+        return value;
+    }
 
     const bool scratch = isScratchpad(address);
     uint32_t physAddr = translateAddress(address);
@@ -1082,6 +1099,12 @@ uint32_t PS2Memory::read32(uint32_t address)
     if (address & 3)
     {
         throw std::runtime_error("Unaligned 32-bit read at address: 0x" + std::to_string(address));
+    }
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        uint32_t value{};
+        std::memcpy(&value, m_rdram + address, sizeof(value));
+        return value;
     }
 
     if (isGsPrivReg(address))
@@ -1451,6 +1474,12 @@ uint64_t PS2Memory::read64(uint32_t address)
     {
         throw std::runtime_error("Unaligned 64-bit read at address: 0x" + std::to_string(address));
     }
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        uint64_t value{};
+        std::memcpy(&value, m_rdram + address, sizeof(value));
+        return value;
+    }
 
     if (isGsPrivReg(address))
     {
@@ -1506,6 +1535,10 @@ __m128i PS2Memory::read128(uint32_t address)
     {
         throw std::runtime_error("Unaligned 128-bit read at address: 0x" + std::to_string(address));
     }
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        return _mm_loadu_si128(reinterpret_cast<const __m128i *>(&m_rdram[address]));
+    }
 
     const bool scratch = isScratchpad(address);
     uint32_t physAddr = translateAddress(address);
@@ -1556,6 +1589,12 @@ __m128i PS2Memory::read128(uint32_t address)
 
 void PS2Memory::write8(uint32_t address, uint8_t value)
 {
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        m_rdram[address] = value;
+        return;
+    }
+
     const bool scratch = isScratchpad(address);
     uint32_t physAddr = translateAddress(address);
 
@@ -1599,6 +1638,11 @@ void PS2Memory::write16(uint32_t address, uint16_t value)
     {
         throw std::runtime_error("Unaligned 16-bit write at address: 0x" + std::to_string(address));
     }
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        std::memcpy(m_rdram + address, &value, sizeof(value));
+        return;
+    }
 
     const bool scratch = isScratchpad(address);
     uint32_t physAddr = translateAddress(address);
@@ -1640,6 +1684,12 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
     if (address & 3)
     {
         throw std::runtime_error("Unaligned 32-bit write at address: 0x" + std::to_string(address));
+    }
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        markModified(address, 4);
+        std::memcpy(m_rdram + address, &value, sizeof(value));
+        return;
     }
 
     if (isGsPrivReg(address))
@@ -1704,6 +1754,12 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
     if (address & 7)
     {
         throw std::runtime_error("Unaligned 64-bit write at address: 0x" + std::to_string(address));
+    }
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        markModified(address, 8);
+        std::memcpy(m_rdram + address, &value, sizeof(value));
+        return;
     }
 
     if (isGsPrivReg(address))
@@ -1786,6 +1842,12 @@ void PS2Memory::write128(uint32_t address, __m128i value)
     if (address & 15)
     {
         throw std::runtime_error("Unaligned 128-bit write at address: 0x" + std::to_string(address));
+    }
+    if (address < PS2_RDRAM_SIZE) [[likely]]
+    {
+        markModified(address, 16);
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(&m_rdram[address]), value);
+        return;
     }
 
     const bool scratch = isScratchpad(address);

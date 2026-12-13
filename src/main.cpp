@@ -516,6 +516,9 @@ namespace
         // Near geometry (the cut triangles next to the camera) only serves the see-through: on with it, off without.
         {"video", "seethrough", "KAMITE_NEAR_GEOMETRY"},
         {"launcher", "show", "KAMITE_LAUNCHER"},
+        {"runtime", "ps2x_thread_policy", "PS2X_THREAD_POLICY"},
+        {"runtime", "ps2x_gs_async_shaders", "PS2X_GS_ASYNC_SHADERS"},
+        {"runtime", "ps2x_gs_precompile_boot", "PS2X_GS_PRECOMPILE_BOOT"},
     };
 
     // Variables holding a path: a relative value from GHR.ini is made absolute against the exe folder (a value
@@ -1331,6 +1334,9 @@ int main(int argc, char *argv[])
         kamite::hitbox_overlay::install();     // F2: Debug > Hitboxes (dev-only)
         kamite::installMovieWatchdog(runtime); // sweep R3: ending/movie-list movie polls cannot spin forever
         kamite::installFrameWait(); // the main loop waits for the next frame without spinning (KAMITE_FRAME_WAIT=0: spins)
+#if defined(__ANDROID__)
+        kamite::android_platform::installPerformanceHints();
+#endif
         // 60 FPS mode, L3 dash, and the game-frame count for the F3 overlay (a hook at the top of the main loop).
         kamite::installFramePatches(runtime);
         kamite::test_mode::install(runtime, exeDir); // the case recorder (R3), --replay-case and --test runs (dev-only)
