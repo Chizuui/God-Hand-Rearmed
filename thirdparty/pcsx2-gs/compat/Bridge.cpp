@@ -60,6 +60,7 @@ namespace pcsx2gs
     extern std::atomic<uint32_t> g_frame; // below; GSRendererHW::ApplyPreciseDepth starts its lines over each frame
     extern std::atomic<bool> g_precompileBoot; // below; PS2X_GS_PRECOMPILE_BOOT
     extern std::atomic<int> g_nativeMode;      // below; native_render= (Vsync's live field counts)
+    extern float g_gpuTimeSum;                 // HostStubs.cpp: PerformanceMetrics::OnGPUPresent's sum (Vsync's [gpu-time])
     // The draw dump (diagnostic: pcsx2gs_set_option("draw_dump", "<file base>"), Shift+F10 in the port): 1 = armed, starts
     // at the next vsync; 2 = recording the frame (GSRendererHW::KamiteDumpDraw); at the vsync after it,
     // FinishDrawDump saves the frame's colour and depth and closes the file. GS thread only, but for the arming.
@@ -956,12 +957,13 @@ namespace
             {
                 s_timing = true;
                 const bool on = g_gs_device->SetGPUTimingEnabled(true);
-                g_gs_device->GetAndResetAccumulatedGPUTime();
+                pcsx2gs::g_gpuTimeSum = 0.0f;
                 std::fprintf(stderr, "[gpu-time] GPU timing %s\n", on ? "on" : "not supported");
             }
             if (++s_fields == 120u)
             {
-                const float ms = g_gs_device->GetAndResetAccumulatedGPUTime();
+                // GSRenderer::VSync takes the device's time at each present (PerformanceMetrics::OnGPUPresent, HostStubs.cpp)
+                const float ms = std::exchange(pcsx2gs::g_gpuTimeSum, 0.0f);
                 std::fprintf(stderr, "[gpu-time] 120 fields: GPU %.0f ms (%.2f ms a field), draws %.0f, render passes %.0f, copies %.0f a frame\n",
                              ms, ms / 120.0f, g_perfmon.Get(GSPerfMon::DrawCalls), g_perfmon.Get(GSPerfMon::RenderPasses),
                              g_perfmon.Get(GSPerfMon::TextureCopies));

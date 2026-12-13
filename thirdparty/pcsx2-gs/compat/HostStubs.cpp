@@ -710,8 +710,14 @@ void PerformanceMetrics::Update(bool gs_register_write, bool fb_blit, bool is_sk
 {
 }
 
+namespace pcsx2gs
+{
+    float g_gpuTimeSum = 0.0f; // GS thread: GSRenderer::VSync's GPU time per present, read and reset by Bridge.cpp's Vsync
+}
+
 void PerformanceMetrics::OnGPUPresent(float gpu_time, u64 vs_invocations, u64 ps_invocations)
 {
+    pcsx2gs::g_gpuTimeSum += gpu_time;
 }
 
 void PerformanceMetrics::SetGSSWThreadCount(u32 count)

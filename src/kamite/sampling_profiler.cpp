@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <link.h>
 #include <map>
 #include <signal.h>
@@ -157,7 +158,17 @@ namespace kamite::sampling_profiler
                 nullptr);
         }
 
-        // "module+0xaddress" (the address as llvm-symbolizer reads it from the file), "?+0xpc" outside every module.
+        // The phone's own libraries (libc, the Vulkan driver, ...) are not in the build's symbol files: their exported symbol
+        // (dladdr) is named here. GHR's own libraries are left to symbolize_profile.py (dladdr would name only the nearest
+        // exported function, usually a wrong one).
+        bool ours(const std::string &module)
+        {
+            return module.rfind("libGHR", 0) == 0 || module.rfind("libpcsx2gs", 0) == 0 || module.rfind("libSDL3", 0) == 0 ||
+                   module.rfind("libshaderc", 0) == 0;
+        }
+
+        // "module+0xaddress" (the address as llvm-symbolizer reads it from the file), "?+0xpc" outside every module;
+        // a system library's exported symbol after it, as " [name+0xoffset]".
         std::string where(uintptr_t pc)
         {
             for (int pass = 0; pass < 2; ++pass)
@@ -165,8 +176,13 @@ namespace kamite::sampling_profiler
                 for (const Module &m : g_modules)
                     if (pc >= m.start && pc < m.end)
                     {
-                        char text[160];
-                        std::snprintf(text, sizeof(text), "%s+0x%llx", m.name.c_str(), static_cast<unsigned long long>(pc - m.bias));
+                        char text[320];
+                        int n = std::snprintf(text, sizeof(text), "%s+0x%llx", m.name.c_str(), static_cast<unsigned long long>(pc - m.bias));
+                        Dl_info info{};
+                        if (!ours(m.name) && dladdr(reinterpret_cast<void *>(pc), &info) && info.dli_sname && info.dli_saddr &&
+                            n > 0 && static_cast<size_t>(n) < sizeof(text))
+                            std::snprintf(text + n, sizeof(text) - static_cast<size_t>(n), " [%s+0x%llx]", info.dli_sname,
+                                          static_cast<unsigned long long>(pc - reinterpret_cast<uintptr_t>(info.dli_saddr)));
                         return text;
                     }
                 if (pass == 0)
@@ -357,6 +373,8 @@ namespace kamite::sampling_profiler
         }
         std::fprintf(stderr, "[prof] sampling every thread at %d Hz of its CPU time into %s (KAMITE_PROFILE=%s)\n", hz,
                      path.c_str(), value);
+        // the speed beside the samples: the runtime's "[fps]" line each second (unless GHR.ini says PS2X_FPS_LOG=0)
+        setenv("PS2X_FPS_LOG", "1", 0);
         std::thread([path, hz] { collect(path, hz); }).detach();
     }
 }

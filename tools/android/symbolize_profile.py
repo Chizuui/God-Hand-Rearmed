@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 
-LINE = re.compile(r"^\s+(pc|lr)\s+(\d+)\s+[\d.]+%\s+(\S+)\+0x([0-9a-f]+)$")
+LINE = re.compile(r"^\s+(pc|lr)\s+(\d+)\s+[\d.]+%\s+(\S+)\+0x([0-9a-f]+)(?:\s+\[(\S+?)\+0x[0-9a-f]+\])?$")
 THREAD = re.compile(r"^thread (.+?): (\d+) samples")
 
 
@@ -60,6 +60,7 @@ def main():
     tool = symbolizer(a.symbolizer)
 
     threads = []  # (name, samples, [(kind, count, module, address)])
+    system_names = {}
     for raw in open(a.profile, encoding="utf-8", errors="replace"):
         line = raw.rstrip("\n")
         m = THREAD.match(line)
@@ -69,13 +70,15 @@ def main():
         m = LINE.match(line)
         if m and threads:
             threads[-1][2].append((m.group(1), int(m.group(2)), m.group(3), int(m.group(4), 16)))
+            if m.group(5):  # a phone library's exported symbol, named on the phone (dladdr)
+                system_names[(m.group(3), int(m.group(4), 16))] = m.group(5)
 
     wanted = collections.defaultdict(set)
     for _, _, entries in threads:
         for _, _, module, address in entries:
             if os.path.exists(os.path.join(a.libs, module)):
                 wanted[module].add(address)
-    named = {}
+    named = dict(system_names)
     for module, addresses in wanted.items():
         for address, name in names(tool, os.path.join(a.libs, module), sorted(addresses)).items():
             named[(module, address)] = name
