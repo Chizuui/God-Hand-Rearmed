@@ -1143,6 +1143,8 @@ namespace kamite::options_screen
                 GSPcsx2Backend::SetOption("async_shaders", on ? "1" : "0");
             else if (id == "PS2X_GS_PRECOMPILE_BOOT")
                 GSPcsx2Backend::SetOption("precompile_boot", on ? "1" : "0");
+            else if (id == "KAMITE_GPU_PASSES")
+                GSPcsx2Backend::SetOption("gpu_passes", on ? "1" : "0");
         }
 
         // Left / right (dir -1 / +1) on a page's row; ok: A on it (toggles flip, choices go round, sliders stay).

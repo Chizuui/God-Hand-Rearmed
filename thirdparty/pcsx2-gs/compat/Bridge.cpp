@@ -1225,6 +1225,13 @@ namespace pcsx2gs
         return value && *value != '0';
 #endif
     }()};
+    // GPU time by render pass (GSDeviceVK, `[gpu-pass]` lines): KAMITE_GPU_PASSES=0 turns it off. Debug Settings switches
+    // it in play; GSDeviceVK reads it once per command buffer.
+    std::atomic<bool> g_gpuPasses{[]
+    {
+        const char *value = std::getenv("KAMITE_GPU_PASSES");
+        return !(value && *value == '0');
+    }()};
 }
 
 namespace pcsx2gs
@@ -1371,6 +1378,8 @@ PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *value)
         pcsx2gs::g_asyncShaders.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "precompile_boot") == 0)
         pcsx2gs::g_precompileBoot.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "gpu_passes") == 0)
+        pcsx2gs::g_gpuPasses.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "draw_dump") == 0 && *value && pcsx2gs::g_drawDumpState.load(std::memory_order_relaxed) == 0)
     {
         std::lock_guard<std::mutex> lock(pcsx2gs::g_drawDumpMutex);

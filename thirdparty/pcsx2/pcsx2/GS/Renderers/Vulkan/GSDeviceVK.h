@@ -348,9 +348,10 @@ private:
 
 	VkQueryPool m_pipeline_statistics_query_pool = VK_NULL_HANDLE;
 
-	// pcsx2gs (Kamite): GPU time by render pass, KAMITE_GPU_PASSES=1 (Dec 13: what holds a Mali-G615 over a field in the
-	// circus boss's effects). Timestamps around every render pass; a submit whose passes take longer than a field
-	// (KAMITE_GPU_PASSES_MS, default 16.7) logs its heaviest, and a summary every 600 submits splits the time by kind.
+	// pcsx2gs (Kamite): GPU time by render pass, on unless KAMITE_GPU_PASSES=0; Debug Settings switches it in play (Dec 13:
+	// what holds a Mali-G615 over a field in the circus boss's effects). Timestamps around every render pass; a submit
+	// whose passes take longer than a field (KAMITE_GPU_PASSES_MS, default 16.7) logs its heaviest, and a summary every
+	// 600 submits splits the time by kind. m_pass_timing: the current command buffer's (ActivateCommandBuffer).
 	static constexpr u32 MAX_TIMED_PASSES = 192;
 	VkQueryPool m_pass_query_pool = VK_NULL_HANDLE;
 	bool m_pass_timing = false;

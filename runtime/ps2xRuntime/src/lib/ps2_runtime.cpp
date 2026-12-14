@@ -28,6 +28,10 @@
 #include "ps2_iop_host.h"
 #include "ps2_host_input.h"
 #include "ps2_host_cursor.h"
+#if defined(__linux__)
+#include <dlfcn.h>
+#include <filesystem>
+#endif
 #if defined(__ANDROID__)
 #include "ps2_touch_pad.h"
 #include <SDL3/SDL.h>
@@ -205,12 +209,15 @@ namespace ps2_host_display
         }
     }
     std::atomic<int64_t> worstGameFrameUs{0}; // longest game-frame interval since the overlay last read it
+    std::atomic<int64_t> lastGameFrameNs{0};  // steady clock of the last game frame (the stall watch below)
 
     void noteGameFrame()
     {
         gameFrames.fetch_add(1u, std::memory_order_relaxed);
         static std::chrono::steady_clock::time_point last{};
         const auto now = std::chrono::steady_clock::now();
+        lastGameFrameNs.store(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
+                              std::memory_order_relaxed);
         if (last.time_since_epoch().count() != 0)
         {
             const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
@@ -250,6 +257,182 @@ namespace ps2_host_display
             listener(on);
     }
 
+    // The [fps] log's memory line. Freezes of 0.5-2.3 s came only on 2.8 and 3.7 GB phones (Dec 13 reports; none in
+    // two hours on 7.5 GB ones), so a second holding a frame of 300 ms or more logs what that second cost in memory:
+    // the process's major page faults, the system's available memory, and the time tasks stalled on memory (PSI,
+    // which some kernels close to apps: -1). Every 30 s the same line as a baseline.
+    struct MemoryWindow
+    {
+        long long majflt = -1, psiSome = -1, psiFull = -1;
+        unsigned windows = 0u;
+
+        static long long majorFaults()
+        {
+            long long v = -1;
+#if defined(__linux__)
+            char buf[512];
+            if (FILE *f = std::fopen("/proc/self/stat", "r"))
+            {
+                const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+                std::fclose(f);
+                buf[n] = '\0';
+                // after "pid (comm)": state ppid pgrp session tty_nr tpgid flags minflt cminflt majflt
+                if (const char *p = std::strrchr(buf, ')'))
+                    if (std::sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %lld", &v) != 1)
+                        v = -1;
+            }
+#endif
+            return v;
+        }
+
+        // The "total=" after `key` in a small /proc file, or -1.
+        static long long field(const char *path, const char *key, const char *after)
+        {
+            long long v = -1;
+#if defined(__linux__)
+            char buf[2048];
+            if (FILE *f = std::fopen(path, "r"))
+            {
+                const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+                std::fclose(f);
+                buf[n] = '\0';
+                if (const char *p = std::strstr(buf, key))
+                    if (const char *q = std::strstr(p, after))
+                        v = std::strtoll(q + std::strlen(after), nullptr, 10);
+            }
+#endif
+            return v;
+        }
+
+        void window(double worstMs)
+        {
+            const long long maj = majorFaults();
+            const long long some = field("/proc/pressure/memory", "some", "total=");
+            const long long full = field("/proc/pressure/memory", "full", "total=");
+            const auto delta = [](long long now, long long was) { return now >= 0 && was >= 0 ? now - was : -1; };
+            if (worstMs >= 300.0 || ++windows % 30u == 0u)
+            {
+                const long long availKb = field("/proc/meminfo", "MemAvailable:", ":");
+                std::fprintf(stderr, "[mem] %s: %lld major faults, MemAvailable %lld MB, memory stall some %lld ms / full %lld ms\n",
+                             worstMs >= 300.0 ? "this second (long frame)" : "last second", delta(maj, majflt),
+                             availKb >= 0 ? availKb / 1024 : -1, delta(some, psiSome) >= 0 ? delta(some, psiSome) / 1000 : -1,
+                             delta(full, psiFull) >= 0 ? delta(full, psiFull) / 1000 : -1);
+            }
+            majflt = maj;
+            psiSome = some;
+            psiFull = full;
+        }
+    };
+
+    // The [fps] log's stall line. A sampling profiler counts CPU time, so a thread held in the kernel (a page fault, a
+    // driver call, a lock) leaves no sample: the 0.6-2.3 s freezes of Dec 13 showed nothing in profile.txt. While the
+    // game makes no frame (this host loop keeps running), at 300 ms and again at 1 s this logs where the emulator's
+    // threads are: state (R running, S sleeping, D held in the kernel: I/O or memory), CPU, the thread's major faults
+    // so far, the system call it waits in (-1: none, e.g. a page fault) and the user-space address it waits at.
+    struct StallWatch
+    {
+        int taken = 0; // lines logged for the current stall
+
+        void check()
+        {
+            const int64_t last = lastGameFrameNs.load(std::memory_order_relaxed);
+            if (last == 0)
+                return;
+            const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch()).count();
+            const long long ms = (now - last) / 1000000;
+            if (ms < 300)
+                taken = 0;
+            else if (taken == 0 || (taken == 1 && ms >= 1000))
+            {
+                ++taken;
+                snapshot(ms);
+            }
+        }
+
+        static void snapshot(long long ms)
+        {
+#if defined(__linux__)
+            std::string out;
+            std::error_code error;
+            std::filesystem::directory_iterator dir("/proc/self/task", error);
+            if (error)
+                return;
+            char path[64], buf[512];
+            const auto readFile = [&buf](const char *p) {
+                buf[0] = '\0';
+                if (FILE *f = std::fopen(p, "r"))
+                {
+                    buf[std::fread(buf, 1, sizeof(buf) - 1, f)] = '\0';
+                    std::fclose(f);
+                }
+                return buf;
+            };
+            for (const auto &entry : dir)
+            {
+                const int tid = std::atoi(entry.path().filename().c_str());
+                if (tid <= 0)
+                    continue;
+                std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+                const char *stat = readFile(path);
+                const char *open = std::strchr(stat, '('), *close = std::strrchr(stat, ')');
+                if (!open || !close || close < open)
+                    continue;
+                const std::string name(open + 1, close);
+                char state = '?';
+                long long maj = -1;
+                int cpu = -1;
+                // after "pid (comm)": state(3) ... majflt(12) ... processor(39)
+                if (std::sscanf(close + 1, " %c %*d %*d %*d %*d %*d %*u %*u %*u %lld %*u %*u %*u %*d %*d %*d %*d %*d %*d"
+                                           " %*u %*u %*d %*u %*u %*u %*u %*u %*u %*u %*u %*u %*u %*u %*u %*u %*d %d",
+                                &state, &maj, &cpu) < 2)
+                    continue;
+                static const char *const kThreads[] = {"GSThread", "GameThread", "VUThread", "GIFThread",
+                                                       "IOPThread", "GPU completion", "AudioTrack"};
+                const bool ours = std::any_of(std::begin(kThreads), std::end(kThreads),
+                                              [&name](const char *t) { return name.rfind(t, 0) == 0; });
+                if (!ours && state != 'R' && state != 'D')
+                    continue;
+                // "running", or "nr args... sp pc" (nr -1: not in a system call)
+                std::snprintf(path, sizeof(path), "/proc/self/task/%d/syscall", tid);
+                std::string call = readFile(path);
+                std::string at;
+                if (!call.empty() && call.rfind("running", 0) != 0)
+                {
+                    const long nr = std::strtol(call.c_str(), nullptr, 10);
+                    const char *pc = std::strrchr(call.c_str(), ' ');
+                    static const std::pair<long, const char *> kCalls[] = {{98, "futex"}, {29, "ioctl"}, {73, "ppoll"},
+                        {63, "read"}, {64, "write"}, {101, "nanosleep"}, {115, "clock_nanosleep"}, {22, "epoll_pwait"},
+                        {222, "mmap"}, {215, "munmap"}, {226, "mprotect"}, {233, "madvise"}, {82, "fsync"}, {-1, "none"}};
+                    call = std::to_string(nr);
+                    for (const auto &[n, text] : kCalls)
+                        if (n == nr)
+                            call = text;
+                    Dl_info info{};
+                    const uintptr_t addr = pc ? static_cast<uintptr_t>(std::strtoull(pc + 1, nullptr, 16)) : 0u;
+                    if (addr && dladdr(reinterpret_cast<void *>(addr), &info) && info.dli_fname)
+                    {
+                        const char *base = std::strrchr(info.dli_fname, '/');
+                        char where[96];
+                        std::snprintf(where, sizeof(where), " at %s+0x%zx", base ? base + 1 : info.dli_fname,
+                                      static_cast<size_t>(addr - reinterpret_cast<uintptr_t>(info.dli_fbase)));
+                        at = where;
+                    }
+                }
+                else
+                    call = "running";
+                char item[256];
+                std::snprintf(item, sizeof(item), " | %s/%d %c cpu%d majflt %lld, %s%s", name.c_str(), tid, state, cpu,
+                              maj, call.c_str(), at.c_str());
+                out += item;
+            }
+            std::fprintf(stderr, "[stall] no game frame for %lld ms%s\n", ms, out.c_str());
+#else
+            (void)ms;
+#endif
+        }
+    };
+
     // The FPS Counter's line (fpsCounter() above). Once per second:
     // - Game: game frames (main-loop iterations reported by the port);
     // - Screen: host presents (PCSX2's GS: its presents on the GS thread);
@@ -268,6 +451,12 @@ namespace ps2_host_display
 
         void present(uint64_t field)
         {
+            // PS2X_FPS_LOG=1: the line in the log too, each second (benchmarks from a save state: PS2X_STATE_LOAD_AT),
+            // with the memory and stall lines above.
+            static const bool logLine = [] { const char *v = std::getenv("PS2X_FPS_LOG"); return v && *v == '1'; }();
+            static StallWatch stalls;
+            if (logLine)
+                stalls.check();
             const auto now = std::chrono::steady_clock::now();
             lastPresent = now;
             ++presents;
@@ -289,10 +478,12 @@ namespace ps2_host_display
                           static_cast<double>(frames - startFrames) / seconds, presents / seconds, 100.0 * fields / 59.94,
                           worstPresentMs);
             text = line;
-            // PS2X_FPS_LOG=1: the line in the log too, each second (benchmarks from a save state: PS2X_STATE_LOAD_AT).
-            static const bool logLine = [] { const char *v = std::getenv("PS2X_FPS_LOG"); return v && *v == '1'; }();
             if (logLine)
+            {
                 std::fprintf(stderr, "[fps] %s\n", line);
+                static MemoryWindow memory;
+                memory.window(worstPresentMs);
+            }
             {
                 std::lock_guard<std::mutex> lock(ps2_host_display::overlayMutex);
                 lastFpsLine = line;

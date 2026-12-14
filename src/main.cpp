@@ -520,6 +520,7 @@ namespace
         {"runtime", "ps2x_thread_policy", "PS2X_THREAD_POLICY"},
         {"runtime", "ps2x_gs_async_shaders", "PS2X_GS_ASYNC_SHADERS"},
         {"runtime", "ps2x_gs_precompile_boot", "PS2X_GS_PRECOMPILE_BOOT"},
+        {"runtime", "kamite_gpu_passes", "KAMITE_GPU_PASSES"},
     };
 
     // Variables holding a path: a relative value from GHR.ini is made absolute against the exe folder (a value

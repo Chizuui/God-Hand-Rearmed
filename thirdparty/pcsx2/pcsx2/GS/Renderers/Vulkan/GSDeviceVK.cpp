@@ -41,6 +41,7 @@ namespace pcsx2gs
 {
 	extern std::atomic<bool> g_asyncShaders;   // compat/Bridge.cpp: pcsx2gs_set_option("async_shaders")
 	extern std::atomic<bool> g_precompileBoot; // compat/Bridge.cpp: pcsx2gs_set_option("precompile_boot")
+	extern std::atomic<bool> g_gpuPasses;      // compat/Bridge.cpp: pcsx2gs_set_option("gpu_passes")
 }
 
 // Tweakables
@@ -1107,21 +1108,20 @@ bool GSDeviceVK::CreateGlobalDescriptorPool()
 		}
 	}
 
-	// pcsx2gs (Kamite): GPU time by render pass (KAMITE_GPU_PASSES=1)
-	if (const char* passes = std::getenv("KAMITE_GPU_PASSES"); passes && *passes == '1')
+	// pcsx2gs (Kamite): GPU time by render pass (KAMITE_GPU_PASSES, Debug Settings > GPU Pass Timing; on unless 0). The
+	// pool is made whenever timestamps work, so the switch can turn the timing on and off in play (ActivateCommandBuffer).
+	if (m_gpu_timing_supported)
 	{
-		if (m_gpu_timing_supported)
-		{
-			VkQueryPoolCreateInfo query_create_info = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-			query_create_info.queryType  = VK_QUERY_TYPE_TIMESTAMP;
-			query_create_info.queryCount = NUM_COMMAND_BUFFERS * MAX_TIMED_PASSES * 2;
-			m_pass_timing = vkCreateQueryPool(m_device, &query_create_info, nullptr, &m_pass_query_pool) == VK_SUCCESS;
-		}
-		if (const char* ms = std::getenv("KAMITE_GPU_PASSES_MS"); ms && *ms)
-			m_pass_heavy_ms = std::max(1.0f, static_cast<float>(std::atof(ms)));
-		std::fprintf(stderr, "[gpu-pass] GPU time by render pass: %s; a submit over %.1f ms logs its heaviest passes\n",
-			m_pass_timing ? "on" : "off (no timestamps)", m_pass_heavy_ms);
+		VkQueryPoolCreateInfo query_create_info = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+		query_create_info.queryType  = VK_QUERY_TYPE_TIMESTAMP;
+		query_create_info.queryCount = NUM_COMMAND_BUFFERS * MAX_TIMED_PASSES * 2;
+		if (vkCreateQueryPool(m_device, &query_create_info, nullptr, &m_pass_query_pool) != VK_SUCCESS)
+			m_pass_query_pool = VK_NULL_HANDLE;
 	}
+	if (const char* ms = std::getenv("KAMITE_GPU_PASSES_MS"); ms && *ms)
+		m_pass_heavy_ms = std::max(1.0f, static_cast<float>(std::atof(ms)));
+	if (m_pass_query_pool == VK_NULL_HANDLE)
+		std::fprintf(stderr, "[gpu-pass] GPU time by render pass: unavailable (no timestamps)\n");
 
 	return true;
 }
@@ -1586,10 +1586,26 @@ void GSDeviceVK::ScanForCommandBufferCompletion()
 	}
 }
 
+// pcsx2gs (Kamite): a call into the driver that held the GS thread 100 ms or more, logged as VKSwapChain's TimedWSI logs
+// present and acquire: a tester's freezes of 1-2 s (OPPO CPH2591, Mali-G52 on PanVK, Dec 13) left no trace of where the
+// GS thread was held.
+template <typename F>
+static VkResult TimedDriverCall(const char* name, F call)
+{
+	const auto start = std::chrono::steady_clock::now();
+	const VkResult res = call();
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	if (ms >= 100.0) [[unlikely]]
+		std::fprintf(stderr, "[pcsx2-gs] %s: %.1f ms, result %d\n", name, ms, static_cast<int>(res));
+	return res;
+}
+
 void GSDeviceVK::WaitForCommandBufferCompletion(u32 index)
 {
 	// Wait for this command buffer to be completed.
-	const VkResult res = vkWaitForFences(m_device, 1, &m_frame_resources[index].fence, VK_TRUE, UINT64_MAX);
+	const VkResult res = TimedDriverCall("vkWaitForFences", [&] {
+		return vkWaitForFences(m_device, 1, &m_frame_resources[index].fence, VK_TRUE, UINT64_MAX);
+	});
 	if (res != VK_SUCCESS)
 	{
 		LOG_VULKAN_ERROR(res, "vkWaitForFences failed: ");
@@ -1737,7 +1753,7 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain, VkPipeline
 		submit_info.pNext = &timeline_info;
 	}
 
-	res = vkQueueSubmit(m_graphics_queue, 1, &submit_info, resources.fence);
+	res = TimedDriverCall("vkQueueSubmit", [&] { return vkQueueSubmit(m_graphics_queue, 1, &submit_info, resources.fence); });
 	if (res != VK_SUCCESS)
 	{
 		LOG_VULKAN_ERROR(res, "vkQueueSubmit failed: ");
@@ -1789,7 +1805,7 @@ void GSDeviceVK::CommandBufferCompleted(u32 index)
 	resources.cleanup_resources.clear();
 
 	ReadGPUTiming(index);
-	if (m_pass_timing) [[unlikely]]
+	if (m_pass_query_pool != VK_NULL_HANDLE) // not m_pass_timing: a buffer timed before the switch went off still reports
 		ReadPassTiming(index);
 }
 
@@ -1830,7 +1846,28 @@ void GSDeviceVK::ActivateCommandBuffer(u32 index)
 
 	StartGPUTiming(index);
 
-	// pcsx2gs (Kamite): this buffer's render pass timestamps (read when it completed, CommandBufferCompleted)
+	// pcsx2gs (Kamite): this buffer's render pass timestamps (read when it completed, CommandBufferCompleted). The switch
+	// is read here only, so a buffer is timed whole or not at all.
+	const bool pass_timing = m_pass_query_pool != VK_NULL_HANDLE && pcsx2gs::g_gpuPasses.load(std::memory_order_relaxed);
+	if (pass_timing != m_pass_timing) [[unlikely]]
+	{
+		m_pass_timing = pass_timing;
+		if (pass_timing)
+		{
+			// Turned on (or the first buffer after start): the heavy-submit log's 150 lines and the 600-submit summary
+			// start over, so switching it off and on at a scene logs that scene even late in a long session.
+			m_pass_heavy_logged = m_pass_heavy_skip = 0;
+			m_pass_submits = m_pass_heavy = m_pass_overflow = 0;
+			m_pass_submit_ms = 0.0;
+			std::fill(std::begin(m_pass_sum), std::end(m_pass_sum), 0.0);
+			m_pass_pending_copies = 0; // copies counted before it went off
+			m_pass_pending_copy_mp = 0.0f;
+			std::fprintf(stderr, "[gpu-pass] GPU time by render pass: on; a submit over %.1f ms logs its heaviest passes\n",
+				m_pass_heavy_ms);
+		}
+		else
+			std::fprintf(stderr, "[gpu-pass] GPU time by render pass: off\n");
+	}
 	resources.passes.clear();
 	resources.pass_queries_reset = m_pass_timing;
 	if (m_pass_timing) [[unlikely]]

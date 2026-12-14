@@ -567,6 +567,9 @@ namespace kamite::settings
                false
 #endif
                ),
+        live(toggle(Tab::Debug, "Debug Settings", "GPU Pass Timing",
+                    "Log the GPU time of each render pass (KAMITE_GPU_PASSES).\nHeavy frames name their slowest passes in kamite.log as [gpu-pass] lines.",
+                    "Runtime", "KAMITE_GPU_PASSES", true)),
     };
     const size_t kSettingCount = std::size(kSettings);
 
