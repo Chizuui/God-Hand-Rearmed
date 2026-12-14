@@ -341,16 +341,24 @@ namespace ps2_host_display
             const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                     std::chrono::steady_clock::now().time_since_epoch()).count();
             const long long ms = (now - last) / 1000000;
-            if (ms < 300)
+            // PS2X_STALL_MS (50 or more; default 300): a lower one catches shorter hitches (a movie's are 100-150 ms)
+            static const long long kStallMs = [] {
+                const char *v = std::getenv("PS2X_STALL_MS");
+                const long long given = v ? std::atoll(v) : 0;
+                return given >= 50 ? given : 300;
+            }();
+            if (ms < kStallMs)
                 taken = 0;
             else if (taken == 0 || (taken == 1 && ms >= 1000))
             {
                 ++taken;
-                snapshot(ms);
+                snapshot(ms, last);
             }
         }
 
-        static void snapshot(long long ms)
+        // lastFrameNs: the steady clock (CLOCK_MONOTONIC on Linux) of the last game frame, printed so the stall can be found
+        // in a profile recorded with that clock (simpleperf --clockid monotonic)
+        static void snapshot(long long ms, int64_t lastFrameNs)
         {
 #if defined(__linux__)
             std::string out;
@@ -426,9 +434,10 @@ namespace ps2_host_display
                               maj, call.c_str(), at.c_str());
                 out += item;
             }
-            std::fprintf(stderr, "[stall] no game frame for %lld ms%s\n", ms, out.c_str());
+            std::fprintf(stderr, "[stall] no game frame for %lld ms (since %.3f s)%s\n", ms, lastFrameNs / 1e9, out.c_str());
 #else
             (void)ms;
+            (void)lastFrameNs;
 #endif
         }
     };
