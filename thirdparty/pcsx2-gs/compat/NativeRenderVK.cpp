@@ -367,6 +367,7 @@ namespace
 			float depth_scale = 1.0f;
 			bool ready = false;
 			GSVector4i read = {}; // B_OVER, B_BACK: the part of the picture to copy first
+			GSVector4i rect = {}; // the draw's rectangle (target pixels)
 			bool blend = false;   // GSDeviceVK's GPU time by render pass (KAMITE_GPU_PASSES): blending, over how much
 			float area = 0.0f;    // of the target (million pixels, the draw's rectangle)
 		} plan;
@@ -395,7 +396,7 @@ namespace
 		} cmd_state;
 		std::vector<u8> pd_saved; // live: Precise Depth's state before Draw's commit, put back if Draw then declines
 		u64 checks[C_COUNT] = {};
-		u64 reads = 0, read_parts = 0; // draws blended by the shader (B_OVER, B_BACK), in how many parts
+		u64 reads = 0, read_parts = 0, read_copies = 0; // draws blended by the shader (B_OVER, B_BACK), in how many parts, copies of the target
 
 		// device objects
 		GSDeviceVK* dev = nullptr;
@@ -432,6 +433,12 @@ namespace
 		std::vector<u32> results_copy; // kept when the device goes
 		std::string draw_src, diff_src;
 		GSTexture* under = nullptr; // B_OVER, B_BACK: the picture before the draw
+		// what of `under` is still the target's picture (SubmitLive): copied from under_rt over under_copied, less what
+		// native drew since (under_drawn); good while the GS's pass and draw counts are as the last native draw left them
+		GSTexture* under_rt = nullptr;
+		GSVector4i under_copied = GSVector4i::zero();
+		std::vector<GSVector4> under_drawn;
+		double under_passes = -1.0, under_draws = -1.0;
 		GSTexture* scratch_rt = nullptr;
 		GSTexture* scratch_ds = nullptr;
 
@@ -1702,24 +1709,53 @@ namespace
 		return dset;
 	}
 
+	// Whether a native draw since the copy of the target covered any of `r` (target pixels). Rectangles that only touch
+	// share no pixel (a pixel is drawn by the one whose inside holds its centre; both come from the same transform), as
+	// ApartFrom's within a draw.
+	bool UnderDrawn(const GSVector4& r)
+	{
+		for (const GSVector4& d : s.under_drawn)
+			if (r.x < d.z && d.x < r.z && r.y < d.w && d.y < r.w)
+				return true;
+		return false;
+	}
+
 	// Live (the live grill's Q7): the native draw into the real targets through the GS's own target binding; a render
 	// pass already open on them goes on (OMSetRenderTargets ends it when they change and applies a clear still
 	// pending inside it), else one is begun with the targets' load ops. The pass stays open for the GS's next draw.
+	// `read`: the pixels it reads under it (B_OVER, B_BACK), `drawn`: the ones it may draw.
 	void SubmitLive(GSDeviceVK* dev, const pcsx2gs::native::GsDraw& gs, View<GSVertex> verts,
 		View<u16> idx, const VkPipeline* pipes, const VkPipeline* pipes_d, u32 npass, u32 max_depth, float depth_scale,
-		const GSVector4i& read)
+		const GSVector4i& read, const GSVector4& drawn)
 	{
 		const bool had_pass = dev->InRenderPass();
 		bool did_ops = false;
 		GSTextureVK* rt = static_cast<GSTextureVK*>(gs.rt);
+		// The picture under a reading draw is a copy of the target (s.under). Each copy ends the render pass, and on a tiled
+		// GPU the next pass loads the whole target back: without framebuffer fetch the memory card screens' ~105 one-part
+		// reading draws a field made 46-99 passes a frame (Mali-G57 on the copy road, save menu at 38-76%, Dec 13). The copy
+		// still holds the target's picture while the pass the last native draw left open is the one open and the GS has
+		// drawn and begun nothing since (its counts), less what native drew since: a draw reading none of that needs no
+		// copy. In such a run the whole target is copied, once.
+		const bool same_pass = rt && s.under_rt == rt && had_pass && KamiteNativeVK::CurrentRT(dev) == rt &&
+							   rt->GetState() != GSTexture::State::Cleared &&
+							   g_perfmon.GetCounter(GSPerfMon::RenderPasses) == s.under_passes &&
+							   g_perfmon.GetCounter(GSPerfMon::DrawCalls) == s.under_draws;
+		if (!same_pass)
+			s.under_rt = nullptr;
 		GSTextureVK* const under = rt && !read.rempty() ? static_cast<GSTextureVK*>(s.under) : nullptr;
-		if (under)
+		if (under && !(same_pass && s.under_copied.rintersect(read).eq(read) && !UnderDrawn(drawn)))
 		{
 			did_ops = true;
 			dev->EndRenderPass();
 			rt->CommitClear();
-			dev->CopyRect(rt, under, read, read.left, read.top);
+			const GSVector4i copy = same_pass ? GSVector4i::loadh(rt->GetSize()) : read;
+			dev->CopyRect(rt, under, copy, copy.left, copy.top);
 			under->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+			s.under_rt = rt;
+			s.under_copied = copy;
+			s.under_drawn.clear();
+			++s.read_copies;
 		}
 		GSTextureVK* const ds = static_cast<GSTextureVK*>(gs.ds);
 		GSTextureVK* const tex = gs.tex ? static_cast<GSTextureVK*>(gs.tex) : KamiteNativeVK::NullTexture(dev);
@@ -1881,7 +1917,11 @@ namespace
 		{
 			rt->SetUseFenceCounter(fence);
 			rt->SetState(GSTexture::State::Dirty);
+			if (s.under_rt == rt)
+				s.under_drawn.push_back(drawn);
 		}
+		s.under_passes = g_perfmon.GetCounter(GSPerfMon::RenderPasses);
+		s.under_draws = g_perfmon.GetCounter(GSPerfMon::DrawCalls);
 		KamiteNativeVK::InvalidateBindings(dev, true);
 	}
 }
@@ -2424,6 +2464,7 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		p.max_depth = max_depth;
 		p.depth_scale = depth_scale;
 		p.read = reads ? rect : GSVector4i::zero();
+		p.rect = rect;
 		p.blend = blend != B_NONE;
 		p.area = static_cast<float>(rect.width()) * static_cast<float>(rect.height()) * 1e-6f;
 		p.ready = true;
@@ -2582,6 +2623,8 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Submit(const GsDraw& gs)
 			g_gs_device->Recycle(s.under);
 			s.under = nullptr;
 		}
+		if (!s.under)
+			s.under_rt = nullptr; // a new picture holds nothing yet
 		if (!s.under && !(s.under = g_gs_device->CreateRenderTarget(gs.rt->GetWidth(), gs.rt->GetHeight(), gs.rt->GetFormat(), false)))
 			return DrawResult::Declined;
 		++s.reads;
@@ -2601,14 +2644,16 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Submit(const GsDraw& gs)
 			const GSVector4i read = p.read.rintersect(GSVector4i(static_cast<int>(std::floor(x0)) - 1, static_cast<int>(std::floor(y0)) - 1, static_cast<int>(std::ceil(x1)) + 1, static_cast<int>(std::ceil(y1)) + 1));
 			if (read.rempty())
 				continue;
-			SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, View<u16>{part.data(), part.size()}, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, read);
+			SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, View<u16>{part.data(), part.size()}, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, read,
+				GSVector4(x0, y0, x1, y1));
 			GSDeviceVK::GetInstance()->NoteNativeDraw(true, static_cast<float>(read.width()) * static_cast<float>(read.height()) * 1e-6f);
 			++s.read_parts;
 		}
 	}
 	else
 	{
-		SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, p.idx, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, p.read);
+		SubmitLive(GSDeviceVK::GetInstance(), gs, p.verts, p.idx, p.pipes, p.pipes_d, p.npass, p.max_depth, p.depth_scale, p.read,
+			GSVector4(p.rect));
 		GSDeviceVK::GetInstance()->NoteNativeDraw(p.blend, p.area);
 	}
 	++s.live_drawn;
@@ -3209,7 +3254,8 @@ static std::string ReportVK()
 		for (const std::string& e : s.nodraw_evidence)
 			text += e;
 	}
-	text += "  blended by the shader (As over 1, 1001): " + std::to_string(s.reads) + " in " + std::to_string(s.read_parts) + " parts\n  left to the GS:";
+	text += "  blended by the shader (As over 1, 1001): " + std::to_string(s.reads) + " in " + std::to_string(s.read_parts) + " parts, " +
+			std::to_string(s.read_copies) + " copies of the target\n  left to the GS:";
 	bool any = false;
 	for (u32 i = 0; i < D_COUNT; i++)
 	{
@@ -3362,6 +3408,7 @@ void pcsx2gs::native::ReleaseDevice(GSDeviceVK* dev, bool gpu_idle)
 		if (s.under)
 			dev->Recycle(s.under);
 		s.under = nullptr;
+		s.under_rt = nullptr;
 		if (s.scratch_rt)
 			dev->Recycle(s.scratch_rt);
 		if (s.scratch_ds)
