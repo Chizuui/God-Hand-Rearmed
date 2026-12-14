@@ -27,6 +27,7 @@ namespace pcsx2gs
 	extern bool g_nativeBatchOpen;  // native records wait in the GS's pending draw
 	extern bool g_nativeLivePair;   // ... and the batch is live (GSRendererHW::Draw asks HW::Live first)
 	extern bool g_nativeRecordOpen; // a native record's packet is on its way
+	void NoteGsWrite(); // the field wrote GS memory: not a duplicate (SkipDuplicateFrames, Bridge.cpp)
 	void NativeDrawGate(GSState& gs);                    // FlushPrim: the pending draw holds only the batch's triangles?
 	void NativeFlushed(GSState& gs, bool prim_flushed); // FlushDraw: the pending draw went (or had no indices)
 	// B (the tech deck's rung5-map.md "B grill"): a live record's packet: the GS takes its vertices from the native queue
@@ -2353,6 +2354,8 @@ void GSState::GIFRegHandlerTRXDIR(const GIFReg* RESTRICT r)
 
 	m_env.TRXDIR = r->TRXDIR;
 
+	if (m_env.TRXDIR.XDIR == 0 || m_env.TRXDIR.XDIR == 2) // pcsx2gs (Kamite): host -> local, local -> local
+		pcsx2gs::NoteGsWrite();
 	switch (m_env.TRXDIR.XDIR)
 	{
 		case 0: // host -> local
@@ -2700,6 +2703,7 @@ void GSState::FlushPrim()
 		// internal frame rate detection based on sprite blits to the display framebuffer
 		{
 			const u32 FRAME_FBP = m_context->FRAME.FBP;
+			pcsx2gs::NoteGsWrite(); // pcsx2gs (Kamite)
 			if ((m_regs->DISP[0].DISPFB.FBP == FRAME_FBP && m_regs->PMODE.EN1) ||
 				(m_regs->DISP[1].DISPFB.FBP == FRAME_FBP && m_regs->PMODE.EN2))
 			{

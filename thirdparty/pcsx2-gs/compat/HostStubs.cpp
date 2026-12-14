@@ -706,13 +706,15 @@ void CrashHandler::WriteDumpForCaller()
 }
 
 // --- performance metrics ---
-void PerformanceMetrics::Update(bool gs_register_write, bool fb_blit, bool is_skipping_present)
-{
-}
-
 namespace pcsx2gs
 {
     float g_gpuTimeSum = 0.0f; // GS thread: GSRenderer::VSync's GPU time per present, read and reset by Bridge.cpp's Vsync
+    uint32_t g_skippedPresents = 0u; // GS thread: fields whose present SkipDuplicateFrames left out, read and reset there too
+}
+
+void PerformanceMetrics::Update(bool gs_register_write, bool fb_blit, bool is_skipping_present)
+{
+    pcsx2gs::g_skippedPresents += is_skipping_present;
 }
 
 void PerformanceMetrics::OnGPUPresent(float gpu_time, u64 vs_invocations, u64 ps_invocations)
@@ -730,7 +732,9 @@ void PerformanceMetrics::SetGSSWThread(u32 index, Threading::ThreadHandle thread
 
 PerformanceMetrics::InternalFPSMethod PerformanceMetrics::GetInternalFPSMethod()
 {
-    return InternalFPSMethod::None;
+    // pcsx2gs (Kamite): the "registers written" GSRenderer::VSync reads is the port's own, sure sign (Bridge.cpp's
+    // g_gsWrote: the field wrote GS memory or changed a display register), so no pick between upstream's guesses
+    return InternalFPSMethod::GSPrivilegedRegister;
 }
 
 void PerformanceMetrics::StartSavingMetrics(u32 seconds)

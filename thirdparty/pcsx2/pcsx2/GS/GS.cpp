@@ -434,6 +434,11 @@ void GSgifTransfer3(u8* mem, u32 size)
 	g_gs_renderer->Transfer<2>(const_cast<u8*>(mem), size);
 }
 
+namespace pcsx2gs
+{
+	bool TakeGsWrote(); // compat/Bridge.cpp: the field wrote GS memory (and clears it)
+}
+
 void GSvsync(u32 field, bool registers_written)
 {
 	// Update this here because we need to check if the pending draw affects the current frame, so our regs need to be updated.
@@ -448,6 +453,8 @@ void GSvsync(u32 field, bool registers_written)
 	// Do not move the flush into the VSync() method. It's here because EE transfers
 	// get cleared in HW VSync, and may be needed for a buffered draw (FFX FMVs).
 	g_gs_renderer->Flush(GSState::VSYNC);
+	// pcsx2gs (Kamite): a field that wrote GS memory, this flush's draws included, shows a new picture (Bridge.cpp)
+	registers_written |= pcsx2gs::TakeGsWrote();
 	g_gs_renderer->VSync(field, registers_written, g_gs_renderer->IsIdleFrame());
 }
 

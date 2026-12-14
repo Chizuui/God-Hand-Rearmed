@@ -61,6 +61,14 @@ namespace pcsx2gs
     extern std::atomic<bool> g_precompileBoot; // below; PS2X_GS_PRECOMPILE_BOOT
     extern std::atomic<int> g_nativeMode;      // below; native_render= (Vsync's live field counts)
     extern float g_gpuTimeSum;                 // HostStubs.cpp: PerformanceMetrics::OnGPUPresent's sum (Vsync's [gpu-time])
+    extern uint32_t g_skippedPresents;         // HostStubs.cpp: PerformanceMetrics::Update's count (Vsync's [gpu-time])
+    // SkipDuplicateFrames (GS thread): a field that wrote no GS memory and changed no display register shows the last
+    // picture again, and its present is skipped (at most 3 in a row). PCSX2's own signs, a PMODE/DISPFB write or a draw
+    // into the shown buffer, never come in God Hand: it shows one fixed buffer, and its copy into it is a native screen
+    // effect (Dec 14 trace, r201 at 30 FPS: every other field writes nothing at all).
+    bool g_gsWrote = false;
+    void NoteGsWrite() { g_gsWrote = true; } // GSState: a draw, a transfer to local memory; pcsx2gs_native_draw
+    bool TakeGsWrote() { return std::exchange(g_gsWrote, false); } // GSvsync, after its flush
     // The draw dump (diagnostic: pcsx2gs_set_option("draw_dump", "<file base>"), Shift+F10 in the port): 1 = armed, starts
     // at the next vsync; 2 = recording the frame (GSRendererHW::KamiteDumpDraw); at the vsync after it,
     // FinishDrawDump saves the frame's colour and depth and closes the file. GS thread only, but for the arming.
@@ -894,8 +902,13 @@ namespace
         const HostFpuMode fpu;
         if (!g_open || !regs)
             return;
+        // A display register changed: a new picture (GSvsync adds the field's GS memory writes, SkipDuplicateFrames)
+        bool regs_changed = false;
         for (u32 i = 0; i < 15u; ++i)
+        {
+            regs_changed |= std::memcmp(g_regs + i * 0x10u, &regs->regset1[i], 8) != 0;
             std::memcpy(g_regs + i * 0x10u, &regs->regset1[i], 8);
+        }
         std::memcpy(g_regs + 0x1000, &regs->csr, 8);
         std::memcpy(g_regs + 0x1010, &regs->imr, 8);
         std::memcpy(g_regs + 0x1040, &regs->busdir, 8);
@@ -942,7 +955,7 @@ namespace
         }
         ApplyLiveOptions();
         pcsx2gs::frame::GsVSync();
-        GSvsync((regs->csr & 0x2000u) ? 0u : 1u, true);
+        GSvsync((regs->csr & 0x2000u) ? 0u : 1u, regs_changed);
         WritePresentStats();
         // PS2X_PCSX2_PERF_STATS=1: PCSX2's per-frame counters (averaged over its last 32 frames), every 64 fields.
         static const bool perfStats = [] { const char *v = std::getenv("PS2X_PCSX2_PERF_STATS"); return v && *v == '1'; }();
@@ -964,9 +977,10 @@ namespace
             {
                 // GSRenderer::VSync takes the device's time at each present (PerformanceMetrics::OnGPUPresent, HostStubs.cpp)
                 const float ms = std::exchange(pcsx2gs::g_gpuTimeSum, 0.0f);
-                std::fprintf(stderr, "[gpu-time] 120 fields: GPU %.0f ms (%.2f ms a field), draws %.0f, render passes %.0f, copies %.0f a frame\n",
+                std::fprintf(stderr, "[gpu-time] 120 fields: GPU %.0f ms (%.2f ms a field), draws %.0f, render passes %.0f, copies %.0f a frame, "
+                             "%u presents skipped\n",
                              ms, ms / 120.0f, g_perfmon.Get(GSPerfMon::DrawCalls), g_perfmon.Get(GSPerfMon::RenderPasses),
-                             g_perfmon.Get(GSPerfMon::TextureCopies));
+                             g_perfmon.Get(GSPerfMon::TextureCopies), std::exchange(pcsx2gs::g_skippedPresents, 0u));
                 s_fields = 0;
             }
         }
@@ -1834,6 +1848,7 @@ PCSX2GS_EXPORT void pcsx2gs_native_draw(const Pcsx2GsNativeDraw *draw)
 {
     if (!draw || !g_open || !g_gs_renderer)
         return;
+    pcsx2gs::NoteGsWrite(); // a native draw or a screen effect (the GS's own draws note theirs in FlushPrim)
     const HostFpuMode fpu;
     if (!nativeDrawsOn())
     {
