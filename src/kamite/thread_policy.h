@@ -23,8 +23,4 @@ namespace kamite::threadpolicy
     void startFromEnvironment();
     // Applies a new PS2X_THREAD_POLICY value ("off"|"auto"|"spread"|"ccx") live from the in-game Debug Settings UI.
     void setMode(const char *mode);
-    // The 60 FPS mode (frame_patches setFps60): VU1's work per field doubles, so on a 2-big-core phone auto stops
-    // keeping VUThread on the little cores (Redmi 13C, Dec 13: 14-23 ms a field there in busy fights, speed 52-75%).
-    // PS2X_VU_LITTLE=1 keeps it there anyway, 0 never puts it there.
-    void setVuFree(bool free);
 }

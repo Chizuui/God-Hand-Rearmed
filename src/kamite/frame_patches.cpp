@@ -59,7 +59,6 @@
 #include "kamite/log.h"
 #include "kamite/game_layout.h"
 #include "ps2_runtime_macros.h" // FPU_CVT_W_S (the recompiled CVT.W.S)
-#include "kamite/thread_policy.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_async_vif.h"
 #include "runtime/ps2_display_options.h"
@@ -366,7 +365,6 @@ namespace kamite
             ps2xSetPatchFlag("fps60", on);
             ps2x::asyncvif::setVu1TimingScale(on ? 0.5 : 1.0);
             ps2x::asyncvif::setVblankCatchUpFields(on ? 0u : 1u); // a 30 FPS frame's second field catches up a late first
-            threadpolicy::setVuFree(on); // 60 FPS doubles VU1's work a field: off the little-only mask (thread_policy.h)
             applyRoulettePeriod();
             for (int axis = 0; axis < 4; ++axis)
             {
@@ -3027,7 +3025,6 @@ namespace kamite
         if (g_fps60)
             ps2x::asyncvif::setVu1TimingScale(0.5);
         ps2x::asyncvif::setVblankCatchUpFields(g_fps60 ? 0u : 1u);
-        threadpolicy::setVuFree(g_fps60);
         g_l3Dash = envOn("KAMITE_L3_DASH");
         g_rouletteRatchet = envOn("KAMITE_ROULETTE_RATCHET");
         g_rouletteInvert = envOn("KAMITE_ROULETTE_INVERT");
