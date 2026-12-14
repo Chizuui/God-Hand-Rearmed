@@ -4,6 +4,7 @@
 #include "kamite/log.h"
 #include "kamite/module_registry.h"
 #include "kamite/sha256.h"
+#include "runtime/ee_scheduler.h"
 #include "runtime/ps2_save_state.h"
 // Guest RAM ranges the runtime reserves for itself (RPC/TLS/boot-mode pools, callback stacks, legacy pools); only
 // constants, checked against the DLL slot hole below.
@@ -1059,9 +1060,48 @@ namespace kamite
         }
     }
 
+    namespace
+    {
+        // The SNR2 linker's link (0x394828: relocations, imports, registration) and the unlink's import undo (0x394668,
+        // strcmp over every symbol; called only from the unlink 0x394F20 at 0x394FC8, after the module's destructors, whose
+        // CRI calls switch threads, so a wrapper on 0x394F20 itself was gone by then) take ~120 ms of PS2 time a module,
+        // which the pacing spread over ~7 vblanks: the memory card module (McPort.rel) links and unlinks
+        // during the boot's Clover movie, a 129 and a 118 ms frame each run (Redmi 13C, Dec 14; ARMSX2 has the first
+        // one too, 167 ms). Their cycles count a sixteenth (EeScheduler::beginCheapGuestWork) and the call runs to its end
+        // (beginHostCall: an interrupt would otherwise switch threads mid-link and resume the rest past this wrapper, at
+        // full cost), so the work takes the host's time, ~40 ms of GameThread, in one go. Pending interrupts wait for it.
+        constexpr uint32_t kSnr2LinkWork = 0x00394828u, kSnr2UnlinkWork = 0x00394668u; // neither waits on anything
+        GuestFunction g_snr2Link = nullptr, g_snr2Unlink = nullptr;
+
+        void runCheap(GuestFunction original, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            EeScheduler &scheduler = runtime->eeScheduler();
+            scheduler.beginCheapGuestWork();
+            scheduler.beginHostCall();
+            struct End
+            {
+                EeScheduler &s;
+                ~End()
+                {
+                    s.endHostCall();
+                    s.endCheapGuestWork();
+                }
+            } end{scheduler};
+            original(rdram, ctx, runtime);
+        }
+        void cheapLink(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { runCheap(g_snr2Link, rdram, ctx, runtime); }
+        void cheapUnlink(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { runCheap(g_snr2Unlink, rdram, ctx, runtime); }
+    }
+
     void installDllLoadLogger(PS2Runtime &runtime)
     {
         auto &hooks = FunctionHooks::instance();
+        if (!runtime.hasFunction(kSnr2LinkWork) || !(g_snr2Link = runtime.lookupFunction(kSnr2LinkWork)) ||
+            !hooks.replace(kSnr2LinkWork, "snr2_link_cheap", &cheapLink, ReplacementStatus::Native, "the link's cycles count 1/16"))
+            KM_WARN(Dll, "0x394828 (SNR2 link) not hookable: DLL links keep their PS2 duration");
+        if (!runtime.hasFunction(kSnr2UnlinkWork) || !(g_snr2Unlink = runtime.lookupFunction(kSnr2UnlinkWork)) ||
+            !hooks.replace(kSnr2UnlinkWork, "snr2_unlink_cheap", &cheapUnlink, ReplacementStatus::Native, "the unlink's import undo: cycles count 1/16"))
+            KM_WARN(Dll, "0x394668 (SNR2 unlink's import undo) not hookable: DLL unlinks keep their PS2 duration");
         if (!runtime.hasFunction(kSnr2LinkEntry) || !hooks.observeEntry(kSnr2LinkEntry, "snr2_link_log", &onLink))
         {
             KM_WARN(Dll, "SNR2 link step 0x394dd8 has no recompiled entry; DLL loads are not logged");

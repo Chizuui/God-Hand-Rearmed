@@ -853,7 +853,10 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         const char *inlineValue = std::getenv("PS2X_EE_INLINE_CHECKPOINT");
         g_inlineCheckpoint = !(inlineValue && *inlineValue == '0');
     }
-    const uint64_t charge = std::max<uint64_t>(1u, cycles);
+    uint64_t charge = std::max<uint64_t>(1u, cycles);
+    // beginCheapGuestWork: here, before a host call defers the cycles (they would come back whole after the call)
+    if (m_cheapDepth != 0u && m_currentThreadId == m_cheapThreadId) [[unlikely]]
+        charge = std::max<uint64_t>(1u, charge >> 4);
     if (m_hostCallDepth != 0u && !m_stopRequested.load(std::memory_order_acquire))
     {
         g_ps2xEeDeferred += charge; // a host call runs to its end (beginHostCall); accounted at the next checkpoint

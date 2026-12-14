@@ -356,6 +356,21 @@ public:
             --m_hostCallDepth;
     }
 
+    // Guest work whose PS2 duration the port does not keep (the port's hooks: God Hand's SNR2 DLL linker). While the guest
+    // thread that began it runs, its cycles count a sixteenth (checkpointDue), so the pacing does not spread the work over
+    // many vblanks; not nothing, so time still moves should that code wait on a timer. Other guest threads keep their full
+    // cost. Pair with beginHostCall when the work must not be split by a thread switch (it resumes at full cost).
+    void beginCheapGuestWork() noexcept
+    {
+        if (m_cheapDepth++ == 0u)
+            m_cheapThreadId = m_currentThreadId;
+    }
+    void endCheapGuestWork() noexcept
+    {
+        if (m_cheapDepth > 0u)
+            --m_cheapDepth;
+    }
+
     int createSemaphore(int initCount, int maxCount, uint32_t attr, uint32_t option);
     int deleteSemaphore(int id, bool interruptSafe);
     int signalSemaphore(int id, bool interruptSafe);
@@ -507,6 +522,8 @@ private:
     bool m_rescheduleRequested = false;
     bool m_unwinding = false;
     uint32_t m_hostCallDepth = 0u; // beginHostCall / endHostCall
+    uint32_t m_cheapDepth = 0u;    // beginCheapGuestWork / endCheapGuestWork
+    int m_cheapThreadId = -1;      // the guest thread whose cycles are cheap while m_cheapDepth != 0
     bool m_sharedVu0RandomValid = false;
     __m128 m_sharedVu0Random{};
     bool m_timeSliceExpired = false;
