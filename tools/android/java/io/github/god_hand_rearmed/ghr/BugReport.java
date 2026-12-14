@@ -21,11 +21,17 @@ import android.view.SurfaceView;
 import android.widget.EditText;
 import android.widget.Toast;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -35,7 +41,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 // The REPORT button (GHRActivity): a note from the tester, then everything needed to look into a bug zipped into
-// <play folder>/reports/GHR-report-<time>.zip and handed to the system's share sheet (ReportProvider serves it).
+// <play folder>/reports/GHR-report-<time>.zip and sent to the developers' report server (tools/report-server; its
+// address and upload key are ReportServer's, build constants). Offline, refused, or a build without a server: the
+// system's share sheet instead (ReportProvider serves the zip).
 final class BugReport {
     private BugReport() {}
 
@@ -130,8 +138,8 @@ final class BugReport {
         }
     }
 
-    // `then` (may be null): runs when no share sheet comes (Cancel, a report that failed); after the share sheet the
-    // activity's onResume goes on.
+    // `then` (may be null): runs when no share sheet comes (Cancel, a report sent or that failed); after the share sheet
+    // the activity's onResume goes on. A `then` is offerAfterCrash's: the server files that report as a crash.
     private static void askNote(Activity activity, byte[] screenshot, Runnable then) {
         final Runnable after = then != null ? then : () -> {};
         final EditText note = new EditText(activity);
@@ -139,37 +147,98 @@ final class BugReport {
         note.setMinLines(3);
         new AlertDialog.Builder(activity)
             .setTitle("Bug report")
-            .setMessage("The game's logs, settings, a screenshot and this phone's details are zipped into GodHand/reports "
-                        + "and shared where you choose. No saves, no disc image.")
+            .setMessage(ReportServer.URL.isEmpty()
+                ? "The game's logs, settings, a screenshot and this phone's details are zipped into GodHand/reports "
+                  + "and shared where you choose. No saves, no disc image."
+                : "The game's logs, settings, a screenshot and this phone's details are zipped into GodHand/reports "
+                  + "and sent over the internet to the GHR developers' report server, where only they can read them. "
+                  + "No saves, no disc image.")
             .setView(note)
-            .setPositiveButton("Make report", (dialog, which) -> make(activity, note.getText().toString(), screenshot, after))
+            .setPositiveButton(ReportServer.URL.isEmpty() ? "Make report" : "Send report",
+                               (dialog, which) -> make(activity, note.getText().toString(), screenshot, after, then != null))
             .setNegativeButton("Cancel", (dialog, which) -> after.run())
             .setOnCancelListener(dialog -> after.run())
             .show();
     }
 
-    private static void make(Activity activity, String note, byte[] screenshot, Runnable after) {
-        Toast.makeText(activity, "Making the bug report…", Toast.LENGTH_SHORT).show();
+    private static void make(Activity activity, String note, byte[] screenshot, Runnable after, boolean crash) {
+        final boolean send = !ReportServer.URL.isEmpty();
+        Toast.makeText(activity, send ? "Making and sending the bug report…" : "Making the bug report…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             File zip = null;
-            String error = null;
+            String error = null, unsent = null;
+            long id = 0;
             try {
                 zip = write(activity, note, screenshot);
             } catch (IOException e) {
                 error = e.getMessage();
             }
-            final File made = zip;
-            final String failed = error;
-            activity.runOnUiThread(() -> {
-                if (failed != null) {
-                    new AlertDialog.Builder(activity).setTitle("Bug report")
-                        .setMessage("The report could not be made: " + failed)
-                        .setPositiveButton("OK", (dialog, which) -> after.run()).setOnCancelListener(dialog -> after.run()).show();
-                    return;
+            if (zip != null && send) {
+                try {
+                    id = upload(zip, crash);
+                } catch (IOException e) {
+                    unsent = e.getMessage() != null ? e.getMessage() : e.toString();
                 }
-                share(activity, made);
+            }
+            final File made = zip;
+            final String failed = error, notSent = unsent;
+            final long number = id;
+            activity.runOnUiThread(() -> {
+                final AlertDialog.Builder dialog = new AlertDialog.Builder(activity).setTitle("Bug report")
+                    .setOnCancelListener(d -> after.run());
+                if (failed != null)
+                    dialog.setMessage("The report could not be made: " + failed)
+                        .setPositiveButton("OK", (d, which) -> after.run()).show();
+                else if (number > 0)
+                    dialog.setMessage("Sent as report #" + number + ". Thank you!")
+                        .setPositiveButton("OK", (d, which) -> after.run()).show();
+                else if (notSent != null)
+                    dialog.setMessage("The report could not be sent (" + notSent + "). It is kept in GodHand/reports: "
+                                      + "share it another way?")
+                        .setPositiveButton("Share", (d, which) -> share(activity, made))
+                        .setNegativeButton("Not now", (d, which) -> after.run()).show();
+                else
+                    share(activity, made);
             });
         }, "BugReport").start();
+    }
+
+    // The zip to the report server (tools/report-server's POST /api/reports): the report's number, or an
+    // IOException saying why not (offline, a timeout, the server's refusal: too big, too many).
+    private static long upload(File zip, boolean crash) throws IOException {
+        final HttpURLConnection c = (HttpURLConnection) new URL(ReportServer.URL + "/api/reports?kind=" + (crash ? "crash" : "bug")
+                                                                + "&name=" + zip.getName()).openConnection();
+        try {
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(60000);
+            c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(zip.length());
+            c.setRequestProperty("Content-Type", "application/zip");
+            c.setRequestProperty("X-Upload-Key", ReportServer.KEY);
+            try (OutputStream out = c.getOutputStream(); InputStream in = new FileInputStream(zip)) {
+                final byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) > 0;)
+                    out.write(buffer, 0, n);
+            }
+            final int code = c.getResponseCode();
+            final java.io.ByteArrayOutputStream reply = new java.io.ByteArrayOutputStream();
+            try (InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream()) {
+                final byte[] buffer = new byte[4096];
+                for (int n; in != null && (n = in.read(buffer)) > 0;)
+                    reply.write(buffer, 0, n);
+            }
+            JSONObject json;
+            try {
+                json = new JSONObject(reply.toString("UTF-8"));
+            } catch (JSONException e) {
+                json = new JSONObject();
+            }
+            if (code == 201 && json.optLong("id") > 0)
+                return json.optLong("id");
+            throw new IOException("the server said " + json.optString("error", "HTTP " + code));
+        } finally {
+            c.disconnect();
+        }
     }
 
     private static File write(Context context, String note, byte[] screenshot) throws IOException {

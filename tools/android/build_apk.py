@@ -17,6 +17,7 @@ asks for All files access and a disc image (SetupActivity), copied into /sdcard/
 there); an older install's /sdcard/Android/data/io.github.god_hand_rearmed.ghr/files is moved into /sdcard/GodHand.
 """
 import hashlib
+import json
 import os
 import re
 import struct
@@ -32,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BUILD = Path(os.environ["KAMITE_ANDROID_BUILD"]).resolve() if os.environ.get("KAMITE_ANDROID_BUILD") else ROOT / "build" / "android"
 BIN = BUILD / "bin"
 KEYSTORE = ROOT / "build" / "android" / "debug.keystore" # one key for every build folder: each APK installs over the others
+REPORT_SERVER = ROOT / "build" / "android" / "report-server.txt" # url= and key= of the report server (report_server())
 ABI = "arm64-v8a"
 MIN_SDK = 29     # Android 10: AAudio, Vulkan 1.1 and 64-bit everywhere
 TARGET_SDK = 35
@@ -47,6 +49,8 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <!-- the play folder /sdcard/GodHand (SetupActivity): All files access from Android 11, the old permission on 10 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- the REPORT button sends its zip to the developers' report server (BugReport, tools/report-server) -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="God Hand: Rearmed" android:icon="@mipmap/ic_launcher" android:hasCode="true" android:isGame="true"
                  android:appCategory="game" android:extractNativeLibs="true" android:allowBackup="false"
                  android:requestLegacyExternalStorage="true">
@@ -187,12 +191,31 @@ def sdl_source():
     return Path(found.group(1).strip()) if found else BUILD / "_deps" / "sdl3-src"
 
 
+def report_server(work):
+    """ReportServer.java: where the REPORT button sends its zip (BugReport; the server is tools/report-server), from
+    REPORT_SERVER's url= and key= lines. The key lets anyone post reports, so it stays out of git (build/ is ignored);
+    without the file the APK has no upload and offers the share sheet only."""
+    found = {}
+    if REPORT_SERVER.exists():
+        found = dict(re.findall(r"^(url|key)=(\S*)", REPORT_SERVER.read_text(encoding="utf-8"), re.M))
+    source = work / "gen" / "ReportServer.java"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("package io.github.god_hand_rearmed.ghr;\n\n"
+                      "// Written by tools/android/build_apk.py from build/android/report-server.txt.\n"
+                      "final class ReportServer {\n"
+                      f"    static final String URL = {json.dumps(found.get('url', '').rstrip('/'))};\n"
+                      f"    static final String KEY = {json.dumps(found.get('key', ''))};\n"
+                      "}\n", encoding="utf-8")
+    print(f"Report server: {found.get('url') or f'none ({REPORT_SERVER} is missing): share sheet only'}")
+    return source
+
+
 def dex(work, platform, tools, env):
     """classes.dex: SDL's Java (SDLActivity and its helpers) and GHR's activity (tools/android/java)."""
     sources = sorted((sdl_source() / "android-project" / "app" / "src" / "main" / "java").rglob("*.java"))
     if not sources:
         fail(f"No SDL Java sources under {sdl_source()}: build first.")
-    sources += sorted((ROOT / "tools" / "android" / "java").rglob("*.java"))
+    sources += sorted((ROOT / "tools" / "android" / "java").rglob("*.java")) + [report_server(work)]
     classes = work / "classes"
     run([java_home() / "bin" / "javac", "--release", "8", "-Xlint:-options", "-encoding", "UTF-8",
          "-classpath", platform, "-d", classes] + sources, env=env)
