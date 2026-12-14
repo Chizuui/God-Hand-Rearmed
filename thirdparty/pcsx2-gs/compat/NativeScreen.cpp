@@ -316,7 +316,7 @@ namespace
 		to->SetState(GSTexture::State::Dirty);
 		dev->BeginRenderPass(dev->GetRenderPass(to->GetVkFormat(), ds ? ds->GetVkFormat() : VK_FORMAT_UNDEFINED,
 								 keeps ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE),
-			GSVector4i::loadh(to->GetSize()));
+			GSVector4i::loadh(to->GetSize()), kPasses[pass].macro); // the [gpu-pass] log's "by SCR_GLOW_PICK"
 		const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
 		const VkViewport vp = {0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
 		const VkRect2D sc = {{area.x, area.y}, {static_cast<u32>(area.width()), static_cast<u32>(area.height())}};
@@ -331,6 +331,7 @@ namespace
 		{
 			vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(*p), p);
 			vkCmdDraw(cmd, !count ? 3 : pass == P_HAZE ? 6 : 12, 1, 0, 0);
+			dev->NoteUtilityDraw();
 		}
 		dev->EndRenderPass();
 		const u64 fence = dev->GetCurrentFenceCounter();

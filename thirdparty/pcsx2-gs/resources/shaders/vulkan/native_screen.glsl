@@ -107,6 +107,34 @@ ivec2 Pixel(vec2 p, ivec2 i, int n)
 {
 	return ivec2(mix(floor(p), ceil(p) - 1.0f, lessThan(i, ivec2(n / 2))));
 }
+int Pixel(float p, int i, int n) // one axis of the same
+{
+	return int(i < n / 2 ? ceil(p) - 1.0f : floor(p));
+}
+
+#if defined(SCR_GLOW_PICK)
+// The glow's 8 samples on texel row y added to sum, x by x: where alpha (times Value.x: 0..255) is over Value.y, the colour times
+// alpha / 128. Along x the samples' texels never go back, so a texel taken again is the one the step before took: fetched once
+// (glow_pick_check.py: at 1.5x a pixel needs 37 fetches of the 64, at 1x 22). Adding nothing where the alpha is under: the same sum.
+vec3 AddGlowRow(vec3 sum, int y, float middle, float scale, int last)
+{
+	int taken = -1;
+	vec3 pick = vec3(0.0f);
+	for (int x = 0; x < 8; x++)
+	{
+		const int p = clamp(Pixel((middle + (float(x) - 3.5f) * 0.5f) * scale, x, 8), 0, last);
+		if (p != taken)
+		{
+			taken = p;
+			const vec4 c = texelFetch(A, ivec2(p, y), 0);
+			const float a = c.a * Value.x;
+			pick = a > Value.y + 0.5f ? min(c.rgb * (a / 128.0f), vec3(1.0f)) : vec3(0.0f);
+		}
+		sum += pick;
+	}
+	return sum;
+}
+#endif
 
 void main()
 {
@@ -214,16 +242,19 @@ void main()
 #elif defined(SCR_GLOW_PICK) // A the picture -> 128 x 112: where its alpha (times Value.x: 0..255) is over Value.y, times alpha / 128
 	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f);
 	const vec2 middle = vec2(at) * vec2(512.0f / 127.0f, 4.0f) + 0.5f;
-	vec3 sum = vec3(0.0f);
+	const ivec2 last = ivec2(Picture.xy) - 1;
+	vec3 sum = vec3(0.0f), row = vec3(0.0f);
+	int row_y = -1;
 	for (int y = 0; y < 8; y++)
-		for (int x = 0; x < 8; x++)
-		{
-			const ivec2 p = clamp(Pixel((middle + (vec2(x, y) - 3.5f) * 0.5f) * scale, ivec2(x, y), 8), ivec2(0), ivec2(Picture.xy) - 1);
-			const vec4 c = texelFetch(A, p, 0);
-			const float a = c.a * Value.x;
-			if (a > Value.y + 0.5f)
-				sum += min(c.rgb * (a / 128.0f), vec3(1.0f));
-		}
+	{
+		// along y the texel rows never go back either: py == row_y is the row before's texels again
+		const int py = clamp(Pixel((middle.y + (float(y) - 3.5f) * 0.5f) * scale.y, y, 8), 0, last.y);
+		// a row again: its sum again (added as one, not sample by sample: in rare pixels 1 of 255 off the old order's sum)
+		if (py != row_y)
+			row = AddGlowRow(vec3(0.0f), py, middle.x, scale.x, last.x);
+		sum += row;
+		row_y = py;
+	}
 	o = vec4(sum / 64.0f, 0.0f);
 
 #elif defined(SCR_GLOW_BLUR) // 128 x 112 -> the same, along Value.xy, Value.z taps, each rounded down as the PS2's

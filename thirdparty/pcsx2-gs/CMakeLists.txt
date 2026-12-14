@@ -278,6 +278,10 @@ add_dependencies(pcsx2gs shaderc_shared)
 # resources/ (shaders, OSD font; see resources/README.md) next to the DLL. No shader cache is shipped: the Urban Reign
 # one came without its blob (.gitignore drops *.bin), and its orphan index, copied over a player's own cache, made PCSX2
 # read wrong bytecode from that player's blob (black screen, then a failed swap chain resize). PCSX2 builds the cache
-# (shadercache_pcsx2 next to GHR.exe) as the game runs.
-add_custom_command(TARGET pcsx2gs POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/resources" "$<TARGET_FILE_DIR:pcsx2gs>/resources")
+# (shadercache_pcsx2 next to GHR.exe) as the game runs. A target of its own that runs at every build of pcsx2gs, as
+# kamite_resources: as a POST_BUILD step it ran only when the library was linked again, so a change to a shader alone
+# never reached the build (Dec 14: the APK shipped the previous native_screen.glsl).
+add_custom_target(pcsx2gs_resources
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/resources" "$<TARGET_FILE_DIR:pcsx2gs>/resources"
+    COMMENT "Copying the GS's resources")
+add_dependencies(pcsx2gs pcsx2gs_resources)
