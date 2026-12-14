@@ -36,6 +36,9 @@
 #include <limits>
 #include <mutex>
 #include <sstream>
+#if defined(__ANDROID__)
+#include <pthread.h> // pcsx2gs (Kamite): the present thread's name
+#endif
 
 namespace pcsx2gs
 {
@@ -1284,8 +1287,55 @@ void GSDeviceVK::WaitForFenceCounter(u64 fence_counter)
 
 void GSDeviceVK::WaitForGPUIdle()
 {
+#if defined(__ANDROID__)
+	WaitForPresent(); // vkDeviceWaitIdle needs the queue to itself
+#endif
 	vkDeviceWaitIdle(m_device);
 }
+
+#if defined(__ANDROID__)
+void GSDeviceVK::PresentThread()
+{
+	pthread_setname_np(pthread_self(), "VKPresent"); // not GSThread's name, which a new thread inherits
+	std::unique_lock lock(m_present_mutex);
+	for (;;)
+	{
+		m_present_cv.wait(lock, [this] { return m_present_job || m_present_stop; });
+		if (!m_present_job)
+			return;
+		VKSwapChain* const swap_chain = m_present_job;
+		lock.unlock();
+		const VkResult res = swap_chain->QueuePresent(m_present_queue);
+		lock.lock();
+		m_present_result = res;
+		m_present_job = nullptr;
+		m_present_cv.notify_all();
+	}
+}
+
+void GSDeviceVK::WaitForPresent()
+{
+	std::unique_lock lock(m_present_mutex);
+	m_present_cv.wait(lock, [this] { return !m_present_job; });
+	const VkResult res = std::exchange(m_present_result, VK_SUCCESS);
+	lock.unlock();
+	if (res == VK_ERROR_OUT_OF_DATE_KHR)
+		m_resize_requested = true; // Deferred to the next frame, as the present on this thread did.
+	else if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+		LOG_VULKAN_ERROR(res, "vkQueuePresentKHR failed: ");
+}
+
+void GSDeviceVK::StopPresentThread()
+{
+	{
+		std::lock_guard lock(m_present_mutex);
+		m_present_stop = true; // a present still waiting goes out first
+	}
+	m_present_cv.notify_all();
+	if (m_present_thread.joinable())
+		m_present_thread.join();
+}
+#endif
 
 float GSDeviceVK::GetAndResetAccumulatedGPUTime()
 {
@@ -1634,6 +1684,9 @@ void GSDeviceVK::WaitForCommandBufferCompletion(u32 index)
 
 void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain, VkPipelineStageFlags wait_bits)
 {
+#if defined(__ANDROID__)
+	WaitForPresent(); // the queue is the present's until it returns
+#endif
 	FrameResources& resources = m_frame_resources[m_current_frame];
 
 	// End the current command buffer.
@@ -1772,6 +1825,23 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain, VkPipeline
 		return;
 	}
 
+#if defined(__ANDROID__)
+	// pcsx2gs (Kamite): the present goes to its own thread, so the GS thread records the next field while the GPU draws
+	// this one (Dec 14, Redmi 13C r201 at a pinned 299 MHz: the present held the GS thread 25-53 ms most seconds, Speed
+	// 84%). WaitForPresent takes its result. ponytail: one queue for both threads, so a submit before the present
+	// returns waits for it; a second queue of the family would lift that.
+	if (present_swap_chain)
+	{
+		{
+			std::lock_guard lock(m_present_mutex);
+			m_present_job = present_swap_chain;
+		}
+		if (!m_present_thread.joinable())
+			m_present_thread = std::thread([this] { PresentThread(); });
+		m_present_cv.notify_all();
+		return;
+	}
+#endif
 	if (present_swap_chain)
 	{
 		res = present_swap_chain->QueuePresent(m_present_queue);
@@ -2661,6 +2731,9 @@ void GSDeviceVK::Destroy()
 	pcsx2gs::native::ReleaseDevice(this, true); // pcsx2gs (Kamite): rung 5's pipelines and diff buffer
 	pcsx2gs::screen::ReleaseDevice(this, true);
 
+#if defined(__ANDROID__)
+	StopPresentThread(); // its last present uses the swap chain
+#endif
 	m_swap_chain.reset();
 
 	if (m_device != VK_NULL_HANDLE)
@@ -2834,6 +2907,9 @@ void GSDeviceVK::SetVSyncMode(GSVSyncMode mode, bool allow_present_throttle)
 GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 {
 	EndRenderPass();
+#if defined(__ANDROID__)
+	WaitForPresent(); // before the acquire, and before m_resize_requested is read
+#endif
 
 	// Check if the device was lost.
 	if (m_last_submit_failed)
@@ -5277,6 +5353,9 @@ void GSDeviceVK::RenderImGui()
 
 void GSDeviceVK::RenderBlankFrame()
 {
+#if defined(__ANDROID__)
+	WaitForPresent();
+#endif
 	VkResult res = m_swap_chain->AcquireNextImage();
 	if (res != VK_SUCCESS)
 	{

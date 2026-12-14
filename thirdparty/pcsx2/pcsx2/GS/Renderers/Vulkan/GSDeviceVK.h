@@ -317,6 +317,19 @@ private:
 	VkQueue m_present_queue = VK_NULL_HANDLE;
 	u32 m_graphics_queue_family_index = 0;
 	u32 m_present_queue_family_index = 0;
+#if defined(__ANDROID__)
+	// pcsx2gs (Kamite): vkQueuePresentKHR runs on its own thread (some Mali drivers hold the call until the GPU finishes
+	// the frame). The GS thread calls WaitForPresent before it touches the queue or the swap chain again.
+	void PresentThread();
+	void WaitForPresent();
+	void StopPresentThread();
+	std::thread m_present_thread;
+	std::mutex m_present_mutex;
+	std::condition_variable m_present_cv;
+	VKSwapChain* m_present_job = nullptr; // set from the hand-off until vkQueuePresentKHR returns
+	VkResult m_present_result = VK_SUCCESS;
+	bool m_present_stop = false;
+#endif
 
 	ReadbackSpinManager m_spin_manager;
 	VkQueue m_spin_queue = VK_NULL_HANDLE;
