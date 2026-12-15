@@ -2978,29 +2978,73 @@ void pcsx2gs::native::HW::Handback(u8 site, const void* a, const void* b, const 
 // Once per field while live draws: the GS's draws, live's native draws and live's hand-backs in that field, 60 fields to a
 // line (the first 300 lines). A picture that loses its native draws in some fields (Mali-G52, Dec 13: Gene and the near
 // scenery gone every other field) shows here as fields with GS draws but no native ones.
+// After those, only a burst: 60 fields with kBurst hand-backs or more in one of them (a demon's death, reports #31/#34
+// Dec 15: 14 -> 68 a field, then 17-28 GS copies and 33-40 render passes a frame), up to 300 more lines. Each burst line
+// is followed by a [native-back] line: those 60 fields' hand-backs by reason.
 void pcsx2gs::native::FieldTick()
 {
-	static u64 s_gs = 0, s_drawn = 0, s_back = 0, s_nothing = 0;
+	static constexpr u64 kBurst = 40; // a heavy fight hands back up to ~44 a field on PowerVR (#34): 40 is near its top
+	static u64 s_gs = 0, s_drawn = 0, s_back = 0, s_nothing = 0, s_peak = 0;
 	static u32 s_fields = 0, s_lines = 0;
 	static std::string s_run;
+	static LiveStats s_from; // the counters at the start of this run of 60 fields
+	static std::vector<u64> s_shaderFrom;
+	const u64* shader = nullptr;
+	const char* const* shaderNames = nullptr;
+	const u32 shaderCount = ShaderDeclines(shader, shaderNames);
 	u64 back = g_live.vk_declined + g_live.split + g_live.blend_1001;
 	for (u32 i = 1; i < X_COUNT; i++)
 		back += g_live.declined[i];
 	const u64 gs = GSState::s_n;
 	const u64 dg = gs - s_gs, dd = g_live.drawn - s_drawn, db = back - s_back, dn = g_live.nothing - s_nothing;
 	s_gs = gs, s_drawn = g_live.drawn, s_back = back, s_nothing = g_live.nothing;
-	if (!g_live.pairs || s_lines >= 300)
+	if (!g_live.pairs || s_lines >= 600)
 		return;
+	if (s_fields == 0)
+	{
+		s_from.vk_declined = g_live.vk_declined, s_from.split = g_live.split, s_from.blend_1001 = g_live.blend_1001;
+		std::copy(std::begin(g_live.declined), std::end(g_live.declined), std::begin(s_from.declined));
+		s_shaderFrom.assign(shader, shader + shaderCount);
+	}
 	char cell[64];
 	std::snprintf(cell, sizeof(cell), dn ? " %llu/%llu/%llu/%llu" : " %llu/%llu/%llu", static_cast<unsigned long long>(dg),
 		static_cast<unsigned long long>(dd), static_cast<unsigned long long>(db), static_cast<unsigned long long>(dn));
 	s_run += cell;
+	s_peak = std::max(s_peak, db);
 	if (++s_fields < 60)
 		return;
-	std::fprintf(stderr, "[native-fields] gs/native/back[/nothing]:%s\n", s_run.c_str());
+	const bool burst = s_peak >= kBurst;
+	if (s_lines < 300 || burst)
+	{
+		std::fprintf(stderr, "[native-fields] gs/native/back[/nothing]:%s\n", s_run.c_str());
+		++s_lines;
+	}
+	if (burst)
+	{
+		std::string reasons;
+		char item[80];
+		const auto add = [&](const char* name, u64 now, u64 from) {
+			if (now > from)
+			{
+				std::snprintf(item, sizeof(item), " %s %llu;", name, static_cast<unsigned long long>(now - from));
+				reasons += item;
+			}
+		};
+		add("native shader", g_live.vk_declined, s_from.vk_declined);
+		add("second Draw", g_live.split, s_from.split);
+		add("blend 1001", g_live.blend_1001, s_from.blend_1001);
+		for (u32 i = 1; i < X_COUNT; i++)
+			add(kDeclineNames[i], g_live.declined[i], s_from.declined[i]);
+		// the native shader's own reasons (shadow declines count too; "pipeline failed" is also one still compiling)
+		reasons += " | native shader by reason:";
+		for (u32 i = 0; i < shaderCount && i < s_shaderFrom.size(); i++)
+			add(shaderNames[i], shader[i], s_shaderFrom[i]);
+		std::fprintf(stderr, "[native-back] these 60 fields (peak %llu a field) by reason:%s\n", static_cast<unsigned long long>(s_peak),
+			reasons.c_str());
+	}
 	s_run.clear();
 	s_fields = 0;
-	++s_lines;
+	s_peak = 0;
 }
 
 bool pcsx2gs::native::HW::Live(GSRendererHW& r)

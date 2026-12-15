@@ -1435,6 +1435,13 @@ namespace
 	}
 }
 
+u32 pcsx2gs::native::ShaderDeclines(const u64*& counts, const char* const*& names)
+{
+	counts = s.declined;
+	names = kDeclineNames;
+	return D_COUNT;
+}
+
 void pcsx2gs::native::BatchBegin()
 {
 	s.rec.clear();

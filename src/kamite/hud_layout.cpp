@@ -1060,6 +1060,7 @@ namespace kamite::hud
     // All text and gauges go through the 2D narrowing: the pnach's own font and gauge narrowing is not used.
     bool narrowFont() { return false; }
     bool narrowGauge() { return false; }
+    bool pictureForced4_3() { return g_menuAspect; }
 
     bool menuActive() { return menuShown() || g_ownClaimed || g_ownScreen; }
 

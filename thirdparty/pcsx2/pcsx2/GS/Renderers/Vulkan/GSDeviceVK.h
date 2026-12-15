@@ -363,7 +363,8 @@ private:
 
 	// pcsx2gs (Kamite): GPU time by render pass, on unless KAMITE_GPU_PASSES=0; Debug Settings switches it in play (Dec 13:
 	// what holds a Mali-G615 over a field in the circus boss's effects). Timestamps around every render pass; a submit
-	// whose passes take longer than a field (KAMITE_GPU_PASSES_MS, default 16.7) logs its heaviest, and a summary every
+	// whose passes take longer than a field (KAMITE_GPU_PASSES_MS, default 16.7) and half again over the last summary's
+	// mean logs its heaviest, and a summary every
 	// 600 submits splits the time by kind. m_pass_timing: the current command buffer's (ActivateCommandBuffer).
 	static constexpr u32 MAX_TIMED_PASSES = 192;
 	VkQueryPool m_pass_query_pool = VK_NULL_HANDLE;
@@ -378,6 +379,7 @@ private:
 	u32 m_pass_overflow = 0;
 	double m_pass_sum[6] = {}; // ms: GS with shader blending, GS, native, utility, present, outside passes
 	double m_pass_submit_ms = 0.0;
+	double m_pass_prev_mean = 0.0; // the last summary's ms a submit: a heavy submit is logged only well above it
 	GPUPipelineStatistics m_accumulated_gpu_pipeline_statistics{};
 	bool m_gpu_pipeline_statistics_enabled = false;
 	bool m_gpu_pipeline_statistics_supported = false;

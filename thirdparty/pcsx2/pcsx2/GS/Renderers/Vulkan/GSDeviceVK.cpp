@@ -1564,7 +1564,10 @@ void GSDeviceVK::ReadPassTiming(u32 index)
 	if (span > m_pass_heavy_ms)
 	{
 		m_pass_heavy++;
-		if (m_pass_heavy_skip == 0 && m_pass_heavy_logged < 150)
+		// Only submits half again over the last 600's mean: a phone that is always over the threshold (PanVK at 1.5x,
+		// 14.5 ms a submit) spent the 150 in its first minutes, and the spike it was reported for (a demon's death,
+		// 46 ms a field, report #31) came later with no breakdown.
+		if (m_pass_heavy_skip == 0 && m_pass_heavy_logged < 150 && span > 1.5 * m_pass_prev_mean)
 		{
 			m_pass_heavy_skip = 30; // one in half a second at the most
 			m_pass_heavy_logged++;
@@ -1605,6 +1608,7 @@ void GSDeviceVK::ReadPassTiming(u32 index)
 			m_pass_submit_ms * k, m_pass_sum[0] * k, m_pass_sum[1] * k, m_pass_sum[2] * k, m_pass_sum[3] * k,
 			m_pass_sum[4] * k, m_pass_sum[5] * k, m_pass_heavy, m_pass_heavy_ms, m_pass_overflow ? " (passes past the limit untimed)" : "");
 		std::fill(std::begin(m_pass_sum), std::end(m_pass_sum), 0.0);
+		m_pass_prev_mean = m_pass_submit_ms * k;
 		m_pass_submit_ms = 0.0;
 		m_pass_heavy = 0;
 		m_pass_overflow = 0;

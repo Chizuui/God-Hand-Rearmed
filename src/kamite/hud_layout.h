@@ -51,6 +51,9 @@ namespace kamite::hud
     // For the font and gauge width hooks of widescreen.cpp: whether those draws still need narrowing there.
     bool narrowFont();
     bool narrowGauge();
+    // The picture is shown 4:3 for a menu or a movie now (MenuLayout=4:3; game thread): widescreen.cpp's camera hook
+    // gives the 3D the PS2's width then, or 3D in a menu (the shop's Gene) came out narrowed toward the middle.
+    bool pictureForced4_3();
 
     // The F2 menu (any thread): the HUD layout (0 = 16:9 at the edges, 1 = 4:3) and the menu width (0 = 4:3 with
     // side bars, 1 = stretched); a request is applied at the next game frame.

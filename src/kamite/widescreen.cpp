@@ -165,7 +165,10 @@ namespace kamite
             SET_GPR_U32(ctx, 1, bits);
         }
 
-        void cameraWidth(uint8_t *, R5900Context *ctx, PS2Runtime *) { setAt(ctx, g_camera); }
+        // A menu shown 4:3 (hud::pictureForced4_3) gets the PS2's width: the wider one squeezed its 3D into the 4:3 picture
+        // toward the middle (report #33, Dec 15: the shop's Gene off his box's centre). 0x30B870 runs every frame, so
+        // the 3D follows the picture a frame or so late at the switch.
+        void cameraWidth(uint8_t *, R5900Context *ctx, PS2Runtime *) { setAt(ctx, hud::pictureForced4_3() ? kCameraWidth : g_camera); }
         // classFADE's draw reads the camera's value (0x586B88) as its vertical scale: the PS2's own instead (the wider
         // camera's cut the fade short at 21:9, K Nov 16).
         void fadeScale(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->f[4] = asFloat(kCameraWidth); }
