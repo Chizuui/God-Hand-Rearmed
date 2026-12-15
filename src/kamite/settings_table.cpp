@@ -170,31 +170,31 @@ namespace kamite::settings
             return s;
         }
         constexpr const char *kMisque = "Misqu\xC3\xA9 & Risqu\xC3\xA9";
-        constexpr Setting money()
-        {
-            Setting s = base("Money", Tab::Gameplay, kMisque, "Money",
         // A phone builds the detailed models at start only when Money or Cash is above 100% (body_detail.cpp).
 #if defined(__ANDROID__)
         constexpr const char *kDetailNote = "\nRaised from 100%: applies at the next start.";
 #else
         constexpr const char *kDetailNote = nullptr;
 #endif
+        constexpr Setting money()
+        {
+            Setting s = base("Money", Tab::Gameplay, kMisque, "Money",
                                "Don't grow on trees! So if you got it, flaunt it,\nor grow your assets and let 'em work for you!", // K, Dec 1
                                "Game", "Money", "100", Kind::Slider);
             s.values = kMoneys, s.valueCount = static_cast<int>(std::size(kMoneys)), s.unit = "%";
+            s.gameNote = kDetailNote;
             return s;
         }
         constexpr Setting cash()
-            s.gameNote = kDetailNote;
         {
             Setting s = base("Cash", Tab::Gameplay, kMisque, "Cash",
                                "Baby booty, juicy fruity, truck stop cutie,\nroadside beauty shake that moneymaker!", // K, Dec 1
                                "Game", "Cash", "100", Kind::Slider);
             s.values = kCashes, s.valueCount = static_cast<int>(std::size(kCashes)), s.unit = "%";
+            s.gameNote = kDetailNote;
             return s;
         }
         constexpr Setting custom(const char *id, Tab tab, const char *category, const char *name, const char *description)
-            s.gameNote = kDetailNote;
         {
             return base(id, tab, category, name, description, "", "", "", Kind::Custom);
         }

@@ -7171,7 +7171,11 @@ void GSDeviceVK::RenderHW(GSHWDrawConfig& config)
 {
 	if (config.tex && ((config.rt == config.tex) || (config.ds == config.tex)) && !config.ps.tex_is_fb)
 	{
-		if (config.rt == config.tex)
+		// pcsx2gs (Kamite): without texture barriers (Adreno, Turnip, Mali-G57 on Arm's driver) a draw that samples its own
+		// colour target keeps require_one_barrier and samples the copy below (draw_rt_clone) instead: the external
+		// barrier left the target sampled inside its own pass by a pipeline with no feedback flag, which Turnip draws as
+		// teal bars beside the radar (report #20, Redmi Note 13 with TurnipZ, Dec 15).
+		if (config.rt == config.tex && m_features.texture_barrier)
 		{
 			ExternalFeedbackBarrier(static_cast<GSTextureVK*>(config.rt));
 
