@@ -54,7 +54,10 @@ namespace kamite::settings
         constexpr Choice kGraphicsApis[] = {{"vulkan", "Vulkan", "VULKAN"}};
         constexpr const char *kGraphicsApiHelp = "Vulkan: the renderer on Linux";
 #endif
-        constexpr Choice kResolutions[] = {{"1", "1x  native (512x448)", "1X"}, {"1.5", "1.5x  768x672", "1.5X"}, {"2", "2x  1024x896", "2X"},
+        // 1.25x (Dec 14): a weak phone's middle step; particle bursts on a Mali-G52 at 1.5x took 27-28 ms of GPU a frame,
+        // 1.25x draws 0.69 times the pixels.
+        constexpr Choice kResolutions[] = {{"1", "1x  native (512x448)", "1X"}, {"1.25", "1.25x  640x560", "1.25X"},
+                                           {"1.5", "1.5x  768x672", "1.5X"}, {"2", "2x  1024x896", "2X"},
                                            {"3", "3x  1536x1344", "3X"},        {"4", "4x  2048x1792", "4X"},
                                            {"5", "5x  2560x2240", "5X"},        {"6", "6x  3072x2688", "6X"},
                                            {"8", "8x  4096x3584", "8X"}};
@@ -170,31 +173,31 @@ namespace kamite::settings
             return s;
         }
         constexpr const char *kMisque = "Misqu\xC3\xA9 & Risqu\xC3\xA9";
-        constexpr Setting money()
-        {
-            Setting s = base("Money", Tab::Gameplay, kMisque, "Money",
         // A phone builds the detailed models at start only when Money or Cash is above 100% (body_detail.cpp).
 #if defined(__ANDROID__)
         constexpr const char *kDetailNote = "\nRaised from 100%: applies at the next start.";
 #else
         constexpr const char *kDetailNote = nullptr;
 #endif
+        constexpr Setting money()
+        {
+            Setting s = base("Money", Tab::Gameplay, kMisque, "Money",
                                "Don't grow on trees! So if you got it, flaunt it,\nor grow your assets and let 'em work for you!", // K, Dec 1
                                "Game", "Money", "100", Kind::Slider);
             s.values = kMoneys, s.valueCount = static_cast<int>(std::size(kMoneys)), s.unit = "%";
+            s.gameNote = kDetailNote;
             return s;
         }
         constexpr Setting cash()
-            s.gameNote = kDetailNote;
         {
             Setting s = base("Cash", Tab::Gameplay, kMisque, "Cash",
                                "Baby booty, juicy fruity, truck stop cutie,\nroadside beauty shake that moneymaker!", // K, Dec 1
                                "Game", "Cash", "100", Kind::Slider);
             s.values = kCashes, s.valueCount = static_cast<int>(std::size(kCashes)), s.unit = "%";
+            s.gameNote = kDetailNote;
             return s;
         }
         constexpr Setting custom(const char *id, Tab tab, const char *category, const char *name, const char *description)
-            s.gameNote = kDetailNote;
         {
             return base(id, tab, category, name, description, "", "", "", Kind::Custom);
         }
@@ -396,7 +399,7 @@ namespace kamite::settings
                                          "Video", "GpuDriver", false),
                                   "\nApplies at the next start."))),
         live(onLeave(gameNote(choice(Tab::Graphics, "Renderer", "Internal Resolution",
-                                     "1x: 448p | 1.5x: 672p | 2x: 896p | 3x: 1344p | 4x: 1792p", "Video", "InternalResolution", "3",
+                                     "1x: 448p | 1.25x: 560p | 1.5x: 672p | 2x: 896p | 3x: 1344p | 4x: 1792p", "Video", "InternalResolution", "3",
                                      kResolutions),
                               kOnLeaveNote))),
         // The mods' and texture packs' textures, switched live (K, Nov 22; the T hotkey: "[T]" shows its binding). The
@@ -428,13 +431,13 @@ namespace kamite::settings
         live(toggle(Tab::Graphics, "Effects", "Perspective Shading",
                     "Perspective-correct Gouraud shading.\nTurn OFF on low-end phones for faster GPU shaders.",
                     "Video", "PerspectiveShading", true)),
-
-        // ---- Interface ------------------------------------------------------------------------------------------
-        // HUD Layout first, Enemy Life Gauge under it (K, Nov 14).
         // The game's distance models back (model_detail.h): Low's, for phones whose VU and GS threads are the limit.
         live(toggle(Tab::Graphics, "Effects", "Character Detail",
                     "Full character models at any distance.\nTurn OFF on low-end phones: far ones use the PS2's simpler models.",
                     "Video", "CharacterDetail", true)),
+
+        // ---- Interface ------------------------------------------------------------------------------------------
+        // HUD Layout first, Enemy Life Gauge under it (K, Nov 14).
         live(wideOnly(note(choice(Tab::Interface, "HUD", "HUD Layout",
                                   "Where the health bar, radar & the rest of the in-game HUD go on a wide screen. Wider "
                                   "than 16:9 keeps them at the edges of a 16:9 area.",
