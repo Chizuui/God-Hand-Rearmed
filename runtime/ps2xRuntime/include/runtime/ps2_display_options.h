@@ -39,6 +39,8 @@ namespace ps2_host_display
     void setFpsCounterListener(void (*listener)(bool on));
     // Game frames for the FPS overlay (F3): the port calls this once per iteration of the game's main loop.
     void noteGameFrame();
+    // The game's main thread pc (the frame hook, EE thread): a [stall] line names the guest code the game thread is in.
+    void noteGuestPc(const uint32_t *pc);
     // A line shown on screen (top left) until replaced or cleared with an empty string, e.g. "capturing profile".
     void setOverlayNote(const char *text);
     // The FPS overlay's latest once-per-second line ("Jogo N FPS | Tela N | Velocidade N% | pior quadro N ms"), and

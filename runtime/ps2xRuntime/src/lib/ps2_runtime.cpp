@@ -210,6 +210,12 @@ namespace ps2_host_display
     }
     std::atomic<int64_t> worstGameFrameUs{0}; // longest game-frame interval since the overlay last read it
     std::atomic<int64_t> lastGameFrameNs{0};  // steady clock of the last game frame (the stall watch below)
+    std::atomic<const uint32_t *> guestPc{nullptr}; // the main game thread's pc (noteGuestPc), for the stall line
+
+    void noteGuestPc(const uint32_t *pc)
+    {
+        guestPc.store(pc, std::memory_order_relaxed);
+    }
 
     void noteGameFrame()
     {
@@ -432,6 +438,21 @@ namespace ps2_host_display
                 char item[256];
                 std::snprintf(item, sizeof(item), " | %s/%d %c cpu%d majflt %lld, %s%s", name.c_str(), tid, state, cpu,
                               maj, call.c_str(), at.c_str());
+                out += item;
+            }
+            // A game thread "running" through the stall (a message box opening: 110-125 ms on a Helio G99, 350-450 ms on
+            // a Helio G35, Dec 15) is in guest code: its pc, read three times 2 ms apart, names the recompiled function.
+            if (const volatile uint32_t *pc = guestPc.load(std::memory_order_relaxed))
+            {
+                uint32_t at[3];
+                for (int i = 0; i < 3; ++i)
+                {
+                    at[i] = *pc;
+                    if (i < 2)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                char item[64];
+                std::snprintf(item, sizeof(item), " | EE pc %08X %08X %08X", at[0], at[1], at[2]);
                 out += item;
             }
             std::fprintf(stderr, "[stall] no game frame for %lld ms (since %.3f s)%s\n", ms, lastFrameNs / 1e9, out.c_str());
