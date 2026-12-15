@@ -70,11 +70,11 @@ namespace kamite::settings
         // the shipped file's. None of the three when the rows match none (the player's own mix).
         constexpr Choice kGraphicsPresets[] = {{"low", "Low", "LOW"}, {"medium", "Medium", "MEDIUM"}, {"high", "High", "HIGH"}};
         constexpr const char *kGraphicsKeys[] = {"InternalResolution", "AnisotropicFiltering", "AntiAliasing", "DepthOfField",
-                                                 "PreciseDepth", "PerspectiveShading"};
+                                                 "PreciseDepth", "PerspectiveShading", "CharacterDetail"};
         constexpr const char *kGraphicsValues[][std::size(kGraphicsKeys)] = {
-            {"1", "0", "0", "0", "1", "0"},
-            {"2", "4", "0", "1", "1", "1"},
-            {"3", "16", "1", "1", "1", "1"},
+            {"1", "0", "0", "0", "1", "0", "0"},
+            {"2", "4", "0", "1", "1", "1", "1"},
+            {"3", "16", "1", "1", "1", "1", "1"},
         };
         constexpr Choice kVsyncs[] = {{"2", "On", "ON"}, {"0", "Off", "OFF"}}; // PS2X_PCSX2_VSYNC: 2 mailbox, 0 tearing
         // Brightness: 5 % steps round the game's own 100 %.
@@ -173,12 +173,19 @@ namespace kamite::settings
         constexpr Setting money()
         {
             Setting s = base("Money", Tab::Gameplay, kMisque, "Money",
+        // A phone builds the detailed models at start only when Money or Cash is above 100% (body_detail.cpp).
+#if defined(__ANDROID__)
+        constexpr const char *kDetailNote = "\nRaised from 100%: applies at the next start.";
+#else
+        constexpr const char *kDetailNote = nullptr;
+#endif
                                "Don't grow on trees! So if you got it, flaunt it,\nor grow your assets and let 'em work for you!", // K, Dec 1
                                "Game", "Money", "100", Kind::Slider);
             s.values = kMoneys, s.valueCount = static_cast<int>(std::size(kMoneys)), s.unit = "%";
             return s;
         }
         constexpr Setting cash()
+            s.gameNote = kDetailNote;
         {
             Setting s = base("Cash", Tab::Gameplay, kMisque, "Cash",
                                "Baby booty, juicy fruity, truck stop cutie,\nroadside beauty shake that moneymaker!", // K, Dec 1
@@ -187,6 +194,7 @@ namespace kamite::settings
             return s;
         }
         constexpr Setting custom(const char *id, Tab tab, const char *category, const char *name, const char *description)
+            s.gameNote = kDetailNote;
         {
             return base(id, tab, category, name, description, "", "", "", Kind::Custom);
         }
@@ -423,6 +431,10 @@ namespace kamite::settings
 
         // ---- Interface ------------------------------------------------------------------------------------------
         // HUD Layout first, Enemy Life Gauge under it (K, Nov 14).
+        // The game's distance models back (model_detail.h): Low's, for phones whose VU and GS threads are the limit.
+        live(toggle(Tab::Graphics, "Effects", "Character Detail",
+                    "Full character models at any distance.\nTurn OFF on low-end phones: far ones use the PS2's simpler models.",
+                    "Video", "CharacterDetail", true)),
         live(wideOnly(note(choice(Tab::Interface, "HUD", "HUD Layout",
                                   "Where the health bar, radar & the rest of the in-game HUD go on a wide screen. Wider "
                                   "than 16:9 keeps them at the edges of a 16:9 area.",

@@ -10,7 +10,11 @@
 // measure; on a PC the full meshes cost nothing, so the flag is cleared at both entries: the near meshes draw at every
 // distance and the distance meshes never do (no LOD swap as characters move away). A model whose nodes are all
 // distance meshes keeps the game's choice.
+//
+// A phone is no PC: [Video] CharacterDetail (KAMITE_CHARACTER_DETAIL; the Graphics Preset's Low turns it off) gives the
+// game its LOD back, for phones whose VU and GS threads are the limit (Dec 15).
 namespace kamite::model_detail
 {
-    void install();
+    void install(); // the hook, and the flag as KAMITE_CHARACTER_DETAIL says (on when unset)
+    void setOn(bool on); // live (the options screen)
 }

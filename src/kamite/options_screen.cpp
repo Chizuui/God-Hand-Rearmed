@@ -48,6 +48,7 @@
 #include "kamite/mapping_page.h"
 #include "kamite/mash_assist.h"
 #include "kamite/menu_buttons.h"
+#include "kamite/model_detail.h"
 #include "kamite/menu_mouse.h"
 #include "kamite/modern_controls.h"
 #include "kamite/npc_poses.h"
@@ -88,6 +89,7 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -392,7 +394,11 @@ namespace kamite::options_screen
         // ---- the wall (prepared by a thread at start) ----------------------------------------------------------
         constexpr int kTexW = 512, kTexH = 512, kWallH = 448, kCtW = 64, kCtH = 1024;
         constexpr size_t kPayloadBytes = static_cast<size_t>(kCtW) * kCtH * 4u, kClutBytes = 1024u;
+#if defined(__ANDROID__)
+        constexpr int kHdScale = 3; // the full image: 1536x1536 (a phone's screen is 720 to 1440 lines; a quarter of 3072's memory)
+#else
         constexpr int kHdScale = 6; // the full image: 3072x3072
+#endif
         constexpr uint32_t kSampleAt[3] = {0x0u, 0x20000u, 0x3F000u};
         constexpr uint32_t kSampleBytes = 64u;
 
@@ -521,24 +527,18 @@ namespace kamite::options_screen
             return image;
         }
 
-        void prepareKind(int kind, const ::Image &standIn, const ::Image &full, const fs::path &cacheDir, std::vector<std::string> &keep,
-                         uint32_t generation, bool live)
+        // The wall picture cut to the screen's shape: the stand-in at the texture's size and the full image. Decoded only
+        // when a screen needs it (prepare's load: a screen whose texels and full image are cached needs neither).
+        struct WallPictures
         {
-            const Kind &k = kKinds[kind];
-            const auto found = disc_files::find(k.file);
-            std::vector<uint8_t> file;
-            uint32_t header = 0;
-            if (!found || !disc_files::read(*found, file) || !findTexture(file, header))
-            {
-                KM_WARN(Game, "options screen: " << k.file << " not readable; the " << k.name << " screen keeps the game's backdrop");
-                return;
-            }
-            const uint8_t *payload = file.data() + header + 0xE0u;
-            const uint8_t *clut = payload + kPayloadBytes + 0x100u;
-            std::vector<uint8_t> indices(static_cast<size_t>(kTexW) * kTexH);
-            hd_textures::unpack8(payload, kCtW, kCtH, kTexW, kTexH, indices.data());
+            ::Image standIn{}, full{};
+        };
+        using LoadPictures = std::function<const WallPictures *()>;
 
-            // The wall's texels: each pixel of the stand-in -> the nearest colour the original's screen part uses.
+        // The wall's texels: each pixel of the stand-in -> the nearest colour the original's screen part uses (the strip
+        // below it stays the original's), packed as the payload.
+        std::vector<uint8_t> standInTexels(const std::vector<uint8_t> &indices, const uint8_t *clut, const ::Image &standIn)
+        {
             bool used[256] = {};
             for (size_t i = 0; i < static_cast<size_t>(kTexW) * kWallH; ++i)
                 used[indices[i]] = true;
@@ -574,9 +574,44 @@ namespace kamite::options_screen
                 const uint8_t *p = px + static_cast<size_t>(i) * 4u;
                 ours[static_cast<size_t>(i)] = nearest[static_cast<size_t>(((p[0] >> 3) << 10) | ((p[1] >> 3) << 5) | (p[2] >> 3))];
             }
-            Wall &w = g_wall[kind];
             std::vector<uint8_t> packed(kPayloadBytes, 0u);
             hd_textures::pack8(ours.data(), kTexW, kTexH, kCtW, kCtH, packed.data());
+            return packed;
+        }
+
+        void prepareKind(int kind, const LoadPictures &load, const fs::path &cacheDir, const std::string &key,
+                         std::vector<std::string> &keep, uint32_t generation, bool live)
+        {
+            const Kind &k = kKinds[kind];
+            const auto found = disc_files::find(k.file);
+            std::vector<uint8_t> file;
+            uint32_t header = 0;
+            if (!found || !disc_files::read(*found, file) || !findTexture(file, header))
+            {
+                KM_WARN(Game, "options screen: " << k.file << " not readable; the " << k.name << " screen keeps the game's backdrop");
+                return;
+            }
+            const uint8_t *payload = file.data() + header + 0xE0u;
+            const uint8_t *clut = payload + kPayloadBytes + 0x100u;
+            std::vector<uint8_t> indices(static_cast<size_t>(kTexW) * kTexH);
+            hd_textures::unpack8(payload, kCtW, kCtH, kTexW, kTexH, indices.data());
+
+            // The stand-in's texels, kept between runs next to the full image (<screen>-<key>.idx; the key: the aspect ratio
+            // and wall.jpg's size and time), so a start with both cached decodes no picture (1.7 s of a phone's CPU).
+            std::vector<uint8_t> packed;
+            const fs::path oursPath = cacheDir / (std::string(k.name) + "-" + key + ".idx");
+            keep.push_back(oursPath.filename().string());
+            if (std::ifstream in(oursPath, std::ios::binary); in)
+                packed.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            if (packed.size() != kPayloadBytes)
+            {
+                const WallPictures *pictures = load();
+                if (!pictures)
+                    return;
+                packed = standInTexels(indices, clut, pictures->standIn);
+                std::ofstream(oursPath, std::ios::binary).write(reinterpret_cast<const char *>(packed.data()), static_cast<std::streamsize>(packed.size()));
+            }
+            Wall &w = g_wall[kind];
             const std::string originalName = hd_textures::name8(payload, kCtW, kCtH, clut, kTexW, kTexH);
             const std::string name = hd_textures::name8(packed.data(), kCtW, kCtH, clut, kTexW, kTexH);
             if (generation != g_wallGeneration.load(std::memory_order_relaxed))
@@ -615,6 +650,13 @@ namespace kamite::options_screen
             std::error_code ec;
             if (!fs::exists(path, ec))
             {
+                const WallPictures *pictures = load();
+                if (!pictures)
+                {
+                    if (live && generation == g_wallGeneration.load(std::memory_order_relaxed))
+                        stage();
+                    return;
+                }
                 const auto t0 = std::chrono::steady_clock::now();
                 ::Image strip = stripImage(originalName, indices.data(), clut);
                 hd_textures::Image image;
@@ -622,7 +664,7 @@ namespace kamite::options_screen
                 image.height = kTexH * kHdScale;
                 image.rgba.assign(static_cast<size_t>(image.width) * image.height * 4u, 0u);
                 const size_t wallBytes = static_cast<size_t>(image.width) * kWallH * kHdScale * 4u;
-                std::memcpy(image.rgba.data(), full.data, wallBytes);
+                std::memcpy(image.rgba.data(), pictures->full.data, wallBytes);
                 for (size_t i = 3; i < wallBytes; i += 4)
                     image.rgba[i] = 0x80u; // opaque in the PS2's alpha scale
                 std::memcpy(image.rgba.data() + wallBytes, strip.data, image.rgba.size() - wallBytes);
@@ -665,40 +707,66 @@ namespace kamite::options_screen
             std::lock_guard<std::mutex> one(g_prepareMutex);
             if (generation != g_wallGeneration.load(std::memory_order_relaxed))
                 return; // a newer shape is waiting
-            const fs::path source = kamite::paths::resources() / "options" / "wall.jpg";
-            std::ifstream in(source, std::ios::binary);
-            std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            ::Image wall = bytes.empty() ? ::Image{} : LoadImageFromMemory(".jpg", bytes.data(), static_cast<int>(bytes.size()));
-            if (!wall.data || wall.width < 16 || wall.height < 16)
-            {
-                KM_WARN(Game, "options screen: " << source.string() << " missing or unreadable; the game's backdrop stays");
-                if (wall.data)
-                    UnloadImage(wall);
-                return;
-            }
-            ImageFormat(&wall, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
-            // The picture's shape out of the middle (the file is 32:9: K's 16:9 wall widened with its blank version);
-            // wider than the file: all of it, stretched.
-            const float width = std::min(static_cast<float>(wall.width), std::round(static_cast<float>(wall.height) * aspect));
-            ImageCrop(&wall, Rectangle{std::floor(0.5f * (static_cast<float>(wall.width) - width)), 0.0f, width, static_cast<float>(wall.height)});
-            ::Image standIn = ImageCopy(wall);
-            ImageResize(&standIn, kTexW, kWallH);
-            ImageResize(&wall, kTexW * kHdScale, kWallH * kHdScale);
             if (!disc_files::open())
             {
                 KM_WARN(Game, "options screen: the disc's files are not readable; the game's backdrop stays");
-                UnloadImage(standIn);
-                UnloadImage(wall);
                 return;
             }
-            const fs::path cacheDir = exeDir / "cache" / "hd-options";
             std::error_code ec;
+#if defined(__ANDROID__)
+            // A phone's full images are half a PC's size (kHdScale): their own folder, so the 3072 ones of an earlier
+            // version are neither found nor kept.
+            const fs::path cacheDir = exeDir / "cache" / "hd-options-3x";
+            if (!live)
+                fs::remove_all(exeDir / "cache" / "hd-options", ec);
+#else
+            const fs::path cacheDir = exeDir / "cache" / "hd-options";
+#endif
             fs::create_directories(cacheDir, ec);
+            const fs::path source = kamite::paths::resources() / "options" / "wall.jpg";
+            const auto bytes = fs::file_size(source, ec);
+            const auto time = fs::last_write_time(source, ec).time_since_epoch().count();
+            char key[96];
+            std::snprintf(key, sizeof key, "%.4f-%llx-%llx", aspect, static_cast<unsigned long long>(bytes),
+                          static_cast<unsigned long long>(time));
+            // The picture, decoded the first time a screen needs it.
+            WallPictures pictures;
+            bool tried = false, loaded = false;
+            const LoadPictures load = [&]() -> const WallPictures * {
+                if (!tried)
+                {
+                    tried = true;
+                    std::ifstream in(source, std::ios::binary);
+                    std::vector<unsigned char> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    ::Image wall = file.empty() ? ::Image{} : LoadImageFromMemory(".jpg", file.data(), static_cast<int>(file.size()));
+                    if (!wall.data || wall.width < 16 || wall.height < 16)
+                    {
+                        KM_WARN(Game, "options screen: " << source.string() << " missing or unreadable; the game's backdrop stays");
+                        if (wall.data)
+                            UnloadImage(wall);
+                        return nullptr;
+                    }
+                    ImageFormat(&wall, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+                    // The picture's shape out of the middle (the file is 32:9: K's 16:9 wall widened with its blank
+                    // version); wider than the file: all of it, stretched.
+                    const float width = std::min(static_cast<float>(wall.width), std::round(static_cast<float>(wall.height) * aspect));
+                    ImageCrop(&wall, Rectangle{std::floor(0.5f * (static_cast<float>(wall.width) - width)), 0.0f, width, static_cast<float>(wall.height)});
+                    pictures.standIn = ImageCopy(wall);
+                    ImageResize(&pictures.standIn, kTexW, kWallH);
+                    ImageResize(&wall, kTexW * kHdScale, kWallH * kHdScale);
+                    pictures.full = wall;
+                    loaded = true;
+                }
+                return loaded ? &pictures : nullptr;
+            };
             std::vector<std::string> keep;
             for (const int kind : {first, 1 - first}) // the screen that is up first (the fade waits for it)
-                prepareKind(kind, standIn, wall, cacheDir, keep, generation, live);
-            UnloadImage(standIn);
-            UnloadImage(wall);
+                prepareKind(kind, load, cacheDir, key, keep, generation, live);
+            if (loaded)
+            {
+                UnloadImage(pictures.standIn);
+                UnloadImage(pictures.full);
+            }
             // Images of other aspect ratios or walls go (at start only, before the GS has any of them).
             if (!live)
                 for (const auto &entry : fs::directory_iterator(cacheDir, ec))
@@ -996,7 +1064,7 @@ namespace kamite::options_screen
             if (std::strcmp(s.id, "GraphicsPreset") == 0) // the rows it set
             {
                 for (const char *row : {"InternalResolution", "AnisotropicFiltering", "AntiAliasing", "DepthOfField",
-                                        "PreciseDepth", "PerspectiveShading"})
+                                        "PreciseDepth", "PerspectiveShading", "CharacterDetail"})
                     if (const settings::Setting *d = settings::find(row))
                         apply(*d);
                 return;
@@ -1042,6 +1110,8 @@ namespace kamite::options_screen
                      id == "CameraTilt" || id == "SteadyIdleCamera" || id == "SeeThrough" ||
                      id == "DepthOfField" || id == "PreciseDepth" || id == "PerspectiveShading")
                 reloadCameraSettings();
+            else if (id == "CharacterDetail")
+                model_detail::setOn(on);
             else if (id == "HudLayout")
                 hud::requestLayout(value == "4:3" ? 1 : 0);
             else if (id == "MenuLayout")

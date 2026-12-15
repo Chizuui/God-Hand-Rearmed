@@ -514,6 +514,7 @@ namespace
         {"video", "vsync", "PS2X_PCSX2_VSYNC"},
         {"video", "precisedepth", "PS2X_PCSX2_PRECISE_DEPTH"},
         {"video", "perspectiveshading", "PS2X_PCSX2_PERSPECTIVE_SHADING"},
+        {"video", "characterdetail", "KAMITE_CHARACTER_DETAIL"},
         // Near geometry (the cut triangles next to the camera) only serves the see-through: on with it, off without.
         {"video", "seethrough", "KAMITE_NEAR_GEOMETRY"},
         {"launcher", "show", "KAMITE_LAUNCHER"},
@@ -651,6 +652,19 @@ namespace
                 notes.push_back(ini.save() ? std::to_string(added) + " new setting(s) added to " + iniPath.filename().string()
                                            : "could not add the new settings to " + iniPath.string());
         }
+#endif
+#if defined(__ANDROID__)
+        // Character Detail (Dec 15) is younger than most phones' GHR.ini: a file whose graphics rows are the Low preset's
+        // gets Low's off with them (a fresh file has it from the preset written above), any other on as before.
+        if (kamite::IniFile ini; ini.load(iniPath) && ini.get("Video", "CharacterDetail", "").empty())
+            if (const kamite::settings::Setting *preset = kamite::settings::find("GraphicsPreset"))
+            {
+                ini.setBool("Video", "CharacterDetail", false);
+                const bool low = kamite::settings::value(ini, *preset) == "low";
+                ini.setBool("Video", "CharacterDetail", !low);
+                if (ini.save())
+                    notes.push_back(std::string("settings: Character Detail added, ") + (low ? "off (the Low preset's)" : "on"));
+            }
 #endif
         std::ifstream file(iniPath);
         if (!file)

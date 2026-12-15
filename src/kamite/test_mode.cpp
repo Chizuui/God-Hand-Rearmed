@@ -1768,6 +1768,7 @@ namespace kamite::test_mode
         // prompt; K, Dec 11): xbox, what the 07:06 Dec 11 reference ran with.
         for (const auto &[name, pinned] : {std::pair<const char *, const char *>{"KAMITE_MONEY", "115"},
                                            std::pair<const char *, const char *>{"KAMITE_CASH", "115"},
+                                           std::pair<const char *, const char *>{"KAMITE_CHARACTER_DETAIL", "1"},
                                            std::pair<const char *, const char *>{"KAMITE_BUTTON_PROMPTS", "xbox"}})
         {
 #if defined(_WIN32)

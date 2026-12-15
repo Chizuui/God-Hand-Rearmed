@@ -1,9 +1,11 @@
 // Character detail. See model_detail.h.
 #include "kamite/model_detail.h"
+#include "kamite/log.h"
 
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 
+#include <cstdlib>
 #include <cstring>
 
 namespace kamite::model_detail
@@ -44,6 +46,13 @@ namespace kamite::model_detail
     void install()
     {
         ps2xRegisterHostHook("km_no_lod", &onTag);
-        ps2xSetPatchFlag("no_lod", true);
+        const char *v = std::getenv("KAMITE_CHARACTER_DETAIL");
+        setOn(!v || *v != '0');
+    }
+
+    void setOn(bool on)
+    {
+        ps2xSetPatchFlag("no_lod", on); // read at each tag call (an atomic): live
+        KM_INFO(Game, "character detail: " << (on ? "full models at every distance" : "the game's distance models (LOD)"));
     }
 }

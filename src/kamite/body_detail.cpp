@@ -371,8 +371,23 @@ namespace kamite::body_detail
             return;
         }
         const auto start = std::chrono::steady_clock::now();
+#if defined(__ANDROID__)
+        // A phone skips the 53 models' rebuild (3 s of a Helio G85's boot before the game starts, Dec 15) while Money and
+        // Cash ask for no detail: the rebuilt models are drawn in their flat state then, as the originals. The grown
+        // models below stay (straps, jiggle bones, playable Olivia's inputs). ponytail: raised from 100% while playing,
+        // the detail waits for the next start (the sliders' note says so); a rebuild on a thread when raised if missed.
+        const auto above = [](const char *name) {
+            const char *v = std::getenv(name); // percent
+            return v && std::atof(v) > 100.0;
+        };
+        const bool detail = above("KAMITE_MONEY") || above("KAMITE_CASH");
+        if (!detail)
+            KM_INFO(Boot, "body detail: Money and Cash at 100% or less: the bust / seat models not rebuilt (raised, from the next start)");
+#else
+        const bool detail = true;
+#endif
         Mesh bunny, shannon;
-        if (!readDonor("el/elf4.dat", "body", bunny) || !readDonor("el/el15.dat", "body_u1", shannon))
+        if (detail && (!readDonor("el/elf4.dat", "body", bunny) || !readDonor("el/el15.dat", "body_u1", shannon)))
         {
             KM_WARN(Boot, "body detail: the donor models (el/elf4.dat, el/el15.dat) could not be read");
             return;
@@ -382,6 +397,8 @@ namespace kamite::body_detail
         int models = 0, other = 0;
         for (const Model &m : kModels)
         {
+            if (!detail)
+                break;
             const auto file = disc_files::find(m.file);
             std::vector<uint8_t> block;
             if (!file || !disc_files::readRange(*file, m.offset, m.size, block) || block.size() != m.size || fnv(block) != m.hash)
