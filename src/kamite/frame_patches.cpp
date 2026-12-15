@@ -1895,6 +1895,7 @@ namespace kamite
         void frameStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             pcsampler::noteMainContext(ctx);
+            ps2_host_display::noteGuestPc(&ctx->pc);
             ++g_gameFrame;
             game::rate::hold::frameStart(rdram); // no dispatcher's handler spans a frame (a load or a rate switch left one open)
             forgetStickAfterLoad();

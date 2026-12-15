@@ -53,6 +53,10 @@ final class BugReport {
         "logs/kamite.log", "logs/kamite.1.log", "logs/kamite.2.log", "logs/dll_loads.csv", "logs/java_crash.txt",
         "logs/profile.txt", // [Runtime] KAMITE_PROFILE's sample counts (sampling_profiler.cpp)
         "GHR.ini", "controls.ini", "touch_layout.ini",
+        // The pipelines this phone built in play (GSWarmList.h's learned lists, a few KB): merged into
+        // resources/gs_warm/*.bin by tools/gs/warm_merge.py, the next build warms them at the boot of every phone with
+        // the same GPU tag instead of skipping draws while they compile.
+        "shadercache_pcsx2/ghr_warm_vulkan.bin", "shadercache_pcsx2/ghr_warm_native.bin",
     };
     // The game's RAM dumps (an unknown function, a timeout): 32 MB each, so only one from the last day.
     private static final String[] DUMPS = {"logs/missing_ram.bin", "logs/timeout_ram.bin"};
